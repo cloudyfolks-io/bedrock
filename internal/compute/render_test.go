@@ -11,7 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -19,13 +20,13 @@ import (
 func renderFixture() RenderInput {
 	vm := fixtureVM("acme-web", "web-1")
 	vm.UID = types.UID("vm-uid")
-	vm.Spec.CDROMs = []v1alpha1.VMCDROM{{ImageRef: "install-iso"}}
-	vm.Spec.Networks = []v1alpha1.VMNetwork{{SubnetRef: "default", SecurityGroups: []string{"web"}, MACAddress: "52:54:00:12:34:56"}}
-	vm.Spec.EvictionStrategy = v1alpha1.EvictionStrategyLiveMigrate
-	vm.Spec.Firmware = &v1alpha1.VMFirmware{UEFI: true, SecureBoot: true, TPM: true}
-	vm.Spec.CPU = &v1alpha1.VMCPU{Dedicated: true, Model: "host-model"}
-	vm.Spec.HostDevices = []v1alpha1.VMHostDevice{{ClaimRef: "nvidia.com/GA102"}}
-	vm.Spec.Scheduling = &v1alpha1.VMScheduling{
+	vm.Spec.CDROMs = []computev1.VMCDROM{{ImageRef: "install-iso"}}
+	vm.Spec.Networks = []computev1.VMNetwork{{SubnetRef: "default", SecurityGroups: []string{"web"}, MACAddress: "52:54:00:12:34:56"}}
+	vm.Spec.EvictionStrategy = computev1.EvictionStrategyLiveMigrate
+	vm.Spec.Firmware = &computev1.VMFirmware{UEFI: true, SecureBoot: true, TPM: true}
+	vm.Spec.CPU = &computev1.VMCPU{Dedicated: true, Model: "host-model"}
+	vm.Spec.HostDevices = []computev1.VMHostDevice{{ClaimRef: "nvidia.com/GA102"}}
+	vm.Spec.Scheduling = &computev1.VMScheduling{
 		NodeSelector: map[string]string{"disk": "ssd"},
 		Affinity: &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
 			LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
@@ -34,7 +35,7 @@ func renderFixture() RenderInput {
 	}
 	return RenderInput{
 		VirtualMachine: vm,
-		Labels:         v1alpha1.TenantLabels("VirtualMachine", "web-1", "acme", "web"),
+		Labels:         commonv1.TenantLabels("VirtualMachine", "web-1", "acme", "web"),
 		RootImage:      &ResolvedImage{Namespace: "bedrock-images", DataSource: "ubuntu-24-04", SizeGi: 3},
 		CDROMs:         []ResolvedImage{{Namespace: "bedrock-images", DataSource: "iso-1", SizeGi: 1}},
 		NICs:           []NIC{{Namespace: "acme-web", Subnet: "default", SecurityGroups: []string{"web"}, MAC: "52:54:00:12:34:56"}},
@@ -102,7 +103,7 @@ func TestRenderDisksAndVolumes(t *testing.T) {
 
 func TestRenderLeavesBusAndModelToThePreference(t *testing.T) {
 	in := renderFixture()
-	in.PreferredDiskBus = v1alpha1.DiskBusSATA
+	in.PreferredDiskBus = computev1.DiskBusSATA
 	spec := templateSpec(t, mustRender(t, in))
 	disks := list(t, spec, "domain", "devices", "disks")
 	for _, disk := range []map[string]any{disks[0].(map[string]any), disks[len(disks)-1].(map[string]any)} {
@@ -185,7 +186,7 @@ func TestRenderInstanceTypeAndPreference(t *testing.T) {
 		t.Fatalf("%+v %+v", instance, preference)
 	}
 	in.VirtualMachine.Spec.Preference = ""
-	in.ImageOS = &v1alpha1.ImageOS{Preference: "windows.2k22"}
+	in.ImageOS = &computev1.ImageOS{Preference: "windows.2k22"}
 	if name, _, _ := unstructured.NestedString(mustRender(t, in).VirtualMachine.Object, "spec", "preference", "name"); name != "windows.2k22" {
 		t.Fatalf("preference %q", name)
 	}
@@ -196,12 +197,12 @@ func TestRenderInstanceTypeAndPreference(t *testing.T) {
 }
 
 func TestEffectivePreference(t *testing.T) {
-	vm := v1alpha1.VirtualMachine{Spec: v1alpha1.VirtualMachineSpec{Preference: "own"}}
-	if got := EffectivePreference(vm, &v1alpha1.ImageOS{Preference: "image"}); got != "own" {
+	vm := computev1.VirtualMachine{Spec: computev1.VirtualMachineSpec{Preference: "own"}}
+	if got := EffectivePreference(vm, &computev1.ImageOS{Preference: "image"}); got != "own" {
 		t.Error(got)
 	}
 	vm.Spec.Preference = ""
-	if got := EffectivePreference(vm, &v1alpha1.ImageOS{Preference: "image"}); got != "image" {
+	if got := EffectivePreference(vm, &computev1.ImageOS{Preference: "image"}); got != "image" {
 		t.Error(got)
 	}
 	if got := EffectivePreference(vm, nil); got != "" {
@@ -229,7 +230,7 @@ func TestRenderFirmwareAndCPU(t *testing.T) {
 		t.Fatalf("domain %+v", spec["domain"])
 	}
 	in := renderFixture()
-	in.VirtualMachine.Spec.Firmware = &v1alpha1.VMFirmware{UEFI: true}
+	in.VirtualMachine.Spec.Firmware = &computev1.VMFirmware{UEFI: true}
 	spec = templateSpec(t, mustRender(t, in))
 	secure, found, _ := unstructured.NestedBool(spec, "domain", "firmware", "bootloader", "efi", "secureBoot")
 	if _, smmFound, _ := unstructured.NestedMap(spec, "domain", "features", "smm"); secure || !found || smmFound {
@@ -246,7 +247,7 @@ func TestRenderFirmwareAndCPU(t *testing.T) {
 
 func TestRenderFirmwareIdentity(t *testing.T) {
 	in := renderFixture()
-	in.VirtualMachine.Spec.Firmware = &v1alpha1.VMFirmware{UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", Serial: "SN-0001"}
+	in.VirtualMachine.Spec.Firmware = &computev1.VMFirmware{UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", Serial: "SN-0001"}
 	firmware, _, _ := unstructured.NestedMap(templateSpec(t, mustRender(t, in)), "domain", "firmware")
 	want := map[string]any{"uuid": "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", "serial": "SN-0001"}
 	if !reflect.DeepEqual(firmware, want) {
@@ -258,7 +259,7 @@ func TestRenderFirmwareIdentity(t *testing.T) {
 	if firmware["uuid"] != want["uuid"] || firmware["serial"] != want["serial"] || secure || !found {
 		t.Fatalf("firmware with uefi %+v", firmware)
 	}
-	in.VirtualMachine.Spec.Firmware = &v1alpha1.VMFirmware{TPM: true}
+	in.VirtualMachine.Spec.Firmware = &computev1.VMFirmware{TPM: true}
 	if _, found, _ := unstructured.NestedFieldNoCopy(templateSpec(t, mustRender(t, in)), "domain", "firmware"); found {
 		t.Fatal("firmware must be absent without uuid, serial or uefi")
 	}
@@ -266,7 +267,7 @@ func TestRenderFirmwareIdentity(t *testing.T) {
 
 func TestRenderDiskSerial(t *testing.T) {
 	in := renderFixture()
-	in.VirtualMachine.Spec.Disks = []v1alpha1.VMDisk{{VolumeRef: "data1", Serial: "vol0123456789abcdef"}, {VolumeRef: "data2"}}
+	in.VirtualMachine.Spec.Disks = []computev1.VMDisk{{VolumeRef: "data1", Serial: "vol0123456789abcdef"}, {VolumeRef: "data2"}}
 	in.Volumes = []ResolvedVolume{{Name: "data1"}, {Name: "data2"}}
 	disks := list(t, templateSpec(t, mustRender(t, in)), "domain", "devices", "disks")
 	first, second := disks[2].(map[string]any), disks[3].(map[string]any)
@@ -340,7 +341,7 @@ func TestRenderScheduling(t *testing.T) {
 func TestRenderLabelsAndOwner(t *testing.T) {
 	in := renderFixture()
 	out := mustRender(t, in)
-	want := v1alpha1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
+	want := commonv1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
 	if !reflect.DeepEqual(out.VirtualMachine.GetLabels(), want) || !reflect.DeepEqual(out.RootClaim.GetLabels(), want) || !reflect.DeepEqual(out.CDROMClaims[0].GetLabels(), want) || !reflect.DeepEqual(out.Secret.Labels, want) {
 		t.Fatal("labels differ")
 	}
@@ -360,16 +361,16 @@ func TestRenderGivesTheClusterOfAWorkerToItsPod(t *testing.T) {
 	in := renderFixture()
 	out := mustRender(t, in)
 	templateLabels, _, _ := unstructured.NestedStringMap(out.VirtualMachine.Object, "spec", "template", "metadata", "labels")
-	if _, found := templateLabels[v1alpha1.LabelKubernetesCluster]; found {
+	if _, found := templateLabels[computev1.LabelKubernetesCluster]; found {
 		t.Fatalf("a VM of no cluster: %v", templateLabels)
 	}
-	in.VirtualMachine.Labels = map[string]string{v1alpha1.LabelKubernetesCluster: "prod", "other": "x"}
+	in.VirtualMachine.Labels = map[string]string{computev1.LabelKubernetesCluster: "prod", "other": "x"}
 	out = mustRender(t, in)
 	templateLabels, _, _ = unstructured.NestedStringMap(out.VirtualMachine.Object, "spec", "template", "metadata", "labels")
-	if templateLabels[v1alpha1.LabelKubernetesCluster] != "prod" || templateLabels["other"] != "" {
+	if templateLabels[computev1.LabelKubernetesCluster] != "prod" || templateLabels["other"] != "" {
 		t.Fatalf("template labels %v", templateLabels)
 	}
-	if out.VirtualMachine.GetLabels()[v1alpha1.LabelKubernetesCluster] != "" {
+	if out.VirtualMachine.GetLabels()[computev1.LabelKubernetesCluster] != "" {
 		t.Fatalf("the KubeVirt VM keeps its owner labels: %v", out.VirtualMachine.GetLabels())
 	}
 }
@@ -422,7 +423,7 @@ func TestRenderAddsOnlyTheAddressAnnotationForAPinnedNIC(t *testing.T) {
 func TestRenderCustomComputeReplacesTheInstanceType(t *testing.T) {
 	in := renderFixture()
 	in.VirtualMachine.Spec.InstanceType = ""
-	in.VirtualMachine.Spec.Compute = &v1alpha1.VMCompute{Cores: 6, MemoryMiB: 6144}
+	in.VirtualMachine.Spec.Compute = &computev1.VMCompute{Cores: 6, MemoryMiB: 6144}
 	out := mustRender(t, in)
 	if _, found, _ := unstructured.NestedMap(out.VirtualMachine.Object, "spec", "instancetype"); found {
 		t.Fatal("a custom size must render no instance type")
@@ -442,7 +443,7 @@ func TestRenderCustomComputeAloneSetsOnlyTheTopology(t *testing.T) {
 	in := renderFixture()
 	in.VirtualMachine.Spec.InstanceType = ""
 	in.VirtualMachine.Spec.CPU = nil
-	in.VirtualMachine.Spec.Compute = &v1alpha1.VMCompute{Cores: 2, MemoryMiB: 512}
+	in.VirtualMachine.Spec.Compute = &computev1.VMCompute{Cores: 2, MemoryMiB: 512}
 	domain, _, _ := unstructured.NestedMap(templateSpec(t, mustRender(t, in)), "domain")
 	if want := map[string]any{"sockets": int64(2), "cores": int64(1), "threads": int64(1)}; !reflect.DeepEqual(domain["cpu"], want) {
 		t.Fatalf("cpu %+v", domain["cpu"])
@@ -467,7 +468,7 @@ func TestRenderCustomComputeCountsInTheFieldOfThePreferenceTopology(t *testing.T
 			in := renderFixture()
 			in.VirtualMachine.Spec.InstanceType = ""
 			in.VirtualMachine.Spec.CPU = nil
-			in.VirtualMachine.Spec.Compute = &v1alpha1.VMCompute{Cores: 3, MemoryMiB: 512}
+			in.VirtualMachine.Spec.Compute = &computev1.VMCompute{Cores: 3, MemoryMiB: 512}
 			in.PreferenceTopology = topology
 			domain, _, _ := unstructured.NestedMap(templateSpec(t, mustRender(t, in)), "domain")
 			if !reflect.DeepEqual(domain["cpu"], want) {
@@ -482,7 +483,7 @@ func TestRenderCustomComputeSatisfiesThePreferenceRequirements(t *testing.T) {
 	in.VirtualMachine.Spec.InstanceType = ""
 	in.VirtualMachine.Spec.CPU = nil
 	in.VirtualMachine.Spec.Preference = "cirros"
-	in.VirtualMachine.Spec.Compute = &v1alpha1.VMCompute{Cores: 2, MemoryMiB: 512}
+	in.VirtualMachine.Spec.Compute = &computev1.VMCompute{Cores: 2, MemoryMiB: 512}
 	domain, _, _ := unstructured.NestedMap(templateSpec(t, mustRender(t, in)), "domain")
 	cpu, _ := domain["cpu"].(map[string]any)
 	if cpu["sockets"] != int64(2) {
@@ -509,7 +510,7 @@ func TestRenderInstanceTypeSetsNoSize(t *testing.T) {
 func TestRenderRootDiskFromAVolume(t *testing.T) {
 	in := renderFixture()
 	in.VirtualMachine.Spec.Image = nil
-	in.VirtualMachine.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1"}
+	in.VirtualMachine.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: "boot1"}
 	in.RootImage, in.ImageOS = nil, nil
 	in.RootVolume = &ResolvedVolume{Name: "boot1"}
 	out := mustRender(t, in)
@@ -529,7 +530,7 @@ func TestRenderRootDiskFromAVolume(t *testing.T) {
 
 func TestRenderRootVolumeKeepsItsBus(t *testing.T) {
 	in := renderFixture()
-	in.VirtualMachine.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1"}
+	in.VirtualMachine.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: "boot1"}
 	in.RootVolume = &ResolvedVolume{Name: "boot1", Bus: "sata"}
 	disk := list(t, templateSpec(t, mustRender(t, in)), "domain", "devices", "disks")[0]
 	if want := map[string]any{"name": "rootdisk", "disk": map[string]any{"bus": "sata"}, "bootOrder": int64(1)}; !reflect.DeepEqual(disk, want) {
@@ -569,7 +570,7 @@ func TestRenderRootDiskBusFromTheSpecWins(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := renderFixture()
-			in.VirtualMachine.Spec.RootDisk.Bus = v1alpha1.DiskBusSATA
+			in.VirtualMachine.Spec.RootDisk.Bus = computev1.DiskBusSATA
 			mutate(&in)
 			if root, cloudInit := diskBuses(t, mustRender(t, in)); root != "sata" || cloudInit != "sata" {
 				t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
@@ -580,7 +581,7 @@ func TestRenderRootDiskBusFromTheSpecWins(t *testing.T) {
 
 func TestRenderCloudInitFollowsTheRootVolumeBus(t *testing.T) {
 	in := renderFixture()
-	in.VirtualMachine.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1"}
+	in.VirtualMachine.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: "boot1"}
 	in.RootVolume = &ResolvedVolume{Name: "boot1", Bus: "scsi"}
 	if root, cloudInit := diskBuses(t, mustRender(t, in)); root != "scsi" || cloudInit != "scsi" {
 		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
@@ -597,7 +598,7 @@ func TestRenderKeepsTheDiskBusOfALegacyVM(t *testing.T) {
 	if _, found := out.VirtualMachine.GetAnnotations()[AnnotationDefaultDiskBus]; found {
 		t.Fatalf("annotations %v", out.VirtualMachine.GetAnnotations())
 	}
-	in.VirtualMachine.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1"}
+	in.VirtualMachine.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: "boot1"}
 	in.RootVolume = &ResolvedVolume{Name: "boot1", Bus: "scsi"}
 	if root, cloudInit := diskBuses(t, mustRender(t, in)); root != "scsi" || cloudInit != nil {
 		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)

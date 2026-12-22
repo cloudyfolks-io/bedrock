@@ -22,7 +22,7 @@ const (
 )
 
 func (e env) containerPath(container, subresource string) string {
-	return "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/" + e.namespace + "/containers/" + container + "/" + subresource
+	return "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/" + e.namespace + "/containers/" + container + "/" + subresource
 }
 
 func dialExec(e env, token, origin, path string, query url.Values) (*websocket.Conn, *http.Response, error) {

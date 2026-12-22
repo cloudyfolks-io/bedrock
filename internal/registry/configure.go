@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/harbor"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -83,7 +83,7 @@ type HarborReconciler struct {
 }
 
 func (r *HarborReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	err := r.Client.Get(ctx, client.ObjectKey{Name: addons.Registry}, &addon)
 	if apierrors.IsNotFound(err) || (err == nil && !addon.Spec.Enabled) {
 		return ctrl.Result{RequeueAfter: configuredRequeue}, nil
@@ -183,8 +183,8 @@ func (r *HarborReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: addons.Registry}}}
 	})
 	return ctrl.NewControllerManagedBy(mgr).Named("registry-harbor").
-		For(&v1alpha1.Addon{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&v1alpha1.Setting{}, toRegistry, builder.WithPredicates(predicate.NewPredicateFuncs(harborSetting))).
+		For(&platformv1.Addon{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&platformv1.Setting{}, toRegistry, builder.WithPredicates(predicate.NewPredicateFuncs(harborSetting))).
 		Watches(&appsv1.Deployment{}, toRegistry, builder.WithPredicates(predicate.NewPredicateFuncs(harborCore))).
 		Complete(r)
 }

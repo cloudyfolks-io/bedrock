@@ -9,7 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -35,9 +36,9 @@ func TestPhase(t *testing.T) {
 }
 
 func TestConsolePaths(t *testing.T) {
-	want := v1alpha1.VMConsole{
-		VNCPath:    "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1/console/vnc",
-		SerialPath: "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1/console/serial",
+	want := computev1.VMConsole{
+		VNCPath:    "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1/console/vnc",
+		SerialPath: "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1/console/serial",
 	}
 	if got := ConsolePaths("acme-web", "web-1"); got != want {
 		t.Fatalf("%+v", got)
@@ -70,7 +71,7 @@ func addressAnnotations(subnet, ip, mac string) map[string]string {
 func TestAddressesOf(t *testing.T) {
 	pod := launcherPod("node-1", addressAnnotations("default", "10.100.0.7", "52:54:00:aa:bb:cc"))
 	got := AddressesOf([]corev1.Pod{pod}, "node-1", "acme-web", []string{"default", "db"})
-	if len(got) != 1 || got[0] != (v1alpha1.VMAddress{Subnet: "default", IP: "10.100.0.7", MAC: "52:54:00:aa:bb:cc"}) {
+	if len(got) != 1 || got[0] != (computev1.VMAddress{Subnet: "default", IP: "10.100.0.7", MAC: "52:54:00:aa:bb:cc"}) {
 		t.Fatalf("%+v", got)
 	}
 	dual := launcherPod("node-1", addressAnnotations("default", "10.100.0.7,fd00::7", "52:54:00:aa:bb:cc"))
@@ -111,7 +112,7 @@ func TestAddressesOfSkipsAnNICThatIsNotAllocated(t *testing.T) {
 
 func TestGuestAgentFrom(t *testing.T) {
 	got, err := GuestAgentFrom([]byte(`{"guestAgentVersion":"5.0.0","hostname":"web-1","os":{"prettyName":"Ubuntu 24.04 LTS"}}`))
-	if err != nil || got != (v1alpha1.VMGuestAgent{Version: "5.0.0", OS: "Ubuntu 24.04 LTS", Hostname: "web-1"}) {
+	if err != nil || got != (computev1.VMGuestAgent{Version: "5.0.0", OS: "Ubuntu 24.04 LTS", Hostname: "web-1"}) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if _, err := GuestAgentFrom([]byte("{")); err == nil {
@@ -151,14 +152,14 @@ func TestUnplaced(t *testing.T) {
 		}
 	}
 	observed := ObservedVM{Unplaced: Unplaced([]corev1.Pod{full}, now)}
-	starting := condition(Conditions(1, "Starting", true, nil, observed), v1alpha1.ConditionReady)
+	starting := condition(Conditions(1, "Starting", true, nil, observed), commonv1.ConditionReady)
 	if starting.Status != metav1.ConditionFalse || starting.Reason != ReasonUnschedulable || !strings.Contains(starting.Message, "Insufficient memory") {
 		t.Errorf("%+v", starting)
 	}
-	if running := condition(Conditions(1, "Running", true, nil, observed), v1alpha1.ConditionReady); running.Reason != ReasonRunning {
+	if running := condition(Conditions(1, "Running", true, nil, observed), commonv1.ConditionReady); running.Reason != ReasonRunning {
 		t.Errorf("a pod for a migration does not change a running VM: %+v", running)
 	}
-	gated := condition(Conditions(1, "Starting", true, &Gate{Reason: ReasonApplyFailed}, observed), v1alpha1.ConditionReady)
+	gated := condition(Conditions(1, "Starting", true, &Gate{Reason: ReasonApplyFailed}, observed), commonv1.ConditionReady)
 	if gated.Reason != ReasonApplyFailed {
 		t.Errorf("%+v", gated)
 	}
@@ -170,7 +171,7 @@ func condition(conditions []metav1.Condition, name string) *metav1.Condition {
 
 func TestConditions(t *testing.T) {
 	ready := func(phase string, running bool, gate *Gate, observed ObservedVM) *metav1.Condition {
-		return condition(Conditions(7, phase, running, gate, observed), v1alpha1.ConditionReady)
+		return condition(Conditions(7, phase, running, gate, observed), commonv1.ConditionReady)
 	}
 	for phase, want := range map[string]struct {
 		status metav1.ConditionStatus
@@ -193,21 +194,21 @@ func TestConditions(t *testing.T) {
 	}
 	secGate := &Gate{Reason: ReasonSecurityGroupNotReady, Message: "no group"}
 	got := Conditions(1, "Running", true, secGate, ObservedVM{})
-	if r, n := condition(got, v1alpha1.ConditionReady), condition(got, ConditionNetworkReady); r.Status != metav1.ConditionFalse || r.Reason != ReasonSecurityGroupNotReady || n.Status != metav1.ConditionFalse || n.Reason != ReasonSecurityGroupNotReady {
+	if r, n := condition(got, commonv1.ConditionReady), condition(got, ConditionNetworkReady); r.Status != metav1.ConditionFalse || r.Reason != ReasonSecurityGroupNotReady || n.Status != metav1.ConditionFalse || n.Reason != ReasonSecurityGroupNotReady {
 		t.Errorf("%+v %+v", r, n)
 	}
 	for _, reason := range []string{ReasonAddressOutsideSubnet, ReasonAddressReserved, ReasonAddressInUse} {
 		got = Conditions(1, "Starting", true, &Gate{Reason: reason, Message: "pinned"}, ObservedVM{})
-		if r, n := condition(got, v1alpha1.ConditionReady), condition(got, ConditionNetworkReady); r.Status != metav1.ConditionFalse || r.Reason != reason || n == nil || n.Status != metav1.ConditionFalse || n.Reason != reason {
+		if r, n := condition(got, commonv1.ConditionReady), condition(got, ConditionNetworkReady); r.Status != metav1.ConditionFalse || r.Reason != reason || n == nil || n.Status != metav1.ConditionFalse || n.Reason != reason {
 			t.Errorf("%s: %+v %+v", reason, r, n)
 		}
 	}
 	got = Conditions(1, "Running", true, &Gate{Reason: ReasonImageNotReady}, ObservedVM{})
-	if condition(got, ConditionNetworkReady) != nil || condition(got, v1alpha1.ConditionReady).Reason != ReasonImageNotReady {
+	if condition(got, ConditionNetworkReady) != nil || condition(got, commonv1.ConditionReady).Reason != ReasonImageNotReady {
 		t.Errorf("%+v", got)
 	}
 	got = Conditions(1, "Running", true, &Gate{Reason: ReasonSSHKeyNotReady}, ObservedVM{})
-	if n := condition(got, ConditionNetworkReady); n == nil || n.Status != metav1.ConditionTrue || condition(got, v1alpha1.ConditionReady).Status != metav1.ConditionFalse {
+	if n := condition(got, ConditionNetworkReady); n == nil || n.Status != metav1.ConditionTrue || condition(got, commonv1.ConditionReady).Status != metav1.ConditionFalse {
 		t.Errorf("%+v", got)
 	}
 }

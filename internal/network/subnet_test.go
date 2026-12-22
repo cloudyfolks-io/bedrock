@@ -9,16 +9,17 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func subnetInput(gateway string, dns []string) SubnetInput {
 	return SubnetInput{
-		Subnet: v1alpha1.Subnet{
+		Subnet: networkv1.Subnet{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "t1-prod", Name: "default", UID: types.UID("uid-1")},
-			Spec:       v1alpha1.SubnetSpec{NetworkRef: "t1", CIDR: "10.100.1.0/24", Gateway: gateway, DHCP: true, ExcludeIPs: []string{"10.100.1.2..10.100.1.5"}},
+			Spec:       networkv1.SubnetSpec{NetworkRef: "t1", CIDR: "10.100.1.0/24", Gateway: gateway, DHCP: true, ExcludeIPs: []string{"10.100.1.2..10.100.1.5"}},
 		},
-		Network:           v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "t1"}},
+		Network:           networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "t1"}},
 		Tenant:            "t1",
 		Project:           "prod",
 		DefaultDNSServers: dns,
@@ -48,7 +49,7 @@ func TestDesiredFabricSubnet(t *testing.T) {
 		t.Fatalf("spec %v", spec)
 	}
 	labels := u.GetLabels()
-	if labels[v1alpha1.LabelKind] != "Subnet" || labels[v1alpha1.LabelName] != "default" || labels[v1alpha1.LabelTenant] != "t1" || labels[v1alpha1.LabelProject] != "prod" || labels[LabelManaged] != "true" {
+	if labels[commonv1.LabelKind] != "Subnet" || labels[commonv1.LabelName] != "default" || labels[commonv1.LabelTenant] != "t1" || labels[commonv1.LabelProject] != "prod" || labels[LabelManaged] != "true" {
 		t.Fatalf("labels %v", labels)
 	}
 	key, uid, ok := OwnerOf(u)

@@ -17,7 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	backupapi "github.com/cloudyfolks-io/bedrock/internal/backup"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -79,7 +79,7 @@ func writeLocalSnapshots(t *testing.T, deps Deps, names ...string) {
 
 func shipSetup(t *testing.T, bucket *shipBucket, withRecipient bool) Deps {
 	t.Helper()
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}
 	if err := k8sClient.Create(context.Background(), ns); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
@@ -140,13 +140,13 @@ func TestShipRefusesWithoutRecipients(t *testing.T) {
 		t.Fatalf("uploaded %v", got)
 	}
 	conditions := shipCondition(deps, 1)
-	if len(conditions) != 1 || conditions[0].Reason != ReasonShipNoRecipients || conditions[0].Type != v1alpha1.ConditionEtcdOffClusterCopy {
+	if len(conditions) != 1 || conditions[0].Reason != ReasonShipNoRecipients || conditions[0].Type != platformv1.ConditionEtcdOffClusterCopy {
 		t.Fatalf("conditions %v", conditions)
 	}
 }
 
 func TestShipDoesNothingWithoutTarget(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-08T03:00:00Z"))
 	if err := RunEtcdShip(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)

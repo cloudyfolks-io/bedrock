@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestResolvePodNICUsesActualClusterRoutesAndConfiguredGateways(t *testing.T) {
@@ -18,7 +18,7 @@ func TestResolvePodNICUsesActualClusterRoutesAndConfiguredGateways(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}}
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
 	cfg := enabledConfig(t)
 	cfg.TenantManagement.WorkloadCIDR = netip.MustParsePrefix("100.88.0.0/16")

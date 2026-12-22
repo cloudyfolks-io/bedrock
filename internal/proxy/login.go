@@ -13,7 +13,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
@@ -103,7 +103,7 @@ func (d LoginDeps) callback(w http.ResponseWriter, r *http.Request) {
 		upstreamFailure(w, r, "exchange the authorization code", err)
 		return
 	}
-	var authnSession v1alpha1.Session
+	var authnSession iamv1.Session
 	key := client.ObjectKey{Namespace: release.SystemNamespace, Name: tokens.Identity.SessionName}
 	if err := d.Reader.Get(r.Context(), key, &authnSession); err != nil {
 		upstreamFailure(w, r, "read the authn session", err)

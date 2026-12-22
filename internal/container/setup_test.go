@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -55,7 +55,7 @@ func startManager(t *testing.T, cfg *rest.Config, extra ...func(ctrl.Manager) er
 
 func containerReady(t *testing.T, c client.Client, namespace, name string) (metav1.ConditionStatus, string) {
 	t.Helper()
-	var container v1alpha1.Container
+	var container computev1.Container
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &container); err != nil {
 		return "", ""
 	}
@@ -72,7 +72,7 @@ func TestSetupReconcilesContainersAndFollowsTheirDependencies(t *testing.T) {
 	ensureNetwork(t, c)
 	ensureDefaultGroup(t, c, ns)
 	ensureRuntimeClass(t, c, "kata")
-	createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Network.SecurityGroups = []string{"web"} })
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Network.SecurityGroups = []string{"web"} })
 	eventually(t, "the subnet gate", func() bool {
 		status, reason := containerReady(t, c, ns, "web")
 		return status == metav1.ConditionFalse && reason == ReasonSubnetNotFound

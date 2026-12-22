@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/target"
 )
 
@@ -42,7 +42,7 @@ func TestVeleroNameIsUniquePerNamespace(t *testing.T) {
 }
 
 func TestScopeOf(t *testing.T) {
-	labeled := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme-prod", Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "prod"}}}
+	labeled := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme-prod", Labels: map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "prod"}}}
 	got, ok := ScopeOf(labeled)
 	if !ok || got != fixtureScope {
 		t.Fatalf("got %+v %v", got, ok)
@@ -92,7 +92,7 @@ func TestCredentialsSecret(t *testing.T) {
 	if s.Name != "bedrock-backup-credentials" || s.Namespace != "velero" || string(s.Data["cloud"]) != "[default]\naws_access_key_id=AK\naws_secret_access_key=SK\n" || len(s.StringData) != 0 {
 		t.Fatalf("secret %+v", s)
 	}
-	if s.Kind != "Secret" || s.APIVersion != "v1" || s.Labels[v1alpha1.LabelKind] != "Secret" {
+	if s.Kind != "Secret" || s.APIVersion != "v1" || s.Labels[commonv1.LabelKind] != "Secret" {
 		t.Fatalf("type meta %+v labels %v", s.TypeMeta, s.Labels)
 	}
 }
@@ -205,7 +205,7 @@ func TestRestoreObject(t *testing.T) {
 	if r.GetKind() != "Restore" || r.GetName() != name || r.GetNamespace() != "velero" {
 		t.Fatalf("restore %v", r.Object)
 	}
-	wantLabels := v1alpha1.TenantLabels("VirtualMachineRestore", "back", "acme", "prod")
+	wantLabels := commonv1.TenantLabels("VirtualMachineRestore", "back", "acme", "prod")
 	if !reflect.DeepEqual(r.GetLabels(), wantLabels) {
 		t.Fatalf("labels %v", r.GetLabels())
 	}
@@ -246,7 +246,7 @@ func TestRestoreModifiers(t *testing.T) {
 		t.Fatalf("parsed %+v", parsed)
 	}
 	wantPatch := `{"metadata":{"annotations":{"bedrock.cloudyfolks.io/restore-hold":"back"}}}`
-	for i, group := range []string{"virtualmachines.bedrock.cloudyfolks.io", "volumes.bedrock.cloudyfolks.io"} {
+	for i, group := range []string{"virtualmachines.compute.cloudyfolks.io", "volumes.storage.cloudyfolks.io"} {
 		rule := parsed.Rules[i]
 		if rule.Conditions.GroupResource != group || !reflect.DeepEqual(rule.Conditions.Namespaces, []string{"acme-prod"}) {
 			t.Fatalf("rule %d %+v", i, rule.Conditions)

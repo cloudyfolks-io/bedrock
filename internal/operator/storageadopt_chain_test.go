@@ -17,7 +17,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -123,7 +123,7 @@ func newAdoptionChain(t *testing.T) *adoptionChain {
 			t.Fatal(err)
 		}
 	}
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: storageReplicasKey}, Spec: v1alpha1.SettingSpec{Value: "3"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: storageReplicasKey}, Spec: platformv1.SettingSpec{Value: "3"}}
 	if err := c.Create(ctx, setting); err != nil {
 		t.Fatal(err)
 	}
@@ -158,14 +158,14 @@ func (a *adoptionChain) reconcile() metav1.Condition {
 		ReadyInterval: time.Second,
 		Exec:          a.exec,
 	}
-	if _, err := restarted.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: v1alpha1.ClusterName}}); err != nil {
+	if _, err := restarted.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: platformv1.ClusterName}}); err != nil {
 		a.t.Fatal(err)
 	}
-	var cluster v1alpha1.Cluster
-	if err := a.c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := a.c.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		a.t.Fatal(err)
 	}
-	condition := meta.FindStatusCondition(cluster.Status.Conditions, v1alpha1.ConditionStorageAdopted)
+	condition := meta.FindStatusCondition(cluster.Status.Conditions, platformv1.ConditionStorageAdopted)
 	if condition == nil {
 		a.t.Fatal("no StorageAdopted condition")
 	}
@@ -212,7 +212,7 @@ func requireCondition(t *testing.T, step string, got metav1.Condition, reason st
 func TestAddonReconcilerChainsTheAdoptionFromTheCephClusterToThePools(t *testing.T) {
 	chain := newAdoptionChain(t)
 
-	requireCondition(t, "render", chain.reconcile(), v1alpha1.ReasonWaitingForQuorum, metav1.ConditionFalse)
+	requireCondition(t, "render", chain.reconcile(), platformv1.ReasonWaitingForQuorum, metav1.ConditionFalse)
 	if !chain.exists("ceph.rook.io/v1", "CephCluster", storageNamespace, storageNamespace) {
 		t.Fatal("the first reconcile must apply the CephCluster")
 	}
@@ -220,7 +220,7 @@ func TestAddonReconcilerChainsTheAdoptionFromTheCephClusterToThePools(t *testing
 		t.Fatalf("pool objects exist or commands ran before the advance: %v", chain.sim.ran)
 	}
 
-	requireCondition(t, "advance", chain.reconcile(), v1alpha1.ReasonRenaming, metav1.ConditionFalse)
+	requireCondition(t, "advance", chain.reconcile(), platformv1.ReasonRenaming, metav1.ConditionFalse)
 	if !slices.Equal(chain.sim.ran, chainRenameKeys) {
 		t.Fatalf("rename commands:\n%s\nwant:\n%s", strings.Join(chain.sim.ran, "\n"), strings.Join(chainRenameKeys, "\n"))
 	}
@@ -229,13 +229,13 @@ func TestAddonReconcilerChainsTheAdoptionFromTheCephClusterToThePools(t *testing
 	}
 	chain.assertPools()
 
-	requireCondition(t, "status write", chain.reconcile(), v1alpha1.ReasonAdopted, metav1.ConditionTrue)
+	requireCondition(t, "status write", chain.reconcile(), platformv1.ReasonAdopted, metav1.ConditionTrue)
 	if chain.poolObjectsExist() {
 		t.Fatal("pool objects must wait for the reconcile after Adopted")
 	}
 	renameCount := len(chain.sim.ran)
 
-	requireCondition(t, "pools", chain.reconcile(), v1alpha1.ReasonAdopted, metav1.ConditionTrue)
+	requireCondition(t, "pools", chain.reconcile(), platformv1.ReasonAdopted, metav1.ConditionTrue)
 	for _, want := range []struct{ apiVersion, kind, namespace, name string }{
 		{"ceph.rook.io/v1", "CephBlockPool", storageNamespace, "bedrock-block"},
 		{"ceph.rook.io/v1", "CephFilesystem", storageNamespace, "bedrock-fs"},
@@ -260,10 +260,10 @@ func TestAddonReconcilerRetriesAFailedRenameCommandAfterARestart(t *testing.T) {
 	chain := newAdoptionChain(t)
 	chain.failing[chainZoneGroupKey] = errors.New("command terminated with exit code 1: Error EBUSY")
 
-	requireCondition(t, "render", chain.reconcile(), v1alpha1.ReasonWaitingForQuorum, metav1.ConditionFalse)
+	requireCondition(t, "render", chain.reconcile(), platformv1.ReasonWaitingForQuorum, metav1.ConditionFalse)
 
 	failed := chain.reconcile()
-	requireCondition(t, "failed command", failed, v1alpha1.ReasonRenameFailed, metav1.ConditionFalse)
+	requireCondition(t, "failed command", failed, platformv1.ReasonRenameFailed, metav1.ConditionFalse)
 	if want := "radosgw-admin zonegroup rename --rgw-zonegroup=objectstore --zonegroup-new-name=bedrock-rgw: command terminated with exit code 1: Error EBUSY"; failed.Message != want {
 		t.Fatalf("message %q, want %q", failed.Message, want)
 	}
@@ -274,17 +274,17 @@ func TestAddonReconcilerRetriesAFailedRenameCommandAfterARestart(t *testing.T) {
 		t.Fatal("a pool object exists after a failed rename")
 	}
 
-	requireCondition(t, "retry", chain.reconcile(), v1alpha1.ReasonRenaming, metav1.ConditionFalse)
+	requireCondition(t, "retry", chain.reconcile(), platformv1.ReasonRenaming, metav1.ConditionFalse)
 	if !slices.Equal(chain.sim.ran, chainRenameKeys) {
 		t.Fatalf("every command must run exactly once over both attempts:\n%s", strings.Join(chain.sim.ran, "\n"))
 	}
 	chain.assertPools()
 
-	requireCondition(t, "status write", chain.reconcile(), v1alpha1.ReasonAdopted, metav1.ConditionTrue)
+	requireCondition(t, "status write", chain.reconcile(), platformv1.ReasonAdopted, metav1.ConditionTrue)
 	if chain.poolObjectsExist() {
 		t.Fatal("pool objects must wait for the reconcile after Adopted")
 	}
-	requireCondition(t, "pools", chain.reconcile(), v1alpha1.ReasonAdopted, metav1.ConditionTrue)
+	requireCondition(t, "pools", chain.reconcile(), platformv1.ReasonAdopted, metav1.ConditionTrue)
 	if !chain.exists("ceph.rook.io/v1", "CephBlockPool", storageNamespace, "bedrock-block") {
 		t.Fatal("the pool objects are not applied after Adopted")
 	}

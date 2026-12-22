@@ -84,7 +84,7 @@ export default function BackupsPage() {
   const restores = definitionFor("virtualmachinerestores");
   const project = useCurrentProject();
   const [restoring, setRestoring] = useState<KubeObject | undefined>();
-  const [canRestore] = useCans(project ? [{ verb: "create", group: "bedrock.cloudyfolks.io", resource: "virtualmachinerestores", namespace: project.namespace }] : []);
+  const [canRestore] = useCans(project ? [{ verb: "create", group: "storage.cloudyfolks.io", resource: "virtualmachinerestores", namespace: project.namespace }] : []);
   if (!backups || !restores) {
     return null;
   }

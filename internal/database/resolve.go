@@ -15,7 +15,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
@@ -26,21 +28,21 @@ func refusal(reason, format string, args ...any) *Refusal {
 	return &Refusal{Reason: reason, Message: fmt.Sprintf(format, args...)}
 }
 
-func VersionName(db v1alpha1.Database) string { return db.Spec.Engine + "-" + db.Spec.Version }
+func VersionName(db databasev1.Database) string { return db.Spec.Engine + "-" + db.Spec.Version }
 
 type Catalog struct {
-	Version v1alpha1.DatabaseVersion
-	Class   v1alpha1.DatabaseClass
+	Version databasev1.DatabaseVersion
+	Class   databasev1.DatabaseClass
 }
 
-func Instances(class v1alpha1.DatabaseClass) int {
+func Instances(class databasev1.DatabaseClass) int {
 	if class.Spec.HighAvailability {
 		return 3
 	}
 	return 1
 }
 
-func resolveCatalog(ctx context.Context, c client.Reader, db v1alpha1.Database) (Catalog, *Refusal, error) {
+func resolveCatalog(ctx context.Context, c client.Reader, db databasev1.Database) (Catalog, *Refusal, error) {
 	var catalog Catalog
 	err := c.Get(ctx, client.ObjectKey{Name: VersionName(db)}, &catalog.Version)
 	if apierrors.IsNotFound(err) {
@@ -56,7 +58,7 @@ func resolveCatalog(ctx context.Context, c client.Reader, db v1alpha1.Database) 
 	return catalog, nil, err
 }
 
-func checkNew(catalog Catalog, db v1alpha1.Database) *Refusal {
+func checkNew(catalog Catalog, db databasev1.Database) *Refusal {
 	switch {
 	case !catalog.Version.Spec.Enabled:
 		return refusal(ReasonVersionNotAvailable, "the DatabaseVersion %s is disabled", catalog.Version.Name)
@@ -68,8 +70,8 @@ func checkNew(catalog Catalog, db v1alpha1.Database) *Refusal {
 	return nil
 }
 
-func resolveSubnet(ctx context.Context, c client.Reader, db v1alpha1.Database) (v1alpha1.Subnet, *Refusal, error) {
-	var subnet v1alpha1.Subnet
+func resolveSubnet(ctx context.Context, c client.Reader, db databasev1.Database) (networkv1.Subnet, *Refusal, error) {
+	var subnet networkv1.Subnet
 	name := db.Spec.SubnetRef
 	if name == "" {
 		name = "default"
@@ -81,7 +83,7 @@ func resolveSubnet(ctx context.Context, c client.Reader, db v1alpha1.Database) (
 	if err != nil {
 		return subnet, nil, err
 	}
-	if !meta.IsStatusConditionTrue(subnet.Status.Conditions, v1alpha1.ConditionReady) {
+	if !meta.IsStatusConditionTrue(subnet.Status.Conditions, commonv1.ConditionReady) {
 		return subnet, refusal(ReasonSubnetNotReady, "the subnet %q is not ready", name), nil
 	}
 	return subnet, nil, nil
@@ -94,7 +96,7 @@ type Pods struct {
 	NIC          network.NIC
 }
 
-func resolvePods(ctx context.Context, c client.Client, images []string, subnet v1alpha1.Subnet) (Pods, *Refusal, error) {
+func resolvePods(ctx context.Context, c client.Client, images []string, subnet networkv1.Subnet) (Pods, *Refusal, error) {
 	var pods Pods
 	image, found := EndpointImage(images)
 	if !found {
@@ -141,7 +143,7 @@ func namespaceExists(ctx context.Context, c client.Reader, name string) (bool, e
 	return err == nil, err
 }
 
-func markAppliedVersion(ctx context.Context, c client.Client, db *v1alpha1.Database) error {
+func markAppliedVersion(ctx context.Context, c client.Client, db *databasev1.Database) error {
 	if db.Annotations[annotationAppliedVersion] != "" {
 		return nil
 	}
@@ -154,11 +156,11 @@ func markAppliedVersion(ctx context.Context, c client.Client, db *v1alpha1.Datab
 			db.Annotations = map[string]string{}
 		}
 		db.Annotations[annotationAppliedVersion] = db.Spec.Version
-		return c.Patch(ctx, db, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Patch(ctx, db, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }
 
-func checkLostEngine(catalog Catalog, db v1alpha1.Database) *Refusal {
+func checkLostEngine(catalog Catalog, db databasev1.Database) *Refusal {
 	applied := db.Status.Applied
 	if applied == nil || applied.Instances == 0 || int(applied.Instances) == Instances(catalog.Class) {
 		return nil
@@ -166,11 +168,11 @@ func checkLostEngine(catalog Catalog, db v1alpha1.Database) *Refusal {
 	return refusal(ReasonClassChangeNotSupported, "the class %s changes the number of instances from %d to %d: a class change must keep highAvailability", catalog.Class.Name, applied.Instances, Instances(catalog.Class))
 }
 
-func checkExisting(catalog Catalog, db v1alpha1.Database, cluster *unstructured.Unstructured) *Refusal {
+func checkExisting(catalog Catalog, db databasev1.Database, cluster *unstructured.Unstructured) *Refusal {
 	if applied := db.Annotations[annotationAppliedVersion]; db.Status.Applied == nil && applied != "" && applied != db.Spec.Version {
 		return refusal(ReasonUpgradeNotSupported, "the version of a running database cannot change from %s to %s", applied, db.Spec.Version)
 	}
-	postgresql := db.Spec.Engine == v1alpha1.DatabaseEnginePostgreSQL
+	postgresql := db.Spec.Engine == databasev1.DatabaseEnginePostgreSQL
 	if have := liveInstances(db.Spec.Engine, cluster); have != 0 && have != Instances(catalog.Class) {
 		return refusal(ReasonClassChangeNotSupported, "the class %s changes the number of instances from %d to %d: a class change must keep highAvailability", catalog.Class.Name, have, Instances(catalog.Class))
 	}

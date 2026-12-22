@@ -62,7 +62,7 @@ have_evidence() {
   if [[ -s ${files[0]} ]]; then echo yes; else echo no; fi
 }
 dump_api_group() {
-  if [[ $1 == bedrock.cloudyfolks.io ]]; then echo "diagnostics:$(have_evidence)"; fi
+  if [[ $1 == platform.cloudyfolks.io ]]; then echo "diagnostics:$(have_evidence)"; fi
 }
 e2e_cleanup() { echo "cleanup:$(have_evidence)"; }
 """)

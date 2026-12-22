@@ -5,7 +5,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -93,7 +93,7 @@ func TestRenderUnderlayNeverChangesTheProviderOfAnExistingVlan(t *testing.T) {
 }
 
 func TestRenderUnderlayRefusesAServicesPoolWithoutACL(t *testing.T) {
-	cfg := Config{ProviderNetworks: []v1alpha1.ProviderNetworkSpec{{Name: "services", Role: v1alpha1.ProviderRoleServices, Interface: "bond0", Vlan: 20, CIDR: "not-a-cidr", Gateway: "100.66.0.1"}}}
+	cfg := Config{ProviderNetworks: []platformv1.ProviderNetworkSpec{{Name: "services", Role: platformv1.ProviderRoleServices, Interface: "bond0", Vlan: 20, CIDR: "not-a-cidr", Gateway: "100.66.0.1"}}}
 	objects, _, err := RenderUnderlayOver(cfg, nil)
 	if err == nil || len(objects) != 0 {
 		t.Fatalf("objects %d err %v", len(objects), err)

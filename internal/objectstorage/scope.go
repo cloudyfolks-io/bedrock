@@ -5,11 +5,11 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
-func bucketsInScope(ctx context.Context, c client.Client, user *v1alpha1.ObjectStorageUser) ([]string, error) {
-	var buckets v1alpha1.ObjectStorageBucketList
+func bucketsInScope(ctx context.Context, c client.Client, user *storagev1.BucketUser) ([]string, error) {
+	var buckets storagev1.BucketList
 	if err := c.List(ctx, &buckets, client.InNamespace(user.Namespace)); err != nil {
 		return nil, err
 	}

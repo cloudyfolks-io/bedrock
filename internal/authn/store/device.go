@@ -14,7 +14,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -63,9 +63,9 @@ func (s *Store) StoreDeviceAuthorization(ctx context.Context, clientID, deviceCo
 		return op.ErrDuplicateUserCode
 	}
 	name := secret.SHA256Hex(deviceCode)
-	request := v1alpha1.DeviceRequest{
+	request := iamv1.DeviceRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace, Labels: objectLabels("DeviceRequest", name)},
-		Spec: v1alpha1.DeviceRequestSpec{
+		Spec: iamv1.DeviceRequestSpec{
 			ClientID:     clientID,
 			Scopes:       slices.Clone(scopes),
 			Audience:     accessAudience(clientID),
@@ -76,12 +76,12 @@ func (s *Store) StoreDeviceAuthorization(ctx context.Context, clientID, deviceCo
 	if err := s.client.Create(ctx, &request, authnOwner()); err != nil {
 		return err
 	}
-	request.Status.State = v1alpha1.DeviceStatePending
+	request.Status.State = iamv1.DeviceStatePending
 	return s.client.Status().Update(ctx, &request, authnOwner())
 }
 
 func (s *Store) GetDeviceAuthorizatonState(ctx context.Context, clientID, deviceCode string) (*op.DeviceAuthorizationState, error) {
-	var request v1alpha1.DeviceRequest
+	var request iamv1.DeviceRequest
 	if err := s.reader.Get(ctx, objectKey(secret.SHA256Hex(deviceCode)), &request); err != nil {
 		return nil, err
 	}
@@ -93,12 +93,12 @@ func (s *Store) GetDeviceAuthorizatonState(ctx context.Context, clientID, device
 		return waitingState(request), nil
 	}
 	switch request.Status.State {
-	case v1alpha1.DeviceStateApproved:
+	case iamv1.DeviceStateApproved:
 		if err := s.client.Delete(ctx, &request, client.Preconditions{UID: &request.UID, ResourceVersion: &request.ResourceVersion}); err != nil {
 			return nil, err
 		}
 		return deviceState(request), nil
-	case v1alpha1.DeviceStateDenied:
+	case iamv1.DeviceStateDenied:
 		return deviceState(request), nil
 	}
 	polled := request.DeepCopy()
@@ -109,7 +109,7 @@ func (s *Store) GetDeviceAuthorizatonState(ctx context.Context, clientID, device
 	return waitingState(request), nil
 }
 
-func waitingState(request v1alpha1.DeviceRequest) *op.DeviceAuthorizationState {
+func waitingState(request iamv1.DeviceRequest) *op.DeviceAuthorizationState {
 	return &op.DeviceAuthorizationState{
 		ClientID: request.Spec.ClientID,
 		Audience: slices.Clone(request.Spec.Audience),
@@ -118,10 +118,10 @@ func waitingState(request v1alpha1.DeviceRequest) *op.DeviceAuthorizationState {
 	}
 }
 
-func deviceState(request v1alpha1.DeviceRequest) *op.DeviceAuthorizationState {
+func deviceState(request iamv1.DeviceRequest) *op.DeviceAuthorizationState {
 	state := waitingState(request)
-	state.Done = request.Status.State == v1alpha1.DeviceStateApproved
-	state.Denied = request.Status.State == v1alpha1.DeviceStateDenied
+	state.Done = request.Status.State == iamv1.DeviceStateApproved
+	state.Denied = request.Status.State == iamv1.DeviceStateDenied
 	state.Subject = request.Status.Subject
 	state.AMR = slices.Clone(request.Status.AMR)
 	if request.Status.AuthTime != nil {
@@ -130,34 +130,34 @@ func deviceState(request v1alpha1.DeviceRequest) *op.DeviceAuthorizationState {
 	return state
 }
 
-func (s *Store) liveDevices(ctx context.Context, userCodeHash string) ([]v1alpha1.DeviceRequest, error) {
-	var list v1alpha1.DeviceRequestList
+func (s *Store) liveDevices(ctx context.Context, userCodeHash string) ([]iamv1.DeviceRequest, error) {
+	var list iamv1.DeviceRequestList
 	if err := s.reader.List(ctx, &list, client.InNamespace(release.SystemNamespace), client.MatchingFields{fieldUserCodeHash: userCodeHash}); err != nil {
 		return nil, err
 	}
 	now := s.clock()
-	return slices.DeleteFunc(list.Items, func(request v1alpha1.DeviceRequest) bool {
+	return slices.DeleteFunc(list.Items, func(request iamv1.DeviceRequest) bool {
 		return due(request.Spec.ExpiresAt, now)
 	}), nil
 }
 
-func (s *Store) DeviceRequestByUserCode(ctx context.Context, userCode string) (v1alpha1.DeviceRequest, error) {
+func (s *Store) DeviceRequestByUserCode(ctx context.Context, userCode string) (iamv1.DeviceRequest, error) {
 	live, err := s.liveDevices(ctx, secret.SHA256Hex(NormalizeUserCode(userCode)))
 	if err != nil {
-		return v1alpha1.DeviceRequest{}, err
+		return iamv1.DeviceRequest{}, err
 	}
-	pending := slices.DeleteFunc(live, func(request v1alpha1.DeviceRequest) bool {
-		return request.Status.State != v1alpha1.DeviceStatePending
+	pending := slices.DeleteFunc(live, func(request iamv1.DeviceRequest) bool {
+		return request.Status.State != iamv1.DeviceStatePending
 	})
 	if len(pending) != 1 {
-		return v1alpha1.DeviceRequest{}, notFoundError{kind: "DeviceRequest"}
+		return iamv1.DeviceRequest{}, notFoundError{kind: "DeviceRequest"}
 	}
 	return pending[0], nil
 }
 
 func (s *Store) ApproveDevice(ctx context.Context, name string, subject methods.Subject) error {
-	return s.decideDevice(ctx, name, func(status v1alpha1.DeviceRequestStatus, now time.Time) v1alpha1.DeviceRequestStatus {
-		status.State = v1alpha1.DeviceStateApproved
+	return s.decideDevice(ctx, name, func(status iamv1.DeviceRequestStatus, now time.Time) iamv1.DeviceRequestStatus {
+		status.State = iamv1.DeviceStateApproved
 		status.Subject = subject.User.Name
 		status.AMR = slices.Clone(subject.AMR)
 		status.AuthTime = &metav1.Time{Time: now}
@@ -166,15 +166,15 @@ func (s *Store) ApproveDevice(ctx context.Context, name string, subject methods.
 }
 
 func (s *Store) DenyDevice(ctx context.Context, name string) error {
-	return s.decideDevice(ctx, name, func(status v1alpha1.DeviceRequestStatus, _ time.Time) v1alpha1.DeviceRequestStatus {
-		status.State = v1alpha1.DeviceStateDenied
+	return s.decideDevice(ctx, name, func(status iamv1.DeviceRequestStatus, _ time.Time) iamv1.DeviceRequestStatus {
+		status.State = iamv1.DeviceStateDenied
 		return status
 	})
 }
 
-func (s *Store) decideDevice(ctx context.Context, name string, decide func(v1alpha1.DeviceRequestStatus, time.Time) v1alpha1.DeviceRequestStatus) error {
+func (s *Store) decideDevice(ctx context.Context, name string, decide func(iamv1.DeviceRequestStatus, time.Time) iamv1.DeviceRequestStatus) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var request v1alpha1.DeviceRequest
+		var request iamv1.DeviceRequest
 		if err := s.reader.Get(ctx, objectKey(name), &request); err != nil {
 			return err
 		}
@@ -182,7 +182,7 @@ func (s *Store) decideDevice(ctx context.Context, name string, decide func(v1alp
 		if due(request.Spec.ExpiresAt, now) {
 			return notFoundError{kind: "DeviceRequest"}
 		}
-		if request.Status.State != v1alpha1.DeviceStatePending {
+		if request.Status.State != iamv1.DeviceStatePending {
 			return errDeviceDecided
 		}
 		decided := request.DeepCopy()

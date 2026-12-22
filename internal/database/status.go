@@ -3,7 +3,7 @@ package database
 import (
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 const (
@@ -46,26 +46,26 @@ type Verdict struct {
 func Phase(o Observation) Verdict {
 	switch {
 	case o.Deleting:
-		return Verdict{Phase: v1alpha1.DatabasePhaseDeleting, Reason: ReasonDeleting, Message: "the database is being deleted"}
+		return Verdict{Phase: databasev1.DatabasePhaseDeleting, Reason: ReasonDeleting, Message: "the database is being deleted"}
 	case o.Suspended:
-		return Verdict{Phase: v1alpha1.DatabasePhaseSuspended, Reason: ReasonSuspended, Message: "the database is suspended"}
+		return Verdict{Phase: databasev1.DatabasePhaseSuspended, Reason: ReasonSuspended, Message: "the database is suspended"}
 	}
 	reason, message := firstProblem(o)
 	if o.Upgrading {
-		return Verdict{Phase: v1alpha1.DatabasePhaseUpgrading, Reason: upgradeReason(reason), Message: message}
+		return Verdict{Phase: databasev1.DatabasePhaseUpgrading, Reason: upgradeReason(reason), Message: message}
 	}
 	if reason == "" {
-		return Verdict{Phase: v1alpha1.DatabasePhaseReady, Reason: ReasonReady, Message: "the database accepts connections"}
+		return Verdict{Phase: databasev1.DatabasePhaseReady, Reason: ReasonReady, Message: "the database accepts connections"}
 	}
 	switch {
 	case o.ReadyBefore:
-		return Verdict{Phase: v1alpha1.DatabasePhaseUnhealthy, Reason: reason, Message: message}
+		return Verdict{Phase: databasev1.DatabasePhaseUnhealthy, Reason: reason, Message: message}
 	case o.ProvisionTimeout > 0 && o.Age > o.ProvisionTimeout:
-		return Verdict{Phase: v1alpha1.DatabasePhaseFailed, Reason: reason, Message: "the database was not ready after " + o.ProvisionTimeout.String() + ": " + message}
+		return Verdict{Phase: databasev1.DatabasePhaseFailed, Reason: reason, Message: "the database was not ready after " + o.ProvisionTimeout.String() + ": " + message}
 	case o.Restoring:
-		return Verdict{Phase: v1alpha1.DatabasePhaseRestoring, Reason: reason, Message: message}
+		return Verdict{Phase: databasev1.DatabasePhaseRestoring, Reason: reason, Message: message}
 	}
-	return Verdict{Phase: v1alpha1.DatabasePhaseProvisioning, Reason: reason, Message: message}
+	return Verdict{Phase: databasev1.DatabasePhaseProvisioning, Reason: reason, Message: message}
 }
 
 func upgradeReason(problem string) string {
@@ -99,7 +99,7 @@ type BackupObservation struct {
 	Enabled bool
 	Age     time.Duration
 	Now     time.Time
-	Status  *v1alpha1.DatabaseBackupStatus
+	Status  *databasev1.DatabaseBackupStatus
 }
 
 type BackupVerdict struct {

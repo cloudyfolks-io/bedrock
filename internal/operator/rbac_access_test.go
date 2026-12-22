@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -28,8 +28,8 @@ func operatorAs(t *testing.T, ctx context.Context, admin client.Client, cfg *res
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); !apierrors.IsForbidden(err) {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); !apierrors.IsForbidden(err) {
 		t.Fatalf("envtest must enforce RBAC before the binding exists: %v", err)
 	}
 	body, err := os.ReadFile(filepath.Join("..", "..", "manifests", "90-bedrock", "operator-rbac.yaml"))
@@ -60,10 +60,10 @@ func TestOperatorRBACCoversApplyingARelease(t *testing.T) {
 	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, admin, v1alpha1.ClusterStatus{Version: "v0.0.9"})
+	createClusterWithStatus(t, ctx, admin, platformv1.ClusterStatus{Version: "v0.0.9"})
 	operator := operatorAs(t, ctx, admin, cfg)
 	r := &ClusterReconciler{Client: operator, APIReader: operator, Bundle: rbacBundle(t), Gates: release.Gates{}, Interval: 100 * time.Millisecond, GroupTimeout: 10 * time.Second}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ClusterName}}); err != nil {
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: platformv1.ClusterName}}); err != nil {
 		t.Fatalf("the operator role does not cover applying a release: %v", err)
 	}
 	if got := getCluster(t, ctx, admin).Status.Version; got != "v0.1.0-test" {

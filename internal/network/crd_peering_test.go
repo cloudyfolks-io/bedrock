@@ -6,11 +6,11 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
-func peeringSpec(name, connect string, refs ...string) *v1alpha1.NetworkPeering {
-	return &v1alpha1.NetworkPeering{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.NetworkPeeringSpec{NetworkRefs: refs, ConnectCIDR: connect}}
+func peeringSpec(name, connect string, refs ...string) *networkv1.NetworkPeering {
+	return &networkv1.NetworkPeering{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: networkv1.NetworkPeeringSpec{NetworkRefs: refs, ConnectCIDR: connect}}
 }
 
 func TestNetworkPeeringNeedsTwoDifferentNetworks(t *testing.T) {
@@ -54,9 +54,9 @@ func TestNetworkPeeringSpecIsImmutable(t *testing.T) {
 func TestNetworkStaticRoutesMustBeCanonicalIPv4WithAnIPv4NextHop(t *testing.T) {
 	c := cleanEnv(t)
 	good := networkOf(unique(t, "net"), "acme", "10.100.0.0/16")
-	good.Spec.StaticRoutes = []v1alpha1.NetworkStaticRoute{{CIDR: "10.50.0.0/16", NextHop: "10.100.0.9"}}
+	good.Spec.StaticRoutes = []networkv1.NetworkStaticRoute{{CIDR: "10.50.0.0/16", NextHop: "10.100.0.9"}}
 	requireAccepted(t, c, good)
-	cases := map[string]v1alpha1.NetworkStaticRoute{
+	cases := map[string]networkv1.NetworkStaticRoute{
 		"hostbits": {CIDR: "10.50.0.1/16", NextHop: "10.100.0.9"},
 		"default":  {CIDR: "0.0.0.0/0", NextHop: "10.100.0.9"},
 		"ipv6":     {CIDR: "fd00::/64", NextHop: "10.100.0.9"},
@@ -65,7 +65,7 @@ func TestNetworkStaticRoutesMustBeCanonicalIPv4WithAnIPv4NextHop(t *testing.T) {
 	}
 	for name, route := range cases {
 		network := networkOf(unique(t, "net"), "acme", "10.100.0.0/16")
-		network.Spec.StaticRoutes = []v1alpha1.NetworkStaticRoute{route}
+		network.Spec.StaticRoutes = []networkv1.NetworkStaticRoute{route}
 		t.Run(name, func(t *testing.T) { requireRejected(t, c, network, "") })
 	}
 }
@@ -73,6 +73,6 @@ func TestNetworkStaticRoutesMustBeCanonicalIPv4WithAnIPv4NextHop(t *testing.T) {
 func TestNetworkStaticRoutesAreKeyedByCIDR(t *testing.T) {
 	c := cleanEnv(t)
 	network := networkOf(unique(t, "net"), "acme", "10.100.0.0/16")
-	network.Spec.StaticRoutes = []v1alpha1.NetworkStaticRoute{{CIDR: "10.50.0.0/16", NextHop: "10.100.0.9"}, {CIDR: "10.50.0.0/16", NextHop: "10.100.0.8"}}
+	network.Spec.StaticRoutes = []networkv1.NetworkStaticRoute{{CIDR: "10.50.0.0/16", NextHop: "10.100.0.9"}, {CIDR: "10.50.0.0/16", NextHop: "10.100.0.8"}}
 	requireRejected(t, c, network, "")
 }

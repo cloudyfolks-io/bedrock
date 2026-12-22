@@ -9,7 +9,7 @@ import (
 	"k8s.io/utils/ptr"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -43,7 +43,7 @@ const (
 )
 
 type ControlPlaneInput struct {
-	Cluster      v1alpha1.KubernetesCluster
+	Cluster      computev1.KubernetesCluster
 	Labels       map[string]string
 	Address      string
 	PodAddresses []string
@@ -214,7 +214,7 @@ func highlyAvailable(spec map[string]any, in ControlPlaneInput) error {
 	if err != nil {
 		return err
 	}
-	spec["replicas"] = int64(v1alpha1.ControlPlaneReplicasHighlyAvailable)
+	spec["replicas"] = int64(computev1.ControlPlaneReplicasHighlyAvailable)
 	spec["storage"] = map[string]any{
 		"type": "etcd",
 		"etcd": map[string]any{
@@ -241,7 +241,7 @@ func highlyAvailable(spec map[string]any, in ControlPlaneInput) error {
 	return nil
 }
 
-func RenderToken(cluster v1alpha1.KubernetesCluster, worker string, labels map[string]string) *unstructured.Unstructured {
+func RenderToken(cluster computev1.KubernetesCluster, worker string, labels map[string]string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": k0smotronGroup + "/" + k0smotronVersion,
 		"kind":       "JoinTokenRequest",

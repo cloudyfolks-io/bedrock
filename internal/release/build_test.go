@@ -14,7 +14,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func testBuild(t *testing.T) (BuildConfig, BuildOptions) {
@@ -216,7 +216,7 @@ func TestBuildMovesDirCRDsAndReportsImage(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(out, "manifests", "00-crds", "gadgets-crds.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	var gadgets v1alpha1.ReleaseComponent
+	var gadgets platformv1.ReleaseComponent
 	for _, component := range bundle.Spec.Components {
 		if component.Name == "gadgets" {
 			gadgets = component

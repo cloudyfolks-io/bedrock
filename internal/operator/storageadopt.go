@@ -17,7 +17,7 @@ import (
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -26,18 +26,18 @@ const (
 	rookFSIDKey       = "fsid"
 )
 
-func adoptPhase(cluster v1alpha1.Cluster) string {
+func adoptPhase(cluster platformv1.Cluster) string {
 	if cluster.Spec.Storage.Adopt == nil {
 		return ""
 	}
-	condition := meta.FindStatusCondition(cluster.Status.Conditions, v1alpha1.ConditionStorageAdopted)
+	condition := meta.FindStatusCondition(cluster.Status.Conditions, platformv1.ConditionStorageAdopted)
 	if condition == nil {
 		return ""
 	}
 	return condition.Reason
 }
 
-func adoptedMonFSID(ctx context.Context, c client.Reader, cluster v1alpha1.Cluster) (string, error) {
+func adoptedMonFSID(ctx context.Context, c client.Reader, cluster platformv1.Cluster) (string, error) {
 	if cluster.Spec.Storage.Adopt == nil {
 		return "", nil
 	}
@@ -45,10 +45,10 @@ func adoptedMonFSID(ctx context.Context, c client.Reader, cluster v1alpha1.Clust
 	return string(secretData(secret, rookFSIDKey)), err
 }
 
-func renderAdopted(in AddonInput, adopt v1alpha1.AdoptSpec) (Rendered, error) {
+func renderAdopted(in AddonInput, adopt platformv1.AdoptSpec) (Rendered, error) {
 	hosts, refused := acceptedOSDHosts(in)
 	phase := adoptPhase(in.Cluster)
-	if phase != v1alpha1.ReasonAdopted {
+	if phase != platformv1.ReasonAdopted {
 		if reason, message := adoptWait(in.CephMonFSID, adopt, osdNodeNames(in.Hosts)); reason != "" {
 			return Rendered{SkipReason: reason, SkipMessage: message, Conditions: []metav1.Condition{adoptedCondition(reason, message)}}, nil
 		}
@@ -71,12 +71,12 @@ func renderAdopted(in AddonInput, adopt v1alpha1.AdoptSpec) (Rendered, error) {
 	plan := planCephx(in, adoptCephx)
 	cluster := adoptedCephCluster(image, hosts, adopt, replicas, plan, sizing)
 	switch phase {
-	case v1alpha1.ReasonAdopted:
+	case platformv1.ReasonAdopted:
 		objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
 		return Rendered{Objects: objects, Probes: storageProbes(refusedGate(adoptedGate(cephGate(deviceCount(hosts)), in.CephProblems), refused), len(hosts)), Conditions: plan.Conditions}, nil
-	case "", v1alpha1.ReasonWaitingForIdentity, v1alpha1.ReasonWaitingForHosts:
-		quorum := adoptedCondition(v1alpha1.ReasonWaitingForQuorum, "the CephCluster is rendered and waits for every monitor to join the quorum")
-		return adoptionPending(cluster, v1alpha1.ReasonWaitingForQuorum, quorum), nil
+	case "", platformv1.ReasonWaitingForIdentity, platformv1.ReasonWaitingForHosts:
+		quorum := adoptedCondition(platformv1.ReasonWaitingForQuorum, "the CephCluster is rendered and waits for every monitor to join the quorum")
+		return adoptionPending(cluster, platformv1.ReasonWaitingForQuorum, quorum), nil
 	default:
 		return adoptionPending(cluster, phase), nil
 	}
@@ -91,18 +91,18 @@ func adoptionPending(cluster *unstructured.Unstructured, phase string, condition
 
 func adoptedCondition(reason, message string) metav1.Condition {
 	status := metav1.ConditionFalse
-	if reason == v1alpha1.ReasonAdopted {
+	if reason == platformv1.ReasonAdopted {
 		status = metav1.ConditionTrue
 	}
-	return metav1.Condition{Type: v1alpha1.ConditionStorageAdopted, Status: status, Reason: reason, Message: message}
+	return metav1.Condition{Type: platformv1.ConditionStorageAdopted, Status: status, Reason: reason, Message: message}
 }
 
-func adoptWait(monFSID string, adopt v1alpha1.AdoptSpec, osdNodes []string) (string, string) {
+func adoptWait(monFSID string, adopt platformv1.AdoptSpec, osdNodes []string) (string, string) {
 	if message := identityProblem(monFSID, adopt.FSID); message != "" {
-		return v1alpha1.ReasonWaitingForIdentity, message
+		return platformv1.ReasonWaitingForIdentity, message
 	}
 	if missing := monitorsWithoutHost(adopt.Monitors, osdNodes); len(missing) > 0 {
-		return v1alpha1.ReasonWaitingForHosts, "monitor hosts without the ceph-osd role: " + strings.Join(missing, ", ")
+		return platformv1.ReasonWaitingForHosts, "monitor hosts without the ceph-osd role: " + strings.Join(missing, ", ")
 	}
 	return "", ""
 }
@@ -117,7 +117,7 @@ func identityProblem(monFSID, fsid string) string {
 	return ""
 }
 
-func monitorsWithoutHost(monitors []v1alpha1.AdoptMonitor, osdNodes []string) []string {
+func monitorsWithoutHost(monitors []platformv1.AdoptMonitor, osdNodes []string) []string {
 	var missing []string
 	for _, monitor := range monitors {
 		if !slices.Contains(osdNodes, monitor.Node) {
@@ -127,7 +127,7 @@ func monitorsWithoutHost(monitors []v1alpha1.AdoptMonitor, osdNodes []string) []
 	return missing
 }
 
-func adoptedCephCluster(image string, hosts []v1alpha1.Host, adopt v1alpha1.AdoptSpec, replicas int, plan cephxPlan, sizing cephSizing) *unstructured.Unstructured {
+func adoptedCephCluster(image string, hosts []platformv1.Host, adopt platformv1.AdoptSpec, replicas int, plan cephxPlan, sizing cephSizing) *unstructured.Unstructured {
 	mons := int64(len(adopt.Monitors))
 	spec := cephClusterSpec(image, hosts, mons, replicas, plan, sizing)
 	spec["network"] = map[string]any{"provider": "host"}
@@ -135,7 +135,7 @@ func adoptedCephCluster(image string, hosts []v1alpha1.Host, adopt v1alpha1.Adop
 	return object("ceph.rook.io/v1", "CephCluster", storageNamespace, storageNamespace, spec)
 }
 
-func adoptedCephxMap(adopt v1alpha1.AdoptSpec) (map[string]any, error) {
+func adoptedCephxMap(adopt platformv1.AdoptSpec) (map[string]any, error) {
 	if adopt.Cephx == nil || len(adopt.Cephx.Raw) == 0 {
 		return nil, nil
 	}
@@ -163,7 +163,7 @@ type cephTree struct {
 }
 
 func adoptedProblems(ctx context.Context, c client.Client, exec execFunc, in AddonInput) []string {
-	if exec == nil || in.Cluster.Spec.Storage.Adopt == nil || adoptPhase(in.Cluster) != v1alpha1.ReasonAdopted {
+	if exec == nil || in.Cluster.Spec.Storage.Adopt == nil || adoptPhase(in.Cluster) != platformv1.ReasonAdopted {
 		return nil
 	}
 	image, replicas, err := storageSettings(in)
@@ -274,10 +274,10 @@ func poolSizeMismatches(replicas int, pools []cephPoolState) []string {
 	return off
 }
 
-func osdNodeNames(hosts []v1alpha1.Host) []string {
+func osdNodeNames(hosts []platformv1.Host) []string {
 	var names []string
 	for _, host := range hosts {
-		if slices.Contains(host.Spec.Roles, v1alpha1.RoleCephOSD) {
+		if slices.Contains(host.Spec.Roles, platformv1.RoleCephOSD) {
 			names = append(names, host.Name)
 		}
 	}
@@ -369,11 +369,11 @@ var (
 	errObjectStoreNames = errors.New("the RGW topology is ambiguous")
 
 	adoptStepPhases = []string{
-		v1alpha1.ReasonWaitingForQuorum,
-		v1alpha1.ReasonWaitingForOSDs,
-		v1alpha1.ReasonRenaming,
-		v1alpha1.ReasonPoolSizeTooSmall,
-		v1alpha1.ReasonRenameFailed,
+		platformv1.ReasonWaitingForQuorum,
+		platformv1.ReasonWaitingForOSDs,
+		platformv1.ReasonRenaming,
+		platformv1.ReasonPoolSizeTooSmall,
+		platformv1.ReasonRenameFailed,
 	}
 )
 
@@ -424,44 +424,44 @@ func advanceAdoption(ctx context.Context, c client.Client, exec execFunc, in Add
 	}
 	pod, err := rookOperatorPod(ctx, c)
 	if err != nil {
-		return []metav1.Condition{adoptedCondition(v1alpha1.ReasonWaitingForQuorum, safeMessage(err.Error()))}
+		return []metav1.Condition{adoptedCondition(platformv1.ReasonWaitingForQuorum, safeMessage(err.Error()))}
 	}
 	return []metav1.Condition{adoptStep(ctx, operatorRun(exec, pod), *adopt, replicas)}
 }
 
-func adoptStep(ctx context.Context, run runFunc, adopt v1alpha1.AdoptSpec, replicas int) metav1.Condition {
-	if message := v1alpha1.AdoptPoolNameProblem(adopt.Pools); message != "" {
-		return adoptedCondition(v1alpha1.ReasonRenameFailed, message)
+func adoptStep(ctx context.Context, run runFunc, adopt platformv1.AdoptSpec, replicas int) metav1.Condition {
+	if message := platformv1.AdoptPoolNameProblem(adopt.Pools); message != "" {
+		return adoptedCondition(platformv1.ReasonRenameFailed, message)
 	}
 	state, err := readCephState(ctx, run, adopt)
 	if errors.Is(err, errZonePools) || errors.Is(err, errObjectStoreNames) {
-		return adoptedCondition(v1alpha1.ReasonRenameFailed, safeMessage(err.Error()))
+		return adoptedCondition(platformv1.ReasonRenameFailed, safeMessage(err.Error()))
 	}
 	if err != nil {
-		return adoptedCondition(v1alpha1.ReasonWaitingForQuorum, "cannot read the Ceph state: "+safeMessage(err.Error()))
+		return adoptedCondition(platformv1.ReasonWaitingForQuorum, "cannot read the Ceph state: "+safeMessage(err.Error()))
 	}
 	if reason, message := healthProblem(state, adopt); reason != "" {
 		return adoptedCondition(reason, message)
 	}
 	if message := poolSizeProblem(state, adopt, replicas); message != "" {
-		return adoptedCondition(v1alpha1.ReasonPoolSizeTooSmall, message)
+		return adoptedCondition(platformv1.ReasonPoolSizeTooSmall, message)
 	}
 	if message := missingAdopted(state, adopt); message != "" {
-		return adoptedCondition(v1alpha1.ReasonRenameFailed, message)
+		return adoptedCondition(platformv1.ReasonRenameFailed, message)
 	}
 	if message := renameConflict(state, adopt); message != "" {
-		return adoptedCondition(v1alpha1.ReasonRenameFailed, message)
+		return adoptedCondition(platformv1.ReasonRenameFailed, message)
 	}
 	plan := renamePlan(state, adopt)
 	if len(plan) == 0 {
-		return adoptedCondition(v1alpha1.ReasonAdopted, "the pools, the CephFS and the RGW realm have the Bedrock names")
+		return adoptedCondition(platformv1.ReasonAdopted, "the pools, the CephFS and the RGW realm have the Bedrock names")
 	}
 	for _, command := range plan {
 		if _, err := run(ctx, command.Args); err != nil {
-			return adoptedCondition(v1alpha1.ReasonRenameFailed, command.Name+": "+safeMessage(err.Error()))
+			return adoptedCondition(platformv1.ReasonRenameFailed, command.Name+": "+safeMessage(err.Error()))
 		}
 	}
-	return adoptedCondition(v1alpha1.ReasonRenaming, fmt.Sprintf("ran %d rename commands, the next reconcile checks the result", len(plan)))
+	return adoptedCondition(platformv1.ReasonRenaming, fmt.Sprintf("ran %d rename commands, the next reconcile checks the result", len(plan)))
 }
 
 func operatorRun(exec execFunc, pod string) runFunc {
@@ -495,7 +495,7 @@ func safeMessage(message string) string {
 	return string(runes[:min(len(runes), messageRunes)])
 }
 
-func healthProblem(state cephState, adopt v1alpha1.AdoptSpec) (string, string) {
+func healthProblem(state cephState, adopt platformv1.AdoptSpec) (string, string) {
 	var missing []string
 	for _, monitor := range adopt.Monitors {
 		if !slices.Contains(state.Quorum, monitor.ID) {
@@ -503,19 +503,19 @@ func healthProblem(state cephState, adopt v1alpha1.AdoptSpec) (string, string) {
 		}
 	}
 	if len(missing) > 0 {
-		return v1alpha1.ReasonWaitingForQuorum, "monitors not in quorum: " + strings.Join(missing, ", ")
+		return platformv1.ReasonWaitingForQuorum, "monitors not in quorum: " + strings.Join(missing, ", ")
 	}
 	devices := 0
 	for _, host := range adopt.Hosts {
 		devices += len(host.Devices)
 	}
 	if state.UpOSDs < devices {
-		return v1alpha1.ReasonWaitingForOSDs, fmt.Sprintf("%d of %d OSDs are up", state.UpOSDs, devices)
+		return platformv1.ReasonWaitingForOSDs, fmt.Sprintf("%d of %d OSDs are up", state.UpOSDs, devices)
 	}
 	return "", ""
 }
 
-func poolSizeProblem(state cephState, adopt v1alpha1.AdoptSpec, replicas int) string {
+func poolSizeProblem(state cephState, adopt platformv1.AdoptSpec, replicas int) string {
 	var large []string
 	for _, pool := range state.Pools {
 		if pool.Size > replicas && adoptedPool(state, adopt, pool.Name) {
@@ -528,7 +528,7 @@ func poolSizeProblem(state cephState, adopt v1alpha1.AdoptSpec, replicas int) st
 	return fmt.Sprintf("pools larger than the replicas: %s; storage.replicas is %d", strings.Join(large, ", "), replicas)
 }
 
-func missingAdopted(state cephState, adopt v1alpha1.AdoptSpec) string {
+func missingAdopted(state cephState, adopt platformv1.AdoptSpec) string {
 	pools := adopt.Pools
 	hasPool := func(match func(string) bool) bool {
 		return slices.ContainsFunc(state.Pools, func(pool cephPoolState) bool { return match(pool.Name) })
@@ -558,7 +558,7 @@ func missingAdopted(state cephState, adopt v1alpha1.AdoptSpec) string {
 	return ""
 }
 
-func renameConflict(state cephState, adopt v1alpha1.AdoptSpec) string {
+func renameConflict(state cephState, adopt platformv1.AdoptSpec) string {
 	fs, found := findFilesystem(state, adopt.Pools.Filesystem)
 	bedrockFilesystem := slices.ContainsFunc(state.Filesystems, func(other cephFilesystemState) bool { return other.Name == filesystemName })
 	if found && fs.Name != filesystemName && bedrockFilesystem {
@@ -577,7 +577,7 @@ func renameConflict(state cephState, adopt v1alpha1.AdoptSpec) string {
 	return ""
 }
 
-func adoptedPool(state cephState, adopt v1alpha1.AdoptSpec, name string) bool {
+func adoptedPool(state cephState, adopt platformv1.AdoptSpec, name string) bool {
 	names := []string{adopt.Pools.Block, blockPoolName, rgwRootPool}
 	if fs, found := findFilesystem(state, adopt.Pools.Filesystem); found {
 		names = append(names, fs.MetadataPool)
@@ -661,7 +661,7 @@ func readJSON(ctx context.Context, run runFunc, target any, command []string) er
 	return nil
 }
 
-func readCephState(ctx context.Context, run runFunc, adopt v1alpha1.AdoptSpec) (cephState, error) {
+func readCephState(ctx context.Context, run runFunc, adopt platformv1.AdoptSpec) (cephState, error) {
 	state, err := readCephHealth(ctx, run)
 	if err != nil {
 		return cephState{}, err
@@ -669,7 +669,7 @@ func readCephState(ctx context.Context, run runFunc, adopt v1alpha1.AdoptSpec) (
 	if reason, _ := healthProblem(state, adopt); reason != "" {
 		return state, nil
 	}
-	readers := []func(context.Context, runFunc, v1alpha1.AdoptSpec, cephState) (cephState, error){readPools, readFilesystems, readObjectStore}
+	readers := []func(context.Context, runFunc, platformv1.AdoptSpec, cephState) (cephState, error){readPools, readFilesystems, readObjectStore}
 	for _, read := range readers {
 		next, err := read(ctx, run, adopt, state)
 		if err != nil {
@@ -696,14 +696,14 @@ func readCephHealth(ctx context.Context, run runFunc) (cephState, error) {
 	return cephState{Quorum: quorum.Names, UpOSDs: osds.Up}, nil
 }
 
-func readPools(ctx context.Context, run runFunc, _ v1alpha1.AdoptSpec, state cephState) (cephState, error) {
+func readPools(ctx context.Context, run runFunc, _ platformv1.AdoptSpec, state cephState) (cephState, error) {
 	if err := readJSON(ctx, run, &state.Pools, cephArgs("osd", "pool", "ls", "detail", "-f", "json")); err != nil {
 		return cephState{}, err
 	}
 	return state, nil
 }
 
-func readFilesystems(ctx context.Context, run runFunc, adopt v1alpha1.AdoptSpec, state cephState) (cephState, error) {
+func readFilesystems(ctx context.Context, run runFunc, adopt platformv1.AdoptSpec, state cephState) (cephState, error) {
 	if err := readJSON(ctx, run, &state.Filesystems, cephArgs("fs", "ls", "-f", "json")); err != nil {
 		return cephState{}, err
 	}
@@ -739,7 +739,7 @@ func readFilesystemFlags(ctx context.Context, run runFunc, name string) (bool, b
 	return *flags.Joinable, *flags.RefuseClientSession, nil
 }
 
-func readObjectStore(ctx context.Context, run runFunc, adopt v1alpha1.AdoptSpec, state cephState) (cephState, error) {
+func readObjectStore(ctx context.Context, run runFunc, adopt platformv1.AdoptSpec, state cephState) (cephState, error) {
 	old := adopt.Pools.ObjectStore
 	if old == "" {
 		return state, nil
@@ -797,7 +797,7 @@ func objectStoreNameToRead(names []string, old string) string {
 	return ""
 }
 
-func renamePlan(state cephState, adopt v1alpha1.AdoptSpec) []renameCommand {
+func renamePlan(state cephState, adopt platformv1.AdoptSpec) []renameCommand {
 	return slices.Concat(
 		blockPlan(state, adopt.Pools.Block),
 		filesystemPlan(state, adopt.Pools.Filesystem),

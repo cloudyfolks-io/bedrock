@@ -28,7 +28,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/account"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
@@ -110,7 +112,7 @@ func kubeClient(t *testing.T) client.Client {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatalf("scheme: %v", err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatalf("scheme: %v", err)
 	}
 	c, err := client.New(restConfig, client.Options{Scheme: scheme})
@@ -255,7 +257,7 @@ func testAdminPasswordAndTOTP(t *testing.T, e env) adminLogin {
 	ch := c.startAuthorize(t, clientE2EOIDC, verifier, loginScopes)
 	requireChallenge(t, "admin: start", ch, "username")
 	requireCrossSiteRefused(t, c, ch)
-	ch = c.username(t, ch, v1alpha1.UserAdmin)
+	ch = c.username(t, ch, iamv1.UserAdmin)
 	requireChallenge(t, "admin: after username", ch, "password")
 	ch = c.password(t, ch, e.adminPassword)
 	requireChallenge(t, "admin: after password", ch, "totp-enroll")
@@ -271,7 +273,7 @@ func testAdminPasswordAndTOTP(t *testing.T, e env) adminLogin {
 	ch = c.acknowledgeRecoveryCodes(t, ch)
 	requireChallenge(t, "admin: after acknowledging the recovery codes", ch, "done")
 	requireSessionBound(t, e, ch.Redirect)
-	requireClientAddress(t, e, v1alpha1.UserObjectName(v1alpha1.UserAdmin))
+	requireClientAddress(t, e, iamv1.UserObjectName(iamv1.UserAdmin))
 	tokens := tokensFrom(t, e, tokenRequest(t, e, codeForm(clientE2EOIDC, verifier, c.finishLogin(t, ch))))
 	amr := claimStrings(jwtPayload(t, tokens.AccessToken)["amr"])
 	if !slices.Contains(amr, "pwd") || !slices.Contains(amr, "otp") {
@@ -293,7 +295,7 @@ func requireThirdPartyToken(t *testing.T, e env, token string) {
 
 func requireCrossSiteRefused(t *testing.T, c *loginClient, ch challenge) {
 	t.Helper()
-	req := jsonRequest(t, http.MethodPost, c.base+"/api/v1/login/answer", ch.CSRF, loginAnswer{Type: "username", Username: v1alpha1.UserAdmin})
+	req := jsonRequest(t, http.MethodPost, c.base+"/api/v1/login/answer", ch.CSRF, loginAnswer{Type: "username", Username: iamv1.UserAdmin})
 	req.Header.Set("Sec-Fetch-Site", "cross-site")
 	status, body := c.roundTrip(t, req)
 	if status != http.StatusForbidden || !strings.Contains(string(body), `"csrf"`) {
@@ -311,8 +313,8 @@ func requireSessionBound(t *testing.T, e env, redirect string) {
 	}
 }
 
-func latestSession(sessions []v1alpha1.Session, userRef string) (v1alpha1.Session, bool) {
-	var latest v1alpha1.Session
+func latestSession(sessions []iamv1.Session, userRef string) (iamv1.Session, bool) {
+	var latest iamv1.Session
 	found := false
 	for _, session := range sessions {
 		if session.Spec.UserRef != userRef {
@@ -335,7 +337,7 @@ func parseClientAddress(recorded string) (net.IP, error) {
 
 func requireClientAddress(t *testing.T, e env, userRef string) {
 	t.Helper()
-	var sessions v1alpha1.SessionList
+	var sessions iamv1.SessionList
 	if err := e.k8s.List(context.Background(), &sessions, client.InNamespace(release.SystemNamespace)); err != nil {
 		t.Fatalf("list sessions: %v", err)
 	}
@@ -372,22 +374,22 @@ func testAPIToken(t *testing.T, e env) string {
 	return token
 }
 
-func newUser(username string, loginMethods []string) v1alpha1.User {
-	name := v1alpha1.UserObjectName(username)
-	return v1alpha1.User{
+func newUser(username string, loginMethods []string) iamv1.User {
+	name := iamv1.UserObjectName(username)
+	return iamv1.User{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: release.SystemNamespace,
-			Labels:    map[string]string{v1alpha1.LabelKind: "User", v1alpha1.LabelName: name},
+			Labels:    map[string]string{commonv1.LabelKind: "User", commonv1.LabelName: name},
 		},
-		Spec: v1alpha1.UserSpec{Username: username, DisplayName: username, Methods: loginMethods},
+		Spec: iamv1.UserSpec{Username: username, DisplayName: username, Methods: loginMethods},
 	}
 }
 
-func createLocalUser(t *testing.T, e env, username, password string) v1alpha1.User {
+func createLocalUser(t *testing.T, e env, username, password string) iamv1.User {
 	t.Helper()
 	ctx := context.Background()
-	user := newUser(username, []string{v1alpha1.MethodPassword})
+	user := newUser(username, []string{iamv1.MethodPassword})
 	if err := e.k8s.Create(ctx, &user); err != nil {
 		t.Fatalf("create user %s: %v", username, err)
 	}
@@ -407,16 +409,16 @@ func testLDAPUser(t *testing.T, e env) {
 	ch = c.password(t, ch, ldapPassword)
 	requireChallenge(t, "LDAP after password", ch, "done")
 	tokens := tokensFrom(t, e, tokenRequest(t, e, codeForm(clientCLI, verifier, c.finishLogin(t, ch))))
-	var user v1alpha1.User
-	key := client.ObjectKey{Namespace: release.SystemNamespace, Name: v1alpha1.UserObjectName(ldapUser)}
+	var user iamv1.User
+	key := client.ObjectKey{Namespace: release.SystemNamespace, Name: iamv1.UserObjectName(ldapUser)}
 	if err := e.k8s.Get(context.Background(), key, &user); err != nil {
 		t.Fatalf("read the LDAP user %s: %v", ldapUser, err)
 	}
-	if user.Spec.Source != "corp-ldap" || !slices.Contains(user.Spec.Methods, v1alpha1.MethodLDAP) {
+	if user.Spec.Source != "corp-ldap" || !slices.Contains(user.Spec.Methods, iamv1.MethodLDAP) {
 		t.Fatalf("LDAP user %s has source %q and methods %v", ldapUser, user.Spec.Source, user.Spec.Methods)
 	}
 	whoami := kubectlWhoami(t, e.api, tokens.AccessToken)
-	if want := v1alpha1.AuthnPrefix + ldapUser; whoami.Status.UserInfo.Username != want || !slices.Contains(whoami.Status.UserInfo.Groups, "bedrock:ops") {
+	if want := iamv1.AuthnPrefix + ldapUser; whoami.Status.UserInfo.Username != want || !slices.Contains(whoami.Status.UserInfo.Groups, "bedrock:ops") {
 		t.Fatalf("whoami = %q in %v, want %q in bedrock:ops", whoami.Status.UserInfo.Username, whoami.Status.UserInfo.Groups, want)
 	}
 	if !kubectlCanI(t, e.api, tokens.AccessToken, "get", "pods", "team-a") {
@@ -495,7 +497,7 @@ func testDeviceFlowAndKubeconfig(t *testing.T, e env, state totpState) totpState
 	c := newLoginClient(t, e)
 	ch := c.startDevice(t, userCode)
 	requireChallenge(t, "device flow: after entering the code", ch, "username")
-	ch = c.username(t, ch, v1alpha1.UserAdmin)
+	ch = c.username(t, ch, iamv1.UserAdmin)
 	ch = c.password(t, ch, e.adminPassword)
 	requireChallenge(t, "device flow: after password", ch, "totp")
 	ch, next := c.totpAnswer(t, ch, "totp", state)
@@ -537,7 +539,7 @@ func testRefreshRotation(t *testing.T, e env, state totpState) totpState {
 	c := newLoginClient(t, e)
 	verifier := randomToken(32)
 	ch := c.startAuthorize(t, clientCLI, verifier, offlineScopes)
-	ch = c.username(t, ch, v1alpha1.UserAdmin)
+	ch = c.username(t, ch, iamv1.UserAdmin)
 	ch = c.password(t, ch, e.adminPassword)
 	requireChallenge(t, "refresh rotation: after password", ch, "totp")
 	ch, next := c.totpAnswer(t, ch, "totp", state)
@@ -559,10 +561,10 @@ func testTokenExchange(t *testing.T, e env, recoveryCode, thirdPartyAccessToken 
 	c := newLoginClient(t, e)
 	verifier := randomToken(32)
 	ch := c.startAuthorize(t, clientCLI, verifier, loginScopes)
-	ch = c.username(t, ch, v1alpha1.UserAdmin)
+	ch = c.username(t, ch, iamv1.UserAdmin)
 	ch = c.password(t, ch, e.adminPassword)
 	requireChallenge(t, "token exchange: after password", ch, "totp")
-	if !slices.Contains(ch.Methods, v1alpha1.MethodRecovery) {
+	if !slices.Contains(ch.Methods, iamv1.MethodRecovery) {
 		t.Fatalf("token exchange: the second factor step offers %v, want recovery", ch.Methods)
 	}
 	ch = c.recovery(t, ch, recoveryCode)
@@ -578,8 +580,8 @@ func testTokenExchange(t *testing.T, e env, recoveryCode, thirdPartyAccessToken 
 	if aud := claimStrings(claims["aud"]); !slices.Equal(aud, []string{exchangeAudience}) {
 		t.Fatalf("token exchange: aud = %v, want only %s", aud, exchangeAudience)
 	}
-	if claims["sub"] != v1alpha1.UserAdmin {
-		t.Fatalf("token exchange: sub = %v, want %s", claims["sub"], v1alpha1.UserAdmin)
+	if claims["sub"] != iamv1.UserAdmin {
+		t.Fatalf("token exchange: sub = %v, want %s", claims["sub"], iamv1.UserAdmin)
 	}
 	act, _ := claims["act"].(map[string]any)
 	if act["sub"] != clientExchange {
@@ -610,7 +612,7 @@ func testLockout(t *testing.T, e env) {
 	}
 	ch = c.password(t, ch, lockoutPassword)
 	requireFailure(t, "lockout: the right password while locked", ch, methods.FailureInvalidCredentials)
-	var locked v1alpha1.User
+	var locked iamv1.User
 	if err := e.k8s.Get(ctx, client.ObjectKeyFromObject(&user), &locked); err != nil {
 		t.Fatalf("get user %s: %v", user.Name, err)
 	}
@@ -623,7 +625,7 @@ func disableUser(t *testing.T, e env, name string) {
 	t.Helper()
 	ctx := context.Background()
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var user v1alpha1.User
+		var user iamv1.User
 		if err := e.k8s.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &user); err != nil {
 			return err
 		}
@@ -640,7 +642,7 @@ func testDisabledUser(t *testing.T, e env, svcToken string) {
 	if refused, stderr := kubectlRefused(e.api, svcToken); refused {
 		t.Fatalf("disabled user: the api token must still work before the user is disabled: %s", stderr)
 	}
-	disableUser(t, e, v1alpha1.UserObjectName(svcTokenUser))
+	disableUser(t, e, iamv1.UserObjectName(svcTokenUser))
 	deadline := time.Now().Add(disableDeadline)
 	for {
 		refused, stderr := kubectlRefused(e.api, svcToken)

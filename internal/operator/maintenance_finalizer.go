@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -40,12 +40,12 @@ const (
 // ensureMaintenanceFinalizer adds (or drops) the MaintenanceFinalizer and keeps the
 // resource version of host current, so the status writes that follow keep
 // their optimistic lock.
-func ensureMaintenanceFinalizer(ctx context.Context, c client.Client, host *v1alpha1.Host, present bool) error {
+func ensureMaintenanceFinalizer(ctx context.Context, c client.Client, host *platformv1.Host, present bool) error {
 	if controllerutil.ContainsFinalizer(host, MaintenanceFinalizer) == present {
 		return nil
 	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var latest v1alpha1.Host
+		var latest platformv1.Host
 		if err := c.Get(ctx, client.ObjectKeyFromObject(host), &latest); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -98,7 +98,7 @@ func deleteMaintenanceMigrations(ctx context.Context, c client.Client, name stri
 //
 // A Host that bedrock node remove removes has no Node and no OSDs any more:
 // only the migrations go.
-func (r *MaintenanceReconciler) finalize(ctx context.Context, host *v1alpha1.Host) (ctrl.Result, error) {
+func (r *MaintenanceReconciler) finalize(ctx context.Context, host *platformv1.Host) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(host, MaintenanceFinalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -135,7 +135,7 @@ func (r *MaintenanceReconciler) uncordonDeleted(ctx context.Context, name string
 	return fmt.Sprintf("the cordon of the Node (kubectl uncordon %s; %v)", name, err)
 }
 
-func (r *MaintenanceReconciler) clearDeletedNoOut(ctx context.Context, host *v1alpha1.Host) string {
+func (r *MaintenanceReconciler) clearDeletedNoOut(ctx context.Context, host *platformv1.Host) string {
 	ids := host.Status.Maintenance.NoOutOSDs
 	if len(ids) == 0 {
 		return ""

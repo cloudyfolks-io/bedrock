@@ -9,7 +9,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -25,31 +25,31 @@ type amrRequest interface {
 	GetAMR() []string
 }
 
-func (s *Store) User(ctx context.Context, name string) (v1alpha1.User, error) {
-	var user v1alpha1.User
+func (s *Store) User(ctx context.Context, name string) (iamv1.User, error) {
+	var user iamv1.User
 	if err := s.reader.Get(ctx, objectKey(name), &user); err != nil {
-		return v1alpha1.User{}, err
+		return iamv1.User{}, err
 	}
 	return user, nil
 }
 
-func (s *Store) UserByUsername(ctx context.Context, raw string) (v1alpha1.User, error) {
-	username, err := v1alpha1.NormalizeUsername(raw)
+func (s *Store) UserByUsername(ctx context.Context, raw string) (iamv1.User, error) {
+	username, err := iamv1.NormalizeUsername(raw)
 	if err != nil {
-		return v1alpha1.User{}, err
+		return iamv1.User{}, err
 	}
-	user, err := s.User(ctx, v1alpha1.UserObjectName(username))
+	user, err := s.User(ctx, iamv1.UserObjectName(username))
 	if err != nil {
-		return v1alpha1.User{}, err
+		return iamv1.User{}, err
 	}
 	if user.Spec.Username != username {
-		return v1alpha1.User{}, notFoundError{kind: "User"}
+		return iamv1.User{}, notFoundError{kind: "User"}
 	}
 	return user, nil
 }
 
-func (s *Store) Groups(ctx context.Context) ([]v1alpha1.Group, error) {
-	var list v1alpha1.GroupList
+func (s *Store) Groups(ctx context.Context) ([]iamv1.Group, error) {
+	var list iamv1.GroupList
 	if err := s.reader.List(ctx, &list, client.InNamespace(release.SystemNamespace)); err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (s *Store) GetPrivateClaimsFromRequest(ctx context.Context, request op.Toke
 	return Claims(subject.User, subject.Groups, amrOf(request), sessionOf(request)), nil
 }
 
-func Claims(user v1alpha1.User, groups []string, amr []string, sid string) map[string]any {
+func Claims(user iamv1.User, groups []string, amr []string, sid string) map[string]any {
 	claims := map[string]any{"groups": append([]string{}, groups...)}
 	if user.Spec.Email != "" {
 		claims["email"] = user.Spec.Email
@@ -130,7 +130,7 @@ func Claims(user v1alpha1.User, groups []string, amr []string, sid string) map[s
 	return claims
 }
 
-func Userinfo(user v1alpha1.User, groups []string, scopes []string) *oidc.UserInfo {
+func Userinfo(user iamv1.User, groups []string, scopes []string) *oidc.UserInfo {
 	info := &oidc.UserInfo{}
 	for _, scope := range scopes {
 		switch scope {

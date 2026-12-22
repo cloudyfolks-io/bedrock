@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func TestSetupRegistersTheControllers(t *testing.T) {
@@ -36,9 +36,9 @@ func TestSetupRegistersTheControllers(t *testing.T) {
 		cancel()
 		<-done
 	})
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	err = wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
-		var user v1alpha1.ObjectStorageUser
+		var user storagev1.BucketUser
 		if err := testClient.Get(ctx, client.ObjectKey{Namespace: "acme-prod", Name: "app"}, &user); err != nil {
 			return false, nil
 		}

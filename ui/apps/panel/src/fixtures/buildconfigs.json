@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "compute.cloudyfolks.io/v1alpha1",
   "kind": "BuildConfigList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "BuildConfig",
       "metadata": {
         "name": "shop",

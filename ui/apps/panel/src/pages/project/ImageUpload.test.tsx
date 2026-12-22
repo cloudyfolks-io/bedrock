@@ -10,7 +10,6 @@ import { renderPanel } from "../../test/renderPanel";
 import ImagesPage from "./ImagesPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const api = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web";
 const grant = { url: "https://upload.e2e.bedrock.test/v1beta1/upload-async", token: "tok-secret-1", expiresAt: "2026-10-08T13:00:00Z" };
 
 function render(upload: FakeRoute = { body: grant }) {
@@ -22,9 +21,9 @@ function render(upload: FakeRoute = { body: grant }) {
       route: "/p/web/images",
       api: {
         "GET /proxy/v1/projects": { body: projects },
-        [`GET ${api}/images`]: { body: images as unknown as KubeList },
-        "GET /apis/bedrock.cloudyfolks.io/v1alpha1/clusterimages": { body: { items: [], metadata: { resourceVersion: "1" } } },
-        [`POST ${api}/images/installer/upload`]: upload,
+        [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images`]: { body: images as unknown as KubeList },
+        "GET /apis/compute.cloudyfolks.io/v1alpha1/clusterimages": { body: { items: [], metadata: { resourceVersion: "1" } } },
+        [`POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images/installer/upload`]: upload,
       },
     },
   );

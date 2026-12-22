@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -100,7 +100,7 @@ func versionsOf(sections map[string]map[string]int) map[string]any {
 
 func problemsOf(t *testing.T, ceph *fakeCeph, change func(*AddonInput)) []string {
 	t.Helper()
-	in := adoptInput(v1alpha1.ReasonAdopted)
+	in := adoptInput(platformv1.ReasonAdopted)
 	if change != nil {
 		change(&in)
 	}
@@ -170,7 +170,7 @@ func TestAdoptedProblems(t *testing.T) {
 		{
 			"a node lost the ceph-osd role",
 			nil,
-			func(in *AddonInput) { in.Hosts[0].Spec.Roles = []string{v1alpha1.RoleWorkload} },
+			func(in *AddonInput) { in.Hosts[0].Spec.Roles = []string{platformv1.RoleWorkload} },
 			[]string{"ceph osd tree: host buckets without a ceph-osd node: node-3"},
 		},
 		{"the health is a warning", []map[string]any{{keyStatus: statusWith("HEALTH_WARN", nil)}}, nil, []string{"ceph: health is HEALTH_WARN"}},
@@ -311,7 +311,7 @@ func TestAdoptedProblemsReportsAStatusWithoutHealth(t *testing.T) {
 func TestAdoptedProblemsNeedsTheRookOperatorPod(t *testing.T) {
 	c := fake.NewClientBuilder().WithObjects(operatorPod(corev1.PodPending)).Build()
 	var calls []recordedExec
-	got := adoptedProblems(context.Background(), c, fakeExec("", nil, &calls), adoptInput(v1alpha1.ReasonAdopted))
+	got := adoptedProblems(context.Background(), c, fakeExec("", nil, &calls), adoptInput(platformv1.ReasonAdopted))
 	if want := []string{"no running rook-ceph-operator pod in rook-ceph"}; !slices.Equal(got, want) || len(calls) != 0 {
 		t.Fatalf("problems %q, calls %d", got, len(calls))
 	}
@@ -319,7 +319,7 @@ func TestAdoptedProblemsNeedsTheRookOperatorPod(t *testing.T) {
 
 func TestAdoptedProblemsReadsNothingBeforeAdopted(t *testing.T) {
 	for _, phase := range adoptReasons {
-		if phase == v1alpha1.ReasonAdopted {
+		if phase == platformv1.ReasonAdopted {
 			continue
 		}
 		t.Run("phase "+phase, func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestAdoptedProblemsReadsNothingWithoutAnAdoptSpec(t *testing.T) {
 
 func TestAdoptedProblemsReadsNothingWithoutExec(t *testing.T) {
 	c := fake.NewClientBuilder().WithObjects(operatorPod(corev1.PodRunning)).Build()
-	if got := adoptedProblems(context.Background(), c, nil, adoptInput(v1alpha1.ReasonAdopted)); got != nil {
+	if got := adoptedProblems(context.Background(), c, nil, adoptInput(platformv1.ReasonAdopted)); got != nil {
 		t.Fatalf("problems %q", got)
 	}
 }
@@ -383,7 +383,7 @@ func healthyCephCluster() *unstructured.Unstructured {
 }
 
 func TestAdoptedGateReportsOneMessagePerFailure(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonAdopted)
+	in := adoptInput(platformv1.ReasonAdopted)
 	in.CephProblems = []string{"ceph versions: not on release 20: mon 19.2.3", "ceph: health is HEALTH_WARN"}
 	out, err := RenderStorage(in)
 	if err != nil {
@@ -397,7 +397,7 @@ func TestAdoptedGateReportsOneMessagePerFailure(t *testing.T) {
 }
 
 func TestAdoptedGateKeepsTheMessageOfTheCephCluster(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonAdopted)
+	in := adoptInput(platformv1.ReasonAdopted)
 	in.CephProblems = []string{"ceph: health is HEALTH_WARN"}
 	out, err := RenderStorage(in)
 	if err != nil {
@@ -411,7 +411,7 @@ func TestAdoptedGateKeepsTheMessageOfTheCephCluster(t *testing.T) {
 }
 
 func TestAdoptedGateIsTheStorageGateWithoutProblems(t *testing.T) {
-	adopted, err := RenderStorage(adoptInput(v1alpha1.ReasonAdopted))
+	adopted, err := RenderStorage(adoptInput(platformv1.ReasonAdopted))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +444,7 @@ func TestStorageGateIgnoresTheProblemsOfAClusterThatDoesNotAdopt(t *testing.T) {
 
 func TestAdoptionPendingGateIgnoresTheProblems(t *testing.T) {
 	for _, phase := range adoptReasons {
-		if phase == v1alpha1.ReasonAdopted {
+		if phase == platformv1.ReasonAdopted {
 			continue
 		}
 		t.Run("phase "+phase, func(t *testing.T) {
@@ -485,9 +485,9 @@ func TestAddonInputReadsTheAdoptedCephClusterOnlyAfterAdopted(t *testing.T) {
 		exec    func(*fakeCeph) execFunc
 		problem bool
 	}{
-		{"adopted", v1alpha1.ReasonAdopted, fakeCephExec, true},
-		{"adopted without exec", v1alpha1.ReasonAdopted, func(*fakeCeph) execFunc { return nil }, false},
-		{"renaming", v1alpha1.ReasonRenaming, fakeCephExec, false},
+		{"adopted", platformv1.ReasonAdopted, fakeCephExec, true},
+		{"adopted without exec", platformv1.ReasonAdopted, func(*fakeCeph) execFunc { return nil }, false},
+		{"renaming", platformv1.ReasonRenaming, fakeCephExec, false},
 		{"not started", "", fakeCephExec, false},
 	}
 	for _, tc := range cases {

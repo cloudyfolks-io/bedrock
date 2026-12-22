@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
-var productionLegs = []v1alpha1.TenantLegSpec{
+var productionLegs = []platformv1.TenantLegSpec{
 	{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}},
 	{Interface: "br-public.20"},
 }
@@ -33,14 +33,14 @@ func TestRenderLegsRulesetGolden(t *testing.T) {
 
 func TestRenderLegsRulesetIsIndependentOfOrder(t *testing.T) {
 	first, _ := RenderLegsRuleset(productionLegs)
-	second, _ := RenderLegsRuleset([]v1alpha1.TenantLegSpec{productionLegs[1], productionLegs[0]})
+	second, _ := RenderLegsRuleset([]platformv1.TenantLegSpec{productionLegs[1], productionLegs[0]})
 	if first != second {
 		t.Fatal("order of the legs changed the ruleset")
 	}
 }
 
 func TestRenderLegsRulesetSplitsAddressFamilies(t *testing.T) {
-	got, err := RenderLegsRuleset([]v1alpha1.TenantLegSpec{{Interface: "leg0", AllowSources: []string{"10.1.2.3/24", "fd00::1/64"}}})
+	got, err := RenderLegsRuleset([]platformv1.TenantLegSpec{{Interface: "leg0", AllowSources: []string{"10.1.2.3/24", "fd00::1/64"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestRenderLegsRulesetSplitsAddressFamilies(t *testing.T) {
 }
 
 func TestRenderLegsRulesetRejectsUnsafeInput(t *testing.T) {
-	for name, leg := range map[string]v1alpha1.TenantLegSpec{
+	for name, leg := range map[string]platformv1.TenantLegSpec{
 		"quote in interface":  {Interface: `a" accept #`},
 		"empty interface":     {},
 		"long interface":      {Interface: "abcdefghijklmnop"},
@@ -60,7 +60,7 @@ func TestRenderLegsRulesetRejectsUnsafeInput(t *testing.T) {
 		"any v6 source":       {Interface: "leg0", AllowSources: []string{"::/0"}},
 		"source not a prefix": {Interface: "leg0", AllowSources: []string{"1.2.3.4 accept"}},
 	} {
-		if _, err := RenderLegsRuleset([]v1alpha1.TenantLegSpec{leg}); err == nil {
+		if _, err := RenderLegsRuleset([]platformv1.TenantLegSpec{leg}); err == nil {
 			t.Fatalf("%s: expected an error", name)
 		}
 	}
@@ -181,7 +181,7 @@ func TestLegsStepRetiresTheGuardWhenLegsAreRemoved(t *testing.T) {
 
 func TestLegsStepFailsOnUnsafeLeg(t *testing.T) {
 	exec := &host.FakeExec{}
-	_, err := legsStep(context.Background(), legsDeps(t.TempDir(), exec), Config{TenantLegs: []v1alpha1.TenantLegSpec{{Interface: "a b"}}})
+	_, err := legsStep(context.Background(), legsDeps(t.TempDir(), exec), Config{TenantLegs: []platformv1.TenantLegSpec{{Interface: "a b"}}})
 	if err == nil || len(exec.Calls) != 0 {
 		t.Fatalf("err %v calls %v", err, exec.Calls)
 	}

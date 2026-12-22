@@ -25,7 +25,7 @@ The member cannot read the Harbor admin password, the registry htpasswd, the S3 
 ## Create a registry
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
 metadata:
   name: images
@@ -146,7 +146,7 @@ A namespace delete waits too, until the addon is on again.
 ## Create a credential
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: RegistryCredential
 metadata:
   name: ci
@@ -261,7 +261,7 @@ The prefix `mirror-` is reserved, so a tenant cannot make a project with such a 
 ## Project quota
 
 A project can limit its registries: `spec.quota.registries` of the `Project` is the maximum count.
-The quota key is `count/registries.bedrock.cloudyfolks.io`.
+The quota key is `count/registries.registry.cloudyfolks.io`.
 
 ## Limits
 

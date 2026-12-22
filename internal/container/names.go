@@ -6,7 +6,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -15,21 +16,21 @@ const (
 )
 
 func SelectorLabels(name string) map[string]string {
-	return map[string]string{v1alpha1.LabelKind: Kind, v1alpha1.LabelName: name}
+	return map[string]string{commonv1.LabelKind: Kind, commonv1.LabelName: name}
 }
 
 func OwnerLabels(name string, ns corev1.Namespace) (map[string]string, bool) {
-	tenant, project := ns.Labels[v1alpha1.LabelTenant], ns.Labels[v1alpha1.LabelProject]
+	tenant, project := ns.Labels[commonv1.LabelTenant], ns.Labels[commonv1.LabelProject]
 	if tenant == "" || project == "" {
 		return nil, false
 	}
-	return v1alpha1.TenantLabels(Kind, name, tenant, project), true
+	return commonv1.TenantLabels(Kind, name, tenant, project), true
 }
 
-func OwnerRef(c v1alpha1.Container) metav1.OwnerReference {
+func OwnerRef(c computev1.Container) metav1.OwnerReference {
 	controller, block := true, true
 	return metav1.OwnerReference{
-		APIVersion:         v1alpha1.GroupVersion.String(),
+		APIVersion:         computev1.GroupVersion.String(),
 		Kind:               Kind,
 		Name:               c.Name,
 		UID:                c.UID,
@@ -38,11 +39,11 @@ func OwnerRef(c v1alpha1.Container) metav1.OwnerReference {
 	}
 }
 
-func IsPinned(spec v1alpha1.ContainerSpec) bool {
+func IsPinned(spec computev1.ContainerSpec) bool {
 	return spec.Network.Address != "" || len(spec.Network.Addresses) > 0
 }
 
-func PinnedAddresses(spec v1alpha1.ContainerSpec) []string {
+func PinnedAddresses(spec computev1.ContainerSpec) []string {
 	if spec.Network.Address != "" {
 		return []string{spec.Network.Address}
 	}

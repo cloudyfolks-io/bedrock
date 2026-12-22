@@ -12,19 +12,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
-func acmeTenant(owners ...v1alpha1.SubjectRef) v1alpha1.Tenant {
-	return v1alpha1.Tenant{
+func acmeTenant(owners ...iamv1.SubjectRef) iamv1.Tenant {
+	return iamv1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme", Generation: 3},
-		Spec:       v1alpha1.TenantSpec{Owners: owners, Network: v1alpha1.TenantNetworkSpec{VPCCIDR: "10.100.0.0/16"}},
+		Spec:       iamv1.TenantSpec{Owners: owners, Network: iamv1.TenantNetworkSpec{VPCCIDR: "10.100.0.0/16"}},
 	}
 }
 
-func readyNetwork() *v1alpha1.Network {
-	network := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+func readyNetwork() *networkv1.Network {
+	network := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
 	network.Status.VPC = "vpc-acme"
 	network.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready"}}
 	return network
@@ -50,10 +53,10 @@ func requireCondition(t *testing.T, conditions []metav1.Condition, conditionType
 
 func TestDesiredNetwork(t *testing.T) {
 	got := DesiredNetwork(acmeTenant(), nil)
-	if got.APIVersion != "bedrock.cloudyfolks.io/v1alpha1" || got.Kind != "Network" || got.Name != "acme" {
+	if got.APIVersion != "network.cloudyfolks.io/v1alpha1" || got.Kind != "Network" || got.Name != "acme" {
 		t.Fatalf("got %+v", got.ObjectMeta)
 	}
-	if !reflect.DeepEqual(got.Labels, v1alpha1.TenantLabels("Tenant", "acme", "acme", "")) {
+	if !reflect.DeepEqual(got.Labels, commonv1.TenantLabels("Tenant", "acme", "acme", "")) {
 		t.Fatalf("labels = %v", got.Labels)
 	}
 	if got.Spec.TenantRef != "acme" || got.Spec.CIDR != "" || !slices.Equal(got.Spec.CIDRs, []string{"10.100.0.0/16"}) || !got.Spec.EnableExternal || len(got.OwnerReferences) != 0 {
@@ -62,25 +65,25 @@ func TestDesiredNetwork(t *testing.T) {
 }
 
 func TestDesiredNetworkKeepsAnExistingNetworkUnrouted(t *testing.T) {
-	existing := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}}}
+	existing := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}}}
 	if got := DesiredNetwork(acmeTenant(), &existing); got.Spec.EnableExternal {
 		t.Fatalf("an existing unrouted Network must stay unrouted: %+v", got.Spec)
 	}
-	oldCIDR := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16"}}
+	oldCIDR := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16"}}
 	if got := DesiredNetwork(acmeTenant(), &oldCIDR); got.Spec.EnableExternal {
 		t.Fatalf("an old Network must stay unrouted: %+v", got.Spec)
 	}
 }
 
 func TestDesiredNetworkKeepsAnExistingNetworkRouted(t *testing.T) {
-	existing := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}, EnableExternal: true}}
+	existing := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}, EnableExternal: true}}
 	if got := DesiredNetwork(acmeTenant(), &existing); !got.Spec.EnableExternal {
 		t.Fatalf("a routed Network must stay routed: %+v", got.Spec)
 	}
 }
 
 func TestDesiredNetworkKeepsTheOldCIDROfAnExistingNetwork(t *testing.T) {
-	existing := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16"}}
+	existing := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16"}}
 	got := DesiredNetwork(acmeTenant(), &existing)
 	if got.Spec.CIDR != "10.100.0.0/16" || len(got.Spec.CIDRs) != 0 || got.Spec.TenantRef != "acme" {
 		t.Fatalf("got %+v", got.Spec)
@@ -88,7 +91,7 @@ func TestDesiredNetworkKeepsTheOldCIDROfAnExistingNetwork(t *testing.T) {
 }
 
 func TestDesiredNetworkUsesCIDRsForAMovedNetwork(t *testing.T) {
-	existing := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16", "172.16.0.0/16"}}}
+	existing := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16", "172.16.0.0/16"}}}
 	got := DesiredNetwork(acmeTenant(), &existing)
 	if got.Spec.CIDR != "" || !slices.Equal(got.Spec.CIDRs, []string{"10.100.0.0/16"}) {
 		t.Fatalf("got %+v", got.Spec)
@@ -96,7 +99,7 @@ func TestDesiredNetworkUsesCIDRsForAMovedNetwork(t *testing.T) {
 }
 
 func TestDefaultNetworkOfPicksTheNetworkWithTheTenantName(t *testing.T) {
-	networks := []v1alpha1.Network{{ObjectMeta: metav1.ObjectMeta{Name: "acme-lab"}}, {ObjectMeta: metav1.ObjectMeta{Name: "acme"}}}
+	networks := []networkv1.Network{{ObjectMeta: metav1.ObjectMeta{Name: "acme-lab"}}, {ObjectMeta: metav1.ObjectMeta{Name: "acme"}}}
 	if got := defaultNetworkOf("acme", networks); got == nil || got.Name != "acme" {
 		t.Fatalf("got %+v", got)
 	}
@@ -107,15 +110,16 @@ func TestDefaultNetworkOfPicksTheNetworkWithTheTenantName(t *testing.T) {
 
 func TestOwnerRoleRules(t *testing.T) {
 	got := OwnerRole(acmeTenant(), []string{"web", "data"}, []string{"acme-lab", "acme"})
-	if got.Kind != "ClusterRole" || got.Name != "tenant:acme:owner" || !reflect.DeepEqual(got.Labels, v1alpha1.TenantLabels("Tenant", "acme", "acme", "")) {
+	if got.Kind != "ClusterRole" || got.Name != "tenant:acme:owner" || !reflect.DeepEqual(got.Labels, commonv1.TenantLabels("Tenant", "acme", "acme", "")) {
 		t.Fatalf("got %+v", got.ObjectMeta)
 	}
-	group := []string{"bedrock.cloudyfolks.io"}
+	iam, network := []string{iamv1.GroupVersion.Group}, []string{networkv1.GroupVersion.Group}
 	want := []rbacv1.PolicyRule{
-		{APIGroups: group, Resources: []string{"tenants"}, ResourceNames: []string{"acme"}, Verbs: []string{"get", "list", "watch", "manage"}},
-		{APIGroups: group, Resources: []string{"projects", "networks"}, Verbs: []string{"create", "update", "patch", "delete"}},
-		{APIGroups: group, Resources: []string{"projects"}, ResourceNames: []string{"data", "web"}, Verbs: []string{"get", "list", "watch"}},
-		{APIGroups: group, Resources: []string{"networks"}, ResourceNames: []string{"acme", "acme-lab"}, Verbs: []string{"get", "list", "watch"}},
+		{APIGroups: iam, Resources: []string{"tenants"}, ResourceNames: []string{"acme"}, Verbs: []string{"get", "list", "watch", "manage"}},
+		{APIGroups: iam, Resources: []string{"projects"}, Verbs: []string{"create", "update", "patch", "delete"}},
+		{APIGroups: network, Resources: []string{"networks"}, Verbs: []string{"create", "update", "patch", "delete"}},
+		{APIGroups: iam, Resources: []string{"projects"}, ResourceNames: []string{"data", "web"}, Verbs: []string{"get", "list", "watch"}},
+		{APIGroups: network, Resources: []string{"networks"}, ResourceNames: []string{"acme", "acme-lab"}, Verbs: []string{"get", "list", "watch"}},
 	}
 	if !reflect.DeepEqual(got.Rules, want) {
 		t.Fatalf("rules = %+v", got.Rules)
@@ -124,7 +128,7 @@ func TestOwnerRoleRules(t *testing.T) {
 
 func TestOwnerRoleOmitsEmptyNameRules(t *testing.T) {
 	got := OwnerRole(acmeTenant(), nil, nil)
-	if len(got.Rules) != 2 {
+	if len(got.Rules) != 3 {
 		t.Fatalf("rules = %+v", got.Rules)
 	}
 	for _, rule := range got.Rules {
@@ -138,10 +142,10 @@ func TestOwnerRoleOmitsEmptyNameRules(t *testing.T) {
 
 func TestOwnerBindingSubjects(t *testing.T) {
 	tenant := acmeTenant(
-		v1alpha1.SubjectRef{Kind: "Group", Name: "ops"},
-		v1alpha1.SubjectRef{Kind: "User", Name: "alice"},
-		v1alpha1.SubjectRef{Kind: "Group", Name: "system:masters"},
-		v1alpha1.SubjectRef{Kind: "User", Name: "alice"},
+		iamv1.SubjectRef{Kind: "Group", Name: "ops"},
+		iamv1.SubjectRef{Kind: "User", Name: "alice"},
+		iamv1.SubjectRef{Kind: "Group", Name: "system:masters"},
+		iamv1.SubjectRef{Kind: "User", Name: "alice"},
 	)
 	got := OwnerBinding(tenant)
 	want := []rbacv1.Subject{
@@ -158,7 +162,7 @@ func TestOwnerBindingSubjects(t *testing.T) {
 }
 
 func TestOwnerBindingDropsUnknownKinds(t *testing.T) {
-	got := OwnerBinding(acmeTenant(v1alpha1.SubjectRef{Kind: "ServiceAccount", Name: "x"}))
+	got := OwnerBinding(acmeTenant(iamv1.SubjectRef{Kind: "ServiceAccount", Name: "x"}))
 	if len(got.Subjects) != 0 {
 		t.Fatalf("subjects = %+v", got.Subjects)
 	}
@@ -172,11 +176,11 @@ func TestTenantStatusReady(t *testing.T) {
 	if got.VPC != "vpc-acme" || got.ObservedGeneration != 3 {
 		t.Fatalf("got %+v", got)
 	}
-	for _, name := range []string{ConditionNetworkReady, ConditionOwnersBound, ConditionWithinQuota, v1alpha1.ConditionReady} {
+	for _, name := range []string{ConditionNetworkReady, ConditionOwnersBound, ConditionWithinQuota, commonv1.ConditionReady} {
 		requireCondition(t, got.Conditions, name, metav1.ConditionTrue, "")
 	}
-	requireCondition(t, got.Conditions, v1alpha1.ConditionProgressing, metav1.ConditionFalse, "")
-	requireCondition(t, got.Conditions, v1alpha1.ConditionDegraded, metav1.ConditionFalse, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionProgressing, metav1.ConditionFalse, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionDegraded, metav1.ConditionFalse, "")
 	for _, condition := range got.Conditions {
 		if condition.ObservedGeneration != 3 {
 			t.Fatalf("%s observedGeneration = %d", condition.Type, condition.ObservedGeneration)
@@ -200,11 +204,11 @@ func TestTenantStatusKeepsTransitionTimes(t *testing.T) {
 }
 
 func TestTenantStatusWaitsForTheNetwork(t *testing.T) {
-	waiting := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	waiting := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
 	got := TenantStatus(TenantObservation{Tenant: acmeTenant(), Network: waiting})
 	requireCondition(t, got.Conditions, ConditionNetworkReady, metav1.ConditionFalse, ReasonWaitingForNetwork)
-	requireCondition(t, got.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonWaitingForNetwork)
-	requireCondition(t, got.Conditions, v1alpha1.ConditionProgressing, metav1.ConditionTrue, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonWaitingForNetwork)
+	requireCondition(t, got.Conditions, commonv1.ConditionProgressing, metav1.ConditionTrue, "")
 	missing := TenantStatus(TenantObservation{Tenant: acmeTenant()})
 	if message := conditionOf(t, missing.Conditions, ConditionNetworkReady).Message; message != "network not found yet" {
 		t.Fatalf("message = %q", message)
@@ -217,21 +221,21 @@ func TestTenantStatusReportsApplyErrors(t *testing.T) {
 	if !strings.Contains(network.Message, "boom") {
 		t.Fatalf("message = %q", network.Message)
 	}
-	requireCondition(t, got.Conditions, v1alpha1.ConditionDegraded, metav1.ConditionTrue, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionDegraded, metav1.ConditionTrue, "")
 	owners := TenantStatus(TenantObservation{Tenant: acmeTenant(), Network: readyNetwork(), OwnersErr: errTest("denied")})
 	requireCondition(t, owners.Conditions, ConditionOwnersBound, metav1.ConditionFalse, ReasonApplyFailed)
 }
 
 func TestTenantStatusWithinQuota(t *testing.T) {
 	tenant := acmeTenant()
-	tenant.Spec.Quota = v1alpha1.TenantQuota{Projects: ptr.To(int32(1))}
-	projects := []v1alpha1.Project{projectAt("a", 0, v1alpha1.ProjectQuota{}, ""), projectAt("b", 0, v1alpha1.ProjectQuota{}, "")}
+	tenant.Spec.Quota = iamv1.TenantQuota{Projects: ptr.To(int32(1))}
+	projects := []iamv1.Project{projectAt("a", 0, iamv1.ProjectQuota{}, ""), projectAt("b", 0, iamv1.ProjectQuota{}, "")}
 	got := TenantStatus(TenantObservation{Tenant: tenant, Network: readyNetwork(), Projects: projects})
 	requireCondition(t, got.Conditions, ConditionWithinQuota, metav1.ConditionFalse, ReasonProjectsOverQuota)
-	requireCondition(t, got.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, "")
 
-	tenant.Spec.Quota = v1alpha1.TenantQuota{CPU: quantity("8")}
-	projects = []v1alpha1.Project{projectAt("a", 0, cpuQuota("5"), ""), projectAt("b", 0, cpuQuota("4"), "")}
+	tenant.Spec.Quota = iamv1.TenantQuota{CPU: quantity("8")}
+	projects = []iamv1.Project{projectAt("a", 0, cpuQuota("5"), ""), projectAt("b", 0, cpuQuota("4"), "")}
 	got = TenantStatus(TenantObservation{Tenant: tenant, Network: readyNetwork(), Projects: projects})
 	allocation := requireCondition(t, got.Conditions, ConditionWithinQuota, metav1.ConditionFalse, ReasonAllocationOverQuota)
 	if !strings.Contains(allocation.Message, "cpu") {
@@ -275,23 +279,23 @@ func TestDesiredNetworkCarriesTheTenantVrfID(t *testing.T) {
 func TestDesiredNetworkKeepsTheVrfIDOfAnExistingNetwork(t *testing.T) {
 	tenant := acmeTenant()
 	tenant.Spec.Network.VrfID = ptr.To(int32(1500))
-	late := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}}}
+	late := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}}}
 	if got := DesiredNetwork(tenant, &late); got.Spec.VrfID != nil {
 		t.Fatalf("a vrfId cannot be added to an existing Network: %v", got.Spec.VrfID)
 	}
-	pinned := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}, VrfID: ptr.To(int32(1500))}}
+	pinned := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}, VrfID: ptr.To(int32(1500))}}
 	if got := DesiredNetwork(acmeTenant(), &pinned); got.Spec.VrfID == nil || *got.Spec.VrfID != 1500 {
 		t.Fatalf("the vrfId of an existing Network must stay: %v", got.Spec.VrfID)
 	}
 }
 
 func TestTenantProviderNetworksListsTheTenantRoleNames(t *testing.T) {
-	pools := []v1alpha1.ProviderNetworkSpec{
-		{Name: "zeta", Role: v1alpha1.ProviderRoleTenant},
+	pools := []platformv1.ProviderNetworkSpec{
+		{Name: "zeta", Role: platformv1.ProviderRoleTenant},
 		{Name: "alpha"},
-		{Name: "mgmt", Role: v1alpha1.ProviderRolePlatform},
-		{Name: "transit", Role: v1alpha1.ProviderRoleTransit},
-		{Name: "svc", Role: v1alpha1.ProviderRoleServices},
+		{Name: "mgmt", Role: platformv1.ProviderRolePlatform},
+		{Name: "transit", Role: platformv1.ProviderRoleTransit},
+		{Name: "svc", Role: platformv1.ProviderRoleServices},
 	}
 	if got := TenantProviderNetworks(pools); !slices.Equal(got, []string{"alpha", "zeta"}) {
 		t.Fatalf("got %v", got)
@@ -314,7 +318,7 @@ func TestTenantStatusReportsAProviderNetworksReadFailure(t *testing.T) {
 	if condition.Message != "bad json" {
 		t.Fatalf("message = %q", condition.Message)
 	}
-	requireCondition(t, failed.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady)
+	requireCondition(t, failed.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, ReasonReady)
 	ok := TenantStatus(TenantObservation{Tenant: acmeTenant(), Network: readyNetwork()})
 	requireCondition(t, ok.Conditions, ConditionProviderNetworksKnown, metav1.ConditionTrue, ReasonAvailable)
 }
@@ -324,8 +328,8 @@ func TestTenantVrfIDHeldByAnotherNetworkIsRefusedOnTheDefaultNetwork(t *testing.
 	tenant.Spec.Network.VrfID = ptr.To(int32(1500))
 	desired := DesiredNetwork(tenant, nil)
 	desired.CreationTimestamp = metav1.Unix(2, 0)
-	holder := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "other", CreationTimestamp: metav1.Unix(1, 0)}, Spec: v1alpha1.NetworkSpec{VrfID: ptr.To(int32(1500))}}
-	violation := network.VrfInUse(desired, []v1alpha1.Network{holder}, nil)
+	holder := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "other", CreationTimestamp: metav1.Unix(1, 0)}, Spec: networkv1.NetworkSpec{VrfID: ptr.To(int32(1500))}}
+	violation := network.VrfInUse(desired, []networkv1.Network{holder}, nil)
 	if violation == nil || violation.Reason != network.ReasonVRFInUse {
 		t.Fatalf("violation = %+v", violation)
 	}

@@ -8,7 +8,7 @@ import { columnsByPlural, type ColumnContext } from "./columns";
 const context: ColumnContext = { locale: "en", now: new Date(), detailPath: () => undefined };
 
 const elasticIp = (spec: Record<string, unknown>, status: Record<string, unknown>): KubeObject =>
-  ({ apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "ElasticIP", metadata: { name: "ip1", namespace: "acme-web" }, spec, status }) as KubeObject;
+  ({ apiVersion: "network.cloudyfolks.io/v1alpha1", kind: "ElasticIP", metadata: { name: "ip1", namespace: "acme-web" }, spec, status }) as KubeObject;
 
 describe("elastic IP columns", () => {
   const column = columnsByPlural.elasticips?.find((def) => def.id === "providerNetwork");
@@ -23,10 +23,10 @@ describe("elastic IP columns", () => {
 });
 
 const container = (status: Record<string, unknown>): KubeObject =>
-  ({ apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "Container", metadata: { name: "web", namespace: "acme-web" }, spec: { image: "registry.example.test/web:1" }, status }) as KubeObject;
+  ({ apiVersion: "compute.cloudyfolks.io/v1alpha1", kind: "Container", metadata: { name: "web", namespace: "acme-web" }, spec: { image: "registry.example.test/web:1" }, status }) as KubeObject;
 
 const build = (spec: Record<string, unknown>, status: Record<string, unknown>): KubeObject =>
-  ({ apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "Build", metadata: { name: "shop", namespace: "acme-web" }, spec, status }) as KubeObject;
+  ({ apiVersion: "compute.cloudyfolks.io/v1alpha1", kind: "Build", metadata: { name: "shop", namespace: "acme-web" }, spec, status }) as KubeObject;
 
 describe("build columns", () => {
   const columns = columnsByPlural.builds ?? [];
@@ -44,7 +44,7 @@ describe("build columns", () => {
 });
 
 const kubernetesCluster = (spec: Record<string, unknown>, status: Record<string, unknown>): KubeObject =>
-  ({ apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "KubernetesCluster", metadata: { name: "prod", namespace: "acme-web" }, spec, status }) as KubeObject;
+  ({ apiVersion: "compute.cloudyfolks.io/v1alpha1", kind: "KubernetesCluster", metadata: { name: "prod", namespace: "acme-web" }, spec, status }) as KubeObject;
 
 describe("kubernetes cluster columns", () => {
   const columns = columnsByPlural.kubernetesclusters ?? [];
@@ -85,7 +85,7 @@ describe("container columns", () => {
 });
 
 const database = (spec: Record<string, unknown>, status: Record<string, unknown>): KubeObject =>
-  ({ apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "Database", metadata: { name: "orders", namespace: "acme-web" }, spec, status }) as KubeObject;
+  ({ apiVersion: "database.cloudyfolks.io/v1alpha1", kind: "Database", metadata: { name: "orders", namespace: "acme-web" }, spec, status }) as KubeObject;
 
 describe("database columns", () => {
   const columns = columnsByPlural.databases ?? [];
@@ -107,7 +107,7 @@ describe("database columns", () => {
 
 describe("database access columns", () => {
   const user = (spec: Record<string, unknown>, status: Record<string, unknown>): KubeObject =>
-    ({ apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "DatabaseUser", metadata: { name: "alice", namespace: "acme-web" }, spec, status }) as KubeObject;
+    ({ apiVersion: "database.cloudyfolks.io/v1alpha1", kind: "DatabaseUser", metadata: { name: "alice", namespace: "acme-web" }, spec, status }) as KubeObject;
 
   it("counts the grants of a user", () => {
     const grants = columnsByPlural.databaseusers?.find((def) => def.id === "grants");
@@ -116,7 +116,7 @@ describe("database access columns", () => {
   });
 
   it("shows the real database name of a schema", () => {
-    const schema = { apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "DatabaseSchema", metadata: { name: "scratch", namespace: "acme-web" }, spec: {}, status: { name: "scratch_data" } } as KubeObject;
+    const schema = { apiVersion: "database.cloudyfolks.io/v1alpha1", kind: "DatabaseSchema", metadata: { name: "scratch", namespace: "acme-web" }, spec: {}, status: { name: "scratch_data" } } as KubeObject;
     expect(columnsByPlural.databaseschemas?.find((def) => def.id === "databaseName")?.sortValue?.(schema)).toBe("scratch_data");
   });
 });

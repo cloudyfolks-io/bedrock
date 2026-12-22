@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -36,7 +36,7 @@ func createPod(t *testing.T, c client.Client, namespace, name string, podLabels 
 
 func disable(t *testing.T, c client.Client, name string) {
 	t.Helper()
-	updateAddon(t, c, name, func(a *v1alpha1.Addon) { a.Spec.Enabled = false })
+	updateAddon(t, c, name, func(a *platformv1.Addon) { a.Spec.Enabled = false })
 }
 
 func TestPruneWaitsForWorkloadPods(t *testing.T) {
@@ -133,7 +133,7 @@ func TestFinalizerPrunesBeforeDelete(t *testing.T) {
 	createAddon(t, c, "loki", true, "")
 	runReconcile(t, r, "loki")
 	pod := createPod(t, c, "monitoring", "loki-0", map[string]string{"app.kubernetes.io/name": "loki"})
-	if err := c.Delete(context.Background(), &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "loki"}}); err != nil {
+	if err := c.Delete(context.Background(), &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "loki"}}); err != nil {
 		t.Fatal(err)
 	}
 	runReconcile(t, r, "loki")
@@ -148,7 +148,7 @@ func TestFinalizerPrunesBeforeDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	runReconcile(t, r, "loki")
-	var gone v1alpha1.Addon
+	var gone platformv1.Addon
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "loki"}, &gone); !apierrors.IsNotFound(err) {
 		t.Fatalf("addon stayed: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestReEnableAfterPruneAppliesAgain(t *testing.T) {
 	if exists(c, &appsv1.StatefulSet{}, "monitoring", "loki") {
 		t.Fatal("not pruned")
 	}
-	updateAddon(t, c, "loki", func(a *v1alpha1.Addon) { a.Spec.Enabled = true })
+	updateAddon(t, c, "loki", func(a *platformv1.Addon) { a.Spec.Enabled = true })
 	runReconcile(t, r, "loki")
 	if !exists(c, &appsv1.StatefulSet{}, "monitoring", "loki") {
 		t.Fatal("not applied again")
@@ -179,7 +179,7 @@ func TestPartialApplyIsStillPrunedWhenDisabled(t *testing.T) {
 	bundle := testBundle
 	bundle.Addons = map[string][]*unstructured.Unstructured{"kata": append(append([]*unstructured.Unstructured{}, testBundle.Addons["kata"]...), widget)}
 	r.Bundle = bundle
-	addHost(t, c, "w1", v1alpha1.RoleWorkload, boolPtr(true), true)
+	addHost(t, c, "w1", platformv1.RoleWorkload, boolPtr(true), true)
 	createAddon(t, c, "kata", true, "")
 	runReconcile(t, r, "kata")
 	if got := condition(t, c, "kata", "Ready"); got.Reason != "MissingCRD" {

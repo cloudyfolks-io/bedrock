@@ -13,7 +13,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 )
 
@@ -158,8 +158,8 @@ func TestSuggestedCommandsKeepTheCluster(t *testing.T) {
 	for _, c := range []struct{ output, want string }{
 		{run(Command{Remove: deps}, "remove", "n1", "--yes"), "kubectl bedrock node remove n1 --context other` again"},
 		{run(Command{Remove: deps}, "remove", "n1", "--dead"), "node remove n1 --dead --confirm-powered-off --context other"},
-		{run(Command{Maintenance: maintenanceDeps(maintenanceClient(t, &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}}))}, "maintenance", "on", "n3"), "node maintenance status n3 --context other"},
-		{run(Command{Maintenance: maintenanceDeps(maintenanceClient(t, &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}}))}, "maintenance", "on", "n3", "--wait", "--timeout", "20ms"), "node maintenance status n3 --context other"},
+		{run(Command{Maintenance: maintenanceDeps(maintenanceClient(t, &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}}))}, "maintenance", "on", "n3"), "node maintenance status n3 --context other"},
+		{run(Command{Maintenance: maintenanceDeps(maintenanceClient(t, &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}}))}, "maintenance", "on", "n3", "--wait", "--timeout", "20ms"), "node maintenance status n3 --context other"},
 		{run(Command{Fence: fenceDeps(fenceClient(t, true, true, nil), "")}, "fence", "n3"), "node remove n3 --context other"},
 		{run(Command{Fence: fenceDeps(fenceClient(t, false, false, nil), "")}, "fence", "n3"), "node fence n3 --confirm-powered-off --context other"},
 		{run(Command{Fence: fenceDeps(fenceClient(t, false, true, nil), "")}, "fence", "n3", "--yes", "--wait", "20ms"), "(kubectl get host n3 -o yaml --context other)"},

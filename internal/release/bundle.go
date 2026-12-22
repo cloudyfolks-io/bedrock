@@ -17,7 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -40,7 +40,7 @@ type Group struct {
 }
 
 type Bundle struct {
-	Spec   v1alpha1.ReleaseSpec
+	Spec   platformv1.ReleaseSpec
 	Groups []Group
 	Images []string
 	Addons map[string][]*unstructured.Unstructured
@@ -66,17 +66,17 @@ func Load(fsys fs.FS) (Bundle, error) {
 	return Bundle{Spec: spec, Groups: groups, Images: images, Addons: addons}, nil
 }
 
-func LoadSpec(fsys fs.FS) (v1alpha1.ReleaseSpec, error) {
+func LoadSpec(fsys fs.FS) (platformv1.ReleaseSpec, error) {
 	raw, err := fs.ReadFile(fsys, releaseFile)
 	if err != nil {
-		return v1alpha1.ReleaseSpec{}, fmt.Errorf("read %s: %w", releaseFile, err)
+		return platformv1.ReleaseSpec{}, fmt.Errorf("read %s: %w", releaseFile, err)
 	}
-	var spec v1alpha1.ReleaseSpec
+	var spec platformv1.ReleaseSpec
 	if err := sigyaml.UnmarshalStrict(raw, &spec); err != nil {
-		return v1alpha1.ReleaseSpec{}, fmt.Errorf("parse %s: %w", releaseFile, err)
+		return platformv1.ReleaseSpec{}, fmt.Errorf("parse %s: %w", releaseFile, err)
 	}
 	if spec.Version == "" {
-		return v1alpha1.ReleaseSpec{}, fmt.Errorf("%s: version is required", releaseFile)
+		return platformv1.ReleaseSpec{}, fmt.Errorf("%s: version is required", releaseFile)
 	}
 	return spec, nil
 }

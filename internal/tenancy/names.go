@@ -5,7 +5,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 const (
@@ -20,10 +21,10 @@ const (
 
 var QuotaGVK = schema.GroupVersionKind{Group: "aaq.kubevirt.io", Version: "v1alpha1", Kind: "ApplicationAwareResourceQuota"}
 
-func ProjectObjectLabels(project v1alpha1.Project) map[string]string {
-	return v1alpha1.TenantLabels("Project", project.Name, project.Spec.TenantRef, project.Name)
+func ProjectObjectLabels(project iamv1.Project) map[string]string {
+	return commonv1.TenantLabels("Project", project.Name, project.Spec.TenantRef, project.Name)
 }
 
-func TenantObjectLabels(tenant v1alpha1.Tenant) map[string]string {
-	return v1alpha1.TenantLabels("Tenant", tenant.Name, tenant.Name, "")
+func TenantObjectLabels(tenant iamv1.Tenant) map[string]string {
+	return commonv1.TenantLabels("Tenant", tenant.Name, tenant.Name, "")
 }

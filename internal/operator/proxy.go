@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -21,7 +21,7 @@ const (
 	proxyReadyzPath     = "/readyz"
 )
 
-var proxyAddon = Addon{Name: "proxy", Condition: v1alpha1.ConditionProxyReady, Render: RenderProxy}
+var proxyAddon = Addon{Name: "proxy", Condition: platformv1.ConditionProxyReady, Render: RenderProxy}
 
 var proxyDeploymentGVK = schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
 

@@ -12,11 +12,11 @@ import { renderPanel } from "../test/renderPanel";
 import { detailFacts, specificationJSON } from "./detailFacts";
 import { definitionFor, definitions } from "./registry";
 import { ResourceDetailPage } from "./ResourceDetailPage";
+import { apiRoot } from "../api/groups";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
 const hello = { type: "hello", expiresAt: "2026-10-09T00:00:00Z", limits: { maxSubscriptions: 64 } };
 const fixtures = import.meta.glob("../fixtures/*.json", { eager: true, import: "default" }) as Record<string, KubeList>;
-const root = "/apis/bedrock.cloudyfolks.io/v1alpha1";
 const secretPath = "/api/v1/namespaces/acme-web/secrets/ci-docker";
 
 function fixture(plural: string, name?: string): KubeObject {
@@ -51,7 +51,7 @@ function renderDetail(options: {
   const object = fixture(plural, name);
   const scope = def.perspective === "project" ? "/p/:project" : "/admin";
   const base = def.perspective === "project" ? "/p/web" : "/admin";
-  const apiBase = def.scope === "Namespaced" ? `${root}/namespaces/acme-web` : root;
+  const apiBase = def.scope === "Namespaced" ? `${apiRoot(def.plural)}/namespaces/acme-web` : apiRoot(def.plural);
   const element = plural === "registrycredentials" ? <RegistryCredentialDetailPage /> : <ResourceDetailPage def={def} />;
   return renderPanel(
     <Routes>
@@ -157,7 +157,7 @@ describe("ResourceDetailPage", () => {
   });
 
   it.each([
-    ["objectstoragebuckets", "https://s3.lab.example.test", "5 GiB"],
+    ["buckets", "https://s3.lab.example.test", "5 GiB"],
     ["registries", "registry.lab.example.test", "2 GiB"],
     ["containers", "10.100.0.11", "2/2"],
     ["builds", "registry.example.test/acme/shop:1", "Result image"],

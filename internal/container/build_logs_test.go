@@ -17,7 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 var cnbContainers = []string{"git-clone", "analyzer", "detector", "restorer", "builder"}
@@ -385,7 +385,7 @@ func TestBuildLogsAreGoneWhenTheBuildEndedAndThePodIsGone(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedBuildPlatform(t, c)
 	build := createBuild(t, c, ns, "old", noBuildMutation)
-	updateStatus(t, c, &build, func(b *v1alpha1.Build) { b.Status.Phase = v1alpha1.BuildPhaseSucceeded })
+	updateStatus(t, c, &build, func(b *computev1.Build) { b.Status.Phase = computev1.BuildPhaseSucceeded })
 	api := newFakeBuildAPI(t, nil)
 	server := serveHandler(t, BuildLogs(api.deps()), c, client.ObjectKey{Namespace: ns, Name: "old"})
 	for _, query := range []string{"/", "/?follow=true"} {
@@ -514,7 +514,7 @@ func TestBuildLogsAreGoneWhenOnlyAForgedPodRemains(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedBuildPlatform(t, c)
 	build := createBuild(t, c, ns, "old", noBuildMutation)
-	updateStatus(t, c, &build, func(b *v1alpha1.Build) { b.Status.Phase = v1alpha1.BuildPhaseSucceeded })
+	updateStatus(t, c, &build, func(b *computev1.Build) { b.Status.Phase = computev1.BuildPhaseSucceeded })
 	forged := forgedBuildPod(t, c, ns, "old-forged", "old")
 	setPodProgress(t, c, &forged, exited(0), runningState(), corev1.PodRunning)
 	api := newFakeBuildAPI(t, map[string]string{"old-forged/git-clone": "forged\n", "old-forged/build": "forged\n"})

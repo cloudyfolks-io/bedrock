@@ -79,7 +79,7 @@ Turn it off (for example before a planned change):
 
 ```
 kubectl apply -f - <<YAML
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: Setting
 metadata:
   name: certificates.auto-renew
@@ -294,7 +294,7 @@ the cluster CA in the kubelet kubeconfig `/var/lib/k0s/kubelet.conf`.
    kubectl get hosts -o custom-columns=NAME:.metadata.name,ETCD:.status.checks.etcdHealthy
    kubectl get cluster -o jsonpath='{.items[0].status.phase}{"\n"}'
    kubectl apply -f - <<YAML
-   apiVersion: bedrock.cloudyfolks.io/v1alpha1
+   apiVersion: platform.cloudyfolks.io/v1alpha1
    kind: Setting
    metadata:
      name: certificates.auto-renew

@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
@@ -84,8 +84,8 @@ table inet bedrock_legs {
 }
 `
 
-func RenderLegsRuleset(legs []v1alpha1.TenantLegSpec) (string, error) {
-	sorted := slices.SortedFunc(slices.Values(legs), func(a, b v1alpha1.TenantLegSpec) int {
+func RenderLegsRuleset(legs []platformv1.TenantLegSpec) (string, error) {
+	sorted := slices.SortedFunc(slices.Values(legs), func(a, b platformv1.TenantLegSpec) int {
 		return strings.Compare(a.Interface, b.Interface)
 	})
 	names := make([]string, len(sorted))
@@ -104,7 +104,7 @@ func RenderLegsRuleset(legs []v1alpha1.TenantLegSpec) (string, error) {
 	return fmt.Sprintf(legsRulesetTemplate, "{ "+strings.Join(names, ", ")+" }", sources.String()), nil
 }
 
-func sourceRules(leg v1alpha1.TenantLegSpec) (string, error) {
+func sourceRules(leg platformv1.TenantLegSpec) (string, error) {
 	var v4, v6 []string
 	for _, source := range slices.Sorted(slices.Values(leg.AllowSources)) {
 		prefix, err := netip.ParsePrefix(source)

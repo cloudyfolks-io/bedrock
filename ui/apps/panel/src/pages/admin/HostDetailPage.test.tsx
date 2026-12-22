@@ -29,8 +29,8 @@ function render(object: KubeObject, allow: (check: Check) => boolean = () => tru
       allow,
       api: {
         ...openApiRoutes(),
-        [`GET /apis/bedrock.cloudyfolks.io/v1alpha1/hosts/${object.metadata.name}`]: { body: object },
-        [`PATCH /apis/bedrock.cloudyfolks.io/v1alpha1/hosts/${object.metadata.name}`]: { body: object },
+        [`GET /apis/platform.cloudyfolks.io/v1alpha1/hosts/${object.metadata.name}`]: { body: object },
+        [`PATCH /apis/platform.cloudyfolks.io/v1alpha1/hosts/${object.metadata.name}`]: { body: object },
       },
     },
   );

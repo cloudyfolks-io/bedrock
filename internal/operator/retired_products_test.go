@@ -3,7 +3,7 @@ package operator
 import (
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -20,11 +20,11 @@ func TestReleaseWithoutTheBuildComponentStartsNoBuildControllers(t *testing.T) {
 	if err := setupBuild(nil, release.Bundle{}); err != nil {
 		t.Fatal(err)
 	}
-	other := release.Bundle{Spec: v1alpha1.ReleaseSpec{Components: []v1alpha1.ReleaseComponent{{Name: "bedrock"}, {Name: "kata"}}}}
+	other := release.Bundle{Spec: platformv1.ReleaseSpec{Components: []platformv1.ReleaseComponent{{Name: "bedrock"}, {Name: "kata"}}}}
 	if err := setupBuild(nil, other); err != nil {
 		t.Fatal(err)
 	}
-	with := release.Bundle{Spec: v1alpha1.ReleaseSpec{Components: []v1alpha1.ReleaseComponent{{Name: "bedrock"}, {Name: "build"}}}}
+	with := release.Bundle{Spec: platformv1.ReleaseSpec{Components: []platformv1.ReleaseComponent{{Name: "bedrock"}, {Name: "build"}}}}
 	if !release.Includes(with, "build") || release.Includes(other, "build") {
 		t.Fatal("the build component decides whether the release includes the Build product")
 	}

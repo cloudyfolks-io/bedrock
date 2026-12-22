@@ -98,7 +98,7 @@ panel_fresh_fixture() (
   images_cluster_image "$manifest" 3>&-
   compute_prepare 3>&-
   compute_vm 3>&-
-  vm_uid=$("${api[@]}" -n "$NS" get virtualmachine.bedrock.cloudyfolks.io vm1 -o jsonpath='{.metadata.uid}')
+  vm_uid=$("${api[@]}" -n "$NS" get virtualmachine.compute.cloudyfolks.io vm1 -o jsonpath='{.metadata.uid}')
   [[ $vm_uid =~ $uid_pattern ]]
   [[ $("${api[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}') == "$guest_uid" ]]
   [[ -s $TOKEN_DIR/admin && -s $TOKEN_DIR/carol ]]

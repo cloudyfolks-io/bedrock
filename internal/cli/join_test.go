@@ -26,7 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
@@ -1057,7 +1057,7 @@ func TestRunJoinRefusesAHostWithoutNftForTenantLegs(t *testing.T) {
 	token, err := k0s.EncodeToken(k0s.Token{
 		Version: "v0.1.0-test", Roles: []string{"workload"}, K0sToken: "tok",
 		VIP: "10.0.10.10", K0sVersion: "1.36.3+k0s.0", SupportedOS: []string{"ubuntu-24.04"},
-		TenantLegs: []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}},
+		TenantLegs: []platformv1.TenantLegSpec{{Interface: "br-public.30"}},
 	})
 	if err != nil {
 		t.Fatal(err)

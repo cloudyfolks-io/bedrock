@@ -13,15 +13,17 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
 func labelsOf(namespace, name string) map[string]string {
-	return v1alpha1.TenantLabels(Kind, name, "acme", "web")
+	return commonv1.TenantLabels(Kind, name, "acme", "web")
 }
 
-func resolveContainer(t *testing.T, c client.Client, container v1alpha1.Container) (RenderInput, *Gate) {
+func resolveContainer(t *testing.T, c client.Client, container computev1.Container) (RenderInput, *Gate) {
 	t.Helper()
 	in, gate, err := newResolver(c).Resolve(context.Background(), container, labelsOf(container.Namespace, container.Name))
 	must(t, err)
@@ -38,7 +40,7 @@ func requireGate(t *testing.T, gate *Gate, reason string) {
 func TestResolveFillsTheRenderInput(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
 		s.Network.SecurityGroups = []string{"web"}
 		s.Network.Address = "10.100.0.50"
 	})
@@ -50,7 +52,7 @@ func TestResolveFillsTheRenderInput(t *testing.T) {
 	if !reflect.DeepEqual(in.NIC, want) {
 		t.Fatalf("nic %+v", in.NIC)
 	}
-	if in.RuntimeClass != "kata" || in.Container.Name != "web" || in.Labels[v1alpha1.LabelKind] != "Container" {
+	if in.RuntimeClass != "kata" || in.Container.Name != "web" || in.Labels[commonv1.LabelKind] != "Container" {
 		t.Fatalf("input %+v", in)
 	}
 }
@@ -59,8 +61,8 @@ func TestResolveRefusesAnotherNamespaceWithoutLabelsInTheController(t *testing.T
 	if _, ok := OwnerLabels("web", corev1Namespace(nil)); ok {
 		t.Fatal("a namespace without labels is not a project")
 	}
-	labels, ok := OwnerLabels("web", corev1Namespace(map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"}))
-	if !ok || !reflect.DeepEqual(labels, v1alpha1.TenantLabels("Container", "web", "acme", "web")) {
+	labels, ok := OwnerLabels("web", corev1Namespace(map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "web"}))
+	if !ok || !reflect.DeepEqual(labels, commonv1.TenantLabels("Container", "web", "acme", "web")) {
 		t.Fatalf("labels %v %v", labels, ok)
 	}
 }
@@ -68,7 +70,7 @@ func TestResolveRefusesAnotherNamespaceWithoutLabelsInTheController(t *testing.T
 func TestResolveSubnetNotFound(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Network.SubnetRef = "missing" })
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Network.SubnetRef = "missing" })
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonSubnetNotFound)
 }
@@ -77,7 +79,7 @@ func TestResolveSubnetNotReady(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createSubnet(t, c, ns, "slow", metav1.ConditionFalse)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Network.SubnetRef = "slow" })
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Network.SubnetRef = "slow" })
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonSubnetNotReady)
 }
@@ -85,12 +87,12 @@ func TestResolveSubnetNotReady(t *testing.T) {
 func TestResolveSubnetNetworkWithoutVpc(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	other := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "novpc" + uniqueNamespaceSuffix()}, Spec: v1alpha1.NetworkSpec{TenantRef: "novpc", CIDRs: []string{"10.200.0.0/16"}}}
+	other := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "novpc" + uniqueNamespaceSuffix()}, Spec: networkv1.NetworkSpec{TenantRef: "novpc", CIDRs: []string{"10.200.0.0/16"}}}
 	createObject(t, c, other)
-	subnet := &v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "orphan"}, Spec: v1alpha1.SubnetSpec{NetworkRef: other.Name, CIDR: "10.200.0.0/24"}}
+	subnet := &networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "orphan"}, Spec: networkv1.SubnetSpec{NetworkRef: other.Name, CIDR: "10.200.0.0/24"}}
 	createObject(t, c, subnet)
-	updateStatus(t, c, subnet, func(s *v1alpha1.Subnet) { s.Status.Conditions = readyConditions(metav1.ConditionTrue) })
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Network.SubnetRef = "orphan" })
+	updateStatus(t, c, subnet, func(s *networkv1.Subnet) { s.Status.Conditions = readyConditions(metav1.ConditionTrue) })
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Network.SubnetRef = "orphan" })
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonSubnetNotReady)
 	if !strings.Contains(gate.Message, "network") {
@@ -106,10 +108,10 @@ func TestResolveDNSServersOfTheSubnetThenOfTheSetting(t *testing.T) {
 	if gate != nil || len(in.DNSServers) != 0 {
 		t.Fatalf("gate %+v dns %v", gate, in.DNSServers)
 	}
-	custom := &v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "custom"}, Spec: v1alpha1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.1.0/24", DNSServers: []string{"10.100.1.2"}}}
+	custom := &networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "custom"}, Spec: networkv1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.1.0/24", DNSServers: []string{"10.100.1.2"}}}
 	createObject(t, c, custom)
-	updateStatus(t, c, custom, func(s *v1alpha1.Subnet) { s.Status.Conditions = readyConditions(metav1.ConditionTrue) })
-	withDNS := createContainer(t, c, ns, "dns", func(s *v1alpha1.ContainerSpec) { s.Network.SubnetRef = "custom" })
+	updateStatus(t, c, custom, func(s *networkv1.Subnet) { s.Status.Conditions = readyConditions(metav1.ConditionTrue) })
+	withDNS := createContainer(t, c, ns, "dns", func(s *computev1.ContainerSpec) { s.Network.SubnetRef = "custom" })
 	in, gate = resolveContainer(t, c, withDNS)
 	if gate != nil || !reflect.DeepEqual(in.DNSServers, []string{"10.100.1.2"}) {
 		t.Fatalf("gate %+v dns %v", gate, in.DNSServers)
@@ -119,7 +121,7 @@ func TestResolveDNSServersOfTheSubnetThenOfTheSetting(t *testing.T) {
 func TestResolveAddressOutsideSubnet(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Network.Address = "10.101.0.5" })
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Network.Address = "10.101.0.5" })
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonAddressOutsideSubnet)
 }
@@ -127,7 +129,7 @@ func TestResolveAddressOutsideSubnet(t *testing.T) {
 func TestResolveAddressReserved(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Network.Address = "10.100.0.0" })
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Network.Address = "10.100.0.0" })
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonAddressReserved)
 }
@@ -135,7 +137,7 @@ func TestResolveAddressReserved(t *testing.T) {
 func TestResolveAddressPinnedByAnOlderContainer(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	pin := func(s *v1alpha1.ContainerSpec) { s.Network.Address = "10.100.0.60" }
+	pin := func(s *computev1.ContainerSpec) { s.Network.Address = "10.100.0.60" }
 	first := createContainer(t, c, ns, "first", pin)
 	time.Sleep(1100 * time.Millisecond)
 	second := createContainer(t, c, ns, "second", pin)
@@ -153,7 +155,7 @@ func TestResolveAddressAllocatedToAnotherPod(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createFabricIP(t, c, "other-pod."+ns, ns, "other-pod", network.FabricName(ns, "default"), "10.100.0.70")
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Network.Address = "10.100.0.70" })
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Network.Address = "10.100.0.70" })
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonAddressInUse)
 }
@@ -161,7 +163,7 @@ func TestResolveAddressAllocatedToAnotherPod(t *testing.T) {
 func TestResolveAddressHeldByAPodOfTheSameContainerIsFree(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Network.Address = "10.100.0.80" })
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Network.Address = "10.100.0.80" })
 	createPod(t, c, ns, "web-6d8f-abcde", "web")
 	createFabricIP(t, c, "web-6d8f-abcde."+ns, ns, "web-6d8f-abcde", network.FabricName(ns, "default"), "10.100.0.80")
 	if _, gate := resolveContainer(t, c, container); gate != nil {
@@ -174,7 +176,7 @@ func TestResolveSecurityGroupNotReady(t *testing.T) {
 	ns := seedPlatform(t, c)
 	createSecurityGroup(t, c, ns, "slow", metav1.ConditionFalse)
 	for _, name := range []string{"slow", "missing"} {
-		container := createContainer(t, c, ns, "web-"+name, func(s *v1alpha1.ContainerSpec) { s.Network.SecurityGroups = []string{name} })
+		container := createContainer(t, c, ns, "web-"+name, func(s *computev1.ContainerSpec) { s.Network.SecurityGroups = []string{name} })
 		_, gate := resolveContainer(t, c, container)
 		requireGate(t, gate, ReasonSecurityGroupNotReady)
 	}
@@ -198,8 +200,8 @@ func TestResolveWaitsForTheDefaultGroup(t *testing.T) {
 func TestResolveVolumeNotFound(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
-		s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "missing", MountPath: "/data"}}
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
+		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "missing", MountPath: "/data"}}
 	})
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonVolumeNotFound)
@@ -211,8 +213,8 @@ func TestResolveVolumeClassUnsupported(t *testing.T) {
 	createVolume(t, c, ns, "block", "block")
 	createVolume(t, c, ns, "classless", "")
 	for _, name := range []string{"block", "classless"} {
-		container := createContainer(t, c, ns, "web-"+name, func(s *v1alpha1.ContainerSpec) {
-			s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: name, MountPath: "/data"}}
+		container := createContainer(t, c, ns, "web-"+name, func(s *computev1.ContainerSpec) {
+			s.Volumes = []computev1.ContainerVolume{{VolumeRef: name, MountPath: "/data"}}
 		})
 		_, gate := resolveContainer(t, c, container)
 		requireGate(t, gate, ReasonVolumeClassUnsupported)
@@ -223,8 +225,8 @@ func TestResolveVolumeInUse(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createVolume(t, c, ns, "shared", "filesystem")
-	mount := func(s *v1alpha1.ContainerSpec) {
-		s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "shared", MountPath: "/data"}}
+	mount := func(s *computev1.ContainerSpec) {
+		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "shared", MountPath: "/data"}}
 	}
 	first := createContainer(t, c, ns, "first", mount)
 	time.Sleep(1100 * time.Millisecond)
@@ -244,17 +246,17 @@ func TestResolveVolumeUsedByAVirtualMachine(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createVolume(t, c, ns, "disk", "filesystem")
-	vm := &v1alpha1.VirtualMachine{
+	vm := &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "vm1"},
-		Spec: v1alpha1.VirtualMachineSpec{
-			InstanceType: "u1.nano", RootDisk: v1alpha1.VMRootDisk{SizeGi: 1},
-			Disks: []v1alpha1.VMDisk{{VolumeRef: "disk"}}, Running: true,
+		Spec: computev1.VirtualMachineSpec{
+			InstanceType: "u1.nano", RootDisk: computev1.VMRootDisk{SizeGi: 1},
+			Disks: []computev1.VMDisk{{VolumeRef: "disk"}}, Running: true,
 		},
 	}
 	createObject(t, c, vm)
 	time.Sleep(1100 * time.Millisecond)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
-		s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "disk", MountPath: "/data"}}
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
+		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "disk", MountPath: "/data"}}
 	})
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonVolumeInUse)
@@ -307,11 +309,11 @@ func TestResolvePullSecretNotFound(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createPullSecret(t, c, ns, "registry")
-	good := createContainer(t, c, ns, "good", func(s *v1alpha1.ContainerSpec) { s.ImagePullSecrets = []string{"registry"} })
+	good := createContainer(t, c, ns, "good", func(s *computev1.ContainerSpec) { s.ImagePullSecrets = []string{"registry"} })
 	if _, gate := resolveContainer(t, c, good); gate != nil {
 		t.Fatalf("gate %+v", gate)
 	}
-	bad := createContainer(t, c, ns, "bad", func(s *v1alpha1.ContainerSpec) { s.ImagePullSecrets = []string{"registry", "missing"} })
+	bad := createContainer(t, c, ns, "bad", func(s *computev1.ContainerSpec) { s.ImagePullSecrets = []string{"registry", "missing"} })
 	_, gate := resolveContainer(t, c, bad)
 	requireGate(t, gate, ReasonPullSecretNotFound)
 }
@@ -320,7 +322,7 @@ func TestResolveRefusesAPullSecretWithoutADockerConfig(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createObject(t, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "kept"}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"username": []byte("robot")}})
-	container := createContainer(t, c, ns, "kept-pull", func(s *v1alpha1.ContainerSpec) { s.ImagePullSecrets = []string{"kept"} })
+	container := createContainer(t, c, ns, "kept-pull", func(s *computev1.ContainerSpec) { s.ImagePullSecrets = []string{"kept"} })
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonSecretTypeInvalid)
 }
@@ -347,19 +349,19 @@ func TestVolumeHolderPrefersTheOldestConsumer(t *testing.T) {
 	at := func(seconds int) metav1.Time {
 		return metav1.NewTime(time.Date(2026, 10, 19, 10, 0, seconds, 0, time.UTC))
 	}
-	vm := v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "vm", CreationTimestamp: at(5)}, Spec: v1alpha1.VirtualMachineSpec{Disks: []v1alpha1.VMDisk{{VolumeRef: "data"}}}}
-	older := v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "older", CreationTimestamp: at(1)}, Spec: v1alpha1.ContainerSpec{Volumes: []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/d"}}}}
-	newer := v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "newer", CreationTimestamp: at(9)}, Spec: v1alpha1.ContainerSpec{Volumes: []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/d"}}}}
-	other := v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "other", CreationTimestamp: at(0)}, Spec: v1alpha1.ContainerSpec{Volumes: []v1alpha1.ContainerVolume{{VolumeRef: "else", MountPath: "/d"}}}}
-	holder, held := VolumeHolder("data", []v1alpha1.VirtualMachine{vm}, []v1alpha1.Container{newer, older, other})
+	vm := computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "vm", CreationTimestamp: at(5)}, Spec: computev1.VirtualMachineSpec{Disks: []computev1.VMDisk{{VolumeRef: "data"}}}}
+	older := computev1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "older", CreationTimestamp: at(1)}, Spec: computev1.ContainerSpec{Volumes: []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/d"}}}}
+	newer := computev1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "newer", CreationTimestamp: at(9)}, Spec: computev1.ContainerSpec{Volumes: []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/d"}}}}
+	other := computev1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "other", CreationTimestamp: at(0)}, Spec: computev1.ContainerSpec{Volumes: []computev1.ContainerVolume{{VolumeRef: "else", MountPath: "/d"}}}}
+	holder, held := VolumeHolder("data", []computev1.VirtualMachine{vm}, []computev1.Container{newer, older, other})
 	if !held || holder != (Holder{Kind: "Container", Name: "older"}) || holder.String() != "Container/older" {
 		t.Fatalf("holder %+v %v", holder, held)
 	}
-	holder, held = VolumeHolder("data", []v1alpha1.VirtualMachine{vm}, []v1alpha1.Container{newer})
+	holder, held = VolumeHolder("data", []computev1.VirtualMachine{vm}, []computev1.Container{newer})
 	if !held || holder != (Holder{Kind: "VirtualMachine", Name: "vm"}) {
 		t.Fatalf("holder %+v %v", holder, held)
 	}
-	if _, held := VolumeHolder("free", []v1alpha1.VirtualMachine{vm}, []v1alpha1.Container{newer, older}); held {
+	if _, held := VolumeHolder("free", []computev1.VirtualMachine{vm}, []computev1.Container{newer, older}); held {
 		t.Fatal("a free volume has no holder")
 	}
 }
@@ -377,8 +379,8 @@ func TestResolveVolumeMountedByAnInstance(t *testing.T) {
 		"volumes": []any{map[string]any{"name": "hot", "persistentVolumeClaim": map[string]any{"claimName": "hot"}}},
 	}
 	createObject(t, c, instance)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
-		s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "hot", MountPath: "/data"}}
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
+		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "hot", MountPath: "/data"}}
 	})
 	_, gate := resolveContainer(t, c, container)
 	requireGate(t, gate, ReasonVolumeInUse)
@@ -390,7 +392,7 @@ func TestResolveVolumeMountedByAnInstance(t *testing.T) {
 func TestResolveFillsTheAddressList(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
 		s.Network.Addresses = []string{"10.100.0.51", "10.100.0.52"}
 	})
 	in, gate := resolveContainer(t, c, container)
@@ -405,7 +407,7 @@ func TestResolveFillsTheAddressList(t *testing.T) {
 func TestResolveAddressListRefusesAnEntryOutsideTheSubnet(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
 		s.Network.Addresses = []string{"10.100.0.51", "10.101.0.5"}
 	})
 	_, gate := resolveContainer(t, c, container)
@@ -415,7 +417,7 @@ func TestResolveAddressListRefusesAnEntryOutsideTheSubnet(t *testing.T) {
 func TestResolveAddressListRefusesAReservedEntry(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
 		s.Network.Addresses = []string{"10.100.0.51", "10.100.0.0"}
 	})
 	_, gate := resolveContainer(t, c, container)
@@ -425,9 +427,9 @@ func TestResolveAddressListRefusesAReservedEntry(t *testing.T) {
 func TestResolveAddressListIsPinnedByAnOlderContainer(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	first := createContainer(t, c, ns, "first", func(s *v1alpha1.ContainerSpec) { s.Network.Address = "10.100.0.62" })
+	first := createContainer(t, c, ns, "first", func(s *computev1.ContainerSpec) { s.Network.Address = "10.100.0.62" })
 	time.Sleep(1100 * time.Millisecond)
-	second := createContainer(t, c, ns, "second", func(s *v1alpha1.ContainerSpec) {
+	second := createContainer(t, c, ns, "second", func(s *computev1.ContainerSpec) {
 		s.Network.Addresses = []string{"10.100.0.61", "10.100.0.62"}
 	})
 	if _, gate := resolveContainer(t, c, first); gate != nil {
@@ -444,7 +446,7 @@ func TestResolveAddressListRefusesAnEntryHeldByAnotherPod(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createFabricIP(t, c, "other-pod."+ns, ns, "other-pod", network.FabricName(ns, "default"), "10.100.0.72")
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
 		s.Network.Addresses = []string{"10.100.0.71", "10.100.0.72"}
 	})
 	_, gate := resolveContainer(t, c, container)
@@ -454,7 +456,7 @@ func TestResolveAddressListRefusesAnEntryHeldByAnotherPod(t *testing.T) {
 func TestResolveAddressListAcceptsEntriesHeldByItsOwnPods(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
 		s.Network.Addresses = []string{"10.100.0.81", "10.100.0.82"}
 	})
 	createPod(t, c, ns, "web-6d8f-abcde", "web")

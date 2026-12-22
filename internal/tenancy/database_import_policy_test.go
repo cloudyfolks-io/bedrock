@@ -5,7 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,9 +19,9 @@ func TestOnlyAnAdministratorCanChangeTheDatabaseImportMarker(t *testing.T) {
 	const tenant = "t-acme"
 	const username = "system:serviceaccount:t-acme:database-api"
 	mustCreate(t, admin,
-		namespaceNamed(tenant, map[string]string{v1alpha1.LabelTenant: "acme"}),
+		namespaceNamed(tenant, map[string]string{commonv1.LabelTenant: "acme"}),
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: rbacName}, Rules: []rbacv1.PolicyRule{{
-			APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"databases"}, Verbs: []string{"create", "get", "update"},
+			APIGroups: []string{databasev1.GroupVersion.Group}, Resources: []string{"databases"}, Verbs: []string{"create", "get", "update"},
 		}}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: rbacName},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: rbacName},
@@ -28,11 +29,11 @@ func TestOnlyAnAdministratorCanChangeTheDatabaseImportMarker(t *testing.T) {
 		},
 	)
 	actor := actingAs(t, cfg, username, "system:authenticated")
-	database := &v1alpha1.Database{
+	database := &databasev1.Database{
 		ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: tenant, Annotations: map[string]string{
-			v1alpha1.DatabaseImportMarker: "true", v1alpha1.DatabaseImportSource: "databases/orders",
+			databasev1.DatabaseImportMarker: "true", databasev1.DatabaseImportSource: "databases/orders",
 		}},
-		Spec: v1alpha1.DatabaseSpec{Engine: "postgresql", Version: "17", Class: "micro", StorageGi: 20},
+		Spec: databasev1.DatabaseSpec{Engine: "postgresql", Version: "17", Class: "micro", StorageGi: 20},
 	}
 	// Exercise a successful probe before the policy takes effect.
 	if err := denyCreate(admin, admin, database)(); err != nil {
@@ -44,10 +45,10 @@ func TestOnlyAnAdministratorCanChangeTheDatabaseImportMarker(t *testing.T) {
 	}
 	ordinary := database.DeepCopy()
 	ordinary.Name = "ordinary"
-	delete(ordinary.Annotations, v1alpha1.DatabaseImportMarker)
+	delete(ordinary.Annotations, databasev1.DatabaseImportMarker)
 	mustCreate(t, actor, ordinary)
 	mustCreate(t, admin, database)
-	delete(database.Annotations, v1alpha1.DatabaseImportMarker)
+	delete(database.Annotations, databasev1.DatabaseImportMarker)
 	if err := actor.Update(ctx, database); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "database import marker") {
 		t.Fatalf("a database service account could remove the import marker: %v", err)
 	}

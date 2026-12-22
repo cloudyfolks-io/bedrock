@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 // oneWorker provisions the cluster prod with the worker a and its VM.
@@ -41,7 +41,7 @@ func legacyWorker(t *testing.T, h *harness) {
 		Data:       map[string][]byte{"userdata": []byte("#cloud-config legacy TOKEN-A")},
 	})
 	vm, _ := h.vm("prod-a")
-	vm.Spec.CloudInit = &v1alpha1.VMCloudInit{SecretRef: "prod-a-cloudinit"}
+	vm.Spec.CloudInit = &computev1.VMCloudInit{SecretRef: "prod-a-cloudinit"}
 	if err := h.client.Update(ctx, &vm); err != nil {
 		t.Fatal(err)
 	}
@@ -73,14 +73,14 @@ func TestTheSecretOfTheWorkerVMIsNeverDeleted(t *testing.T) {
 	oneWorker(t, h)
 	vm, _ := h.vm("prod-a")
 	vmOwned := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "prod-a-cloudinit", OwnerReferences: []metav1.OwnerReference{{
-		APIVersion: v1alpha1.GroupVersion.String(), Kind: "VirtualMachine", Name: vm.Name, UID: "uid-vm-prod-a", Controller: ptr.To(true),
+		APIVersion: computev1.GroupVersion.String(), Kind: "VirtualMachine", Name: vm.Name, UID: "uid-vm-prod-a", Controller: ptr.To(true),
 	}}}}
 	h.create(vmOwned)
 	h.reconcile("prod")
 	if _, found := h.secret("prod-a-cloudinit"); !found {
 		t.Fatal("the Secret of the VM must stay")
 	}
-	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Workers = nil })
+	h.setSpec("prod", func(c *computev1.KubernetesCluster) { c.Spec.Workers = nil })
 	h.reconcile("prod")
 	h.reconcile("prod")
 	if _, found := h.secret("prod-a-cloudinit"); !found {
@@ -129,7 +129,7 @@ func TestAForeignSecretWithTheJoinNameIsAConflict(t *testing.T) {
 	if _, found := h.vm("prod-a"); found {
 		t.Fatal("no VM while the join Secret is not the cluster's")
 	}
-	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Workers = nil })
+	h.setSpec("prod", func(c *computev1.KubernetesCluster) { c.Spec.Workers = nil })
 	h.reconcile("prod")
 	if _, found := h.secret("prod-a-join"); !found {
 		t.Fatal("the removal of the worker must not delete a foreign Secret")

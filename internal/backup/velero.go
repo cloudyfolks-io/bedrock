@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/target"
 )
 
@@ -20,8 +20,8 @@ const (
 	csiTimeout          = "10m0s"
 	operationTimeout    = "4h0m0s"
 	snapshotClassLabel  = "velero.io/csi-volumesnapshot-class"
-	virtualMachineGroup = "virtualmachines.bedrock.cloudyfolks.io"
-	volumeGroup         = "volumes.bedrock.cloudyfolks.io"
+	virtualMachineGroup = "virtualmachines.compute.cloudyfolks.io"
+	volumeGroup         = "volumes.storage.cloudyfolks.io"
 	snapshotSecretName  = "rook-csi-rbd-provisioner"
 	snapshotSecretNS    = "rook-ceph"
 	snapshotClusterID   = "rook-ceph"
@@ -56,7 +56,7 @@ func objectOf(kind, name string, labels map[string]string, spec map[string]any) 
 }
 
 func ownLabels(kind, name string) map[string]string {
-	return map[string]string{v1alpha1.LabelKind: kind, v1alpha1.LabelName: name}
+	return map[string]string{commonv1.LabelKind: kind, commonv1.LabelName: name}
 }
 
 func StorageLocation(t target.Target, caPEM []byte) *unstructured.Unstructured {
@@ -131,7 +131,7 @@ func BackupSpec(scope Scope, vm string, ttl time.Duration) map[string]any {
 		"includedNamespaces": anyList(scope.Namespace),
 		"orLabelSelectors": []any{
 			map[string]any{"matchLabels": map[string]any{BackupVMLabel: vm}},
-			map[string]any{"matchLabels": anyLabels(v1alpha1.TenantLabels("VirtualMachine", vm, scope.Tenant, scope.Project))},
+			map[string]any{"matchLabels": anyLabels(commonv1.TenantLabels("VirtualMachine", vm, scope.Tenant, scope.Project))},
 		},
 		"storageLocation":          LocationName,
 		"snapshotVolumes":          true,
@@ -144,7 +144,7 @@ func BackupSpec(scope Scope, vm string, ttl time.Duration) map[string]any {
 }
 
 func vmbObjectLabels(scope Scope, vmb string) map[string]string {
-	return v1alpha1.TenantLabels("VirtualMachineBackup", vmb, scope.Tenant, scope.Project)
+	return commonv1.TenantLabels("VirtualMachineBackup", vmb, scope.Tenant, scope.Project)
 }
 
 func Schedule(scope Scope, vmb, vm, cron string, ttl time.Duration) *unstructured.Unstructured {
@@ -209,13 +209,13 @@ func RestoreModifiers(scope Scope, vmr string) *corev1.ConfigMap {
 	})
 	return &corev1.ConfigMap{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-		ObjectMeta: metav1.ObjectMeta{Name: modifiersName(scope, vmr), Namespace: VeleroNamespace, Labels: v1alpha1.TenantLabels("VirtualMachineRestore", vmr, scope.Tenant, scope.Project)},
+		ObjectMeta: metav1.ObjectMeta{Name: modifiersName(scope, vmr), Namespace: VeleroNamespace, Labels: commonv1.TenantLabels("VirtualMachineRestore", vmr, scope.Tenant, scope.Project)},
 		Data:       map[string]string{modifiersKey: string(rules)},
 	}
 }
 
 func Restore(scope Scope, vmr, backupID string) *unstructured.Unstructured {
-	return objectOf("Restore", VeleroName("vmr", scope.Namespace, vmr), v1alpha1.TenantLabels("VirtualMachineRestore", vmr, scope.Tenant, scope.Project), map[string]any{
+	return objectOf("Restore", VeleroName("vmr", scope.Namespace, vmr), commonv1.TenantLabels("VirtualMachineRestore", vmr, scope.Tenant, scope.Project), map[string]any{
 		"backupName":             backupID,
 		"includedNamespaces":     anyList(scope.Namespace),
 		"restorePVs":             true,
@@ -226,5 +226,5 @@ func Restore(scope Scope, vmr, backupID string) *unstructured.Unstructured {
 }
 
 func DeleteBackupRequest(scope Scope, backupName string) *unstructured.Unstructured {
-	return objectOf("DeleteBackupRequest", VeleroName("del", scope.Namespace, backupName), v1alpha1.TenantLabels("DeleteBackupRequest", backupName, scope.Tenant, scope.Project), map[string]any{"backupName": backupName})
+	return objectOf("DeleteBackupRequest", VeleroName("del", scope.Namespace, backupName), commonv1.TenantLabels("DeleteBackupRequest", backupName, scope.Tenant, scope.Project), map[string]any{"backupName": backupName})
 }

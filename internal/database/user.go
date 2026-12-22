@@ -19,7 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/credential"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
@@ -30,10 +31,10 @@ const UserKind = "DatabaseUser"
 
 func statusEqual(current, desired client.Object) bool {
 	switch typed := current.(type) {
-	case *v1alpha1.DatabaseUser:
-		return equality.Semantic.DeepEqual(typed.Status, desired.(*v1alpha1.DatabaseUser).Status)
-	case *v1alpha1.DatabaseSchema:
-		return equality.Semantic.DeepEqual(typed.Status, desired.(*v1alpha1.DatabaseSchema).Status)
+	case *databasev1.DatabaseUser:
+		return equality.Semantic.DeepEqual(typed.Status, desired.(*databasev1.DatabaseUser).Status)
+	case *databasev1.DatabaseSchema:
+		return equality.Semantic.DeepEqual(typed.Status, desired.(*databasev1.DatabaseSchema).Status)
 	}
 	return false
 }
@@ -43,16 +44,16 @@ type UserReconciler struct {
 	Engine EngineFactory
 }
 
-func UsernameOf(user v1alpha1.DatabaseUser) string {
+func UsernameOf(user databasev1.DatabaseUser) string {
 	if user.Spec.Username != "" {
 		return user.Spec.Username
 	}
 	return user.Name
 }
 
-func UserSecretName(user v1alpha1.DatabaseUser) string { return user.Name + "-db" }
+func UserSecretName(user databasev1.DatabaseUser) string { return user.Name + "-db" }
 
-func GrantsHash(username string, grants []v1alpha1.DatabaseGrant) string {
+func GrantsHash(username string, grants []databasev1.DatabaseGrant) string {
 	entries := make([]string, len(grants))
 	for i, grant := range grants {
 		entries[i] = grant.Database + ":" + grant.Level
@@ -62,12 +63,12 @@ func GrantsHash(username string, grants []v1alpha1.DatabaseGrant) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-func passwordDigest(user v1alpha1.DatabaseUser, password string) string {
+func passwordDigest(user databasev1.DatabaseUser, password string) string {
 	sum := sha256.Sum256([]byte(string(user.UID) + "|" + password))
 	return hex.EncodeToString(sum[:])
 }
 
-func validateUser(user v1alpha1.DatabaseUser) string {
+func validateUser(user databasev1.DatabaseUser) string {
 	username := UsernameOf(user)
 	if !postgres.ValidIdentifier(username) {
 		return "the user name " + username + " must match ^[a-z][a-z0-9_]{1,62}$; set spec.username"
@@ -76,7 +77,7 @@ func validateUser(user v1alpha1.DatabaseUser) string {
 }
 
 func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var user v1alpha1.DatabaseUser
+	var user databasev1.DatabaseUser
 	if err := r.Client.Get(ctx, req.NamespacedName, &user); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -93,9 +94,9 @@ func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	return result(outcome), nil
 }
 
-func (r *UserReconciler) writeStatus(ctx context.Context, user v1alpha1.DatabaseUser, outcome accessOutcome) error {
-	return updateStatus(ctx, r.Client, client.ObjectKeyFromObject(&user), func() *v1alpha1.DatabaseUser { return &v1alpha1.DatabaseUser{} }, func(current *v1alpha1.DatabaseUser) {
-		v1alpha1.SetCondition(&current.Status.Conditions, readyCondition(outcome, current.Generation))
+func (r *UserReconciler) writeStatus(ctx context.Context, user databasev1.DatabaseUser, outcome accessOutcome) error {
+	return updateStatus(ctx, r.Client, client.ObjectKeyFromObject(&user), func() *databasev1.DatabaseUser { return &databasev1.DatabaseUser{} }, func(current *databasev1.DatabaseUser) {
+		commonv1.SetCondition(&current.Status.Conditions, readyCondition(outcome, current.Generation))
 		current.Status.ObservedGeneration = current.Generation
 		current.Status.Username = UsernameOf(*current)
 		if outcome.ready() {
@@ -104,7 +105,7 @@ func (r *UserReconciler) writeStatus(ctx context.Context, user v1alpha1.Database
 	})
 }
 
-func (r *UserReconciler) converge(ctx context.Context, user *v1alpha1.DatabaseUser) (accessOutcome, error) {
+func (r *UserReconciler) converge(ctx context.Context, user *databasev1.DatabaseUser) (accessOutcome, error) {
 	if problem := validateUser(*user); problem != "" {
 		return accessOutcome{reason: ReasonInvalidSpec, message: problem, requeue: accessBackoff}, nil
 	}
@@ -156,10 +157,10 @@ func (r *UserReconciler) converge(ctx context.Context, user *v1alpha1.DatabaseUs
 }
 
 func adopting(obj metav1.Object) bool {
-	return obj.GetAnnotations()[v1alpha1.AnnotationAdopt] == "true"
+	return obj.GetAnnotations()[databasev1.AnnotationAdopt] == "true"
 }
 
-func (r *UserReconciler) chosenPassword(ctx context.Context, user v1alpha1.DatabaseUser) (string, *accessOutcome, error) {
+func (r *UserReconciler) chosenPassword(ctx context.Context, user databasev1.DatabaseUser) (string, *accessOutcome, error) {
 	ref := user.Spec.PasswordSecretRef
 	if ref == nil {
 		return "", nil, nil
@@ -186,8 +187,8 @@ func orBlocked(blocked *accessOutcome) accessOutcome {
 	return *blocked
 }
 
-func project(db v1alpha1.Database) Project {
-	return Project{Namespace: db.Namespace, Tenant: db.Labels[v1alpha1.LabelTenant], Name: db.Labels[v1alpha1.LabelProject]}
+func project(db databasev1.Database) Project {
+	return Project{Namespace: db.Namespace, Tenant: db.Labels[commonv1.LabelTenant], Name: db.Labels[commonv1.LabelProject]}
 }
 
 type Endpoint struct {
@@ -195,15 +196,15 @@ type Endpoint struct {
 	Port int32
 }
 
-func endpointOf(db v1alpha1.Database) (Endpoint, bool) {
+func endpointOf(db databasev1.Database) (Endpoint, bool) {
 	if len(db.Status.Addresses) == 0 || db.Status.Addresses[0].IP == "" {
 		return Endpoint{}, false
 	}
 	return Endpoint{Host: db.Status.Addresses[0].IP, Port: db.Status.Addresses[0].Port}, true
 }
 
-func (r *UserReconciler) missingGrantDatabase(ctx context.Context, user v1alpha1.DatabaseUser) (string, error) {
-	var schemas v1alpha1.DatabaseSchemaList
+func (r *UserReconciler) missingGrantDatabase(ctx context.Context, user databasev1.DatabaseUser) (string, error) {
+	var schemas databasev1.DatabaseSchemaList
 	if err := r.Client.List(ctx, &schemas, client.InNamespace(user.Namespace)); err != nil {
 		return "", err
 	}
@@ -222,14 +223,14 @@ func (r *UserReconciler) missingGrantDatabase(ctx context.Context, user v1alpha1
 }
 
 func conditionTrue(conditions []metav1.Condition) bool {
-	return v1alpha1.IsConditionTrue(conditions, v1alpha1.ConditionReady)
+	return commonv1.IsConditionTrue(conditions, commonv1.ConditionReady)
 }
 
 type userSecretState struct {
 	Password string
 }
 
-func connectionDatabase(user v1alpha1.DatabaseUser) string {
+func connectionDatabase(user databasev1.DatabaseUser) string {
 	if len(user.Spec.Grants) == 0 {
 		return engine.DefaultDatabase
 	}
@@ -241,7 +242,7 @@ func connectionDatabase(user v1alpha1.DatabaseUser) string {
 	return names[0]
 }
 
-func userSecretData(user v1alpha1.DatabaseUser, kind, password string, endpoint Endpoint) map[string][]byte {
+func userSecretData(user databasev1.DatabaseUser, kind, password string, endpoint Endpoint) map[string][]byte {
 	username := UsernameOf(user)
 	return map[string][]byte{
 		"username": []byte(username),
@@ -254,9 +255,9 @@ func userSecretData(user v1alpha1.DatabaseUser, kind, password string, endpoint 
 
 var errUserSecretTaken = errors.New("a Secret of that name exists and the user does not own it")
 
-func ensureUserSecret(ctx context.Context, c client.Client, user v1alpha1.DatabaseUser, kind string, project Project, endpoint Endpoint, chosen string) (userSecretState, error) {
+func ensureUserSecret(ctx context.Context, c client.Client, user databasev1.DatabaseUser, kind string, project Project, endpoint Endpoint, chosen string) (userSecretState, error) {
 	key := client.ObjectKey{Namespace: user.Namespace, Name: UserSecretName(user)}
-	token := user.Annotations[v1alpha1.AnnotationResetPassword]
+	token := user.Annotations[databasev1.AnnotationResetPassword]
 	var state userSecretState
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var secret corev1.Secret
@@ -271,7 +272,7 @@ func ensureUserSecret(ctx context.Context, c client.Client, user v1alpha1.Databa
 			}
 			created := userSecret(user, project, userSecretData(user, kind, password, endpoint), map[string]string{annotationResetApplied: token})
 			state = userSecretState{Password: password}
-			return c.Create(ctx, created, client.FieldOwner(v1alpha1.DatabaseFieldManager))
+			return c.Create(ctx, created, client.FieldOwner(databasev1.DatabaseFieldManager))
 		}
 		if err != nil {
 			return err
@@ -298,47 +299,47 @@ func ensureUserSecret(ctx context.Context, c client.Client, user v1alpha1.Databa
 		if equality.Semantic.DeepEqual(before.Data, secret.Data) && equality.Semantic.DeepEqual(before.Annotations, secret.Annotations) {
 			return nil
 		}
-		return c.Patch(ctx, &secret, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Patch(ctx, &secret, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 	return state, err
 }
 
-func userSecret(user v1alpha1.DatabaseUser, project Project, data map[string][]byte, annotations map[string]string) *corev1.Secret {
+func userSecret(user databasev1.DatabaseUser, project Project, data map[string][]byte, annotations map[string]string) *corev1.Secret {
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: UserSecretName(user), Namespace: user.Namespace,
-			Labels:          v1alpha1.TenantLabels(UserKind, user.Name, project.Tenant, project.Name),
+			Labels:          commonv1.TenantLabels(UserKind, user.Name, project.Tenant, project.Name),
 			Annotations:     annotations,
-			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&user, v1alpha1.GroupVersion.WithKind(UserKind))},
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&user, databasev1.GroupVersion.WithKind(UserKind))},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: data,
 	}
 }
 
-func recordUserState(ctx context.Context, c client.Client, user *v1alpha1.DatabaseUser, edit func(*v1alpha1.DatabaseUserStatus)) error {
-	return updateStatus(ctx, c, client.ObjectKeyFromObject(user), func() *v1alpha1.DatabaseUser { return &v1alpha1.DatabaseUser{} }, func(current *v1alpha1.DatabaseUser) {
+func recordUserState(ctx context.Context, c client.Client, user *databasev1.DatabaseUser, edit func(*databasev1.DatabaseUserStatus)) error {
+	return updateStatus(ctx, c, client.ObjectKeyFromObject(user), func() *databasev1.DatabaseUser { return &databasev1.DatabaseUser{} }, func(current *databasev1.DatabaseUser) {
 		edit(&current.Status)
 		edit(&user.Status)
 	})
 }
 
-func writeRoleIntent(ctx context.Context, c client.Client, user *v1alpha1.DatabaseUser) error {
-	return recordUserState(ctx, c, user, func(status *v1alpha1.DatabaseUserStatus) { status.RoleCreateIntent = string(user.UID) })
+func writeRoleIntent(ctx context.Context, c client.Client, user *databasev1.DatabaseUser) error {
+	return recordUserState(ctx, c, user, func(status *databasev1.DatabaseUserStatus) { status.RoleCreateIntent = string(user.UID) })
 }
 
-func removeRoleIntent(ctx context.Context, c client.Client, user *v1alpha1.DatabaseUser) error {
-	return recordUserState(ctx, c, user, func(status *v1alpha1.DatabaseUserStatus) { status.RoleCreateIntent = "" })
+func removeRoleIntent(ctx context.Context, c client.Client, user *databasev1.DatabaseUser) error {
+	return recordUserState(ctx, c, user, func(status *databasev1.DatabaseUserStatus) { status.RoleCreateIntent = "" })
 }
 
-func recordPasswordSynced(ctx context.Context, c client.Client, user *v1alpha1.DatabaseUser, password string) error {
+func recordPasswordSynced(ctx context.Context, c client.Client, user *databasev1.DatabaseUser, password string) error {
 	digest := passwordDigest(*user, password)
-	return recordUserState(ctx, c, user, func(status *v1alpha1.DatabaseUserStatus) { status.PasswordDigest = digest })
+	return recordUserState(ctx, c, user, func(status *databasev1.DatabaseUserStatus) { status.PasswordDigest = digest })
 }
 
 type userSync struct {
 	Access   Engine
-	User     *v1alpha1.DatabaseUser
+	User     *databasev1.DatabaseUser
 	State    userSecretState
 	Chosen   string
 	Kind     string
@@ -377,16 +378,16 @@ func (r *UserReconciler) syncEngine(ctx context.Context, in userSync) (accessOut
 	return readyOutcome(), nil
 }
 
-func (r *UserReconciler) recordGrants(ctx context.Context, user *v1alpha1.DatabaseUser, hash string) error {
-	return updateStatus(ctx, r.Client, client.ObjectKeyFromObject(user), func() *v1alpha1.DatabaseUser { return &v1alpha1.DatabaseUser{} }, func(current *v1alpha1.DatabaseUser) {
+func (r *UserReconciler) recordGrants(ctx context.Context, user *databasev1.DatabaseUser, hash string) error {
+	return updateStatus(ctx, r.Client, client.ObjectKeyFromObject(user), func() *databasev1.DatabaseUser { return &databasev1.DatabaseUser{} }, func(current *databasev1.DatabaseUser) {
 		current.Status.AppliedGrants = hash
 		user.Status.AppliedGrants = hash
 	})
 }
 
-func (r *UserReconciler) recordCreated(ctx context.Context, user *v1alpha1.DatabaseUser, grants, password string) error {
+func (r *UserReconciler) recordCreated(ctx context.Context, user *databasev1.DatabaseUser, grants, password string) error {
 	digest := passwordDigest(*user, password)
-	return recordUserState(ctx, r.Client, user, func(status *v1alpha1.DatabaseUserStatus) {
+	return recordUserState(ctx, r.Client, user, func(status *databasev1.DatabaseUserStatus) {
 		status.AppliedGrants = grants
 		status.PasswordDigest = digest
 		status.RoleCreateIntent = ""
@@ -416,7 +417,7 @@ func (r *UserReconciler) createRole(ctx context.Context, in userSync, spec engin
 		if err := removeRoleIntent(ctx, r.Client, in.User); err != nil {
 			return "", nil, err
 		}
-		return "", &accessOutcome{reason: ReasonNameTaken, message: "the user " + spec.Name + " exists in the engine; an administrator can set the annotation " + v1alpha1.AnnotationAdopt + " to adopt it", requeue: accessBackoff}, nil
+		return "", &accessOutcome{reason: ReasonNameTaken, message: "the user " + spec.Name + " exists in the engine; an administrator can set the annotation " + databasev1.AnnotationAdopt + " to adopt it", requeue: accessBackoff}, nil
 	case in.Chosen != "":
 		if err := resetAccountPassword(ctx, in.Access, spec.Name, spec.Password); err != nil {
 			return "", nil, err
@@ -430,7 +431,7 @@ func (r *UserReconciler) createRole(ctx context.Context, in userSync, spec engin
 	return in.State.Password, nil, setAccountGrants(ctx, in.Access, spec)
 }
 
-func keepEnginePassword(ctx context.Context, c client.Client, user v1alpha1.DatabaseUser, kind string, endpoint Endpoint) error {
+func keepEnginePassword(ctx context.Context, c client.Client, user databasev1.DatabaseUser, kind string, endpoint Endpoint) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var secret corev1.Secret
 		if err := c.Get(ctx, client.ObjectKey{Namespace: user.Namespace, Name: UserSecretName(user)}, &secret); err != nil {
@@ -441,11 +442,11 @@ func keepEnginePassword(ctx context.Context, c client.Client, user v1alpha1.Data
 		if secret.Annotations == nil {
 			secret.Annotations = map[string]string{}
 		}
-		return c.Patch(ctx, &secret, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Patch(ctx, &secret, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }
 
-func patchUserFinalizer(ctx context.Context, c client.Client, user *v1alpha1.DatabaseUser, change func(client.Object, string) bool) error {
+func patchUserFinalizer(ctx context.Context, c client.Client, user *databasev1.DatabaseUser, change func(client.Object, string) bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(user), user); err != nil {
 			return client.IgnoreNotFound(err)
@@ -454,11 +455,11 @@ func patchUserFinalizer(ctx context.Context, c client.Client, user *v1alpha1.Dat
 		if !change(user, finalizerUser) {
 			return nil
 		}
-		return c.Patch(ctx, user, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Patch(ctx, user, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }
 
-func (r *UserReconciler) finalize(ctx context.Context, user v1alpha1.DatabaseUser) (ctrl.Result, error) {
+func (r *UserReconciler) finalize(ctx context.Context, user databasev1.DatabaseUser) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(&user, finalizerUser) {
 		return ctrl.Result{}, nil
 	}
@@ -468,7 +469,7 @@ func (r *UserReconciler) finalize(ctx context.Context, user v1alpha1.DatabaseUse
 	if user.Status.AppliedGrants == "" {
 		return release()
 	}
-	var db v1alpha1.Database
+	var db databasev1.Database
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: user.Namespace, Name: user.Spec.DatabaseRef}, &db)
 	if apierrors.IsNotFound(err) || err == nil && !db.DeletionTimestamp.IsZero() {
 		return release()
@@ -493,7 +494,7 @@ func (r *UserReconciler) finalize(ctx context.Context, user v1alpha1.DatabaseUse
 	return release()
 }
 
-func (r *UserReconciler) dropRole(ctx context.Context, db v1alpha1.Database, user v1alpha1.DatabaseUser) (accessOutcome, error) {
+func (r *UserReconciler) dropRole(ctx context.Context, db databasev1.Database, user databasev1.DatabaseUser) (accessOutcome, error) {
 	engineAccess, err := r.Engine(ctx, db)
 	if err != nil {
 		return accessOutcome{}, err

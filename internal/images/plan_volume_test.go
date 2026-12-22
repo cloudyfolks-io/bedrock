@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 var testNow = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
@@ -138,7 +138,7 @@ func TestDecideVolumeWaitsForTheDataSource(t *testing.T) {
 	world := World{
 		Snapshots:   []unstructured.Unstructured{goldenSnapshot(s, "uid:abc", true, time.Minute)},
 		DataSources: []unstructured.Unstructured{dataSourceNamed("ubuntu", false)},
-		Prev:        v1alpha1.ImageStatus{DataSource: "previous"},
+		Prev:        computev1.ImageStatus{DataSource: "previous"},
 	}
 	plan := Decide(s, world, testNow)
 	if plan.Result.Phase != "Importing" || plan.Result.Reason != "WaitingForDataSource" || plan.Result.DataSource != "previous" {
@@ -158,7 +158,7 @@ func TestDecideVolumeReplacesAStaleDataVolume(t *testing.T) {
 	}
 }
 
-func digests(versions []v1alpha1.ImageVersion) []string {
+func digests(versions []computev1.ImageVersion) []string {
 	out := make([]string, 0, len(versions))
 	for _, v := range versions {
 		out = append(out, v.Digest)
@@ -319,7 +319,7 @@ func TestDecideVolumeNeverDeletesTheAliasTarget(t *testing.T) {
 }
 
 func TestDecideVolumeWaitsForTheVolumeRef(t *testing.T) {
-	s := ubuntuSubject(v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{VolumeRef: &v1alpha1.ImageVolumeSource{Name: "web-root"}}})
+	s := ubuntuSubject(computev1.ImageSpec{Source: computev1.ImageSource{VolumeRef: &computev1.ImageVolumeSource{Name: "web-root"}}})
 	missing := Decide(s, World{}, testNow)
 	if missing.Result.Reason != "VolumeNotFound" || missing.Result.Message != "claim web-root not found in acme-web" || len(missing.Apply) != 0 || missing.Requeue != 30*time.Second {
 		t.Fatalf("missing %+v", missing)
@@ -332,7 +332,7 @@ func TestDecideVolumeWaitsForTheVolumeRef(t *testing.T) {
 }
 
 func TestDecideVolumeUploadWaitsForUpload(t *testing.T) {
-	s := ubuntuSubject(v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{Upload: &v1alpha1.ImageUploadSource{}}})
+	s := ubuntuSubject(computev1.ImageSpec{Source: computev1.ImageSource{Upload: &computev1.ImageUploadSource{}}})
 	world := World{DataVolume: dataVolume(s, "UploadReady", ""), PlatformHost: "cloud.example.com"}
 	plan := Decide(s, world, testNow)
 	if plan.Result.Phase != "WaitingForUpload" || plan.Result.UploadURL != "https://upload.cloud.example.com/v1beta1/upload-async" || plan.Requeue != 30*time.Second {
@@ -347,7 +347,7 @@ func TestDecideVolumeUploadWaitsForUpload(t *testing.T) {
 }
 
 func TestDecideVolumeRefusesUploadOnAClusterImage(t *testing.T) {
-	img := v1alpha1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "catalog"}, Spec: v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{Upload: &v1alpha1.ImageUploadSource{}}}}
+	img := computev1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "catalog"}, Spec: computev1.ImageSpec{Source: computev1.ImageSource{Upload: &computev1.ImageUploadSource{}}}}
 	plan := Decide(SubjectOfClusterImage(img), World{}, testNow)
 	if plan.Result.Phase != "Failed" || plan.Result.Reason != "UploadNotSupported" || len(plan.Apply) != 0 || len(plan.Delete) != 0 {
 		t.Fatalf("plan %+v", plan)
@@ -355,7 +355,7 @@ func TestDecideVolumeRefusesUploadOnAClusterImage(t *testing.T) {
 }
 
 func TestDecideVolumeKeepsTheISOMarker(t *testing.T) {
-	s := ubuntuSubject(v1alpha1.ImageSpec{Type: v1alpha1.ImageTypeISO, Source: v1alpha1.ImageSource{HTTP: &v1alpha1.ImageHTTPSource{URL: "https://example.com/a.iso"}}})
+	s := ubuntuSubject(computev1.ImageSpec{Type: computev1.ImageTypeISO, Source: computev1.ImageSource{HTTP: &computev1.ImageHTTPSource{URL: "https://example.com/a.iso"}}})
 	worlds := []World{
 		{},
 		{DataVolume: dataVolume(s, "Succeeded", ""), ImportClaim: claim("abc", "")},
@@ -376,11 +376,11 @@ func TestDecideVolumeKeepsTheISOMarker(t *testing.T) {
 
 func TestDecideKeepsThePreviousDataSourceWhileReimporting(t *testing.T) {
 	s := httpSubject()
-	prev := v1alpha1.ImageStatus{
+	prev := computev1.ImageStatus{
 		DataSource: "ubuntu",
 		Digest:     "uid:old",
 		SizeBytes:  5,
-		Versions:   []v1alpha1.ImageVersion{{Digest: "uid:old", DataSource: "ubuntu-old"}},
+		Versions:   []computev1.ImageVersion{{Digest: "uid:old", DataSource: "ubuntu-old"}},
 	}
 	stale := ImportDataVolume(ubuntuSubject(httpSpec("https://example.com/old.qcow2")), 10)
 	plan := Decide(s, World{DataVolume: stale, Prev: prev}, testNow)

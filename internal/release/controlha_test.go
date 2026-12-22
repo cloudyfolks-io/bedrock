@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 )
 
 func deploymentObject(namespace, name string, replicas int64) *unstructured.Unstructured {
@@ -78,7 +78,7 @@ func TestVarsCountTheControllers(t *testing.T) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	objects := []client.Object{controlNode("n1", true), controlNode("n2", true), controlNode("w1", false)}

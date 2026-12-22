@@ -18,19 +18,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
 
-func igwTarget(name string) *v1alpha1.ElasticIPTarget {
-	return &v1alpha1.ElasticIPTarget{Kind: v1alpha1.ElasticIPTargetInternetGateway, Name: name}
+func igwTarget(name string) *networkv1.ElasticIPTarget {
+	return &networkv1.ElasticIPTarget{Kind: networkv1.ElasticIPTargetInternetGateway, Name: name}
 }
 
-func internetGatewayFor(namespace, name, network, eip string) *v1alpha1.InternetGateway {
-	return &v1alpha1.InternetGateway{
+func internetGatewayFor(namespace, name, network, eip string) *networkv1.InternetGateway {
+	return &networkv1.InternetGateway{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.InternetGatewaySpec{NetworkRef: network, ElasticIPRef: eip},
+		Spec:       networkv1.InternetGatewaySpec{NetworkRef: network, ElasticIPRef: eip},
 	}
 }
 
@@ -50,16 +51,16 @@ func reconcileGatewayWith(t *testing.T, c client.Client, namespace, name string,
 
 func requireGateway(t *testing.T, c client.Client, namespace, name string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	var gw v1alpha1.InternetGateway
+	var gw networkv1.InternetGateway
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &gw); err != nil {
 		t.Fatal(err)
 	}
-	requireCondition(t, gw.Status.Conditions, v1alpha1.ConditionReady, status, reason)
+	requireCondition(t, gw.Status.Conditions, commonv1.ConditionReady, status, reason)
 }
 
 func snatRulesOf(t *testing.T, c client.Client, name string) []*unstructured.Unstructured {
 	t.Helper()
-	rules, err := listObjects(context.Background(), c, fabric.OvnSnatRuleGVK, client.MatchingLabels{v1alpha1.LabelKind: "InternetGateway", v1alpha1.LabelName: name})
+	rules, err := listObjects(context.Background(), c, fabric.OvnSnatRuleGVK, client.MatchingLabels{commonv1.LabelKind: "InternetGateway", commonv1.LabelName: name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func (f externalFixture) provisionGateway(t *testing.T, name, eip string) {
 	f.provisionGatewayOf(t, internetGatewayFor(f.namespace, name, f.network.Name, eip))
 }
 
-func (f externalFixture) provisionGatewayOf(t *testing.T, gateway *v1alpha1.InternetGateway) {
+func (f externalFixture) provisionGatewayOf(t *testing.T, gateway *networkv1.InternetGateway) {
 	t.Helper()
 	eip := gateway.Spec.ElasticIPRef
 	requireAccepted(t, f.c, gateway)
@@ -102,11 +103,11 @@ func (f externalFixture) provisionGatewayOf(t *testing.T, gateway *v1alpha1.Inte
 
 func markSubnetReadyInBedrock(t *testing.T, c client.Client, namespace, name string) {
 	t.Helper()
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &subnet); err != nil {
 		t.Fatal(err)
 	}
-	subnet.Status.Conditions = withCondition(subnet.Status.Conditions, trueCondition(v1alpha1.ConditionReady, subnet.Generation, ReasonApplied))
+	subnet.Status.Conditions = withCondition(subnet.Status.Conditions, trueCondition(commonv1.ConditionReady, subnet.Generation, ReasonApplied))
 	if err := c.Status().Update(context.Background(), &subnet); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestInternetGatewayWritesOneRulePerRangeOfTheNetwork(t *testing.T) {
 		if _, uid, ok := OwnerOf(rule); !ok || uid == "" {
 			t.Fatal("the owner annotations are missing")
 		}
-		if rule.GetLabels()[LabelManaged] != "true" || rule.GetLabels()[v1alpha1.LabelTenant] != f.tenant {
+		if rule.GetLabels()[LabelManaged] != "true" || rule.GetLabels()[commonv1.LabelTenant] != f.tenant {
 			t.Fatalf("labels %v", rule.GetLabels())
 		}
 	}
@@ -205,7 +206,7 @@ func TestInternetGatewayWritesARuleForARangeAddedLater(t *testing.T) {
 	if got := snatCidrs(snatRulesOf(t, f.c, "gw")); !slices.Equal(got, []string{"10.100.0.0/16"}) {
 		t.Fatalf("cidrs %v", got)
 	}
-	var network v1alpha1.Network
+	var network networkv1.Network
 	if err := f.c.Get(context.Background(), client.ObjectKey{Name: f.network.Name}, &network); err != nil {
 		t.Fatal(err)
 	}
@@ -236,14 +237,14 @@ func TestInternetGatewayRemovesTheRulesOfARangeThatLeftTheNetwork(t *testing.T) 
 }
 
 func TestInternetGatewayRefusesAnElasticIPOfAnotherTarget(t *testing.T) {
-	targets := map[string]func(externalFixture) *v1alpha1.ElasticIPTarget{
-		"vm": func(f externalFixture) *v1alpha1.ElasticIPTarget {
+	targets := map[string]func(externalFixture) *networkv1.ElasticIPTarget{
+		"vm": func(f externalFixture) *networkv1.ElasticIPTarget {
 			f.addVM(t, "vm1", "", "10.100.1.5")
 			return vmTarget("vm1")
 		},
-		"lb":   func(f externalFixture) *v1alpha1.ElasticIPTarget { return lbTarget("lb1") },
-		"none": func(externalFixture) *v1alpha1.ElasticIPTarget { return nil },
-		"gw2":  func(externalFixture) *v1alpha1.ElasticIPTarget { return igwTarget("other") },
+		"lb":   func(f externalFixture) *networkv1.ElasticIPTarget { return lbTarget("lb1") },
+		"none": func(externalFixture) *networkv1.ElasticIPTarget { return nil },
+		"gw2":  func(externalFixture) *networkv1.ElasticIPTarget { return igwTarget("other") },
 	}
 	for name, target := range targets {
 		t.Run(name, func(t *testing.T) {
@@ -381,7 +382,7 @@ func TestInternetGatewayRefusesASecondGatewayOfANetwork(t *testing.T) {
 	if len(snatRulesOf(t, f.c, "gw2")) != 0 || len(snatRulesOf(t, f.c, "gw")) == 0 {
 		t.Fatal("only the older gateway may hold rules")
 	}
-	older := &v1alpha1.InternetGateway{ObjectMeta: metav1.ObjectMeta{Namespace: f.namespace, Name: "gw"}}
+	older := &networkv1.InternetGateway{ObjectMeta: metav1.ObjectMeta{Namespace: f.namespace, Name: "gw"}}
 	if err := f.c.Delete(context.Background(), older); err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +441,7 @@ func TestInternetGatewayKeepsItsRulesOnATransientRefusal(t *testing.T) {
 		"elastic ip not ready": {
 			cause: func(t *testing.T, f externalFixture) {
 				eip := getElasticIP(t, f.c, f.namespace, "ip1")
-				eip.Status.Conditions = withCondition(eip.Status.Conditions, falseCondition(v1alpha1.ConditionReady, eip.Generation, ReasonFabricNotReady, "moving"))
+				eip.Status.Conditions = withCondition(eip.Status.Conditions, falseCondition(commonv1.ConditionReady, eip.Generation, ReasonFabricNotReady, "moving"))
 				if err := f.c.Status().Update(ctx, &eip); err != nil {
 					t.Fatal(err)
 				}
@@ -449,7 +450,7 @@ func TestInternetGatewayKeepsItsRulesOnATransientRefusal(t *testing.T) {
 		},
 		"fabric conflict": {
 			cause: func(t *testing.T, f externalFixture) {
-				var network v1alpha1.Network
+				var network networkv1.Network
 				if err := f.c.Get(ctx, client.ObjectKey{Name: f.network.Name}, &network); err != nil {
 					t.Fatal(err)
 				}
@@ -487,7 +488,7 @@ func TestInternetGatewayKeepsItsRulesOnATransientRefusal(t *testing.T) {
 		reconcileGateway(t, f.c, f.namespace, "gw")
 		before := snatRuleNames(t, f.c, "gw")
 		failing := watchingClient(t, interceptor.Funcs{Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-			if _, isEIP := obj.(*v1alpha1.ElasticIP); isEIP {
+			if _, isEIP := obj.(*networkv1.ElasticIP); isEIP {
 				return errors.New("the API server is unavailable")
 			}
 			return cl.Get(ctx, key, obj, opts...)
@@ -515,13 +516,13 @@ func TestInternetGatewayDeletionRemovesTheRules(t *testing.T) {
 	if err := f.c.Update(ctx, held); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.c.Delete(ctx, &v1alpha1.InternetGateway{ObjectMeta: metav1.ObjectMeta{Namespace: f.namespace, Name: "gw"}}); err != nil {
+	if err := f.c.Delete(ctx, &networkv1.InternetGateway{ObjectMeta: metav1.ObjectMeta{Namespace: f.namespace, Name: "gw"}}); err != nil {
 		t.Fatal(err)
 	}
 	if result := reconcileGateway(t, f.c, f.namespace, "gw"); result.RequeueAfter != waitRequeue {
 		t.Fatalf("result %+v", result)
 	}
-	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "gw"}, &v1alpha1.InternetGateway{}); err != nil {
+	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "gw"}, &networkv1.InternetGateway{}); err != nil {
 		t.Fatal("the finalizer must stay while a rule exists")
 	}
 	held, _ = getObject(ctx, f.c, fabric.OvnSnatRuleGVK, held.GetName())
@@ -533,7 +534,7 @@ func TestInternetGatewayDeletionRemovesTheRules(t *testing.T) {
 	if len(snatRulesOf(t, f.c, "gw")) != 0 {
 		t.Fatal("every rule must be deleted")
 	}
-	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "gw"}, &v1alpha1.InternetGateway{}); !apierrors.IsNotFound(err) {
+	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "gw"}, &networkv1.InternetGateway{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}
 }
@@ -643,11 +644,11 @@ func TestSnatRulesGoBeforeTheEipTheyUse(t *testing.T) {
 func TestInternetGatewayConditionCarriesTheGeneration(t *testing.T) {
 	f := newGatewayFixture(t)
 	reconcileGateway(t, f.c, f.namespace, "gw")
-	var gw v1alpha1.InternetGateway
+	var gw networkv1.InternetGateway
 	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: f.namespace, Name: "gw"}, &gw); err != nil {
 		t.Fatal(err)
 	}
-	ready := meta.FindStatusCondition(gw.Status.Conditions, v1alpha1.ConditionReady)
+	ready := meta.FindStatusCondition(gw.Status.Conditions, commonv1.ConditionReady)
 	if ready == nil || ready.ObservedGeneration != gw.Generation || gw.Status.ObservedGeneration != gw.Generation {
 		t.Fatalf("status %+v", gw.Status)
 	}

@@ -9,7 +9,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 func configOf(t *testing.T, values map[string]string) Config {
@@ -63,7 +63,7 @@ func TestRenderUnderlayL2(t *testing.T) {
 	}
 	for _, o := range objects {
 		labels := o.GetLabels()
-		if labels[LabelComponent] != ComponentUnderlay || labels[LabelManaged] != "true" || labels[v1alpha1.LabelKind] != o.GetKind() || labels[v1alpha1.LabelName] != o.GetName() {
+		if labels[LabelComponent] != ComponentUnderlay || labels[LabelManaged] != "true" || labels[commonv1.LabelKind] != o.GetKind() || labels[commonv1.LabelName] != o.GetName() {
 			t.Fatalf("labels of %s: %v", o.GetKind(), labels)
 		}
 	}

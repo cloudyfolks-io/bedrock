@@ -8,17 +8,17 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
-func nicSubnet(gateway string, excludes ...string) v1alpha1.Subnet {
-	return v1alpha1.Subnet{Spec: v1alpha1.SubnetSpec{CIDR: "10.100.0.0/24", Gateway: gateway, ExcludeIPs: excludes}}
+func nicSubnet(gateway string, excludes ...string) networkv1.Subnet {
+	return networkv1.Subnet{Spec: networkv1.SubnetSpec{CIDR: "10.100.0.0/24", Gateway: gateway, ExcludeIPs: excludes}}
 }
 
 func TestCheckNICAddress(t *testing.T) {
 	cases := map[string]struct {
-		subnet  v1alpha1.Subnet
+		subnet  networkv1.Subnet
 		address string
 		want    string
 	}{

@@ -10,7 +10,7 @@ describe("summaries", () => {
   });
 
   it("networkCidrs lists every range and reads an old cidr as one range", () => {
-    const network = (spec: Record<string, unknown>) => ({ apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "Network", metadata: { name: "acme" }, spec });
+    const network = (spec: Record<string, unknown>) => ({ apiVersion: "network.cloudyfolks.io/v1alpha1", kind: "Network", metadata: { name: "acme" }, spec });
     expect(networkCidrs(network({ cidrs: ["10.0.0.0/16", "172.16.0.0/16"] }))).toBe("10.0.0.0/16, 172.16.0.0/16");
     expect(networkCidrs(network({ cidr: "10.100.0.0/16" }))).toBe("10.100.0.0/16");
     expect(networkCidrs(network({}))).toBe("");

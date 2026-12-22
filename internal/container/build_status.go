@@ -10,7 +10,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -42,7 +43,7 @@ type BuildDecision struct {
 }
 
 func IsTerminalBuildPhase(phase string) bool {
-	return phase == v1alpha1.BuildPhaseSucceeded || phase == v1alpha1.BuildPhaseFailed
+	return phase == computev1.BuildPhaseSucceeded || phase == computev1.BuildPhaseFailed
 }
 
 func (d BuildDecision) Terminal() bool {
@@ -60,19 +61,19 @@ func DecideBuild(obs BuildObservation) BuildDecision {
 		}
 		switch condition.Type {
 		case batchv1.JobComplete:
-			return BuildDecision{Phase: v1alpha1.BuildPhaseSucceeded, Reason: ReasonSucceeded, Message: "the image is pushed", StartedAt: started, FinishedAt: firstTime(obs.Job.Status.CompletionTime, condition.LastTransitionTime), Digest: ReportedDigest(obs.Pods), Commit: ReportedCommit(obs.Pods)}
+			return BuildDecision{Phase: computev1.BuildPhaseSucceeded, Reason: ReasonSucceeded, Message: "the image is pushed", StartedAt: started, FinishedAt: firstTime(obs.Job.Status.CompletionTime, condition.LastTransitionTime), Digest: ReportedDigest(obs.Pods), Commit: ReportedCommit(obs.Pods)}
 		case batchv1.JobFailed:
 			reason, message := failureOf(condition, obs.Pods)
-			return BuildDecision{Phase: v1alpha1.BuildPhaseFailed, Reason: reason, Message: message, StartedAt: started, FinishedAt: firstTime(nil, condition.LastTransitionTime)}
+			return BuildDecision{Phase: computev1.BuildPhaseFailed, Reason: reason, Message: message, StartedAt: started, FinishedAt: firstTime(nil, condition.LastTransitionTime)}
 		}
 	}
 	if reason, message, stuck := stuckPod(obs.Pods, obs.Now); stuck {
-		return BuildDecision{Phase: v1alpha1.BuildPhaseFailed, Reason: reason, Message: message, StartedAt: started, FinishedAt: &obs.Now}
+		return BuildDecision{Phase: computev1.BuildPhaseFailed, Reason: reason, Message: message, StartedAt: started, FinishedAt: &obs.Now}
 	}
 	if anyPodStarted(obs.Pods) {
-		return BuildDecision{Phase: v1alpha1.BuildPhaseRunning, Reason: ReasonRunning, Message: "the build is running", StartedAt: started}
+		return BuildDecision{Phase: computev1.BuildPhaseRunning, Reason: ReasonRunning, Message: "the build is running", StartedAt: started}
 	}
-	return BuildDecision{Phase: v1alpha1.BuildPhasePending, Reason: ReasonStarting, Message: "the build waits for its pod"}
+	return BuildDecision{Phase: computev1.BuildPhasePending, Reason: ReasonStarting, Message: "the build waits for its pod"}
 }
 
 var (
@@ -117,9 +118,9 @@ func reportedValue(status corev1.ContainerStatus, pattern *regexp.Regexp) (strin
 
 func decideMissingJob(obs BuildObservation) BuildDecision {
 	if obs.JobMissingSince != nil && obs.Now.Sub(*obs.JobMissingSince) > jobMissingGrace {
-		return BuildDecision{Phase: v1alpha1.BuildPhaseFailed, Reason: ReasonJobMissing, Message: "the job of the build is gone before the build ended", FinishedAt: &obs.Now}
+		return BuildDecision{Phase: computev1.BuildPhaseFailed, Reason: ReasonJobMissing, Message: "the job of the build is gone before the build ended", FinishedAt: &obs.Now}
 	}
-	return BuildDecision{Phase: v1alpha1.BuildPhasePending, Reason: ReasonStarting, Message: "the build waits for its job"}
+	return BuildDecision{Phase: computev1.BuildPhasePending, Reason: ReasonStarting, Message: "the build waits for its job"}
 }
 
 func failureOf(condition batchv1.JobCondition, pods []corev1.Pod) (string, string) {
@@ -241,13 +242,13 @@ func firstTime(preferred *metav1.Time, fallback metav1.Time) *time.Time {
 
 func buildReadyCondition(decision BuildDecision, gate *Gate) metav1.Condition {
 	if gate != nil {
-		return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: gate.Reason, Message: gate.Message}
+		return metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: gate.Reason, Message: gate.Message}
 	}
 	ready := metav1.ConditionFalse
-	if decision.Phase == v1alpha1.BuildPhaseSucceeded {
+	if decision.Phase == computev1.BuildPhaseSucceeded {
 		ready = metav1.ConditionTrue
 	}
-	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: ready, Reason: decision.Reason, Message: decision.Message}
+	return metav1.Condition{Type: commonv1.ConditionReady, Status: ready, Reason: decision.Reason, Message: decision.Message}
 }
 
 func conditionsOf(decision BuildDecision, gate *Gate, jobName string, jobExists bool) []metav1.Condition {
@@ -265,7 +266,7 @@ func jobExistsCondition(exists bool) metav1.Condition {
 	return metav1.Condition{Type: ConditionJobExists, Status: metav1.ConditionFalse, Reason: "NotFound", Message: "the job of the build does not exist"}
 }
 
-func JobMissingSince(b v1alpha1.Build) *time.Time {
+func JobMissingSince(b computev1.Build) *time.Time {
 	for _, condition := range b.Status.Conditions {
 		if condition.Type == ConditionJobExists && condition.Status == metav1.ConditionFalse {
 			since := condition.LastTransitionTime.Time
@@ -290,13 +291,13 @@ func withTransitionTimes(previous []metav1.Condition, now time.Time, generation 
 	return out
 }
 
-func BuildStatusOf(b v1alpha1.Build, gate *Gate, decision BuildDecision, jobName string, jobExists bool, now time.Time) v1alpha1.BuildStatus {
+func BuildStatusOf(b computev1.Build, gate *Gate, decision BuildDecision, jobName string, jobExists bool, now time.Time) computev1.BuildStatus {
 	phase, reason := decision.Phase, decision.Reason
 	if gate != nil {
-		phase, reason = v1alpha1.BuildPhasePending, gate.Reason
+		phase, reason = computev1.BuildPhasePending, gate.Reason
 	}
-	status := v1alpha1.BuildStatus{
-		CommonStatus: v1alpha1.CommonStatus{
+	status := computev1.BuildStatus{
+		CommonStatus: commonv1.CommonStatus{
 			ObservedGeneration: b.Generation,
 			Conditions:         withTransitionTimes(b.Status.Conditions, now, b.Generation, conditionsOf(decision, gate, jobName, jobExists)...),
 		},
@@ -315,7 +316,7 @@ func BuildStatusOf(b v1alpha1.Build, gate *Gate, decision BuildDecision, jobName
 		finished := metav1.NewTime(*firstNonNil(decision.FinishedAt, &now))
 		status.FinishedAt = &finished
 	}
-	if gate == nil && decision.Phase == v1alpha1.BuildPhaseSucceeded {
+	if gate == nil && decision.Phase == computev1.BuildPhaseSucceeded {
 		status.Image = b.Spec.Output.Image
 		status.Digest = decision.Digest
 		status.Commit = decision.Commit
@@ -323,7 +324,7 @@ func BuildStatusOf(b v1alpha1.Build, gate *Gate, decision BuildDecision, jobName
 	return status
 }
 
-func previousMirrorCondition(b v1alpha1.Build) []metav1.Condition {
+func previousMirrorCondition(b computev1.Build) []metav1.Condition {
 	for _, condition := range b.Status.Conditions {
 		if condition.Type == ConditionRegistryMirrors {
 			return []metav1.Condition{condition}

@@ -12,11 +12,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func hostWithRoles(name string, roles ...string) v1alpha1.Host {
-	return v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: roles}}
+func hostWithRoles(name string, roles ...string) platformv1.Host {
+	return platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: roles}}
 }
 
 func readyNode(name, arch string) corev1.Node {
@@ -90,20 +90,20 @@ func TestAllowsShutdownNeedsTheAnnotationOnTheVM(t *testing.T) {
 }
 
 func TestEtcdProblem(t *testing.T) {
-	member := func(name string, members int32, healthy bool) v1alpha1.Host {
-		host := hostWithRoles(name, v1alpha1.RoleControlPlane)
-		host.Status.Checks = &v1alpha1.HostChecks{EtcdMembers: members, EtcdHealthy: healthy}
+	member := func(name string, members int32, healthy bool) platformv1.Host {
+		host := hostWithRoles(name, platformv1.RoleControlPlane)
+		host.Status.Checks = &platformv1.HostChecks{EtcdMembers: members, EtcdHealthy: healthy}
 		return host
 	}
-	worker := hostWithRoles("w-a", v1alpha1.RoleWorkload)
+	worker := hostWithRoles("w-a", platformv1.RoleWorkload)
 	cases := map[string]struct {
-		hosts []v1alpha1.Host
+		hosts []platformv1.Host
 		want  string
 	}{
-		"healthy":          {[]v1alpha1.Host{member("cp-a", 2, true), member("cp-b", 2, true), worker}, ""},
-		"missing member":   {[]v1alpha1.Host{member("cp-a", 2, true), member("cp-b", 1, true), worker}, "etcd: cp-b reports 1 of 2 members"},
-		"unhealthy member": {[]v1alpha1.Host{member("cp-a", 2, true), member("cp-b", 2, false), worker}, "etcd: cp-b is not healthy"},
-		"no checks":        {[]v1alpha1.Host{hostWithRoles("cp-a", v1alpha1.RoleControlPlane)}, "etcd: cp-a reports 0 of 1 members"},
+		"healthy":          {[]platformv1.Host{member("cp-a", 2, true), member("cp-b", 2, true), worker}, ""},
+		"missing member":   {[]platformv1.Host{member("cp-a", 2, true), member("cp-b", 1, true), worker}, "etcd: cp-b reports 1 of 2 members"},
+		"unhealthy member": {[]platformv1.Host{member("cp-a", 2, true), member("cp-b", 2, false), worker}, "etcd: cp-b is not healthy"},
+		"no checks":        {[]platformv1.Host{hostWithRoles("cp-a", platformv1.RoleControlPlane)}, "etcd: cp-a reports 0 of 1 members"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -115,9 +115,9 @@ func TestEtcdProblem(t *testing.T) {
 }
 
 func TestEtcdGate(t *testing.T) {
-	member := func(name string) v1alpha1.Host {
-		host := hostWithRoles(name, v1alpha1.RoleControlPlane)
-		host.Status.Checks = &v1alpha1.HostChecks{EtcdMembers: 3, EtcdHealthy: true}
+	member := func(name string) platformv1.Host {
+		host := hostWithRoles(name, platformv1.RoleControlPlane)
+		host.Status.Checks = &platformv1.HostChecks{EtcdMembers: 3, EtcdHealthy: true}
 		return host
 	}
 	sick := member("cp-c")
@@ -127,9 +127,9 @@ func TestEtcdGate(t *testing.T) {
 		ready.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}}
 		return ready
 	}
-	controllers := []v1alpha1.Host{member("cp-a"), member("cp-b"), member("cp-c"), hostWithRoles("w-a", v1alpha1.RoleWorkload)}
+	controllers := []platformv1.Host{member("cp-a"), member("cp-b"), member("cp-c"), hostWithRoles("w-a", platformv1.RoleWorkload)}
 	cases := map[string]struct {
-		hosts []v1alpha1.Host
+		hosts []platformv1.Host
 		nodes []corev1.Node
 		want  string
 	}{
@@ -138,7 +138,7 @@ func TestEtcdGate(t *testing.T) {
 		"a peer Node is NotReady":                         {controllers, []corev1.Node{node("cp-a", corev1.ConditionTrue), node("cp-b", corev1.ConditionFalse), node("cp-c", corev1.ConditionTrue)}, "etcd: the Node of controller cp-b is not Ready"},
 		"a peer Node has no Ready condition":              {controllers, []corev1.Node{node("cp-a", corev1.ConditionTrue), {ObjectMeta: metav1.ObjectMeta{Name: "cp-b"}}, node("cp-c", corev1.ConditionTrue)}, "etcd: the Node of controller cp-b is not Ready"},
 		"a controller without a Node":                     {controllers, []corev1.Node{node("cp-a", corev1.ConditionTrue), node("cp-b", corev1.ConditionTrue)}, ""},
-		"a controller without a Node keeps the fact rule": {[]v1alpha1.Host{member("cp-a"), member("cp-b"), sick}, []corev1.Node{node("cp-a", corev1.ConditionTrue), node("cp-b", corev1.ConditionTrue)}, "etcd: cp-c is not healthy"},
+		"a controller without a Node keeps the fact rule": {[]platformv1.Host{member("cp-a"), member("cp-b"), sick}, []corev1.Node{node("cp-a", corev1.ConditionTrue), node("cp-b", corev1.ConditionTrue)}, "etcd: cp-c is not healthy"},
 		"a worker Node is NotReady":                       {controllers, []corev1.Node{node("cp-a", corev1.ConditionTrue), node("cp-b", corev1.ConditionTrue), node("cp-c", corev1.ConditionTrue), node("w-a", corev1.ConditionFalse)}, ""},
 	}
 	for name, tc := range cases {

@@ -17,7 +17,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -31,7 +33,7 @@ type StorageRulesReconciler struct {
 func openClasses(classes []storagev1.StorageClass) string {
 	var names []string
 	for _, class := range classes {
-		if class.Labels[v1alpha1.LabelOpenStorageClass] == "true" {
+		if class.Labels[bedrockstoragev1.LabelOpenStorageClass] == "true" {
 			names = append(names, class.Name)
 		}
 	}
@@ -49,11 +51,11 @@ func (r *StorageRulesReconciler) Reconcile(ctx context.Context, _ reconcile.Requ
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      StorageRulesConfigMapName,
 			Namespace: systemNamespace,
-			Labels:    map[string]string{v1alpha1.LabelKind: "ConfigMap", v1alpha1.LabelName: StorageRulesConfigMapName},
+			Labels:    map[string]string{commonv1.LabelKind: "ConfigMap", commonv1.LabelName: StorageRulesConfigMapName},
 		},
 		Data: map[string]string{"openClasses": openClasses(classes.Items)},
 	}
-	return reconcile.Result{}, ssa.Apply(ctx, r.Client, config, v1alpha1.TenancyFieldManager)
+	return reconcile.Result{}, ssa.Apply(ctx, r.Client, config, iamv1.TenancyFieldManager)
 }
 
 func toStorageRules(context.Context, client.Object) []reconcile.Request {

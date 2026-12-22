@@ -12,7 +12,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 var schemaSeq atomic.Int64
@@ -40,16 +42,16 @@ func requireRefused(t *testing.T, c client.Client, label string, obj client.Obje
 	}
 }
 
-func schemaVM(ns string, mutate func(*v1alpha1.VirtualMachine)) *v1alpha1.VirtualMachine {
+func schemaVM(ns string, mutate func(*computev1.VirtualMachine)) *computev1.VirtualMachine {
 	vm := fixtureVM(ns, schemaName("vm"))
 	mutate(&vm)
 	return &vm
 }
 
-func schemaVolume(ns string, mutate func(*v1alpha1.Volume)) *v1alpha1.Volume {
-	volume := v1alpha1.Volume{
+func schemaVolume(ns string, mutate func(*storagev1.Volume)) *storagev1.Volume {
+	volume := storagev1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: schemaName("vol")},
-		Spec:       v1alpha1.VolumeSpec{SizeGi: 10},
+		Spec:       storagev1.VolumeSpec{SizeGi: 10},
 	}
 	mutate(&volume)
 	return &volume
@@ -59,40 +61,40 @@ func TestSchemaRefusesForeignReferences(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
 	longName := strings.Repeat("a", 64)
-	vmCases := map[string]func(*v1alpha1.VirtualMachine){
-		"subnet slash":   func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = "other/default" },
-		"subnet comma":   func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = "a,b" },
-		"subnet json":    func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = `{"x":1}` },
-		"subnet upper":   func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = "Default" },
-		"subnet long":    func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = longName },
-		"security group": func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = []string{"a/b"} },
-		"elastic ip":     func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].ElasticIPRef = "x/y" },
-		"volume":         func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks[0].VolumeRef = "a/b" },
-		"ssh key":        func(vm *v1alpha1.VirtualMachine) { vm.Spec.SSHKeys = []string{"a b"} },
-		"cdrom":          func(vm *v1alpha1.VirtualMachine) { vm.Spec.CDROMs = []v1alpha1.VMCDROM{{ImageRef: "a/b"}} },
-		"secret":         func(vm *v1alpha1.VirtualMachine) { vm.Spec.CloudInit = &v1alpha1.VMCloudInit{SecretRef: "a/b"} },
-		"image":          func(vm *v1alpha1.VirtualMachine) { vm.Spec.Image.Name = "a/b" },
+	vmCases := map[string]func(*computev1.VirtualMachine){
+		"subnet slash":   func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = "other/default" },
+		"subnet comma":   func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = "a,b" },
+		"subnet json":    func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = `{"x":1}` },
+		"subnet upper":   func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = "Default" },
+		"subnet long":    func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = longName },
+		"security group": func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = []string{"a/b"} },
+		"elastic ip":     func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].ElasticIPRef = "x/y" },
+		"volume":         func(vm *computev1.VirtualMachine) { vm.Spec.Disks[0].VolumeRef = "a/b" },
+		"ssh key":        func(vm *computev1.VirtualMachine) { vm.Spec.SSHKeys = []string{"a b"} },
+		"cdrom":          func(vm *computev1.VirtualMachine) { vm.Spec.CDROMs = []computev1.VMCDROM{{ImageRef: "a/b"}} },
+		"secret":         func(vm *computev1.VirtualMachine) { vm.Spec.CloudInit = &computev1.VMCloudInit{SecretRef: "a/b"} },
+		"image":          func(vm *computev1.VirtualMachine) { vm.Spec.Image.Name = "a/b" },
 	}
 	for label, mutate := range vmCases {
 		requireRefused(t, c, label, schemaVM(ns, mutate))
 	}
-	volumeCases := map[string]func(*v1alpha1.Volume){
-		"snapshot": func(v *v1alpha1.Volume) { v.Spec.Source = &v1alpha1.VolumeDataSource{SnapshotRef: "a/b"} },
-		"volume":   func(v *v1alpha1.Volume) { v.Spec.Source = &v1alpha1.VolumeDataSource{VolumeRef: "a/b"} },
-		"image": func(v *v1alpha1.Volume) {
-			v.Spec.Source = &v1alpha1.VolumeDataSource{Image: &v1alpha1.ImageRef{Name: "a/b"}}
+	volumeCases := map[string]func(*storagev1.Volume){
+		"snapshot": func(v *storagev1.Volume) { v.Spec.Source = &storagev1.VolumeDataSource{SnapshotRef: "a/b"} },
+		"volume":   func(v *storagev1.Volume) { v.Spec.Source = &storagev1.VolumeDataSource{VolumeRef: "a/b"} },
+		"image": func(v *storagev1.Volume) {
+			v.Spec.Source = &storagev1.VolumeDataSource{Image: &commonv1.ImageRef{Name: "a/b"}}
 		},
 	}
 	for label, mutate := range volumeCases {
 		requireRefused(t, c, "volume source "+label, schemaVolume(ns, mutate))
 	}
-	requireRefused(t, c, "snapshot volume", &v1alpha1.VolumeSnapshot{
+	requireRefused(t, c, "snapshot volume", &storagev1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: schemaName("snap")},
-		Spec:       v1alpha1.VolumeSnapshotSpec{VolumeRef: "a/b"},
+		Spec:       storagev1.VolumeSnapshotSpec{VolumeRef: "a/b"},
 	})
-	requireAccepted(t, c, schemaVM(ns, func(*v1alpha1.VirtualMachine) {}))
-	requireAccepted(t, c, schemaVolume(ns, func(v *v1alpha1.Volume) {
-		v.Spec.Source = &v1alpha1.VolumeDataSource{Image: &v1alpha1.ImageRef{Name: "ubuntu-24.04"}}
+	requireAccepted(t, c, schemaVM(ns, func(*computev1.VirtualMachine) {}))
+	requireAccepted(t, c, schemaVolume(ns, func(v *storagev1.Volume) {
+		v.Spec.Source = &storagev1.VolumeDataSource{Image: &commonv1.ImageRef{Name: "ubuntu-24.04"}}
 	}))
 }
 
@@ -106,39 +108,39 @@ func TestSchemaRefusesDuplicateAndOversizedLists(t *testing.T) {
 		}
 		return out
 	}
-	cases := map[string]func(*v1alpha1.VirtualMachine){
-		"duplicate subnet": func(vm *v1alpha1.VirtualMachine) {
-			vm.Spec.Networks = []v1alpha1.VMNetwork{{SubnetRef: "a"}, {SubnetRef: "a"}}
+	cases := map[string]func(*computev1.VirtualMachine){
+		"duplicate subnet": func(vm *computev1.VirtualMachine) {
+			vm.Spec.Networks = []computev1.VMNetwork{{SubnetRef: "a"}, {SubnetRef: "a"}}
 		},
-		"duplicate volume": func(vm *v1alpha1.VirtualMachine) {
-			vm.Spec.Disks = []v1alpha1.VMDisk{{VolumeRef: "a"}, {VolumeRef: "a"}}
+		"duplicate volume": func(vm *computev1.VirtualMachine) {
+			vm.Spec.Disks = []computev1.VMDisk{{VolumeRef: "a"}, {VolumeRef: "a"}}
 		},
-		"nine networks": func(vm *v1alpha1.VirtualMachine) {
+		"nine networks": func(vm *computev1.VirtualMachine) {
 			vm.Spec.Networks = nil
 			for _, n := range names("n", 9) {
-				vm.Spec.Networks = append(vm.Spec.Networks, v1alpha1.VMNetwork{SubnetRef: n})
+				vm.Spec.Networks = append(vm.Spec.Networks, computev1.VMNetwork{SubnetRef: n})
 			}
 		},
-		"25 disks": func(vm *v1alpha1.VirtualMachine) {
+		"25 disks": func(vm *computev1.VirtualMachine) {
 			vm.Spec.Disks = nil
 			for _, n := range names("d", 25) {
-				vm.Spec.Disks = append(vm.Spec.Disks, v1alpha1.VMDisk{VolumeRef: n})
+				vm.Spec.Disks = append(vm.Spec.Disks, computev1.VMDisk{VolumeRef: n})
 			}
 		},
-		"five cdroms": func(vm *v1alpha1.VirtualMachine) {
+		"five cdroms": func(vm *computev1.VirtualMachine) {
 			vm.Spec.CDROMs = nil
 			for _, n := range names("c", 5) {
-				vm.Spec.CDROMs = append(vm.Spec.CDROMs, v1alpha1.VMCDROM{ImageRef: n})
+				vm.Spec.CDROMs = append(vm.Spec.CDROMs, computev1.VMCDROM{ImageRef: n})
 			}
 		},
-		"17 ssh keys": func(vm *v1alpha1.VirtualMachine) { vm.Spec.SSHKeys = names("k", 17) },
-		"nine host devices": func(vm *v1alpha1.VirtualMachine) {
+		"17 ssh keys": func(vm *computev1.VirtualMachine) { vm.Spec.SSHKeys = names("k", 17) },
+		"nine host devices": func(vm *computev1.VirtualMachine) {
 			vm.Spec.HostDevices = nil
 			for _, n := range names("h", 9) {
-				vm.Spec.HostDevices = append(vm.Spec.HostDevices, v1alpha1.VMHostDevice{ClaimRef: n})
+				vm.Spec.HostDevices = append(vm.Spec.HostDevices, computev1.VMHostDevice{ClaimRef: n})
 			}
 		},
-		"nine security groups": func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = names("g", 9) },
+		"nine security groups": func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = names("g", 9) },
 	}
 	for label, mutate := range cases {
 		requireRefused(t, c, label, schemaVM(ns, mutate))
@@ -154,16 +156,16 @@ func TestSchemaRefusesDuplicateAndOversizedLists(t *testing.T) {
 func TestSchemaRefusesCloudInitMix(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	cases := map[string]*v1alpha1.VMCloudInit{
+	cases := map[string]*computev1.VMCloudInit{
 		"secret and user data":    {SecretRef: "s", UserData: "x"},
 		"secret and network data": {SecretRef: "s", NetworkData: "x"},
 		"oversized user data":     {UserData: strings.Repeat("a", 65537)},
 	}
 	for label, ci := range cases {
-		requireRefused(t, c, label, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.CloudInit = ci }))
+		requireRefused(t, c, label, schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.CloudInit = ci }))
 	}
-	requireAccepted(t, c, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.CloudInit = &v1alpha1.VMCloudInit{UserData: "a", NetworkData: "b"}
+	requireAccepted(t, c, schemaVM(ns, func(vm *computev1.VirtualMachine) {
+		vm.Spec.CloudInit = &computev1.VMCloudInit{UserData: "a", NetworkData: "b"}
 	}))
 }
 
@@ -183,7 +185,7 @@ func TestSchemaRefusesVolumeShrink(t *testing.T) {
 	c, _ := startEnv(t)
 	ctx := context.Background()
 	ns := uniqueNamespace(t, c)
-	volume := schemaVolume(ns, func(v *v1alpha1.Volume) { v.Spec.StorageClass = "block" })
+	volume := schemaVolume(ns, func(v *storagev1.Volume) { v.Spec.StorageClass = "block" })
 	requireAccepted(t, c, volume)
 	volume.Spec.SizeGi = 20
 	if err := c.Update(ctx, volume); err != nil {
@@ -197,15 +199,15 @@ func TestSchemaRefusesVolumeShrink(t *testing.T) {
 	volume.Spec.StorageClass = "filesystem"
 	requireUpdateRefused(t, c, "storage class", volume)
 
-	snapshot := &v1alpha1.VolumeSnapshot{
+	snapshot := &storagev1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: schemaName("snap")},
-		Spec:       v1alpha1.VolumeSnapshotSpec{VolumeRef: "a", Retention: &metav1.Duration{Duration: time.Hour}},
+		Spec:       storagev1.VolumeSnapshotSpec{VolumeRef: "a", Retention: &metav1.Duration{Duration: time.Hour}},
 	}
 	requireAccepted(t, c, snapshot)
 	snapshot.Spec.VolumeRef = "b"
 	requireUpdateRefused(t, c, "snapshot volume", snapshot)
 
-	vm := schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.RootDisk.StorageClass = "block" })
+	vm := schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.RootDisk.StorageClass = "block" })
 	requireAccepted(t, c, vm)
 	vm.Spec.RootDisk.SizeGi = 80
 	if err := c.Update(ctx, vm); err != nil {
@@ -224,23 +226,23 @@ func TestSchemaSSHKeyIsOneLine(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
 	for _, key := range []string{"ssh-ed25519 AAAA\nssh-ed25519 BBBB", "ssh-ed25519 AAAA\r"} {
-		requireRefused(t, c, "multi line key", &v1alpha1.SSHKey{
+		requireRefused(t, c, "multi line key", &computev1.SSHKey{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: schemaName("key")},
-			Spec:       v1alpha1.SSHKeySpec{PublicKey: key},
+			Spec:       computev1.SSHKeySpec{PublicKey: key},
 		})
 	}
-	requireAccepted(t, c, &v1alpha1.SSHKey{
+	requireAccepted(t, c, &computev1.SSHKey{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: schemaName("key")},
-		Spec:       v1alpha1.SSHKeySpec{PublicKey: "ssh-ed25519 AAAA alice"},
+		Spec:       computev1.SSHKeySpec{PublicKey: "ssh-ed25519 AAAA alice"},
 	})
 }
 
 func TestSchemaDiskBusHasNoDefault(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	vm := schemaVM(ns, func(*v1alpha1.VirtualMachine) {})
+	vm := schemaVM(ns, func(*computev1.VirtualMachine) {})
 	requireAccepted(t, c, vm)
-	var read v1alpha1.VirtualMachine
+	var read computev1.VirtualMachine
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(vm), &read); err != nil {
 		t.Fatal(err)
 	}
@@ -252,27 +254,27 @@ func TestSchemaDiskBusHasNoDefault(t *testing.T) {
 func TestSchemaRootDiskBusIsOptionalAndKnown(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	requireRefused(t, c, "unknown root bus", schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.RootDisk.Bus = "ide" }))
-	vm := schemaVM(ns, func(*v1alpha1.VirtualMachine) {})
+	requireRefused(t, c, "unknown root bus", schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.RootDisk.Bus = "ide" }))
+	vm := schemaVM(ns, func(*computev1.VirtualMachine) {})
 	requireAccepted(t, c, vm)
-	var read v1alpha1.VirtualMachine
+	var read computev1.VirtualMachine
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(vm), &read); err != nil {
 		t.Fatal(err)
 	}
 	if read.Spec.RootDisk.Bus != "" {
 		t.Fatalf("root bus = %q, want empty: the operator picks it", read.Spec.RootDisk.Bus)
 	}
-	requireAccepted(t, c, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.RootDisk.Bus = v1alpha1.DiskBusSATA }))
+	requireAccepted(t, c, schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.RootDisk.Bus = computev1.DiskBusSATA }))
 }
 
 func TestSchemaRefusesBadCPUModel(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	requireRefused(t, c, "cpu model with space", schemaVM(ns, func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.CPU = &v1alpha1.VMCPU{Model: "host model"}
+	requireRefused(t, c, "cpu model with space", schemaVM(ns, func(vm *computev1.VirtualMachine) {
+		vm.Spec.CPU = &computev1.VMCPU{Model: "host model"}
 	}))
-	requireAccepted(t, c, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.CPU = &v1alpha1.VMCPU{Model: "host-model"}
+	requireAccepted(t, c, schemaVM(ns, func(vm *computev1.VirtualMachine) {
+		vm.Spec.CPU = &computev1.VMCPU{Model: "host-model"}
 	}))
 }
 
@@ -289,28 +291,28 @@ func TestSchemaRefusesBadNICAddress(t *testing.T) {
 		"padded":       " 10.0.0.5",
 	}
 	for label, address := range cases {
-		requireRefused(t, c, label, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].Address = address }))
+		requireRefused(t, c, label, schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].Address = address }))
 	}
-	requireAccepted(t, c, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].Address = "10.100.0.50" }))
+	requireAccepted(t, c, schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].Address = "10.100.0.50" }))
 }
 
 func TestSchemaNICAddressIsImmutable(t *testing.T) {
 	c, _ := startEnv(t)
 	ctx := context.Background()
 	ns := uniqueNamespace(t, c)
-	vm := schemaVM(ns, func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.Networks = []v1alpha1.VMNetwork{{SubnetRef: "default", Address: "10.100.0.50"}, {SubnetRef: "backend"}, {SubnetRef: "data", Address: "10.102.0.7"}}
+	vm := schemaVM(ns, func(vm *computev1.VirtualMachine) {
+		vm.Spec.Networks = []computev1.VMNetwork{{SubnetRef: "default", Address: "10.100.0.50"}, {SubnetRef: "backend"}, {SubnetRef: "data", Address: "10.102.0.7"}}
 	})
 	requireAccepted(t, c, vm)
 	vm.Spec.Running = false
 	if err := c.Update(ctx, vm); err != nil {
 		t.Fatalf("an update that keeps the addresses: %v", err)
 	}
-	mutations := map[string]func(*v1alpha1.VirtualMachine){
-		"change": func(v *v1alpha1.VirtualMachine) { v.Spec.Networks[0].Address = "10.100.0.51" },
-		"remove": func(v *v1alpha1.VirtualMachine) { v.Spec.Networks[0].Address = "" },
-		"add":    func(v *v1alpha1.VirtualMachine) { v.Spec.Networks[1].Address = "10.101.0.9" },
-		"swap": func(v *v1alpha1.VirtualMachine) {
+	mutations := map[string]func(*computev1.VirtualMachine){
+		"change": func(v *computev1.VirtualMachine) { v.Spec.Networks[0].Address = "10.100.0.51" },
+		"remove": func(v *computev1.VirtualMachine) { v.Spec.Networks[0].Address = "" },
+		"add":    func(v *computev1.VirtualMachine) { v.Spec.Networks[1].Address = "10.101.0.9" },
+		"swap": func(v *computev1.VirtualMachine) {
 			v.Spec.Networks[0].Address, v.Spec.Networks[2].Address = v.Spec.Networks[2].Address, v.Spec.Networks[0].Address
 		},
 	}
@@ -328,7 +330,7 @@ func TestSchemaNICAddressIsImmutable(t *testing.T) {
 	if err := c.Update(ctx, reordered); err != nil {
 		t.Fatalf("detach a network: %v", err)
 	}
-	reordered.Spec.Networks = append(reordered.Spec.Networks, v1alpha1.VMNetwork{SubnetRef: "default", Address: "10.100.0.77"})
+	reordered.Spec.Networks = append(reordered.Spec.Networks, computev1.VMNetwork{SubnetRef: "default", Address: "10.100.0.77"})
 	if err := c.Update(ctx, reordered); err != nil {
 		t.Fatalf("attach the network again with a new address: %v", err)
 	}
@@ -337,16 +339,16 @@ func TestSchemaNICAddressIsImmutable(t *testing.T) {
 func TestSchemaRequiresExactlyOneSize(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	compute := &v1alpha1.VMCompute{Cores: 4, MemoryMiB: 4096}
-	requireAccepted(t, c, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.InstanceType, vm.Spec.Compute = "", compute }))
-	for label, mutate := range map[string]func(*v1alpha1.VirtualMachine){
-		"both":    func(vm *v1alpha1.VirtualMachine) { vm.Spec.Compute = compute },
-		"neither": func(vm *v1alpha1.VirtualMachine) { vm.Spec.InstanceType = "" },
-		"zero cores": func(vm *v1alpha1.VirtualMachine) {
-			vm.Spec.InstanceType, vm.Spec.Compute = "", &v1alpha1.VMCompute{Cores: 0, MemoryMiB: 4096}
+	compute := &computev1.VMCompute{Cores: 4, MemoryMiB: 4096}
+	requireAccepted(t, c, schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.InstanceType, vm.Spec.Compute = "", compute }))
+	for label, mutate := range map[string]func(*computev1.VirtualMachine){
+		"both":    func(vm *computev1.VirtualMachine) { vm.Spec.Compute = compute },
+		"neither": func(vm *computev1.VirtualMachine) { vm.Spec.InstanceType = "" },
+		"zero cores": func(vm *computev1.VirtualMachine) {
+			vm.Spec.InstanceType, vm.Spec.Compute = "", &computev1.VMCompute{Cores: 0, MemoryMiB: 4096}
 		},
-		"tiny memory": func(vm *v1alpha1.VirtualMachine) {
-			vm.Spec.InstanceType, vm.Spec.Compute = "", &v1alpha1.VMCompute{Cores: 1, MemoryMiB: 64}
+		"tiny memory": func(vm *computev1.VirtualMachine) {
+			vm.Spec.InstanceType, vm.Spec.Compute = "", &computev1.VMCompute{Cores: 1, MemoryMiB: 64}
 		},
 	} {
 		requireRefused(t, c, label, schemaVM(ns, mutate))
@@ -356,7 +358,7 @@ func TestSchemaRequiresExactlyOneSize(t *testing.T) {
 func TestSchemaRefusesSizeMessageNamesBothFields(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	err := c.Create(context.Background(), schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.Compute = &v1alpha1.VMCompute{Cores: 1, MemoryMiB: 512} }))
+	err := c.Create(context.Background(), schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.Compute = &computev1.VMCompute{Cores: 1, MemoryMiB: 512} }))
 	if err == nil || !strings.Contains(err.Error(), "exactly one of compute and instanceType") {
 		t.Fatalf("%v", err)
 	}
@@ -365,20 +367,20 @@ func TestSchemaRefusesSizeMessageNamesBothFields(t *testing.T) {
 func TestSchemaSizeChangeAndSwitchAreAllowed(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	vm := schemaVM(ns, func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.InstanceType, vm.Spec.Compute = "", &v1alpha1.VMCompute{Cores: 2, MemoryMiB: 2048}
+	vm := schemaVM(ns, func(vm *computev1.VirtualMachine) {
+		vm.Spec.InstanceType, vm.Spec.Compute = "", &computev1.VMCompute{Cores: 2, MemoryMiB: 2048}
 	})
 	requireAccepted(t, c, vm)
-	vm.Spec.Compute = &v1alpha1.VMCompute{Cores: 8, MemoryMiB: 16384}
+	vm.Spec.Compute = &computev1.VMCompute{Cores: 8, MemoryMiB: 16384}
 	must(t, c.Update(context.Background(), vm))
 	vm.Spec.Compute, vm.Spec.InstanceType = nil, "u1.medium"
 	must(t, c.Update(context.Background(), vm))
 }
 
-func fromVolume(volume string) func(*v1alpha1.VirtualMachine) {
-	return func(vm *v1alpha1.VirtualMachine) {
+func fromVolume(volume string) func(*computev1.VirtualMachine) {
+	return func(vm *computev1.VirtualMachine) {
 		vm.Spec.Image = nil
-		vm.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: volume}
+		vm.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: volume}
 	}
 }
 
@@ -386,16 +388,16 @@ func TestSchemaRootDiskFromAVolume(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
 	requireAccepted(t, c, schemaVM(ns, fromVolume("boot1")))
-	cases := map[string]func(*v1alpha1.VirtualMachine){
-		"with size":          func(vm *v1alpha1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.RootDisk.SizeGi = 20 },
-		"with storage class": func(vm *v1alpha1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.RootDisk.StorageClass = "block" },
-		"with image": func(vm *v1alpha1.VirtualMachine) {
+	cases := map[string]func(*computev1.VirtualMachine){
+		"with size":          func(vm *computev1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.RootDisk.SizeGi = 20 },
+		"with storage class": func(vm *computev1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.RootDisk.StorageClass = "block" },
+		"with image": func(vm *computev1.VirtualMachine) {
 			fromVolume("boot1")(vm)
-			vm.Spec.Image = &v1alpha1.ImageRef{Name: "ubuntu-24.04"}
+			vm.Spec.Image = &commonv1.ImageRef{Name: "ubuntu-24.04"}
 		},
-		"also a disk":       func(vm *v1alpha1.VirtualMachine) { fromVolume("data1")(vm) },
+		"also a disk":       func(vm *computev1.VirtualMachine) { fromVolume("data1")(vm) },
 		"foreign name":      fromVolume("a/b"),
-		"no size no volume": func(vm *v1alpha1.VirtualMachine) { vm.Spec.RootDisk = v1alpha1.VMRootDisk{} },
+		"no size no volume": func(vm *computev1.VirtualMachine) { vm.Spec.RootDisk = computev1.VMRootDisk{} },
 	}
 	for label, mutate := range cases {
 		requireRefused(t, c, label, schemaVM(ns, mutate))
@@ -420,16 +422,16 @@ func TestSchemaRootDiskModeIsFixed(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
 	ctx := context.Background()
-	owned := schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.Running = false })
+	owned := schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.Running = false })
 	requireAccepted(t, c, owned)
 	owned.Spec.Image = nil
-	owned.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1"}
+	owned.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: "boot1"}
 	if err := c.Update(ctx, owned); !apierrors.IsInvalid(err) {
 		t.Fatalf("owned to volume: %v", err)
 	}
-	booted := schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.Running = false })
+	booted := schemaVM(ns, func(vm *computev1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.Running = false })
 	requireAccepted(t, c, booted)
-	booted.Spec.RootDisk = v1alpha1.VMRootDisk{SizeGi: 20}
+	booted.Spec.RootDisk = computev1.VMRootDisk{SizeGi: 20}
 	if err := c.Update(ctx, booted); !apierrors.IsInvalid(err) {
 		t.Fatalf("volume to owned: %v", err)
 	}
@@ -438,23 +440,23 @@ func TestSchemaRootDiskModeIsFixed(t *testing.T) {
 func TestSchemaRefusesBadGuestIdentity(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	cases := map[string]func(*v1alpha1.VirtualMachine){
-		"uuid text": func(vm *v1alpha1.VirtualMachine) { vm.Spec.Firmware = &v1alpha1.VMFirmware{UUID: "web-1"} },
-		"uuid short": func(vm *v1alpha1.VirtualMachine) {
-			vm.Spec.Firmware = &v1alpha1.VMFirmware{UUID: "6f1f3a52-2f0b-4c1e-9d55"}
+	cases := map[string]func(*computev1.VirtualMachine){
+		"uuid text": func(vm *computev1.VirtualMachine) { vm.Spec.Firmware = &computev1.VMFirmware{UUID: "web-1"} },
+		"uuid short": func(vm *computev1.VirtualMachine) {
+			vm.Spec.Firmware = &computev1.VMFirmware{UUID: "6f1f3a52-2f0b-4c1e-9d55"}
 		},
-		"serial space": func(vm *v1alpha1.VirtualMachine) { vm.Spec.Firmware = &v1alpha1.VMFirmware{Serial: "a b"} },
-		"serial long": func(vm *v1alpha1.VirtualMachine) {
-			vm.Spec.Firmware = &v1alpha1.VMFirmware{Serial: strings.Repeat("a", 65)}
+		"serial space": func(vm *computev1.VirtualMachine) { vm.Spec.Firmware = &computev1.VMFirmware{Serial: "a b"} },
+		"serial long": func(vm *computev1.VirtualMachine) {
+			vm.Spec.Firmware = &computev1.VMFirmware{Serial: strings.Repeat("a", 65)}
 		},
-		"disk serial": func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks[0].Serial = "a b" },
-		"disk long":   func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks[0].Serial = strings.Repeat("a", 37) },
+		"disk serial": func(vm *computev1.VirtualMachine) { vm.Spec.Disks[0].Serial = "a b" },
+		"disk long":   func(vm *computev1.VirtualMachine) { vm.Spec.Disks[0].Serial = strings.Repeat("a", 37) },
 	}
 	for label, mutate := range cases {
 		requireRefused(t, c, label, schemaVM(ns, mutate))
 	}
-	requireAccepted(t, c, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.Firmware = &v1alpha1.VMFirmware{UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", Serial: "SN-0001"}
+	requireAccepted(t, c, schemaVM(ns, func(vm *computev1.VirtualMachine) {
+		vm.Spec.Firmware = &computev1.VMFirmware{UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", Serial: "SN-0001"}
 		vm.Spec.Disks[0].Serial = "vol0123456789abcdef"
 	}))
 }
@@ -463,8 +465,8 @@ func TestSchemaFirmwareIdentityIsImmutable(t *testing.T) {
 	c, _ := startEnv(t)
 	ctx := context.Background()
 	ns := uniqueNamespace(t, c)
-	identified := schemaVM(ns, func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.Firmware = &v1alpha1.VMFirmware{UEFI: true, UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", Serial: "SN-0001"}
+	identified := schemaVM(ns, func(vm *computev1.VirtualMachine) {
+		vm.Spec.Firmware = &computev1.VMFirmware{UEFI: true, UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", Serial: "SN-0001"}
 	})
 	requireAccepted(t, c, identified)
 	identified.Spec.Running = false
@@ -472,20 +474,20 @@ func TestSchemaFirmwareIdentityIsImmutable(t *testing.T) {
 	if err := c.Update(ctx, identified); err != nil {
 		t.Fatalf("an update that keeps the identity: %v", err)
 	}
-	for label, mutate := range map[string]func(*v1alpha1.VirtualMachine){
-		"uuid change":   func(v *v1alpha1.VirtualMachine) { v.Spec.Firmware.UUID = "7f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10" },
-		"uuid remove":   func(v *v1alpha1.VirtualMachine) { v.Spec.Firmware.UUID = "" },
-		"serial change": func(v *v1alpha1.VirtualMachine) { v.Spec.Firmware.Serial = "SN-0002" },
-		"serial remove": func(v *v1alpha1.VirtualMachine) { v.Spec.Firmware.Serial = "" },
-		"firmware drop": func(v *v1alpha1.VirtualMachine) { v.Spec.Firmware = nil },
+	for label, mutate := range map[string]func(*computev1.VirtualMachine){
+		"uuid change":   func(v *computev1.VirtualMachine) { v.Spec.Firmware.UUID = "7f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10" },
+		"uuid remove":   func(v *computev1.VirtualMachine) { v.Spec.Firmware.UUID = "" },
+		"serial change": func(v *computev1.VirtualMachine) { v.Spec.Firmware.Serial = "SN-0002" },
+		"serial remove": func(v *computev1.VirtualMachine) { v.Spec.Firmware.Serial = "" },
+		"firmware drop": func(v *computev1.VirtualMachine) { v.Spec.Firmware = nil },
 	} {
 		changed := identified.DeepCopy()
 		mutate(changed)
 		requireUpdateRefused(t, c, label, changed)
 	}
-	plain := schemaVM(ns, func(*v1alpha1.VirtualMachine) {})
+	plain := schemaVM(ns, func(*computev1.VirtualMachine) {})
 	requireAccepted(t, c, plain)
-	for label, firmware := range map[string]*v1alpha1.VMFirmware{
+	for label, firmware := range map[string]*computev1.VMFirmware{
 		"uuid add":   {UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10"},
 		"serial add": {Serial: "SN-0001"},
 	} {
@@ -493,7 +495,7 @@ func TestSchemaFirmwareIdentityIsImmutable(t *testing.T) {
 		changed.Spec.Firmware = firmware
 		requireUpdateRefused(t, c, label, changed)
 	}
-	plain.Spec.Firmware = &v1alpha1.VMFirmware{UEFI: true}
+	plain.Spec.Firmware = &computev1.VMFirmware{UEFI: true}
 	if err := c.Update(ctx, plain); err != nil {
 		t.Fatalf("firmware without identity: %v", err)
 	}

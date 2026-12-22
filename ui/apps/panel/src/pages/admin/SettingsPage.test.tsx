@@ -10,7 +10,7 @@ import SettingsPage from "./SettingsPage";
 import { groupSettings, settingMeta } from "./settingsCatalog";
 
 const list = settings as unknown as KubeList;
-const path = "/apis/bedrock.cloudyfolks.io/v1alpha1/settings";
+const path = "/apis/platform.cloudyfolks.io/v1alpha1/settings";
 
 function render({ allow = () => true, patch = { body: {} }, get = { body: list } }: {
   allow?: (check: Check) => boolean;

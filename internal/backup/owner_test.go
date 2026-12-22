@@ -8,7 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 // S1-C tenant run 4: a one-shot VMB created again under the name of a former
@@ -23,13 +23,13 @@ func TestANewOneShotBackupDoesNotAdoptTheBackupOfAFormerObject(t *testing.T) {
 	// The one of an earlier object made by this release, with another UID.
 	createFixtureBackupOwnedBy(t, "reuse-other-uid", "reuse", "0f0f0f0f-other", "Completed", "2026-10-07T03:05:00Z")
 	time.Sleep(1100 * time.Millisecond) // creation timestamps have whole seconds
-	createVMB(t, "reuse", v1alpha1.VirtualMachineBackupSpec{VMRef: "reuse-vm"})
+	createVMB(t, "reuse", storagev1.VirtualMachineBackupSpec{VMRef: "reuse-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "reuse")
 	reconcileVMB(t, r, "reuse")
 
 	vmb := getVMB(t, "reuse")
-	if vmb.Status.Phase == v1alpha1.BackupPhaseCompleted || len(vmb.Status.Backups) != 0 {
+	if vmb.Status.Phase == storagev1.BackupPhaseCompleted || len(vmb.Status.Backups) != 0 {
 		t.Fatalf("the VMB took a former object's backup: %+v", vmb.Status)
 	}
 	var mine []unstructured.Unstructured
@@ -58,7 +58,7 @@ func TestANewOneShotBackupDoesNotAdoptTheBackupOfAFormerObject(t *testing.T) {
 func TestABackupOfAnOlderReleaseStaysWithItsObject(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "legacy-vm")
-	createVMB(t, "legacy", v1alpha1.VirtualMachineBackupSpec{VMRef: "legacy-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "legacy", storagev1.VirtualMachineBackupSpec{VMRef: "legacy-vm", Schedule: "0 2 * * *"})
 	createFixtureBackup(t, "legacy-20261008020000", "legacy", "Completed", "2026-10-08T02:05:00Z")
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "legacy")

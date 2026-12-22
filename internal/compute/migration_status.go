@@ -7,7 +7,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const migrationPhasePending = "Pending"
@@ -17,7 +17,7 @@ func migrationTarget(migration unstructured.Unstructured) string {
 	return name
 }
 
-func belongsTo(vm v1alpha1.VirtualMachine, migration unstructured.Unstructured) bool {
+func belongsTo(vm computev1.VirtualMachine, migration unstructured.Unstructured) bool {
 	return migration.GetNamespace() == vm.Namespace && migrationTarget(migration) == vm.Name
 }
 
@@ -29,7 +29,7 @@ func newer(candidate, current unstructured.Unstructured) bool {
 	return candidateTime.After(currentTime)
 }
 
-func LatestMigration(vm v1alpha1.VirtualMachine, migrations []unstructured.Unstructured) *v1alpha1.VMMigration {
+func LatestMigration(vm computev1.VirtualMachine, migrations []unstructured.Unstructured) *computev1.VMMigration {
 	var latest *unstructured.Unstructured
 	for index := range migrations {
 		if belongsTo(vm, migrations[index]) && (latest == nil || newer(migrations[index], *latest)) {
@@ -45,7 +45,7 @@ func LatestMigration(vm v1alpha1.VirtualMachine, migrations []unstructured.Unstr
 	}
 	message, _, _ := unstructured.NestedString(latest.Object, "status", "migrationState", "failureReason")
 	started := latest.GetCreationTimestamp()
-	return &v1alpha1.VMMigration{Name: latest.GetName(), Phase: phase, StartedAt: &started, Message: message}
+	return &computev1.VMMigration{Name: latest.GetName(), Phase: phase, StartedAt: &started, Message: message}
 }
 
 func migrationOwner(_ context.Context, obj client.Object) []reconcile.Request {

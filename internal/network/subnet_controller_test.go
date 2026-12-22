@@ -16,7 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
@@ -24,16 +25,16 @@ import (
 type subnetFixture struct {
 	c         client.Client
 	tenant    string
-	network   v1alpha1.Network
+	network   networkv1.Network
 	namespace string
 }
 
-func readyNetwork(t *testing.T, c client.Client, tenant string) v1alpha1.Network {
+func readyNetwork(t *testing.T, c client.Client, tenant string) networkv1.Network {
 	t.Helper()
 	return readyNetworkOf(t, c, networkOf(unique(t, "net"), tenant, "10.100.0.0/16"))
 }
 
-func readyNetworkOf(t *testing.T, c client.Client, network *v1alpha1.Network) v1alpha1.Network {
+func readyNetworkOf(t *testing.T, c client.Client, network *networkv1.Network) networkv1.Network {
 	t.Helper()
 	requireAccepted(t, c, network)
 	reconcileNetwork(t, c, network.Name)
@@ -51,7 +52,7 @@ func newSubnetFixture(t *testing.T) subnetFixture {
 	return subnetFixture{c: c, tenant: tenant, network: readyNetwork(t, c, tenant), namespace: newNamespace(t, tenant, "prod")}
 }
 
-func (f subnetFixture) create(t *testing.T, namespace, name, cidr string) *v1alpha1.Subnet {
+func (f subnetFixture) create(t *testing.T, namespace, name, cidr string) *networkv1.Subnet {
 	t.Helper()
 	subnet := policySubnet(namespace, name, f.network.Name, cidr)
 	requireAccepted(t, f.c, subnet)
@@ -67,9 +68,9 @@ func reconcileSubnet(t *testing.T, c client.Client, namespace, name string) reco
 	return result
 }
 
-func getSubnet(t *testing.T, c client.Client, namespace, name string) v1alpha1.Subnet {
+func getSubnet(t *testing.T, c client.Client, namespace, name string) networkv1.Subnet {
 	t.Helper()
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &subnet); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ func attachmentOf(c client.Client, namespace, name string) (*unstructured.Unstru
 
 func requireSubnetReason(t *testing.T, c client.Client, namespace, name string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	requireCondition(t, getSubnet(t, c, namespace, name).Status.Conditions, v1alpha1.ConditionReady, status, reason)
+	requireCondition(t, getSubnet(t, c, namespace, name).Status.Conditions, commonv1.ConditionReady, status, reason)
 }
 
 func requireNoFabricSubnet(t *testing.T, c client.Client, namespace, name string) {
@@ -192,7 +193,7 @@ func TestSubnetReconcilerAcceptsSubnetsInEveryRangeOfTheNetwork(t *testing.T) {
 	requireSubnetReason(t, c, namespace, "stray", metav1.ConditionFalse, ReasonCIDROutsideNetwork)
 	requireNoFabricSubnet(t, c, namespace, "stray")
 	got := getSubnet(t, c, namespace, "stray").Status.Conditions
-	if message := meta.FindStatusCondition(got, v1alpha1.ConditionReady).Message; !strings.Contains(message, "one of the cidrs") {
+	if message := meta.FindStatusCondition(got, commonv1.ConditionReady).Message; !strings.Contains(message, "one of the cidrs") {
 		t.Fatalf("message %q", message)
 	}
 }
@@ -211,7 +212,7 @@ func TestSubnetReconcilerKeepsAnOldNetworkWithOnlyCIDRWorking(t *testing.T) {
 	reconcileSubnet(t, c, namespace, "outside")
 	requireSubnetReason(t, c, namespace, "inside", metav1.ConditionFalse, ReasonFabricNotReady)
 	requireSubnetReason(t, c, namespace, "outside", metav1.ConditionFalse, ReasonCIDROutsideNetwork)
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
 }
 
 func TestSubnetReconcilerRejectsCIDRInAReservedRange(t *testing.T) {
@@ -224,7 +225,7 @@ func TestSubnetReconcilerRejectsCIDRInAReservedRange(t *testing.T) {
 	requireSubnetReason(t, f.c, f.namespace, "reserved", metav1.ConditionFalse, ReasonCIDRReserved)
 	requireNoFabricSubnet(t, f.c, f.namespace, "reserved")
 	got := getSubnet(t, f.c, f.namespace, "reserved").Status.Conditions
-	if message := meta.FindStatusCondition(got, v1alpha1.ConditionReady).Message; !strings.Contains(message, "reserved 10.100.5.0/24") {
+	if message := meta.FindStatusCondition(got, commonv1.ConditionReady).Message; !strings.Contains(message, "reserved 10.100.5.0/24") {
 		t.Fatalf("message %q", message)
 	}
 	requireSubnetReason(t, f.c, f.namespace, "free", metav1.ConditionFalse, ReasonFabricNotReady)
@@ -244,7 +245,7 @@ func TestSubnetReconcilerRejectsCIDROutsideTheAllowedRanges(t *testing.T) {
 	requireSubnetReason(t, c, namespace, "public", metav1.ConditionFalse, ReasonCIDROutsideAllowedRanges)
 	requireNoFabricSubnet(t, c, namespace, "public")
 	got := getSubnet(t, c, namespace, "public").Status.Conditions
-	if message := meta.FindStatusCondition(got, v1alpha1.ConditionReady).Message; !strings.Contains(message, "network.subnet-allowed-ranges") || !strings.Contains(message, "10.0.0.0/8") {
+	if message := meta.FindStatusCondition(got, commonv1.ConditionReady).Message; !strings.Contains(message, "network.subnet-allowed-ranges") || !strings.Contains(message, "10.0.0.0/8") {
 		t.Fatalf("message %q", message)
 	}
 
@@ -407,7 +408,7 @@ func TestSubnetReconcilerKeepsRangePolicyWhileTheNetworkIsNotReady(t *testing.T)
 	requireRangePolicy(t, c, namespace, "old", ReasonCIDROutsideAllowedRanges)
 
 	current := getNetwork(t, c, network.Name)
-	current.Status.Conditions = withCondition(current.Status.Conditions, falseCondition(v1alpha1.ConditionReady, current.Generation, ReasonVpcPending, "waiting"))
+	current.Status.Conditions = withCondition(current.Status.Conditions, falseCondition(commonv1.ConditionReady, current.Generation, ReasonVpcPending, "waiting"))
 	if err := c.Status().Update(context.Background(), &current); err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +592,7 @@ func TestSubnetDeletionWaitsForUsedAddresses(t *testing.T) {
 	if _, err := attachmentOf(f.c, f.namespace, "default"); !apierrors.IsNotFound(err) {
 		t.Fatalf("the attachment must be deleted: %v", err)
 	}
-	var gone v1alpha1.Subnet
+	var gone networkv1.Subnet
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "default"}, &gone); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}

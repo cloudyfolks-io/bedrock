@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -39,7 +39,7 @@ func Args() map[string]string {
 	return map[string]string{ArgName: File}
 }
 
-func NewConfig(random io.Reader, kms *v1alpha1.KMSSpec) ([]byte, error) {
+func NewConfig(random io.Reader, kms *platformv1.KMSSpec) ([]byte, error) {
 	provider, err := newProvider(random, kms)
 	if err != nil {
 		return nil, err
@@ -53,14 +53,14 @@ func NewConfig(random io.Reader, kms *v1alpha1.KMSSpec) ([]byte, error) {
 	})
 }
 
-func newProvider(random io.Reader, kms *v1alpha1.KMSSpec) (apiserverv1.ProviderConfiguration, error) {
+func newProvider(random io.Reader, kms *platformv1.KMSSpec) (apiserverv1.ProviderConfiguration, error) {
 	if kms != nil {
 		return kmsProvider(*kms), nil
 	}
 	return aesgcmProvider(random)
 }
 
-func kmsProvider(kms v1alpha1.KMSSpec) apiserverv1.ProviderConfiguration {
+func kmsProvider(kms platformv1.KMSSpec) apiserverv1.ProviderConfiguration {
 	return apiserverv1.ProviderConfiguration{KMS: &apiserverv1.KMSConfiguration{
 		APIVersion: kmsAPIVersion,
 		Name:       KMSProviderName,

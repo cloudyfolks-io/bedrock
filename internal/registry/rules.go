@@ -16,7 +16,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -83,14 +85,14 @@ func (r *RulesConfigReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      RulesConfigMapName,
 			Namespace: SystemNamespace,
-			Labels:    map[string]string{v1alpha1.LabelKind: "ConfigMap", v1alpha1.LabelName: RulesConfigMapName},
+			Labels:    map[string]string{commonv1.LabelKind: "ConfigMap", commonv1.LabelName: RulesConfigMapName},
 		},
 		Data: map[string]string{
 			"reservedNames":    strings.Join(rules.ReservedNames, ","),
 			"reservedPrefixes": strings.Join(rules.ReservedPrefixes, ","),
 		},
 	}
-	return ctrl.Result{RequeueAfter: steadyRequeue}, ssa.Apply(ctx, r.Client, config, v1alpha1.RegistryFieldManager)
+	return ctrl.Result{RequeueAfter: steadyRequeue}, ssa.Apply(ctx, r.Client, config, registryv1.RegistryFieldManager)
 }
 
 var singleRulesRequest = []reconcile.Request{{NamespacedName: types.NamespacedName{Name: RulesConfigMapName}}}
@@ -112,7 +114,7 @@ func (r *RulesConfigReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return obj.GetNamespace() == SystemNamespace && obj.GetName() == RulesConfigMapName
 	})
 	return ctrl.NewControllerManagedBy(mgr).Named("registry-rules").
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(toRulesRequest), builder.WithPredicates(predicate.NewPredicateFuncs(nameRuleSetting))).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(toRulesRequest), builder.WithPredicates(predicate.NewPredicateFuncs(nameRuleSetting))).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(toRulesRequest), builder.WithPredicates(ours)).
 		Complete(r)
 }

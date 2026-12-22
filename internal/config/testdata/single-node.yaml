@@ -1,4 +1,4 @@
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: lab

@@ -8,7 +8,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -27,7 +29,7 @@ const (
 	authnReadyzPath    = "/readyz"
 )
 
-var authnAddon = Addon{Name: "authn", Condition: v1alpha1.ConditionAuthnReady, Render: RenderAuthn}
+var authnAddon = Addon{Name: "authn", Condition: platformv1.ConditionAuthnReady, Render: RenderAuthn}
 
 var authnDeploymentGVK = schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
 
@@ -82,23 +84,23 @@ func authnCA(mode string, in AddonInput) ([]byte, error) {
 
 func BuiltinClients(host string) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{
-		authnObject(v1alpha1.GroupVersion.String(), "OAuthClient", cliClientID, map[string]any{"spec": map[string]any{
+		authnObject(iamv1.GroupVersion.String(), "OAuthClient", cliClientID, map[string]any{"spec": map[string]any{
 			"clientID":     cliClientID,
 			"public":       true,
 			"redirectURIs": []any{"http://127.0.0.1/callback"},
-			"grantTypes":   []any{v1alpha1.GrantAuthorizationCode, v1alpha1.GrantRefreshToken, v1alpha1.GrantDeviceCode},
+			"grantTypes":   []any{iamv1.GrantAuthorizationCode, iamv1.GrantRefreshToken, iamv1.GrantDeviceCode},
 		}}),
-		authnObject(v1alpha1.GroupVersion.String(), "OAuthClient", ConsoleClientID, map[string]any{"spec": map[string]any{
+		authnObject(iamv1.GroupVersion.String(), "OAuthClient", ConsoleClientID, map[string]any{"spec": map[string]any{
 			"clientID":     ConsoleClientID,
 			"public":       false,
 			"redirectURIs": []any{"https://console." + host + "/oauth/callback"},
-			"grantTypes":   []any{v1alpha1.GrantAuthorizationCode, v1alpha1.GrantRefreshToken},
+			"grantTypes":   []any{iamv1.GrantAuthorizationCode, iamv1.GrantRefreshToken},
 			"secretRef":    ConsoleSecretName,
 		}}),
 	}
 }
 
-func joinCIDR(cluster v1alpha1.Cluster) string {
+func joinCIDR(cluster platformv1.Cluster) string {
 	if cluster.Spec.JoinCIDR == "" {
 		return config.DefaultJoinCIDR
 	}
@@ -168,7 +170,7 @@ func authnWebhookSecret(webhook []byte, bearer string) *unstructured.Unstructure
 		},
 	})
 	labels := secret.GetLabels()
-	labels[v1alpha1.LabelAuthn] = "true"
+	labels[commonv1.LabelAuthn] = "true"
 	secret.SetLabels(labels)
 	return secret
 }
@@ -180,7 +182,7 @@ func authnObject(apiVersion, kind, name string, fields map[string]any) *unstruct
 		"metadata": map[string]any{
 			"name":      name,
 			"namespace": release.SystemNamespace,
-			"labels":    map[string]any{v1alpha1.LabelKind: kind, v1alpha1.LabelName: name},
+			"labels":    map[string]any{commonv1.LabelKind: kind, commonv1.LabelName: name},
 		},
 	}
 	for key, value := range fields {

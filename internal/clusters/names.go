@@ -5,12 +5,13 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
 	Kind             = "KubernetesCluster"
-	LabelCluster     = v1alpha1.LabelKubernetesCluster
+	LabelCluster     = computev1.LabelKubernetesCluster
 	LabelWorker      = "bedrock.cloudyfolks.io/cluster-worker"
 	DefaultSubnet    = "default"
 	k0smotronGroup   = "k0smotron.io"
@@ -19,7 +20,7 @@ const (
 	joinSecretSuffix = "-join"
 )
 
-func SubnetName(spec v1alpha1.KubernetesClusterSpec) string {
+func SubnetName(spec computev1.KubernetesClusterSpec) string {
 	if spec.Network.SubnetRef == "" {
 		return DefaultSubnet
 	}
@@ -28,15 +29,15 @@ func SubnetName(spec v1alpha1.KubernetesClusterSpec) string {
 
 // Replicas is the count of control plane pods of the spec. An empty field
 // counts as one replica: Bedrock writes the field before it makes anything.
-func Replicas(spec v1alpha1.KubernetesClusterSpec) int32 {
+func Replicas(spec computev1.KubernetesClusterSpec) int32 {
 	if spec.ControlPlane.Replicas == nil {
-		return v1alpha1.ControlPlaneReplicasSingle
+		return computev1.ControlPlaneReplicasSingle
 	}
 	return *spec.ControlPlane.Replicas
 }
 
-func HighlyAvailable(spec v1alpha1.KubernetesClusterSpec) bool {
-	return Replicas(spec) == v1alpha1.ControlPlaneReplicasHighlyAvailable
+func HighlyAvailable(spec computev1.KubernetesClusterSpec) bool {
+	return Replicas(spec) == computev1.ControlPlaneReplicasHighlyAvailable
 }
 
 // Quorum is the count of ready members that a control plane of the given
@@ -126,17 +127,17 @@ func LegacyJoinSecretName(cluster, worker string) string {
 }
 
 func SelectorLabels(cluster string) map[string]string {
-	return map[string]string{v1alpha1.LabelKind: Kind, v1alpha1.LabelName: cluster}
+	return map[string]string{commonv1.LabelKind: Kind, commonv1.LabelName: cluster}
 }
 
 func WorkerLabels(cluster, worker string) map[string]string {
 	return map[string]string{LabelCluster: cluster, LabelWorker: worker}
 }
 
-func OwnerRef(cluster v1alpha1.KubernetesCluster) metav1.OwnerReference {
+func OwnerRef(cluster computev1.KubernetesCluster) metav1.OwnerReference {
 	controller, block := true, true
 	return metav1.OwnerReference{
-		APIVersion:         v1alpha1.GroupVersion.String(),
+		APIVersion:         computev1.GroupVersion.String(),
 		Kind:               Kind,
 		Name:               cluster.Name,
 		UID:                cluster.UID,

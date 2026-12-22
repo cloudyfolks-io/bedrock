@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -17,7 +17,7 @@ const fabricFieldManager = "fabric-controller"
 func applyVpc(t *testing.T, c client.Client, name string, spec fabric.VpcSpec) {
 	t.Helper()
 	vpc := fabric.Vpc(fabric.Meta{Name: name}, spec)
-	if err := ssa.Apply(context.Background(), c, vpc, v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.Apply(context.Background(), c, vpc, networkv1.NetworkFieldManager); err != nil {
 		t.Fatal(err)
 	}
 }

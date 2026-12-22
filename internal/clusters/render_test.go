@@ -14,39 +14,40 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
 const testNamespace = "t-acme-web"
 
-func testCluster() v1alpha1.KubernetesCluster {
-	return v1alpha1.KubernetesCluster{
+func testCluster() computev1.KubernetesCluster {
+	return computev1.KubernetesCluster{
 		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "prod", UID: types.UID("uid-1")},
-		Spec: v1alpha1.KubernetesClusterSpec{
+		Spec: computev1.KubernetesClusterSpec{
 			Version: "v1.36.3+k0s.1",
-			Network: v1alpha1.KubernetesClusterNetwork{SubnetRef: "default", PodCIDR: "100.64.0.0/16", ServiceCIDR: "100.65.0.0/16"},
-			ControlPlane: v1alpha1.KubernetesControlPlane{
+			Network: computev1.KubernetesClusterNetwork{SubnetRef: "default", PodCIDR: "100.64.0.0/16", ServiceCIDR: "100.65.0.0/16"},
+			ControlPlane: computev1.KubernetesControlPlane{
 				SecurityGroups: []string{"k8s"},
 			},
-			Workers: []v1alpha1.KubernetesWorker{testWorker("a")},
+			Workers: []computev1.KubernetesWorker{testWorker("a")},
 		},
 	}
 }
 
-func testWorker(name string) v1alpha1.KubernetesWorker {
-	return v1alpha1.KubernetesWorker{
+func testWorker(name string) computev1.KubernetesWorker {
+	return computev1.KubernetesWorker{
 		Name:           name,
-		Compute:        v1alpha1.KubernetesWorkerCompute{Cores: 2, MemoryMiB: 4096},
-		RootDisk:       v1alpha1.KubernetesWorkerDisk{SizeGi: 40},
-		Image:          v1alpha1.ImageRef{Name: "ubuntu-24.04", Scope: "cluster"},
+		Compute:        computev1.KubernetesWorkerCompute{Cores: 2, MemoryMiB: 4096},
+		RootDisk:       computev1.KubernetesWorkerDisk{SizeGi: 40},
+		Image:          commonv1.ImageRef{Name: "ubuntu-24.04", Scope: "cluster"},
 		SecurityGroups: []string{"k8s", "extra"},
 	}
 }
 
 var testLabels = map[string]string{"bedrock.cloudyfolks.io/tenant": "acme", "bedrock.cloudyfolks.io/project": "web"}
 
-func renderTestControlPlane(t *testing.T, cluster v1alpha1.KubernetesCluster) *unstructured.Unstructured {
+func renderTestControlPlane(t *testing.T, cluster computev1.KubernetesCluster) *unstructured.Unstructured {
 	t.Helper()
 	obj, err := RenderControlPlane(ControlPlaneInput{Cluster: cluster, Labels: testLabels, Address: "10.100.0.10"})
 	if err != nil {
@@ -272,7 +273,7 @@ func TestRenderWorkerFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if obj.GetAPIVersion() != "bedrock.cloudyfolks.io/v1alpha1" || obj.GetKind() != "VirtualMachine" || obj.GetName() != "prod-a" || obj.GetNamespace() != testNamespace {
+	if obj.GetAPIVersion() != "compute.cloudyfolks.io/v1alpha1" || obj.GetKind() != "VirtualMachine" || obj.GetName() != "prod-a" || obj.GetNamespace() != testNamespace {
 		t.Fatalf("object %v", obj.Object)
 	}
 	spec := nested[map[string]any](t, obj, "spec")
@@ -337,7 +338,7 @@ func TestRenderWorkerStopsWhenTheClusterIsSuspended(t *testing.T) {
 func TestRenderWorkerKeepsTheImageScopeDefault(t *testing.T) {
 	cluster := testCluster()
 	worker := cluster.Spec.Workers[0]
-	worker.Image = v1alpha1.ImageRef{Name: "custom"}
+	worker.Image = commonv1.ImageRef{Name: "custom"}
 	obj, err := RenderWorker(WorkerInput{Cluster: cluster, Worker: worker})
 	if err != nil {
 		t.Fatal(err)
@@ -376,13 +377,13 @@ func TestNamesStayWithinTheLimitsForTheLongestAllowedPair(t *testing.T) {
 	}
 }
 
-func workerScheduling(t *testing.T, cluster v1alpha1.KubernetesCluster) *corev1.Affinity {
+func workerScheduling(t *testing.T, cluster computev1.KubernetesCluster) *corev1.Affinity {
 	t.Helper()
 	obj, err := RenderWorker(WorkerInput{Cluster: cluster, Worker: cluster.Spec.Workers[0], Labels: testLabels})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var spec v1alpha1.VirtualMachineSpec
+	var spec computev1.VirtualMachineSpec
 	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(nested[map[string]any](t, obj, "spec"), &spec); err != nil {
 		t.Fatal(err)
 	}
@@ -399,12 +400,12 @@ func TestRenderWorkerSpreadsTheWorkersOverHosts(t *testing.T) {
 		t.Fatalf("the default spread is a preference: %+v", anti)
 	}
 	term := anti.PreferredDuringSchedulingIgnoredDuringExecution[0].PodAffinityTerm
-	want := map[string]string{v1alpha1.LabelKind: "VirtualMachine", v1alpha1.LabelKubernetesCluster: "prod"}
+	want := map[string]string{commonv1.LabelKind: "VirtualMachine", computev1.LabelKubernetesCluster: "prod"}
 	if term.TopologyKey != "kubernetes.io/hostname" || !equality.Semantic.DeepEqual(term.LabelSelector.MatchLabels, want) || len(term.Namespaces) > 0 || term.NamespaceSelector != nil {
 		t.Fatalf("term %+v", term)
 	}
 
-	cluster.Spec.WorkerSpread = v1alpha1.WorkerSpreadRequired
+	cluster.Spec.WorkerSpread = computev1.WorkerSpreadRequired
 	anti = workerScheduling(t, cluster).PodAntiAffinity
 	if len(anti.RequiredDuringSchedulingIgnoredDuringExecution) != 1 || len(anti.PreferredDuringSchedulingIgnoredDuringExecution) != 0 {
 		t.Fatalf("Required spread is a rule: %+v", anti)
@@ -417,7 +418,7 @@ func TestRenderWorkerSpreadsTheWorkersOverHosts(t *testing.T) {
 func TestRenderWorkerSpreadDoesNotDependOnTheOtherWorkers(t *testing.T) {
 	cluster := testCluster()
 	before := workerScheduling(t, cluster)
-	cluster.Spec.Workers = append(cluster.Spec.Workers, v1alpha1.KubernetesWorker{Name: "z", SecurityGroups: []string{"k8s"}})
+	cluster.Spec.Workers = append(cluster.Spec.Workers, computev1.KubernetesWorker{Name: "z", SecurityGroups: []string{"k8s"}})
 	if after := workerScheduling(t, cluster); !equality.Semantic.DeepEqual(before, after) {
 		t.Fatal("a new worker must not change the spec of the others")
 	}

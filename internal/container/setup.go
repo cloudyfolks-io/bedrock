@@ -18,7 +18,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/kinds"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -37,16 +41,16 @@ func setupControllers(mgr ctrl.Manager) error {
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("container").
-		For(&v1alpha1.Container{}).
+		For(&computev1.Container{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(containerOfPod)).
-		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesSubnet))).
-		Watches(&v1alpha1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesGroup))).
-		Watches(&v1alpha1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesVolume))).
+		Watches(&networkv1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesSubnet))).
+		Watches(&networkv1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesGroup))).
+		Watches(&storagev1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesVolume))).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(r.allContainers)).
-		Watches(&v1alpha1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allContainers)).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allContainers), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allContainers)).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allContainers), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return obj.GetName() == RuntimeSetting || strings.HasPrefix(obj.GetName(), "network.")
 		}))).
 		Complete(r)
@@ -54,27 +58,27 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func containerOfPod(_ context.Context, obj client.Object) []reconcile.Request {
 	labels := obj.GetLabels()
-	if labels[v1alpha1.LabelKind] != Kind || labels[v1alpha1.LabelName] == "" {
+	if labels[commonv1.LabelKind] != Kind || labels[commonv1.LabelName] == "" {
 		return nil
 	}
-	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: labels[v1alpha1.LabelName]}}}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: labels[commonv1.LabelName]}}}
 }
 
-type containerFilter func(c v1alpha1.Container, name string) bool
+type containerFilter func(c computev1.Container, name string) bool
 
-func usesSubnet(c v1alpha1.Container, name string) bool { return SubnetName(c.Spec) == name }
+func usesSubnet(c computev1.Container, name string) bool { return SubnetName(c.Spec) == name }
 
-func usesGroup(c v1alpha1.Container, name string) bool {
+func usesGroup(c computev1.Container, name string) bool {
 	return slices.Contains(c.Spec.Network.SecurityGroups, name)
 }
 
-func usesVolume(c v1alpha1.Container, name string) bool {
-	return slices.ContainsFunc(c.Spec.Volumes, func(v v1alpha1.ContainerVolume) bool { return v.VolumeRef == name })
+func usesVolume(c computev1.Container, name string) bool {
+	return slices.ContainsFunc(c.Spec.Volumes, func(v computev1.ContainerVolume) bool { return v.VolumeRef == name })
 }
 
 func (r *Reconciler) containersOf(uses containerFilter) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		var list v1alpha1.ContainerList
+		var list computev1.ContainerList
 		if err := r.Client.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 			return nil
 		}
@@ -89,7 +93,7 @@ func (r *Reconciler) containersOf(uses containerFilter) handler.MapFunc {
 }
 
 func (r *Reconciler) allContainers(ctx context.Context, _ client.Object) []reconcile.Request {
-	var list v1alpha1.ContainerList
+	var list computev1.ContainerList
 	if err := r.Client.List(ctx, &list); err != nil {
 		return nil
 	}

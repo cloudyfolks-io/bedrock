@@ -6,7 +6,7 @@ import (
 
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 )
 
 func existingPolicy(state *harborState, project string) {
@@ -16,7 +16,7 @@ func existingPolicy(state *harborState, project string) {
 	state.projects[project].retentionID = 900
 }
 
-func adoptedRegistry(spec *v1alpha1.RegistryRetention) *v1alpha1.Registry {
+func adoptedRegistry(spec *registryv1.RegistryRetention) *registryv1.Registry {
 	reg := registryFor("images", "acme-images")
 	reg.Annotations = map[string]string{AnnotationAdopt: "true"}
 	reg.Spec.Retention = spec
@@ -42,7 +42,7 @@ func TestAdoptionWithAnExplicitRetentionReplacesThePolicy(t *testing.T) {
 	state := newHarborState(t)
 	state.addProject("acme-images", 5)
 	existingPolicy(state, "acme-images")
-	spec := &v1alpha1.RegistryRetention{KeepLastN: ptr.To(int32(7))}
+	spec := &registryv1.RegistryRetention{KeepLastN: ptr.To(int32(7))}
 	r, c := registryWorld(t, state, adoptedRegistry(spec))
 	reconcileRegistry(t, r, "images")
 	rules, _ := retentionOf(state, "acme-images")["rules"].([]any)
@@ -57,7 +57,7 @@ func TestAdoptionWithAnExplicitRetentionReplacesThePolicy(t *testing.T) {
 func TestRemovedRetentionClearsOnlyWhatTheControllerApplied(t *testing.T) {
 	state := newHarborState(t)
 	reg := registryFor("images", "acme-images")
-	reg.Spec.Retention = &v1alpha1.RegistryRetention{KeepLastN: ptr.To(int32(5))}
+	reg.Spec.Retention = &registryv1.RegistryRetention{KeepLastN: ptr.To(int32(5))}
 	r, c := registryWorld(t, state, reg)
 	reconcileRegistry(t, r, "images")
 	latest := fetchRegistry(t, c, "images")

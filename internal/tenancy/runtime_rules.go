@@ -14,7 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -49,11 +51,11 @@ func (r *RuntimeRulesReconciler) Reconcile(ctx context.Context, _ reconcile.Requ
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      RuntimeRulesConfigMapName,
 			Namespace: systemNamespace,
-			Labels:    map[string]string{v1alpha1.LabelKind: "ConfigMap", v1alpha1.LabelName: RuntimeRulesConfigMapName},
+			Labels:    map[string]string{commonv1.LabelKind: "ConfigMap", commonv1.LabelName: RuntimeRulesConfigMapName},
 		},
 		Data: map[string]string{"runtimeClass": RequiredRuntimeClass(values[SettingRuntimeClass])},
 	}
-	return reconcile.Result{}, ssa.Apply(ctx, r.Client, config, v1alpha1.TenancyFieldManager)
+	return reconcile.Result{}, ssa.Apply(ctx, r.Client, config, iamv1.TenancyFieldManager)
 }
 
 func toRuntimeRules(context.Context, client.Object) []reconcile.Request {
@@ -71,7 +73,7 @@ func (r *RuntimeRulesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	start <- event.GenericEvent{Object: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: systemNamespace, Name: RuntimeRulesConfigMapName}}}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("tenancy-runtime-rules").
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(toRuntimeRules), builder.WithPredicates(setting)).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(toRuntimeRules), builder.WithPredicates(setting)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(toRuntimeRules), builder.WithPredicates(ours)).
 		WatchesRawSource(source.Channel(start, handler.EnqueueRequestsFromMapFunc(toRuntimeRules))).
 		Complete(r)

@@ -13,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func fixedIssuer(v string) func(context.Context) (string, error) {
@@ -115,8 +115,8 @@ func TestTOTPEnrollNeedsOneValidCode(t *testing.T) {
 	if enrollment.TOTP == nil || enrollment.TOTP.OTPAuthURL == "" || enrollment.Credential.Status.EnrolledAt != nil {
 		t.Fatalf("a fresh enrollment is pending: %+v", enrollment)
 	}
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)
-	var cred v1alpha1.Credential
+	name := iamv1.CredentialName(user.Name, iamv1.MethodTOTP)
+	var cred iamv1.Credential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: name}, &cred); err != nil {
 		t.Fatal(err)
 	}
@@ -221,20 +221,20 @@ func TestTOTPCompleteRejectsAConcurrentLastStepConflict(t *testing.T) {
 		t.Fatalf("setup: the first valid code must confirm enrollment: %+v", confirmed)
 	}
 
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)
+	name := iamv1.CredentialName(user.Name, iamv1.MethodTOTP)
 	stale := TOTPStep(now)
 	otherWriterStep := stale + 50
 	nextValid := now.Add(totpStepSeconds * time.Second)
 
 	hook := &hookClient{Client: c}
 	hook.afterGet = func() {
-		var racer v1alpha1.Credential
+		var racer iamv1.Credential
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: name}, &racer); err != nil {
 			t.Fatal(err)
 		}
 		racer.Status.LastStep = otherWriterStep
 		racer.Status.LastUsed = &metav1.Time{Time: nextValid}
-		if err := c.Status().Update(context.Background(), &racer, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		if err := c.Status().Update(context.Background(), &racer, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -248,7 +248,7 @@ func TestTOTPCompleteRejectsAConcurrentLastStepConflict(t *testing.T) {
 		t.Fatalf("a stale conditional write that conflicts with a concurrent LastStep advance must be refused: %+v", result)
 	}
 
-	var final v1alpha1.Credential
+	var final iamv1.Credential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: name}, &final); err != nil {
 		t.Fatal(err)
 	}
@@ -358,8 +358,8 @@ func TestTOTPEnrollRefusesWhenConfirmedAfterItsRead(t *testing.T) {
 		t.Fatal("Enroll must refuse when the credential was confirmed after its own read")
 	}
 
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)
-	var cred v1alpha1.Credential
+	name := iamv1.CredentialName(user.Name, iamv1.MethodTOTP)
+	var cred iamv1.Credential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: name}, &cred); err != nil {
 		t.Fatal(err)
 	}
@@ -391,12 +391,12 @@ func TestTOTPEnrollAnnotatesNewCredentialWithTheEnrollmentTime(t *testing.T) {
 	}
 	after := time.Now()
 
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)
-	var cred v1alpha1.Credential
+	name := iamv1.CredentialName(user.Name, iamv1.MethodTOTP)
+	var cred iamv1.Credential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: name}, &cred); err != nil {
 		t.Fatal(err)
 	}
-	writtenAt, err := time.Parse(time.RFC3339Nano, cred.Annotations[v1alpha1.AnnotationEnrollWriteAt])
+	writtenAt, err := time.Parse(time.RFC3339Nano, cred.Annotations[iamv1.AnnotationEnrollWriteAt])
 	if err != nil {
 		t.Fatalf("a new credential must carry a parseable enrollment-time annotation: %v", err)
 	}
@@ -413,12 +413,12 @@ func TestTOTPEnrollAnnotatesReEnrollmentWithTheEnrollmentTime(t *testing.T) {
 	if _, err := method.Enroll(context.Background(), user, Answer{}); err != nil {
 		t.Fatal(err)
 	}
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)
-	var first v1alpha1.Credential
+	name := iamv1.CredentialName(user.Name, iamv1.MethodTOTP)
+	var first iamv1.Credential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: name}, &first); err != nil {
 		t.Fatal(err)
 	}
-	firstWrite, err := time.Parse(time.RFC3339Nano, first.Annotations[v1alpha1.AnnotationEnrollWriteAt])
+	firstWrite, err := time.Parse(time.RFC3339Nano, first.Annotations[iamv1.AnnotationEnrollWriteAt])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,11 +430,11 @@ func TestTOTPEnrollAnnotatesReEnrollmentWithTheEnrollmentTime(t *testing.T) {
 	}
 	after := time.Now()
 
-	var second v1alpha1.Credential
+	var second iamv1.Credential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: name}, &second); err != nil {
 		t.Fatal(err)
 	}
-	secondWrite, err := time.Parse(time.RFC3339Nano, second.Annotations[v1alpha1.AnnotationEnrollWriteAt])
+	secondWrite, err := time.Parse(time.RFC3339Nano, second.Annotations[iamv1.AnnotationEnrollWriteAt])
 	if err != nil {
 		t.Fatalf("a re-enrolled credential must carry a parseable enrollment-time annotation: %v", err)
 	}
@@ -449,11 +449,11 @@ func TestTOTPEnrollAnnotatesReEnrollmentWithTheEnrollmentTime(t *testing.T) {
 func TestTOTPCompleteRejectsAMalformedStoredSeed(t *testing.T) {
 	c, _ := startTestEnv(t)
 	user := createUser(t, c, "harper")
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)
-	cred := v1alpha1.Credential{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Credential"},
+	name := iamv1.CredentialName(user.Name, iamv1.MethodTOTP)
+	cred := iamv1.Credential{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Credential"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name},
-		Spec:       v1alpha1.CredentialSpec{UserRef: user.Name, Method: v1alpha1.MethodTOTP, SecretRef: name},
+		Spec:       iamv1.CredentialSpec{UserRef: user.Name, Method: iamv1.MethodTOTP, SecretRef: name},
 	}
 	if err := c.Create(context.Background(), &cred); err != nil {
 		t.Fatal(err)

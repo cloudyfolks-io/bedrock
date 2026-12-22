@@ -21,11 +21,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func TestLDAPEscapesTheUsername(t *testing.T) {
-	search := v1alpha1.LDAPUserSearch{UsernameAttribute: "uid"}
+	search := iamv1.LDAPUserSearch{UsernameAttribute: "uid"}
 	cases := map[string]string{
 		"alice":        "(&(objectClass=person)(uid=alice))",
 		"alice)(uid=*": "(&(objectClass=person)(uid=alice\\29\\28uid=\\2a))",
@@ -41,7 +42,7 @@ func TestLDAPEscapesTheUsername(t *testing.T) {
 }
 
 func TestLDAPEscapesTheUserDNInTheGroupFilter(t *testing.T) {
-	search := v1alpha1.LDAPGroupSearch{MemberAttribute: "member"}
+	search := iamv1.LDAPGroupSearch{MemberAttribute: "member"}
 	got := GroupFilter(search, "cn=alice (admin),ou=people,dc=example,dc=test")
 	want := "(&(objectClass=groupOfNames)(member=cn=alice \\28admin\\29,ou=people,dc=example,dc=test))"
 	if got != want {
@@ -50,7 +51,7 @@ func TestLDAPEscapesTheUserDNInTheGroupFilter(t *testing.T) {
 }
 
 func TestLDAPRefusesPlainLDAP(t *testing.T) {
-	provider := v1alpha1.IdentityProvider{Spec: v1alpha1.IdentityProviderSpec{LDAP: &v1alpha1.LDAPProvider{URL: "ldap://directory.example.test", StartTLS: false}}}
+	provider := iamv1.IdentityProvider{Spec: iamv1.IdentityProviderSpec{LDAP: &iamv1.LDAPProvider{URL: "ldap://directory.example.test", StartTLS: false}}}
 	if _, err := DialLDAP(context.Background(), provider, nil); err == nil {
 		t.Fatal("plain ldap:// without startTLS must be refused")
 	}
@@ -58,13 +59,13 @@ func TestLDAPRefusesPlainLDAP(t *testing.T) {
 
 func TestLDAPRefusesEmptyPassword(t *testing.T) {
 	c, _ := startTestEnv(t)
-	dial := func(ctx context.Context, provider v1alpha1.IdentityProvider, caBundle []byte) (LDAPConn, error) {
+	dial := func(ctx context.Context, provider iamv1.IdentityProvider, caBundle []byte) (LDAPConn, error) {
 		t.Fatal("an empty password must be refused before dialing LDAP")
 		return nil, nil
 	}
 	method := NewLDAP(c, dial)
 	request := loginRequestFor("any-provider", "alice")
-	result, err := method.Complete(context.Background(), Flow{AuthRequest: request}, v1alpha1.User{}, Answer{Password: ""})
+	result, err := method.Complete(context.Background(), Flow{AuthRequest: request}, iamv1.User{}, Answer{Password: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +134,7 @@ func TestDialLDAPHonorsTheContextTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	provider := v1alpha1.IdentityProvider{Spec: v1alpha1.IdentityProviderSpec{LDAP: &v1alpha1.LDAPProvider{
+	provider := iamv1.IdentityProvider{Spec: iamv1.IdentityProviderSpec{LDAP: &iamv1.LDAPProvider{
 		URL:      "ldap://" + listener.Addr().String(),
 		StartTLS: true,
 	}}}
@@ -221,7 +222,7 @@ func TestDialLDAPStartTLSSucceedsWithTheServerName(t *testing.T) {
 	defer listener.Close()
 	go serveStartTLSHandshake(listener, cert)
 
-	provider := v1alpha1.IdentityProvider{Spec: v1alpha1.IdentityProviderSpec{LDAP: &v1alpha1.LDAPProvider{
+	provider := iamv1.IdentityProvider{Spec: iamv1.IdentityProviderSpec{LDAP: &iamv1.LDAPProvider{
 		URL:      "ldap://" + listener.Addr().String(),
 		StartTLS: true,
 	}}}
@@ -253,7 +254,7 @@ func TestDialLDAPCancelsAPendingOperationWhenTheContextIsCancelled(t *testing.T)
 		}
 	}()
 
-	provider := v1alpha1.IdentityProvider{Spec: v1alpha1.IdentityProviderSpec{LDAP: &v1alpha1.LDAPProvider{
+	provider := iamv1.IdentityProvider{Spec: iamv1.IdentityProviderSpec{LDAP: &iamv1.LDAPProvider{
 		URL: "ldaps://" + listener.Addr().String(),
 	}}}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -297,34 +298,34 @@ func (f *fakeLDAPConn) Search(req *ldap.SearchRequest) (*ldap.SearchResult, erro
 func (f *fakeLDAPConn) Close() error { return nil }
 
 func fixedDialer(conn LDAPConn) LDAPDialer {
-	return func(ctx context.Context, provider v1alpha1.IdentityProvider, caBundle []byte) (LDAPConn, error) {
+	return func(ctx context.Context, provider iamv1.IdentityProvider, caBundle []byte) (LDAPConn, error) {
 		return conn, nil
 	}
 }
 
-func loginRequestFor(provider, username string) v1alpha1.AuthRequest {
-	return v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider, Username: username}}}
+func loginRequestFor(provider, username string) iamv1.AuthRequest {
+	return iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider, Username: username}}}
 }
 
-func createLDAPProvider(t *testing.T, c client.Client, name, bindPassword string) v1alpha1.IdentityProvider {
+func createLDAPProvider(t *testing.T, c client.Client, name, bindPassword string) iamv1.IdentityProvider {
 	t.Helper()
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name, Labels: map[string]string{v1alpha1.LabelAuthn: "true", v1alpha1.LabelKind: "IdentityProvider", v1alpha1.LabelName: name}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name, Labels: map[string]string{commonv1.LabelAuthn: "true", commonv1.LabelKind: "IdentityProvider", commonv1.LabelName: name}},
 		Data:       map[string][]byte{"bindPassword": []byte(bindPassword)},
 	}
 	if err := c.Create(context.Background(), sec); err != nil {
 		t.Fatal(err)
 	}
-	provider := v1alpha1.IdentityProvider{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "IdentityProvider"},
-		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name, Labels: map[string]string{v1alpha1.LabelKind: "IdentityProvider", v1alpha1.LabelName: name}},
-		Spec: v1alpha1.IdentityProviderSpec{
-			Type:      v1alpha1.MethodLDAP,
+	provider := iamv1.IdentityProvider{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "IdentityProvider"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name, Labels: map[string]string{commonv1.LabelKind: "IdentityProvider", commonv1.LabelName: name}},
+		Spec: iamv1.IdentityProviderSpec{
+			Type:      iamv1.MethodLDAP,
 			SecretRef: name,
-			LDAP: &v1alpha1.LDAPProvider{
+			LDAP: &iamv1.LDAPProvider{
 				URL:    "ldaps://directory.example.test",
 				BindDN: "cn=service,dc=example,dc=test",
-				UserSearch: v1alpha1.LDAPUserSearch{
+				UserSearch: iamv1.LDAPUserSearch{
 					BaseDN:               "ou=people,dc=example,dc=test",
 					UsernameAttribute:    "uid",
 					DisplayNameAttribute: "cn",
@@ -360,7 +361,7 @@ func TestLDAPRefusesAmbiguousSearch(t *testing.T) {
 			}
 			method := NewLDAP(c, fixedDialer(conn))
 			request := loginRequestFor(provider.Name, "alice")
-			result, err := method.Complete(context.Background(), Flow{AuthRequest: request}, v1alpha1.User{}, Answer{Password: "whatever"})
+			result, err := method.Complete(context.Background(), Flow{AuthRequest: request}, iamv1.User{}, Answer{Password: "whatever"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -390,14 +391,14 @@ func TestLDAPNormalizesTheUsername(t *testing.T) {
 	}
 	method := NewLDAP(c, fixedDialer(conn))
 	request := loginRequestFor(provider.Name, "t.farahani")
-	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "correct-horse"})
+	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "correct-horse"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Subject == nil || result.Subject.User.Spec.Username != "t.farahani" {
 		t.Fatalf("result = %+v", result)
 	}
-	if result.Subject.User.Name != v1alpha1.UserObjectName("t.farahani") {
+	if result.Subject.User.Name != iamv1.UserObjectName("t.farahani") {
 		t.Fatalf("object name = %q", result.Subject.User.Name)
 	}
 }
@@ -405,7 +406,7 @@ func TestLDAPNormalizesTheUsername(t *testing.T) {
 func TestLDAPGroupsFromMemberOf(t *testing.T) {
 	c, _ := startTestEnv(t)
 	provider := createLDAPProvider(t, c, "memberof-ldap", "service-secret")
-	provider.Spec.GroupMapping = []v1alpha1.GroupMapping{{External: "Operators", Group: "operators"}, {External: "Developers", Group: "developers"}}
+	provider.Spec.GroupMapping = []iamv1.GroupMapping{{External: "Operators", Group: "operators"}, {External: "Developers", Group: "developers"}}
 	if err := c.Update(context.Background(), &provider); err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +421,7 @@ func TestLDAPGroupsFromMemberOf(t *testing.T) {
 	}
 	method := NewLDAP(c, fixedDialer(conn))
 	request := loginRequestFor(provider.Name, "heidi")
-	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "anything"})
+	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "anything"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,8 +435,8 @@ func TestLDAPGroupsFromSearch(t *testing.T) {
 	c, _ := startTestEnv(t)
 	provider := createLDAPProvider(t, c, "groupsearch-ldap", "service-secret")
 	provider.Spec.LDAP.MemberOfAttribute = ""
-	provider.Spec.LDAP.GroupSearch = &v1alpha1.LDAPGroupSearch{BaseDN: "ou=groups,dc=example,dc=test", MemberAttribute: "member", NameAttribute: "cn"}
-	provider.Spec.GroupMapping = []v1alpha1.GroupMapping{{External: "qa", Group: "testers"}}
+	provider.Spec.LDAP.GroupSearch = &iamv1.LDAPGroupSearch{BaseDN: "ou=groups,dc=example,dc=test", MemberAttribute: "member", NameAttribute: "cn"}
+	provider.Spec.GroupMapping = []iamv1.GroupMapping{{External: "qa", Group: "testers"}}
 	if err := c.Update(context.Background(), &provider); err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +453,7 @@ func TestLDAPGroupsFromSearch(t *testing.T) {
 	}
 	method := NewLDAP(c, fixedDialer(conn))
 	request := loginRequestFor(provider.Name, "ivan")
-	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "anything"})
+	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "anything"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,8 +466,8 @@ func TestLDAPSearchesGroupsAsTheServiceAccount(t *testing.T) {
 	c, _ := startTestEnv(t)
 	provider := createLDAPProvider(t, c, "groupacl-ldap", "service-secret")
 	provider.Spec.LDAP.MemberOfAttribute = ""
-	provider.Spec.LDAP.GroupSearch = &v1alpha1.LDAPGroupSearch{BaseDN: "ou=groups,dc=example,dc=test", MemberAttribute: "member", NameAttribute: "cn"}
-	provider.Spec.GroupMapping = []v1alpha1.GroupMapping{{External: "qa", Group: "testers"}}
+	provider.Spec.LDAP.GroupSearch = &iamv1.LDAPGroupSearch{BaseDN: "ou=groups,dc=example,dc=test", MemberAttribute: "member", NameAttribute: "cn"}
+	provider.Spec.GroupMapping = []iamv1.GroupMapping{{External: "qa", Group: "testers"}}
 	if err := c.Update(context.Background(), &provider); err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +491,7 @@ func TestLDAPSearchesGroupsAsTheServiceAccount(t *testing.T) {
 	}
 	method := NewLDAP(c, fixedDialer(conn))
 	request := loginRequestFor(provider.Name, "judy")
-	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "anything"})
+	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "anything"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,15 +513,15 @@ func TestLDAPProvisionsAndUpdatesTheUser(t *testing.T) {
 	method := NewLDAP(c, fixedDialer(conn))
 	request := loginRequestFor(provider.Name, "judy")
 
-	first, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "anything"})
+	first, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "anything"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first.Subject == nil {
 		t.Fatalf("first login = %+v", first)
 	}
-	var created v1alpha1.User
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: v1alpha1.UserObjectName("judy")}, &created); err != nil {
+	var created iamv1.User
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: iamv1.UserObjectName("judy")}, &created); err != nil {
 		t.Fatal(err)
 	}
 	if created.Spec.DisplayName != "Judy One" || created.Spec.Source != provider.Name {
@@ -535,8 +536,8 @@ func TestLDAPProvisionsAndUpdatesTheUser(t *testing.T) {
 	if second.Subject == nil {
 		t.Fatalf("second login = %+v", second)
 	}
-	var updated v1alpha1.User
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: v1alpha1.UserObjectName("judy")}, &updated); err != nil {
+	var updated iamv1.User
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: iamv1.UserObjectName("judy")}, &updated); err != nil {
 		t.Fatal(err)
 	}
 	if updated.Spec.DisplayName != "Judy Two" || updated.ResourceVersion == created.ResourceVersion {
@@ -569,11 +570,11 @@ func TestLDAPRefusesALocalUserOfTheSameName(t *testing.T) {
 func TestLDAPRefusesAUserProvisionedByADifferentUpstreamProvider(t *testing.T) {
 	c, _ := startTestEnv(t)
 	provider := createLDAPProvider(t, c, "other-provider-ldap", "service-secret")
-	name := v1alpha1.UserObjectName("oscar")
-	existing := v1alpha1.User{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "User"},
-		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name, Labels: map[string]string{v1alpha1.LabelKind: "User", v1alpha1.LabelName: name}},
-		Spec:       v1alpha1.UserSpec{Username: "oscar", Source: "corp-oidc", Methods: []string{v1alpha1.MethodOIDC}},
+	name := iamv1.UserObjectName("oscar")
+	existing := iamv1.User{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "User"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name, Labels: map[string]string{commonv1.LabelKind: "User", commonv1.LabelName: name}},
+		Spec:       iamv1.UserSpec{Username: "oscar", Source: "corp-oidc", Methods: []string{iamv1.MethodOIDC}},
 	}
 	if err := c.Create(context.Background(), &existing); err != nil {
 		t.Fatal(err)
@@ -608,7 +609,7 @@ func TestLDAPFailsWhenTheDirectoryUsernameCannotBeNormalized(t *testing.T) {
 	}
 	method := NewLDAP(c, fixedDialer(conn))
 	request := loginRequestFor(provider.Name, "weird")
-	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "anything"})
+	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "anything"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -669,7 +670,7 @@ func TestLDAPToleratesARacingFirstLogin(t *testing.T) {
 	raced := &createRaceClient{Client: c}
 	raced.beforeCreate = func() {
 		winner := NewLDAP(c, fixedDialer(conn))
-		result, err := winner.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "anything"})
+		result, err := winner.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "anything"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -678,14 +679,14 @@ func TestLDAPToleratesARacingFirstLogin(t *testing.T) {
 		}
 	}
 	method := NewLDAP(raced, fixedDialer(conn))
-	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "anything"})
+	result, err := method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "anything"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Subject == nil {
 		t.Fatalf("a first login racing another must still succeed once the user already exists: %+v", result)
 	}
-	var users v1alpha1.UserList
+	var users iamv1.UserList
 	if err := c.List(context.Background(), &users, client.InNamespace("bedrock-system")); err != nil {
 		t.Fatal(err)
 	}
@@ -720,7 +721,7 @@ func TestLDAPConcurrentFirstLoginsProduceOneUser(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i], errs[i] = method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, v1alpha1.User{}, Answer{Password: "anything"})
+			results[i], errs[i] = method.Complete(context.Background(), Flow{AuthRequest: request, Now: time.Now()}, iamv1.User{}, Answer{Password: "anything"})
 		}(i)
 	}
 	wg.Wait()
@@ -734,7 +735,7 @@ func TestLDAPConcurrentFirstLoginsProduceOneUser(t *testing.T) {
 			t.Fatalf("login %d must succeed: %+v", i, r)
 		}
 	}
-	var users v1alpha1.UserList
+	var users iamv1.UserList
 	if err := c.List(context.Background(), &users, client.InNamespace("bedrock-system")); err != nil {
 		t.Fatal(err)
 	}

@@ -137,7 +137,7 @@ Create a `VirtualMachineBackup` in the project namespace. This example makes
 one backup:
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: VirtualMachineBackup
 metadata:
   name: web-once
@@ -150,7 +150,7 @@ spec:
 This example makes a backup every day at 02:00 UTC. It keeps the newest 7:
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: VirtualMachineBackup
 metadata:
   name: web-daily
@@ -269,7 +269,7 @@ and one backup `id` from its status.
 This example replaces a VM with a backup:
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: VirtualMachineRestore
 metadata:
   name: web-again
@@ -287,7 +287,7 @@ object stays as it is.
 This example restores a VM after you deleted it:
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: VirtualMachineRestore
 metadata:
   name: web-recover

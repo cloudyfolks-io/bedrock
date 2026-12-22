@@ -12,8 +12,8 @@ series_value() {
 
 aaq_counts_vms() {
   local used
-  used=$(kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["used"]["count/virtualmachines.bedrock.cloudyfolks.io"])')
-  [ "$used" = "$(kubectl -n "$NS" get virtualmachines.bedrock.cloudyfolks.io -o name | wc -l | tr -d ' ')" ]
+  used=$(kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]["used"]["count/virtualmachines.compute.cloudyfolks.io"])')
+  [ "$used" = "$(kubectl -n "$NS" get virtualmachines.compute.cloudyfolks.io -o name | wc -l | tr -d ' ')" ]
 }
 
 # tenant_uses RESOURCE: the usage of the tenant is above zero. The status has a
@@ -33,7 +33,7 @@ metering_usage() {
   expect_equal 2 "$(kubectl get tenant "$TENANT" -o jsonpath='{.status.usage.projects}')" "tenant project usage"
   retry_until 300 aaq_counts_vms || {
     kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o jsonpath='aaq used={.status.used} hard={.spec.hard}{"\n"}' >&2 || true
-    echo "virtual machines: $(kubectl -n "$NS" get virtualmachines.bedrock.cloudyfolks.io -o name 2>/dev/null | wc -l | tr -d ' ')" >&2
+    echo "virtual machines: $(kubectl -n "$NS" get virtualmachines.compute.cloudyfolks.io -o name 2>/dev/null | wc -l | tr -d ' ')" >&2
     return 1
   }
 }
@@ -166,7 +166,7 @@ transfer_sample_rose_by() {
 
 transfer_subnet_manifest() {
   cat <<SUBNET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Subnet
 metadata:
   name: metering
@@ -202,7 +202,7 @@ SCRIPT
 
 transfer_trigger_manifest() {
   cat <<CONTAINER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Container
 metadata:
   name: meter-trigger
@@ -218,7 +218,7 @@ CONTAINER
 
 transfer_security_group_manifest() {
   cat <<SECURITYGROUP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: SecurityGroup
 metadata:
   name: metering-xfer
@@ -235,7 +235,7 @@ SECURITYGROUP
 
 transfer_vm_manifest() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: $1
@@ -269,13 +269,13 @@ transfer_cleanup() {
     guest_console_log meter-server --request-timeout=8s >&2 || true
     kubectl --request-timeout=8s -n "$NS" logs deploy/meter-trigger --tail=80 >&2 || true
   fi
-  kubectl --request-timeout=8s -n "$NS" delete virtualmachines.bedrock.cloudyfolks.io meter-client meter-server --ignore-not-found --wait=false || cleanup_failed=1
+  kubectl --request-timeout=8s -n "$NS" delete virtualmachines.compute.cloudyfolks.io meter-client meter-server --ignore-not-found --wait=false || cleanup_failed=1
   kubectl --request-timeout=8s -n "$NS" delete container meter-trigger --ignore-not-found --wait=false || cleanup_failed=1
   # Finalizers keep the network while in use, including if workload deletion outlasts the wait.
   kubectl --request-timeout=8s -n "$NS" delete securitygroup metering-xfer --ignore-not-found --wait=false || cleanup_failed=1
   kubectl --request-timeout=8s -n "$NS" delete subnet metering --ignore-not-found --wait=false || cleanup_failed=1
   wait_empty 180 --request-timeout=8s -n "$NS" get --ignore-not-found \
-      virtualmachines.bedrock.cloudyfolks.io/meter-client virtualmachines.bedrock.cloudyfolks.io/meter-server \
+      virtualmachines.compute.cloudyfolks.io/meter-client virtualmachines.compute.cloudyfolks.io/meter-server \
       virtualmachines.kubevirt.io/meter-client virtualmachines.kubevirt.io/meter-server \
       vmi/meter-client vmi/meter-server container/meter-trigger deployment/meter-trigger \
       datavolume/meter-client-root datavolume/meter-server-root securitygroup/metering-xfer subnet/metering || cleanup_failed=1

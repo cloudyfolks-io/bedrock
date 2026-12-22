@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 type Kind int
@@ -15,7 +15,7 @@ const (
 )
 
 type Subject struct {
-	User   v1alpha1.User
+	User   iamv1.User
 	Groups []string
 	AMR    []string
 }
@@ -31,7 +31,7 @@ type Answer struct {
 }
 
 type Flow struct {
-	AuthRequest v1alpha1.AuthRequest
+	AuthRequest iamv1.AuthRequest
 	ClientIP    string
 	Now         time.Time
 }
@@ -45,13 +45,13 @@ type Result struct {
 type Method interface {
 	Name() string
 	Kind() Kind
-	Begin(ctx context.Context, flow Flow, user v1alpha1.User) (Challenge, error)
-	Complete(ctx context.Context, flow Flow, user v1alpha1.User, answer Answer) (Result, error)
-	Enroll(ctx context.Context, user v1alpha1.User, input Answer) (Enrollment, error)
+	Begin(ctx context.Context, flow Flow, user iamv1.User) (Challenge, error)
+	Complete(ctx context.Context, flow Flow, user iamv1.User, answer Answer) (Result, error)
+	Enroll(ctx context.Context, user iamv1.User, input Answer) (Enrollment, error)
 }
 
 type Enrollment struct {
-	Credential    v1alpha1.Credential
+	Credential    iamv1.Credential
 	TOTP          *TOTPEnrollment
 	RecoveryCodes []string
 }

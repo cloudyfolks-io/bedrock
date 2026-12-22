@@ -9,7 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -29,7 +30,7 @@ const (
 	objectGatewayName  = "rook-ceph-rgw-" + objectStoreName + "-a"
 )
 
-var storageAddon = Addon{Name: "storage", Condition: v1alpha1.ConditionStorageReady, Render: RenderStorage, Advance: advanceStorage}
+var storageAddon = Addon{Name: "storage", Condition: platformv1.ConditionStorageReady, Render: RenderStorage, Advance: advanceStorage}
 
 var cephClusterGVK = schema.GroupVersionKind{Group: "ceph.rook.io", Version: "v1", Kind: "CephCluster"}
 
@@ -80,7 +81,7 @@ func storageSettings(in AddonInput) (string, int, error) {
 	return image, replicas, nil
 }
 
-func storageObjects(replicas int, hosts []v1alpha1.Host, dnsNames []string, sizing cephSizing) []*unstructured.Unstructured {
+func storageObjects(replicas int, hosts []platformv1.Host, dnsNames []string, sizing cephSizing) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{
 		cephBlockPool(replicas),
 		cephFilesystem(replicas, len(hosts), sizing),
@@ -120,14 +121,14 @@ func storageProbes(ceph release.Gate, hosts int) []Probe {
 	}
 }
 
-func osdHosts(hosts []v1alpha1.Host) []v1alpha1.Host {
-	var out []v1alpha1.Host
+func osdHosts(hosts []platformv1.Host) []platformv1.Host {
+	var out []platformv1.Host
 	for _, host := range hosts {
-		if slices.Contains(host.Spec.Roles, v1alpha1.RoleCephOSD) && len(host.Spec.Storage.Devices) > 0 && !removing(host) {
+		if slices.Contains(host.Spec.Roles, platformv1.RoleCephOSD) && len(host.Spec.Storage.Devices) > 0 && !removing(host) {
 			out = append(out, *host.DeepCopy())
 		}
 	}
-	slices.SortFunc(out, func(a, b v1alpha1.Host) int { return cmpString(a.Name, b.Name) })
+	slices.SortFunc(out, func(a, b platformv1.Host) int { return cmpString(a.Name, b.Name) })
 	return out
 }
 
@@ -168,11 +169,11 @@ func monCount(replicas int) int64 {
 	return 1
 }
 
-func cephCluster(image string, hosts []v1alpha1.Host, mons int64, replicas int, plan cephxPlan, sizing cephSizing) *unstructured.Unstructured {
+func cephCluster(image string, hosts []platformv1.Host, mons int64, replicas int, plan cephxPlan, sizing cephSizing) *unstructured.Unstructured {
 	return object("ceph.rook.io/v1", "CephCluster", storageNamespace, storageNamespace, cephClusterSpec(image, hosts, mons, replicas, plan, sizing))
 }
 
-func cephClusterSpec(image string, hosts []v1alpha1.Host, mons int64, replicas int, plan cephxPlan, sizing cephSizing) map[string]any {
+func cephClusterSpec(image string, hosts []platformv1.Host, mons int64, replicas int, plan cephxPlan, sizing cephSizing) map[string]any {
 	nodes := make([]any, 0, len(hosts))
 	for _, host := range hosts {
 		devices := make([]any, 0, len(host.Spec.Storage.Devices))
@@ -318,7 +319,7 @@ func csiSecrets(prefix string) map[string]any {
 }
 
 func openToTenants(class *unstructured.Unstructured, open bool) *unstructured.Unstructured {
-	class.SetLabels(map[string]string{v1alpha1.LabelOpenStorageClass: strconv.FormatBool(open)})
+	class.SetLabels(map[string]string{storagev1.LabelOpenStorageClass: strconv.FormatBool(open)})
 	return class
 }
 
@@ -382,7 +383,7 @@ func object(apiVersion, kind, namespace, name string, spec map[string]any) *unst
 	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": metadata, "spec": spec}}
 }
 
-func deviceCount(hosts []v1alpha1.Host) int {
+func deviceCount(hosts []platformv1.Host) int {
 	count := 0
 	for _, host := range hosts {
 		count += len(host.Spec.Storage.Devices)

@@ -12,10 +12,10 @@ spec:
     kind: ConfigMap
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [storage.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE]
-        resources: [objectstoragebuckets]
+        resources: [buckets]
   matchConditions:
     - name: bedrock-identity
       expression: "request.userInfo.username.startsWith('bedrock:')"

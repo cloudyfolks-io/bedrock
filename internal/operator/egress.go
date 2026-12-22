@@ -6,7 +6,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -20,7 +20,7 @@ const (
 	keyDNS01Nameserver = "letsencrypt.dns01-nameservers"
 )
 
-var egressAddon = Addon{Name: "egress", Condition: v1alpha1.ConditionEgressReady, Render: RenderEgress}
+var egressAddon = Addon{Name: "egress", Condition: platformv1.ConditionEgressReady, Render: RenderEgress}
 
 func RenderEgress(in AddonInput) (Rendered, error) {
 	if err := validateSettings(in.Settings, keyEgressProxy, keyEgressNoProxy, keyDNS01Nameserver); err != nil {

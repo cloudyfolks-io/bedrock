@@ -11,7 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -38,11 +38,11 @@ func (r *HostReconciler) reconcileWebhookToken(ctx context.Context, now time.Tim
 	if err != nil {
 		return 0, err
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.APIReader.List(ctx, &hosts); err != nil {
 		return 0, err
 	}
-	controllers := hostsWithRole(hosts.Items, v1alpha1.RoleControlPlane)
+	controllers := hostsWithRole(hosts.Items, platformv1.RoleControlPlane)
 	if len(token.Data[WebhookPreviousTokenKey]) > 0 {
 		return r.retirePreviousWebhookToken(ctx, token, controllers, now)
 	}
@@ -52,13 +52,13 @@ func (r *HostReconciler) reconcileWebhookToken(ctx context.Context, now time.Tim
 	return webhookTokenCheck, r.changeWebhookToken(ctx, token, now)
 }
 
-func webhookTokenDue(token corev1.Secret, controllers []v1alpha1.Host, now time.Time) bool {
+func webhookTokenDue(token corev1.Secret, controllers []platformv1.Host, now time.Time) bool {
 	changed, err := time.Parse(time.RFC3339, token.Annotations[annotationWebhookTokenChanged])
 	if err != nil {
 		changed = token.CreationTimestamp.Time
 	}
-	return now.Sub(changed) >= webhookTokenMinAge && slices.ContainsFunc(controllers, func(host v1alpha1.Host) bool {
-		return v1alpha1.CertificateRenewGrantFresh(host, now)
+	return now.Sub(changed) >= webhookTokenMinAge && slices.ContainsFunc(controllers, func(host platformv1.Host) bool {
+		return platformv1.CertificateRenewGrantFresh(host, now)
 	})
 }
 
@@ -75,10 +75,10 @@ func (r *HostReconciler) changeWebhookToken(ctx context.Context, token corev1.Se
 		next.Annotations = map[string]string{}
 	}
 	next.Annotations[annotationWebhookTokenChanged] = now.UTC().Format(time.RFC3339)
-	return r.Client.Update(ctx, next, client.FieldOwner(v1alpha1.OperatorFieldManager))
+	return r.Client.Update(ctx, next, client.FieldOwner(platformv1.OperatorFieldManager))
 }
 
-func (r *HostReconciler) retirePreviousWebhookToken(ctx context.Context, token corev1.Secret, controllers []v1alpha1.Host, now time.Time) (time.Duration, error) {
+func (r *HostReconciler) retirePreviousWebhookToken(ctx context.Context, token corev1.Secret, controllers []platformv1.Host, now time.Time) (time.Duration, error) {
 	files, err := r.distributedAuthnFiles(ctx)
 	if apierrors.IsNotFound(err) {
 		return webhookTokenCheck, nil
@@ -91,7 +91,7 @@ func (r *HostReconciler) retirePreviousWebhookToken(ctx context.Context, token c
 	}
 	next := token.DeepCopy()
 	delete(next.Data, WebhookPreviousTokenKey)
-	return 0, r.Client.Update(ctx, next, client.FieldOwner(v1alpha1.OperatorFieldManager))
+	return 0, r.Client.Update(ctx, next, client.FieldOwner(platformv1.OperatorFieldManager))
 }
 
 // distributedAuthnFiles reads what the agents write on the controllers.
@@ -111,11 +111,11 @@ func (r *HostReconciler) distributedAuthnFiles(ctx context.Context) (map[string]
 	}, nil
 }
 
-func everyControllerHolds(controllers []v1alpha1.Host, hash string, now time.Time) bool {
-	holds := func(host v1alpha1.Host) bool {
+func everyControllerHolds(controllers []platformv1.Host, hash string, now time.Time) bool {
+	holds := func(host platformv1.Host) bool {
 		status := host.Status.Authn
 		return status != nil && status.Hash == hash && !status.WebhookRestartPending &&
 			status.WrittenAt != nil && now.Sub(status.WrittenAt.Time) >= webhookTokenSettle
 	}
-	return len(controllers) > 0 && !slices.ContainsFunc(controllers, func(host v1alpha1.Host) bool { return !holds(host) })
+	return len(controllers) > 0 && !slices.ContainsFunc(controllers, func(host platformv1.Host) bool { return !holds(host) })
 }

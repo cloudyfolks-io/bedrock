@@ -10,22 +10,22 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func authnRestartPending(host v1alpha1.Host) bool {
+func authnRestartPending(host platformv1.Host) bool {
 	return host.Status.Authn != nil && host.Status.Authn.WebhookRestartPending
 }
 
-func authnRestartHolds(host v1alpha1.Host, now time.Time) bool {
-	return authnRestartPending(host) && v1alpha1.AuthnRestartGrantFresh(host, now)
+func authnRestartHolds(host platformv1.Host, now time.Time) bool {
+	return authnRestartPending(host) && platformv1.AuthnRestartGrantFresh(host, now)
 }
 
-func authnRestartGrants(hosts []v1alpha1.Host, now time.Time) (string, []string) {
+func authnRestartGrants(hosts []platformv1.Host, now time.Time) (string, []string) {
 	var revoke, waiting, expired []string
 	holding := false
 	for _, host := range hosts {
-		_, annotated := host.Annotations[v1alpha1.AnnotationAuthnRestart]
+		_, annotated := host.Annotations[platformv1.AnnotationAuthnRestart]
 		switch {
 		case authnRestartHolds(host, now):
 			holding = true
@@ -57,17 +57,17 @@ func nextAuthnRestart(waiting, expired []string) string {
 	return waiting[0]
 }
 
-func authnRestartRequeue(hosts []v1alpha1.Host, grant string, now time.Time) time.Duration {
+func authnRestartRequeue(hosts []platformv1.Host, grant string, now time.Time) time.Duration {
 	var requeue time.Duration
 	if grant != "" {
-		requeue = v1alpha1.AuthnRestartGrantLifetime
+		requeue = platformv1.AuthnRestartGrantLifetime
 	}
 	for _, host := range hosts {
-		granted, ok := v1alpha1.AuthnRestartGrantTime(host)
+		granted, ok := platformv1.AuthnRestartGrantTime(host)
 		if !ok || !authnRestartHolds(host, now) {
 			continue
 		}
-		remaining := granted.Add(v1alpha1.AuthnRestartGrantLifetime).Sub(now)
+		remaining := granted.Add(platformv1.AuthnRestartGrantLifetime).Sub(now)
 		if requeue == 0 || remaining < requeue {
 			requeue = remaining
 		}
@@ -76,7 +76,7 @@ func authnRestartRequeue(hosts []v1alpha1.Host, grant string, now time.Time) tim
 }
 
 func (r *HostReconciler) reconcileAuthnRestart(ctx context.Context, now time.Time) (time.Duration, error) {
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.APIReader.List(ctx, &hosts); err != nil {
 		return 0, err
 	}
@@ -95,11 +95,11 @@ func (r *HostReconciler) reconcileAuthnRestart(ctx context.Context, now time.Tim
 }
 
 func grantAuthnRestartPatch(at time.Time) client.Patch {
-	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationAuthnRestart, at.UTC().Format(time.RFC3339)))
+	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, platformv1.AnnotationAuthnRestart, at.UTC().Format(time.RFC3339)))
 }
 
 func revokeAuthnRestartPatch() client.Patch {
-	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:null}}}`, v1alpha1.AnnotationAuthnRestart))
+	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:null}}}`, platformv1.AnnotationAuthnRestart))
 }
 
 func (r *HostReconciler) grantAuthnRestart(ctx context.Context, name string, at time.Time) error {
@@ -111,6 +111,6 @@ func (r *HostReconciler) revokeAuthnRestart(ctx context.Context, name string) er
 }
 
 func (r *HostReconciler) patchHost(ctx context.Context, name string, patch client.Patch) error {
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	return client.IgnoreNotFound(r.Client.Patch(ctx, host, patch, client.FieldOwner(v1alpha1.OperatorFieldManager)))
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	return client.IgnoreNotFound(r.Client.Patch(ctx, host, patch, client.FieldOwner(platformv1.OperatorFieldManager)))
 }

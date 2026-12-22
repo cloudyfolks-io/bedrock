@@ -6,13 +6,15 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
-func pinnedBy(vms []v1alpha1.VirtualMachine, vm v1alpha1.VirtualMachine, subnet, address string) (string, bool) {
+func pinnedBy(vms []computev1.VirtualMachine, vm computev1.VirtualMachine, subnet, address string) (string, bool) {
 	for _, other := range vms {
-		pins := slices.ContainsFunc(other.Spec.Networks, func(n v1alpha1.VMNetwork) bool {
+		pins := slices.ContainsFunc(other.Spec.Networks, func(n computev1.VMNetwork) bool {
 			return n.SubnetRef == subnet && n.Address == address
 		})
 		if pins && other.Name != vm.Name && network.Older(&other, &vm) {
@@ -23,7 +25,7 @@ func pinnedBy(vms []v1alpha1.VirtualMachine, vm v1alpha1.VirtualMachine, subnet,
 }
 
 // recordedByDatabase finds a Database that keeps the address for its proxy, also while the proxy has no pod.
-func recordedByDatabase(databases []v1alpha1.Database, subnet, address string) (string, bool) {
+func recordedByDatabase(databases []databasev1.Database, subnet, address string) (string, bool) {
 	for _, db := range databases {
 		for _, a := range db.Status.Addresses {
 			if a.Subnet == subnet && (a.IP == address || db.Status.ProxyAddress == address) {
@@ -34,21 +36,21 @@ func recordedByDatabase(databases []v1alpha1.Database, subnet, address string) (
 	return "", false
 }
 
-func holdsAddress(vm v1alpha1.VirtualMachine, nic NIC) bool {
-	return slices.ContainsFunc(vm.Status.Addresses, func(a v1alpha1.VMAddress) bool {
+func holdsAddress(vm computev1.VirtualMachine, nic NIC) bool {
+	return slices.ContainsFunc(vm.Status.Addresses, func(a computev1.VMAddress) bool {
 		return a.Subnet == nic.Subnet && a.IP == nic.Address
 	})
 }
 
-func awaitsPinnedAddress(vm v1alpha1.VirtualMachine, obs observation) bool {
-	return obs.Phase == v1alpha1.VMPhaseStarting && slices.ContainsFunc(vm.Spec.Networks, func(n v1alpha1.VMNetwork) bool {
-		return n.Address != "" && !slices.ContainsFunc(obs.Addresses, func(a v1alpha1.VMAddress) bool {
+func awaitsPinnedAddress(vm computev1.VirtualMachine, obs observation) bool {
+	return obs.Phase == computev1.VMPhaseStarting && slices.ContainsFunc(vm.Spec.Networks, func(n computev1.VMNetwork) bool {
+		return n.Address != "" && !slices.ContainsFunc(obs.Addresses, func(a computev1.VMAddress) bool {
 			return a.Subnet == n.SubnetRef && a.IP == n.Address
 		})
 	})
 }
 
-func (r *VirtualMachineReconciler) stepAddresses(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepAddresses(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	for _, nic := range in.NICs {
 		if nic.Address == "" {
 			continue
@@ -60,8 +62,8 @@ func (r *VirtualMachineReconciler) stepAddresses(ctx context.Context, vm v1alpha
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) addressGate(ctx context.Context, vm v1alpha1.VirtualMachine, nic NIC) (*Gate, error) {
-	var subnet v1alpha1.Subnet
+func (r *VirtualMachineReconciler) addressGate(ctx context.Context, vm computev1.VirtualMachine, nic NIC) (*Gate, error) {
+	var subnet networkv1.Subnet
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: vm.Namespace, Name: nic.Subnet}, &subnet); err != nil {
 		return nil, err
 	}
@@ -71,14 +73,14 @@ func (r *VirtualMachineReconciler) addressGate(ctx context.Context, vm v1alpha1.
 	if holdsAddress(vm, nic) {
 		return nil, nil
 	}
-	var vms v1alpha1.VirtualMachineList
+	var vms computev1.VirtualMachineList
 	if err := r.Client.List(ctx, &vms, client.InNamespace(vm.Namespace)); err != nil {
 		return nil, err
 	}
 	if other, held := pinnedBy(vms.Items, vm, nic.Subnet, nic.Address); held {
 		return gateOf(ReasonAddressInUse, "the address %s of the subnet %q is pinned by the virtual machine %q", nic.Address, nic.Subnet, other), nil
 	}
-	var databases v1alpha1.DatabaseList
+	var databases databasev1.DatabaseList
 	if err := r.Client.List(ctx, &databases, client.InNamespace(vm.Namespace)); err != nil {
 		return nil, err
 	}

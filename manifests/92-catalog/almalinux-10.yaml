@@ -1,4 +1,4 @@
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: ClusterImage
 metadata:
   name: almalinux-10

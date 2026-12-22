@@ -10,7 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -43,7 +44,7 @@ type Result struct {
 	SizeBytes  int64
 	DataSource string
 	UploadURL  string
-	Versions   []v1alpha1.ImageVersion
+	Versions   []computev1.ImageVersion
 
 	AdditionalCAConflict string
 }
@@ -58,42 +59,42 @@ func PhaseOfDataVolume(dv *unstructured.Unstructured) Result {
 	_, upload, _ := unstructured.NestedMap(dv.Object, "spec", "source", "upload")
 	phase, _, _ := unstructured.NestedString(dv.Object, "status", "phase")
 	result := Result{
-		Phase:    v1alpha1.ImagePhasePending,
+		Phase:    computev1.ImagePhasePending,
 		Reason:   ReasonImportScheduled,
 		Message:  firstFalseMessage(dv, "Running", "Bound", "Ready"),
 		Progress: percentOf(dv),
 	}
 	switch {
 	case phase == "Failed":
-		result.Phase, result.Reason = v1alpha1.ImagePhaseFailed, ReasonImportFailed
+		result.Phase, result.Reason = computev1.ImagePhaseFailed, ReasonImportFailed
 	case phase == "UploadReady" && upload:
-		result.Phase, result.Reason = v1alpha1.ImagePhaseWaitingForUpload, ReasonWaitingForUpload
+		result.Phase, result.Reason = computev1.ImagePhaseWaitingForUpload, ReasonWaitingForUpload
 	case phase == "Succeeded":
-		result.Phase, result.Reason = v1alpha1.ImagePhaseImporting, ReasonSnapshotting
+		result.Phase, result.Reason = computev1.ImagePhaseImporting, ReasonSnapshotting
 	case slices.Contains(importingPhases, phase):
-		result.Phase, result.Reason = v1alpha1.ImagePhaseImporting, ReasonImporting
+		result.Phase, result.Reason = computev1.ImagePhaseImporting, ReasonImporting
 	}
 	return result
 }
 
 func PhaseOfCron(cron, alias, snapshot *unstructured.Unstructured) Result {
 	if cron == nil {
-		return Result{Phase: v1alpha1.ImagePhasePending, Reason: ReasonImportScheduled}
+		return Result{Phase: computev1.ImagePhasePending, Reason: ReasonImportScheduled}
 	}
 	snapshotReady := snapshot != nil && SnapshotReady(snapshot)
 	aliasReady := alias != nil && conditionStatus(alias, "Ready") == "True"
 	format, _, _ := unstructured.NestedString(cron.Object, "status", "sourceFormat")
 	switch {
 	case conditionStatus(cron, "UpToDate") == "True" && snapshotReady && aliasReady:
-		return Result{Phase: v1alpha1.ImagePhaseReady, Reason: ReasonImported}
+		return Result{Phase: computev1.ImagePhaseReady, Reason: ReasonImported}
 	case snapshotReady && !aliasReady:
-		return Result{Phase: v1alpha1.ImagePhaseImporting, Reason: ReasonWaitingForDataSource}
+		return Result{Phase: computev1.ImagePhaseImporting, Reason: ReasonWaitingForDataSource}
 	case conditionStatus(cron, "Progressing") == "True":
-		return Result{Phase: v1alpha1.ImagePhaseImporting, Reason: ReasonImporting}
+		return Result{Phase: computev1.ImagePhaseImporting, Reason: ReasonImporting}
 	case format == "pvc":
-		return Result{Phase: v1alpha1.ImagePhasePending, Reason: ReasonSnapshotFormatUnavailable}
+		return Result{Phase: computev1.ImagePhasePending, Reason: ReasonSnapshotFormatUnavailable}
 	default:
-		return Result{Phase: v1alpha1.ImagePhasePending, Reason: ReasonImportScheduled, Message: conditionMessage(cron, "UpToDate")}
+		return Result{Phase: computev1.ImagePhasePending, Reason: ReasonImportScheduled, Message: conditionMessage(cron, "UpToDate")}
 	}
 }
 
@@ -111,7 +112,7 @@ func CronImport(cron *unstructured.Unstructured) (dataVolume, digest string, ok 
 	return dataVolume, digest, dataVolume != ""
 }
 
-func DigestOfClaim(spec v1alpha1.ImageSpec, claim *corev1.PersistentVolumeClaim) string {
+func DigestOfClaim(spec computev1.ImageSpec, claim *corev1.PersistentVolumeClaim) string {
 	if claim == nil {
 		return ""
 	}
@@ -145,7 +146,7 @@ func RestoreBytes(snapshot *unstructured.Unstructured) int64 {
 	return quantity.Value()
 }
 
-func BuildStatus(prev v1alpha1.ImageStatus, generation int64, r Result, now metav1.Time) v1alpha1.ImageStatus {
+func BuildStatus(prev computev1.ImageStatus, generation int64, r Result, now metav1.Time) computev1.ImageStatus {
 	status := *prev.DeepCopy()
 	status.ObservedGeneration = generation
 	status.Phase = r.Phase
@@ -155,12 +156,12 @@ func BuildStatus(prev v1alpha1.ImageStatus, generation int64, r Result, now meta
 	status.DataSource = r.DataSource
 	status.UploadURL = r.UploadURL
 	status.Versions = slices.Clone(r.Versions)
-	v1alpha1.SetCondition(&status.Conditions, readyCondition(generation, r, now))
+	commonv1.SetCondition(&status.Conditions, readyCondition(generation, r, now))
 	if r.AdditionalCAConflict == "" {
 		meta.RemoveStatusCondition(&status.Conditions, ConditionAdditionalCA)
 		return status
 	}
-	v1alpha1.SetCondition(&status.Conditions, metav1.Condition{
+	commonv1.SetCondition(&status.Conditions, metav1.Condition{
 		Type:               ConditionAdditionalCA,
 		Status:             metav1.ConditionFalse,
 		Reason:             ReasonForeignConfigMap,
@@ -173,12 +174,12 @@ func BuildStatus(prev v1alpha1.ImageStatus, generation int64, r Result, now meta
 
 func readyCondition(generation int64, r Result, now metav1.Time) metav1.Condition {
 	condition := metav1.Condition{
-		Type:               v1alpha1.ConditionReady,
+		Type:               commonv1.ConditionReady,
 		ObservedGeneration: generation,
 		LastTransitionTime: now,
 		Message:            r.Message,
 	}
-	if r.Phase == v1alpha1.ImagePhaseReady {
+	if r.Phase == computev1.ImagePhaseReady {
 		condition.Status, condition.Reason = metav1.ConditionTrue, ReasonImported
 		return condition
 	}

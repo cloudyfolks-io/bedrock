@@ -19,7 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -106,8 +107,8 @@ func accepted() Result {
 	return Result{Code: http.StatusAccepted, Body: metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess, Code: http.StatusAccepted}}
 }
 
-func loadVM(ctx context.Context, c client.Client, key client.ObjectKey) (v1alpha1.VirtualMachine, error) {
-	var vm v1alpha1.VirtualMachine
+func loadVM(ctx context.Context, c client.Client, key client.ObjectKey) (computev1.VirtualMachine, error) {
+	var vm computev1.VirtualMachine
 	if len(validation.IsDNS1123Label(key.Namespace)) > 0 || len(validation.IsDNS1123Label(key.Name)) > 0 {
 		return vm, badRequest("the namespace and the name must be DNS labels")
 	}
@@ -121,8 +122,8 @@ func loadVM(ctx context.Context, c client.Client, key client.ObjectKey) (v1alpha
 	return vm, nil
 }
 
-func requireRunning(vm v1alpha1.VirtualMachine) error {
-	if vm.Status.Phase != v1alpha1.VMPhaseRunning {
+func requireRunning(vm computev1.VirtualMachine) error {
+	if vm.Status.Phase != computev1.VMPhaseRunning {
 		return conflict("the virtual machine is %s and must be Running", orUnknown(vm.Status.Phase))
 	}
 	return nil
@@ -135,7 +136,7 @@ func orUnknown(phase string) string {
 	return phase
 }
 
-func ownerLabelsOf(ctx context.Context, c client.Client, vm v1alpha1.VirtualMachine) (map[string]string, error) {
+func ownerLabelsOf(ctx context.Context, c client.Client, vm computev1.VirtualMachine) (map[string]string, error) {
 	var ns corev1.Namespace
 	if err := c.Get(ctx, client.ObjectKey{Name: vm.Namespace}, &ns); err != nil {
 		return nil, internalError(err)
@@ -147,8 +148,8 @@ func ownerLabelsOf(ctx context.Context, c client.Client, vm v1alpha1.VirtualMach
 	return labels, nil
 }
 
-func plainOwnerRef(vm v1alpha1.VirtualMachine) metav1.OwnerReference {
-	return metav1.OwnerReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "VirtualMachine", Name: vm.Name, UID: vm.UID}
+func plainOwnerRef(vm computev1.VirtualMachine) metav1.OwnerReference {
+	return metav1.OwnerReference{APIVersion: computev1.GroupVersion.String(), Kind: "VirtualMachine", Name: vm.Name, UID: vm.UID}
 }
 
 func setRunning(ctx context.Context, c client.Client, key client.ObjectKey, running bool) (Result, error) {
@@ -163,7 +164,7 @@ func setRunning(ctx context.Context, c client.Client, key client.ObjectKey, runn
 	if err != nil {
 		return Result{}, internalError(err)
 	}
-	if err := c.Patch(ctx, &vm, patch, client.FieldOwner(v1alpha1.ComputeFieldManager)); err != nil {
+	if err := c.Patch(ctx, &vm, patch, client.FieldOwner(computev1.ComputeFieldManager)); err != nil {
 		return Result{}, internalError(err)
 	}
 	return accepted(), nil
@@ -244,7 +245,7 @@ func Migrate(ctx context.Context, _ Deps, c client.Client, key client.ObjectKey)
 	migration.SetLabels(labels)
 	migration.SetOwnerReferences([]metav1.OwnerReference{plainOwnerRef(vm)})
 	migration.Object["spec"] = map[string]any{"vmiName": vm.Name}
-	if err := c.Create(ctx, migration, client.FieldOwner(v1alpha1.ComputeFieldManager)); err != nil {
+	if err := c.Create(ctx, migration, client.FieldOwner(computev1.ComputeFieldManager)); err != nil {
 		return Result{}, internalError(err)
 	}
 	result := accepted()
@@ -270,7 +271,7 @@ func TakeSnapshot(ctx context.Context, d Deps, c client.Client, key client.Objec
 	snapshot.SetAnnotations(map[string]string{AnnotationExpiresAt: expires})
 	snapshot.SetOwnerReferences([]metav1.OwnerReference{plainOwnerRef(vm)})
 	snapshot.Object["spec"] = map[string]any{"source": map[string]any{"apiGroup": "kubevirt.io", "kind": "VirtualMachine", "name": vm.Name}}
-	if err := c.Create(ctx, snapshot, client.FieldOwner(v1alpha1.ComputeFieldManager)); err != nil {
+	if err := c.Create(ctx, snapshot, client.FieldOwner(computev1.ComputeFieldManager)); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return Result{}, conflict("a snapshot of this second exists already")
 		}
@@ -286,7 +287,7 @@ func ListSnapshots(ctx context.Context, _ Deps, c client.Client, key client.Obje
 	}
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(vmSnapshotGVK.GroupVersion().WithKind("VirtualMachineSnapshotList"))
-	selector := client.MatchingLabels{v1alpha1.LabelKind: "VirtualMachine", v1alpha1.LabelName: vm.Name}
+	selector := client.MatchingLabels{commonv1.LabelKind: "VirtualMachine", commonv1.LabelName: vm.Name}
 	if err := c.List(ctx, list, client.InNamespace(vm.Namespace), selector); err != nil {
 		return Result{}, internalError(err)
 	}

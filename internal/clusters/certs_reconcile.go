@@ -15,21 +15,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 // CertificatesObserved is what the renewal of the control plane
 // certificates writes into the status.
 type CertificatesObserved struct {
 	Observed     bool
-	Certificates []v1alpha1.KubernetesCertificateStatus
-	Renewal      *v1alpha1.KubernetesCertificateRenewal
+	Certificates []computev1.KubernetesCertificateStatus
+	Renewal      *computev1.KubernetesCertificateRenewal
 	RenewedAt    *metav1.Time
 	Condition    *metav1.Condition
 	RequeueAfter time.Duration
 }
 
-func (r *Reconciler) controlledK0smotron(ctx context.Context, cluster v1alpha1.KubernetesCluster) (*unstructured.Unstructured, error) {
+func (r *Reconciler) controlledK0smotron(ctx context.Context, cluster computev1.KubernetesCluster) (*unstructured.Unstructured, error) {
 	k0s := &unstructured.Unstructured{}
 	k0s.SetGroupVersionKind(clusterGVK)
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name}, k0s)
@@ -125,7 +126,7 @@ func (r *Reconciler) k0smotronAvailable(ctx context.Context) (bool, error) {
 	return err == nil && deployment.DeletionTimestamp.IsZero() && deployment.Status.AvailableReplicas > 0, err
 }
 
-func (r *Reconciler) certificateView(ctx context.Context, cluster v1alpha1.KubernetesCluster, k0s *unstructured.Unstructured) (certificateView, error) {
+func (r *Reconciler) certificateView(ctx context.Context, cluster computev1.KubernetesCluster, k0s *unstructured.Unstructured) (certificateView, error) {
 	replicas, highlyAvailable := Replicas(cluster.Spec), HighlyAvailable(cluster.Spec)
 	var view certificateView
 	var err error
@@ -165,7 +166,7 @@ func (r *Reconciler) certificateView(ctx context.Context, cluster v1alpha1.Kuber
 }
 
 func (r *Reconciler) renewalEnabled(ctx context.Context) (bool, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := r.Client.Get(ctx, client.ObjectKey{Name: certificateSettingKey}, &setting)
 	if err != nil && !notFound(err) {
 		return false, err
@@ -176,8 +177,8 @@ func (r *Reconciler) renewalEnabled(ctx context.Context) (bool, error) {
 // otherRenewing names another cluster whose renewal runs: Bedrock renews
 // one cluster at a time. It reads the API, not the cache, so two clusters
 // do not start in a row.
-func (r *Reconciler) otherRenewing(ctx context.Context, cluster v1alpha1.KubernetesCluster) (string, error) {
-	var list v1alpha1.KubernetesClusterList
+func (r *Reconciler) otherRenewing(ctx context.Context, cluster computev1.KubernetesCluster) (string, error) {
+	var list computev1.KubernetesClusterList
 	if err := r.reader().List(ctx, &list); err != nil {
 		return "", err
 	}
@@ -193,7 +194,7 @@ func (r *Reconciler) otherRenewing(ctx context.Context, cluster v1alpha1.Kuberne
 // next renewal step and runs it. A step that moves to another phase only
 // writes the phase; its action runs in the next reconcile, after the
 // status holds it.
-func (r *Reconciler) certificates(ctx context.Context, cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed) (CertificatesObserved, error) {
+func (r *Reconciler) certificates(ctx context.Context, cluster computev1.KubernetesCluster, gate *Gate, observed Observed) (CertificatesObserved, error) {
 	k0s, err := r.controlledK0smotron(ctx, cluster)
 	if err != nil || k0s == nil {
 		return CertificatesObserved{}, err
@@ -233,7 +234,7 @@ func (r *Reconciler) certificates(ctx context.Context, cluster v1alpha1.Kubernet
 	return result, nil
 }
 
-func (r *Reconciler) runRenewal(ctx context.Context, cluster v1alpha1.KubernetesCluster, step *renewalStep, now time.Time) error {
+func (r *Reconciler) runRenewal(ctx context.Context, cluster computev1.KubernetesCluster, step *renewalStep, now time.Time) error {
 	log := logf.FromContext(ctx).WithValues("cluster", client.ObjectKeyFromObject(&cluster))
 	for _, name := range step.Delete {
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.Namespace, Name: name}}
@@ -270,7 +271,7 @@ func (r *Reconciler) runRenewal(ctx context.Context, cluster v1alpha1.Kubernetes
 // annotations of the Cluster into the pod template of the control plane,
 // so a change there rolls the control plane outside the phases and around
 // the disruption budget.
-func (r *Reconciler) requestEtcdCertificates(ctx context.Context, cluster v1alpha1.KubernetesCluster, now time.Time) error {
+func (r *Reconciler) requestEtcdCertificates(ctx context.Context, cluster computev1.KubernetesCluster, now time.Time) error {
 	name := EtcdStatefulSetName(cluster.Name)
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.Namespace, Name: name}}
 	patch := fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, AnnotationEtcdCertificatesRequested, now.UTC().Format(time.RFC3339))

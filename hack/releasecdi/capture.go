@@ -9,8 +9,14 @@ import (
 	"strings"
 	"time"
 
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/google/go-containerregistry/pkg/name"
+
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/cloudyfolks-io/bedrock/internal/compute"
+	"github.com/cloudyfolks-io/bedrock/internal/images"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -20,10 +26,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
-
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
-	"github.com/cloudyfolks-io/bedrock/internal/compute"
-	"github.com/cloudyfolks-io/bedrock/internal/images"
 )
 
 const (
@@ -34,7 +36,7 @@ const (
 	evidenceScope = "observed-selection-and-population"
 )
 
-var bedrock = v1alpha1.GroupVersion.String()
+var bedrock = computev1.GroupVersion.String()
 
 type streamSpec struct {
 	gvk                       schema.GroupVersionKind
@@ -121,7 +123,7 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 	switch fixture.GetKind() {
 	case "Image", "ClusterImage":
 		imageSpec, _, _ := unstructured.NestedMap(fixture.Object, "spec")
-		var image v1alpha1.ImageSpec
+		var image computev1.ImageSpec
 		pin, pinErr := name.NewDigest(expected.ImportReference, name.StrictValidation)
 		if pinErr != nil || expected.Clone != (CloneSource{}) {
 			return nil, nil, errors.New("expected a trusted digest-pinned registry reference")
@@ -146,13 +148,13 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 		scope, _, _ := unstructured.NestedString(fixture.Object, "spec", "image", "scope")
 		volume, _, _ := unstructured.NestedString(fixture.Object, "spec", "rootDisk", "volumeRef")
 		if ns == "" || image == "" || volume != "" ||
-			(scope != "" && scope != v1alpha1.ImageScopeProject && scope != v1alpha1.ImageScopeCluster) {
+			(scope != "" && scope != commonv1.ImageScopeProject && scope != commonv1.ImageScopeCluster) {
 			return nil, nil, errors.New("expected a VM fixture with a new image-backed root claim")
 		}
 		cloneImage = image
 		top = resource(bedrock, "VirtualMachine", "virtualmachines", ns, fixtureName)
 		source = resource(cdi, "VolumeCloneSource", "volumeclonesources", ns, "")
-		if scope != v1alpha1.ImageScopeProject {
+		if scope != commonv1.ImageScopeProject {
 			source.namespace = images.CatalogNamespace
 		}
 		if expected.ImportReference != "" || expected.Clone.Namespace != source.namespace || expected.Clone.UID == "" ||

@@ -18,7 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
 )
 
@@ -30,9 +30,9 @@ const (
 	haproxyPercona = "docker.io/percona/haproxy:2.8.18-1@sha256:726b65930d86f7342eb6bce97a38b9af934c935345e4524afda6b65c2b3213b3"
 )
 
-func (w *world) addVersion(spec v1alpha1.DatabaseVersionSpec) {
+func (w *world) addVersion(spec databasev1.DatabaseVersionSpec) {
 	w.t.Helper()
-	version := &v1alpha1.DatabaseVersion{ObjectMeta: metav1.ObjectMeta{Name: spec.Engine + "-" + spec.Major}, Spec: spec}
+	version := &databasev1.DatabaseVersion{ObjectMeta: metav1.ObjectMeta{Name: spec.Engine + "-" + spec.Major}, Spec: spec}
 	if err := w.c.Create(context.Background(), version); err != nil && !apierrors.IsAlreadyExists(err) {
 		w.t.Fatal(err)
 	}
@@ -40,10 +40,10 @@ func (w *world) addVersion(spec v1alpha1.DatabaseVersionSpec) {
 
 func valkeyWorld(t *testing.T) *world {
 	t.Helper()
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) {
-		spec.Engine, spec.Version, spec.Backup.Enabled = v1alpha1.DatabaseEngineValkey, "9.0", false
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) {
+		spec.Engine, spec.Version, spec.Backup.Enabled = databasev1.DatabaseEngineValkey, "9.0", false
 	})
-	w.addVersion(v1alpha1.DatabaseVersionSpec{Engine: "valkey", Major: "9.0", Image: valkeyImageOld, Port: 6379, Enabled: true, Companions: map[string]string{"exporter": exporterImage}})
+	w.addVersion(databasev1.DatabaseVersionSpec{Engine: "valkey", Major: "9.0", Image: valkeyImageOld, Port: 6379, Enabled: true, Companions: map[string]string{"exporter": exporterImage}})
 	return w
 }
 
@@ -107,7 +107,7 @@ func TestACatalogChangeDoesNotRollAValkeyDatabaseButTheRefreshDoes(t *testing.T)
 	w := valkeyWorld(t)
 	w.bringUpValkey()
 	ctx := context.Background()
-	var version v1alpha1.DatabaseVersion
+	var version databasev1.DatabaseVersion
 	must(t, w.c.Get(ctx, client.ObjectKey{Name: "valkey-9.0"}, &version))
 	version.Spec.Image = valkeyImageNew
 	must(t, w.c.Update(ctx, &version))
@@ -115,7 +115,7 @@ func TestACatalogChangeDoesNotRollAValkeyDatabaseButTheRefreshDoes(t *testing.T)
 	if got := w.valkeyDeployment().Spec.Template.Spec.Containers[0].Image; got != valkeyImageOld {
 		t.Fatalf("a catalog change rolled the database to %s", got)
 	}
-	w.db.Annotations = map[string]string{v1alpha1.AnnotationRestart: "t1", v1alpha1.AnnotationRefreshImage: "true"}
+	w.db.Annotations = map[string]string{databasev1.AnnotationRestart: "t1", databasev1.AnnotationRefreshImage: "true"}
 	must(t, w.c.Update(ctx, w.db))
 	w.reconcile()
 	deployment := w.valkeyDeployment()
@@ -136,11 +136,11 @@ func TestAnUpgradeWaitsForOneFreshBackup(t *testing.T) {
 	w := newWorld(t, nil)
 	w.bringUp()
 	ctx := context.Background()
-	var current v1alpha1.DatabaseVersion
+	var current databasev1.DatabaseVersion
 	must(t, w.c.Get(ctx, client.ObjectKey{Name: "postgresql-17"}, &current))
 	current.Spec.UpgradeTo = []string{"18"}
 	must(t, w.c.Update(ctx, &current))
-	w.addVersion(v1alpha1.DatabaseVersionSpec{Engine: "postgresql", Major: "18", Image: strings.Replace(worldPostgresImage, "17.9", "18.6", 1), Port: 5432, Enabled: true})
+	w.addVersion(databasev1.DatabaseVersionSpec{Engine: "postgresql", Major: "18", Image: strings.Replace(worldPostgresImage, "17.9", "18.6", 1), Port: 5432, Enabled: true})
 	w.db.Spec.Version = "18"
 	must(t, w.c.Update(ctx, w.db))
 	w.reconcile()
@@ -309,10 +309,10 @@ func TestValkeyAndMySQLUsersGoThroughTheirOwnEngineScripts(t *testing.T) {
 	c := startEnv(t)
 	cases := []struct {
 		kind, fragment string
-		edit           func(*v1alpha1.DatabaseUser)
+		edit           func(*databasev1.DatabaseUser)
 	}{
-		{v1alpha1.DatabaseEngineMySQL, "CREATE USER 'alice'", nil},
-		{v1alpha1.DatabaseEngineValkey, "~orders:*", func(user *v1alpha1.DatabaseUser) { user.Spec.KeyPrefix = "orders:" }},
+		{databasev1.DatabaseEngineMySQL, "CREATE USER 'alice'", nil},
+		{databasev1.DatabaseEngineValkey, "~orders:*", func(user *databasev1.DatabaseUser) { user.Spec.KeyPrefix = "orders:" }},
 	}
 	for _, tc := range cases {
 		engine := &fakeEngine{}
@@ -324,7 +324,7 @@ func TestValkeyAndMySQLUsersGoThroughTheirOwnEngineScripts(t *testing.T) {
 			t.Fatalf("%s: reason %s scripts %v", tc.kind, reason, engine.scripts)
 		}
 		secret := getSecret(t, c, db.Namespace, "alice-db")
-		if scheme := map[string]string{v1alpha1.DatabaseEngineMySQL: "mysql://", v1alpha1.DatabaseEngineValkey: "redis://"}[tc.kind]; !strings.HasPrefix(string(secret.Data["uri"]), scheme) {
+		if scheme := map[string]string{databasev1.DatabaseEngineMySQL: "mysql://", databasev1.DatabaseEngineValkey: "redis://"}[tc.kind]; !strings.HasPrefix(string(secret.Data["uri"]), scheme) {
 			t.Fatalf("%s: uri %s", tc.kind, secret.Data["uri"])
 		}
 	}
@@ -332,24 +332,24 @@ func TestValkeyAndMySQLUsersGoThroughTheirOwnEngineScripts(t *testing.T) {
 
 func TestValkeyUsersAndSchemasAreRefusedWhenInvalid(t *testing.T) {
 	c, engine := startEnv(t), &fakeEngine{}
-	db := readyEngineDatabase(t, c, v1alpha1.DatabaseEngineValkey)
-	user := newUser(t, c, db, "bob", func(user *v1alpha1.DatabaseUser) {
-		user.Spec.Grants = []v1alpha1.DatabaseGrant{{Database: "other", Level: "readonly"}}
+	db := readyEngineDatabase(t, c, databasev1.DatabaseEngineValkey)
+	user := newUser(t, c, db, "bob", func(user *databasev1.DatabaseUser) {
+		user.Spec.Grants = []databasev1.DatabaseGrant{{Database: "other", Level: "readonly"}}
 	})
-	reconcileUserOf(t, c, engine, v1alpha1.DatabaseEngineValkey, user)
+	reconcileUserOf(t, c, engine, databasev1.DatabaseEngineValkey, user)
 	reloadUser(t, c, user)
 	if reason, _ := readyReasonOf(user.Status.Conditions); reason != ReasonInvalidSpec && reason != ReasonGrantDatabaseNotFound {
 		t.Fatalf("reason %s", reason)
 	}
-	reserved := newUser(t, c, db, "svc", func(user *v1alpha1.DatabaseUser) { user.Spec.Username = "dbadmin" })
-	reconcileUserOf(t, c, engine, v1alpha1.DatabaseEngineValkey, reserved)
+	reserved := newUser(t, c, db, "svc", func(user *databasev1.DatabaseUser) { user.Spec.Username = "dbadmin" })
+	reconcileUserOf(t, c, engine, databasev1.DatabaseEngineValkey, reserved)
 	reloadUser(t, c, reserved)
 	if reason, _ := readyReasonOf(reserved.Status.Conditions); reason != ReasonInvalidSpec || len(engine.scripts) != 0 {
 		t.Fatalf("reserved name: reason %s scripts %v", reason, engine.scripts)
 	}
-	schema := &v1alpha1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "reports", Namespace: db.Namespace}, Spec: v1alpha1.DatabaseSchemaSpec{DatabaseRef: db.Name}}
+	schema := &databasev1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "reports", Namespace: db.Namespace}, Spec: databasev1.DatabaseSchemaSpec{DatabaseRef: db.Name}}
 	create(t, c, schema)
-	_, err := (&SchemaReconciler{Client: c, Engine: engine.factoryOf(v1alpha1.DatabaseEngineValkey)}).Reconcile(context.Background(), requestOf(schema))
+	_, err := (&SchemaReconciler{Client: c, Engine: engine.factoryOf(databasev1.DatabaseEngineValkey)}).Reconcile(context.Background(), requestOf(schema))
 	must(t, err)
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(schema), schema))
 	if reason, _ := readyReasonOf(schema.Status.Conditions); reason != ReasonUnsupportedForEngine {
@@ -358,26 +358,26 @@ func TestValkeyUsersAndSchemasAreRefusedWhenInvalid(t *testing.T) {
 }
 
 func (f *fakeEngine) factoryOf(kind string) EngineFactory {
-	return func(context.Context, v1alpha1.Database) (Engine, error) {
+	return func(context.Context, databasev1.Database) (Engine, error) {
 		return Engine{Kind: kind, Run: f.run, Timeout: 2 * time.Minute}, nil
 	}
 }
 
-func readyEngineDatabase(t *testing.T, c client.Client, kind string) *v1alpha1.Database {
+func readyEngineDatabase(t *testing.T, c client.Client, kind string) *databasev1.Database {
 	t.Helper()
 	namespace := projectNamespace(t, c)
 	spec := newSpec()
 	spec.Engine = kind
-	if kind == v1alpha1.DatabaseEngineValkey {
+	if kind == databasev1.DatabaseEngineValkey {
 		spec.Backup.Enabled = false
 	}
-	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: namespace}, Spec: spec}
+	db := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: namespace}, Spec: spec}
 	create(t, c, db)
 	markEngineReady(t, c, db, true)
 	return db
 }
 
-func reconcileUserOf(t *testing.T, c client.Client, engine *fakeEngine, kind string, user *v1alpha1.DatabaseUser) {
+func reconcileUserOf(t *testing.T, c client.Client, engine *fakeEngine, kind string, user *databasev1.DatabaseUser) {
 	t.Helper()
 	_, err := (&UserReconciler{Client: c, Engine: engine.factoryOf(kind)}).Reconcile(context.Background(), requestOf(user))
 	must(t, err)
@@ -400,14 +400,14 @@ func (w *world) mysqlRestore() (*unstructured.Unstructured, bool) {
 
 func TestAMySQLRestoreStartsOnAReadyClusterAndHoldsTheDatabaseUntilItSucceeds(t *testing.T) {
 	source := string(uuid.NewUUID())
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) {
-		spec.Engine, spec.Version = v1alpha1.DatabaseEngineMySQL, "8.4"
-		spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: source}
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) {
+		spec.Engine, spec.Version = databasev1.DatabaseEngineMySQL, "8.4"
+		spec.Restore = &databasev1.DatabaseRestore{SourceUID: source}
 	})
 	setAddon(t, w.c, "percona-ps", true)
-	w.addVersion(v1alpha1.DatabaseVersionSpec{Engine: "mysql", Major: "8.4", Image: mysqlImage, Port: 3306, Enabled: true, Companions: map[string]string{"haproxy": haproxyPercona}})
+	w.addVersion(databasev1.DatabaseVersionSpec{Engine: "mysql", Major: "8.4", Image: mysqlImage, Port: 3306, Enabled: true, Companions: map[string]string{"haproxy": haproxyPercona}})
 	w.s3.put(source+"/db-"+source+"-2026-11-04-15:14:24-full/xtrabackup_checkpoints", 10)
-	imported := v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "imported", Namespace: w.namespace, UID: types.UID(source)}}
+	imported := databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "imported", Namespace: w.namespace, UID: types.UID(source)}}
 	must(t, EnsureTombstone(context.Background(), w.c, imported, testProject("x"), time.Hour, w.clock))
 	create(t, w.c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: TombstoneName(types.UID(source)), Namespace: PlatformNamespace}, Data: map[string][]byte{"root": []byte("source-root")}})
 	w.reconcile()

@@ -8,7 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -30,7 +30,7 @@ func invalid(field, message string) Issue {
 	return Issue{Field: field, Reason: ReasonInvalidSpec, Message: message}
 }
 
-func ValidateVirtualMachine(vm v1alpha1.VirtualMachine) []Issue {
+func ValidateVirtualMachine(vm computev1.VirtualMachine) []Issue {
 	var issues []Issue
 	issues = append(issues, nameIssues(vm.Name)...)
 	issues = append(issues, imageIssues(vm.Spec)...)
@@ -69,14 +69,14 @@ func nameIssues(name string) []Issue {
 	return issues
 }
 
-func imageIssues(spec v1alpha1.VirtualMachineSpec) []Issue {
+func imageIssues(spec computev1.VirtualMachineSpec) []Issue {
 	if spec.Image == nil {
 		return nil
 	}
 	return subdomainIssues("spec.image.name", spec.Image.Name)
 }
 
-func rootDiskIssues(root v1alpha1.VMRootDisk) []Issue {
+func rootDiskIssues(root computev1.VMRootDisk) []Issue {
 	issues := serialIssues("spec.rootDisk.serial", root.Serial, maxDiskSerialLength)
 	if root.VolumeRef == "" {
 		return issues
@@ -84,7 +84,7 @@ func rootDiskIssues(root v1alpha1.VMRootDisk) []Issue {
 	return append(issues, subdomainIssues("spec.rootDisk.volumeRef", root.VolumeRef)...)
 }
 
-func diskIssues(disks []v1alpha1.VMDisk) []Issue {
+func diskIssues(disks []computev1.VMDisk) []Issue {
 	var issues []Issue
 	seen := map[string]bool{}
 	for index, disk := range disks {
@@ -99,7 +99,7 @@ func diskIssues(disks []v1alpha1.VMDisk) []Issue {
 	return issues
 }
 
-func cdromIssues(cdroms []v1alpha1.VMCDROM) []Issue {
+func cdromIssues(cdroms []computev1.VMCDROM) []Issue {
 	var issues []Issue
 	for index, cdrom := range cdroms {
 		issues = append(issues, subdomainIssues(fmt.Sprintf("spec.cdroms[%d].imageRef", index), cdrom.ImageRef)...)
@@ -107,7 +107,7 @@ func cdromIssues(cdroms []v1alpha1.VMCDROM) []Issue {
 	return issues
 }
 
-func networkIssues(networks []v1alpha1.VMNetwork) []Issue {
+func networkIssues(networks []computev1.VMNetwork) []Issue {
 	var issues []Issue
 	seen := map[string]bool{}
 	for index, network := range networks {
@@ -127,7 +127,7 @@ func networkIssues(networks []v1alpha1.VMNetwork) []Issue {
 	return issues
 }
 
-func cloudInitIssues(ci *v1alpha1.VMCloudInit) []Issue {
+func cloudInitIssues(ci *computev1.VMCloudInit) []Issue {
 	if ci == nil || ci.SecretRef == "" {
 		return nil
 	}
@@ -146,7 +146,7 @@ func keyIssues(keys []string) []Issue {
 	return issues
 }
 
-func firmwareIssues(firmware *v1alpha1.VMFirmware) []Issue {
+func firmwareIssues(firmware *computev1.VMFirmware) []Issue {
 	if firmware == nil {
 		return nil
 	}
@@ -174,7 +174,7 @@ func serialIssues(field, serial string, limit int) []Issue {
 	return issues
 }
 
-func schedulingIssues(scheduling *v1alpha1.VMScheduling) []Issue {
+func schedulingIssues(scheduling *computev1.VMScheduling) []Issue {
 	if scheduling == nil {
 		return nil
 	}
@@ -195,7 +195,7 @@ func schedulingIssues(scheduling *v1alpha1.VMScheduling) []Issue {
 	return issues
 }
 
-func ComputeIssues(compute *v1alpha1.VMCompute, limits ComputeLimits) []Issue {
+func ComputeIssues(compute *computev1.VMCompute, limits ComputeLimits) []Issue {
 	if compute == nil {
 		return nil
 	}

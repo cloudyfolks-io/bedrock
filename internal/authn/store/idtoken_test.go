@@ -6,15 +6,15 @@ import (
 
 	"github.com/zitadel/oidc/v3/pkg/op"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func TestIDTokenAudienceIsTheClient(t *testing.T) {
-	login := v1alpha1.AuthRequest{
-		Spec:   v1alpha1.AuthRequestSpec{ClientID: "bedrock-cli", Nonce: "nonce-value"},
-		Status: v1alpha1.AuthRequestStatus{Subject: "alice", Session: "session-hash"},
+	login := iamv1.AuthRequest{
+		Spec:   iamv1.AuthRequestSpec{ClientID: "bedrock-cli", Nonce: "nonce-value"},
+		Status: iamv1.AuthRequestStatus{Subject: "alice", Session: "session-hash"},
 	}
-	refresh := &RefreshTokenRequest{Object: v1alpha1.RefreshToken{Spec: v1alpha1.RefreshTokenSpec{ClientID: "bedrock-cli", UserRef: "alice", Session: "session-hash", Audience: []string{"bedrock", "bedrock-cli"}}}}
+	refresh := &RefreshTokenRequest{Object: iamv1.RefreshToken{Spec: iamv1.RefreshTokenSpec{ClientID: "bedrock-cli", UserRef: "alice", Session: "session-hash", Audience: []string{"bedrock", "bedrock-cli"}}}}
 	device := &op.DeviceAuthorizationState{ClientID: "bedrock-cli", Subject: "alice", Audience: []string{"bedrock", "bedrock-cli"}}
 	requests := map[string]op.IDTokenRequest{"login": AuthRequest{Object: login}, "refresh": refresh, "device": device}
 	for name, request := range requests {
@@ -46,8 +46,8 @@ func TestOnlyFirstPartyAccessTokensCarryTheBedrockAudience(t *testing.T) {
 		"bedrock-console": {"bedrock", "bedrock-console"},
 		"grafana":         {"grafana"},
 	} {
-		login := AuthRequest{Object: v1alpha1.AuthRequest{Spec: v1alpha1.AuthRequestSpec{ClientID: client}}}
-		stored := &RefreshTokenRequest{Object: v1alpha1.RefreshToken{Spec: v1alpha1.RefreshTokenSpec{ClientID: client, Audience: []string{"bedrock", client}}}}
+		login := AuthRequest{Object: iamv1.AuthRequest{Spec: iamv1.AuthRequestSpec{ClientID: client}}}
+		stored := &RefreshTokenRequest{Object: iamv1.RefreshToken{Spec: iamv1.RefreshTokenSpec{ClientID: client, Audience: []string{"bedrock", client}}}}
 		for name, got := range map[string][]string{"login": login.GetAudience(), "refresh": stored.GetAudience(), "device": accessAudience(client)} {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s %s access token audience %v, want %v", client, name, got, want)

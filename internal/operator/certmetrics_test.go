@@ -11,7 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
@@ -28,11 +29,11 @@ func notAfterValues(samples []sample) map[string]float64 {
 
 func TestHostSamplesExportTheEarliestCertificateOfEveryHost(t *testing.T) {
 	expiry := metav1.NewTime(time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC))
-	worker := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{CertificatesNotAfter: &expiry}}}
+	worker := platformv1.Host{Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}, Status: platformv1.HostStatus{Checks: &platformv1.HostChecks{CertificatesNotAfter: &expiry}}}
 	worker.Name = "w1"
-	unknown := v1alpha1.Host{Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{}}}
+	unknown := platformv1.Host{Status: platformv1.HostStatus{Checks: &platformv1.HostChecks{}}}
 	unknown.Name = "w2"
-	values := notAfterValues(hostSamples([]v1alpha1.Host{worker, unknown}))
+	values := notAfterValues(hostSamples([]platformv1.Host{worker, unknown}))
 	if len(values) != 1 || values["Host w1"] != float64(expiry.Unix()) {
 		t.Fatalf("values %v", values)
 	}
@@ -83,12 +84,12 @@ func TestEarliestNotAfterReadsEveryCertificateOfABundle(t *testing.T) {
 
 func TestHostSamplesExportTheRenewableCertificatesOfControllers(t *testing.T) {
 	expiry := metav1.NewTime(time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC))
-	controller := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{RenewableCertificatesNotAfter: &expiry}}}
+	controller := platformv1.Host{Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}}, Status: platformv1.HostStatus{Checks: &platformv1.HostChecks{RenewableCertificatesNotAfter: &expiry}}}
 	controller.Name = "c1"
-	worker := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{RenewableCertificatesNotAfter: &expiry}}}
+	worker := platformv1.Host{Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}, Status: platformv1.HostStatus{Checks: &platformv1.HostChecks{RenewableCertificatesNotAfter: &expiry}}}
 	worker.Name = "w1"
 	values := map[string]float64{}
-	for _, s := range hostSamples([]v1alpha1.Host{controller, worker}) {
+	for _, s := range hostSamples([]platformv1.Host{controller, worker}) {
 		if strings.Contains(s.desc.String(), `"bedrock_certificate_renewable_not_after_timestamp_seconds"`) {
 			values[s.labels[0]] = s.value
 		}
@@ -96,7 +97,7 @@ func TestHostSamplesExportTheRenewableCertificatesOfControllers(t *testing.T) {
 	if len(values) != 1 || values["c1"] != float64(expiry.Unix()) {
 		t.Fatalf("values %v", values)
 	}
-	if len(notAfterValues(hostSamples([]v1alpha1.Host{controller}))) != 0 {
+	if len(notAfterValues(hostSamples([]platformv1.Host{controller}))) != 0 {
 		t.Fatal("the renewable expiry must not add a second series to the expiry alerts")
 	}
 }
@@ -105,15 +106,15 @@ func TestKubernetesClusterSamplesExportTheChildCertificatesAndTheRenewal(t *test
 	end := metav1.NewTime(time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC))
 	caEnd := metav1.NewTime(time.Date(2036, 6, 1, 0, 0, 0, 0, time.UTC))
 	phaseStart := metav1.NewTime(time.Date(2027, 4, 2, 10, 0, 0, 0, time.UTC))
-	cluster := v1alpha1.KubernetesCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "t-acme-web", Name: "prod"}}
-	cluster.Status.Certificates = []v1alpha1.KubernetesCertificateStatus{
-		{Name: "prod-etcd-server", Kind: v1alpha1.KubernetesCertificateSecret, NotAfter: end},
-		{Name: "prod-etcd", Kind: v1alpha1.KubernetesCertificateSecret, NotAfter: caEnd},
-		{Name: "kmc-prod-0", Kind: v1alpha1.KubernetesCertificatePod, NotAfter: end},
+	cluster := computev1.KubernetesCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "t-acme-web", Name: "prod"}}
+	cluster.Status.Certificates = []computev1.KubernetesCertificateStatus{
+		{Name: "prod-etcd-server", Kind: computev1.KubernetesCertificateSecret, NotAfter: end},
+		{Name: "prod-etcd", Kind: computev1.KubernetesCertificateSecret, NotAfter: caEnd},
+		{Name: "kmc-prod-0", Kind: computev1.KubernetesCertificatePod, NotAfter: end},
 	}
-	cluster.Status.CertificateRenewal = &v1alpha1.KubernetesCertificateRenewal{Phase: v1alpha1.KubernetesRenewalEtcd, StartedAt: metav1.NewTime(phaseStart.Add(-time.Hour)), PhaseStartedAt: &phaseStart}
+	cluster.Status.CertificateRenewal = &computev1.KubernetesCertificateRenewal{Phase: computev1.KubernetesRenewalEtcd, StartedAt: metav1.NewTime(phaseStart.Add(-time.Hour)), PhaseStartedAt: &phaseStart}
 	got := map[string]float64{}
-	for _, s := range kubernetesClusterSamples([]v1alpha1.KubernetesCluster{cluster, {}}) {
+	for _, s := range kubernetesClusterSamples([]computev1.KubernetesCluster{cluster, {}}) {
 		got[strings.Join(s.labels, " ")] = s.value
 	}
 	want := map[string]float64{

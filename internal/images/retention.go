@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const pruneRetry = 30 * time.Second
@@ -62,13 +62,13 @@ func readyOnly(snapshots []unstructured.Unstructured) []unstructured.Unstructure
 	return ready
 }
 
-func versionsOf(kept []unstructured.Unstructured, keep int32, digestOf func(unstructured.Unstructured) string) []v1alpha1.ImageVersion {
-	var versions []v1alpha1.ImageVersion
+func versionsOf(kept []unstructured.Unstructured, keep int32, digestOf func(unstructured.Unstructured) string) []computev1.ImageVersion {
+	var versions []computev1.ImageVersion
 	for _, snapshot := range readyOnly(kept) {
 		if len(versions) == int(keep) {
 			break
 		}
-		versions = append(versions, v1alpha1.ImageVersion{
+		versions = append(versions, computev1.ImageVersion{
 			Digest:     digestOf(snapshot),
 			Time:       ptrTime(snapshot.GetCreationTimestamp()),
 			DataSource: snapshot.GetName(),

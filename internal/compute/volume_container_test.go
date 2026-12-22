@@ -10,24 +10,25 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func createMountingContainer(t *testing.T, c client.Client, namespace, name, volume string) {
 	t.Helper()
-	createObject(t, c, &v1alpha1.Container{
+	createObject(t, c, &computev1.Container{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec: v1alpha1.ContainerSpec{
+		Spec: computev1.ContainerSpec{
 			Image:   "registry.test/web:1",
-			Volumes: []v1alpha1.ContainerVolume{{VolumeRef: volume, MountPath: "/data"}},
-			Network: v1alpha1.ContainerNetwork{SubnetRef: "default"},
+			Volumes: []computev1.ContainerVolume{{VolumeRef: volume, MountPath: "/data"}},
+			Network: computev1.ContainerNetwork{SubnetRef: "default"},
 		},
 	})
 }
 
 func removeContainerVolumes(t *testing.T, c client.Client, namespace, name string) {
 	t.Helper()
-	var container v1alpha1.Container
+	var container computev1.Container
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &container))
 	container.Spec.Volumes = nil
 	must(t, c.Update(context.Background(), &container))
@@ -40,12 +41,12 @@ func TestVolumeAttachedToAContainer(t *testing.T) {
 	setDataVolumePhase(t, c, ns, "data1", "Succeeded")
 	createMountingContainer(t, c, ns, "web", "data1")
 	volume := reconcileVolume(t, c, ns, "data1")
-	if volume.Status.AttachedTo != "Container/web" || volume.Status.Phase != v1alpha1.VolumePhaseInUse {
+	if volume.Status.AttachedTo != "Container/web" || volume.Status.Phase != computev1.VolumePhaseInUse {
 		t.Fatalf("status %+v", volume.Status)
 	}
 	removeContainerVolumes(t, c, ns, "web")
 	volume = reconcileVolume(t, c, ns, "data1")
-	if volume.Status.AttachedTo != "" || volume.Status.Phase != v1alpha1.VolumePhaseAvailable {
+	if volume.Status.AttachedTo != "" || volume.Status.Phase != computev1.VolumePhaseAvailable {
 		t.Fatalf("a freed volume has no holder: %+v", volume.Status)
 	}
 }
@@ -55,7 +56,7 @@ func TestVolumeDeleteWaitsForTheContainerAndKeepsTheData(t *testing.T) {
 	ns := seedPlatform(t, c)
 	reconcileVolume(t, c, ns, "data1")
 	createMountingContainer(t, c, ns, "web", "data1")
-	must(t, c.Delete(context.Background(), &v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data1"}}))
+	must(t, c.Delete(context.Background(), &storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data1"}}))
 	volume := reconcileVolume(t, c, ns, "data1")
 	if volume.DeletionTimestamp.IsZero() || !containsString(volume.Finalizers, FinalizerVolumeInUse) {
 		t.Fatalf("volume %+v", volume.ObjectMeta)
@@ -64,9 +65,9 @@ func TestVolumeDeleteWaitsForTheContainerAndKeepsTheData(t *testing.T) {
 	if message := volumeReady(volume).Message; !strings.Contains(message, `the container "web"`) {
 		t.Fatalf("message %q", message)
 	}
-	must(t, c.Delete(context.Background(), &v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"}}))
+	must(t, c.Delete(context.Background(), &computev1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"}}))
 	reconcileVolume(t, c, ns, "data1")
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &v1alpha1.Volume{}); !apierrors.IsNotFound(err) {
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &storagev1.Volume{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the volume must be gone once the container is gone: %v", err)
 	}
 }
@@ -99,14 +100,14 @@ func TestVolumeConsumerNamesTheHolder(t *testing.T) {
 	at := func(minute int) metav1.ObjectMeta {
 		return metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(fixedNow.Add(time.Duration(minute) * time.Minute))}
 	}
-	vm := v1alpha1.VirtualMachine{ObjectMeta: at(2), Spec: v1alpha1.VirtualMachineSpec{Disks: []v1alpha1.VMDisk{{VolumeRef: "d"}}}}
+	vm := computev1.VirtualMachine{ObjectMeta: at(2), Spec: computev1.VirtualMachineSpec{Disks: []computev1.VMDisk{{VolumeRef: "d"}}}}
 	vm.Name = "vm"
-	older := v1alpha1.Container{ObjectMeta: at(1), Spec: v1alpha1.ContainerSpec{Volumes: []v1alpha1.ContainerVolume{{VolumeRef: "d", MountPath: "/d"}}}}
+	older := computev1.Container{ObjectMeta: at(1), Spec: computev1.ContainerSpec{Volumes: []computev1.ContainerVolume{{VolumeRef: "d", MountPath: "/d"}}}}
 	older.Name = "older"
-	if got := VolumeConsumer([]v1alpha1.VirtualMachine{vm}, []v1alpha1.Container{older}, "d"); got != "Container/older" {
+	if got := VolumeConsumer([]computev1.VirtualMachine{vm}, []computev1.Container{older}, "d"); got != "Container/older" {
 		t.Fatalf("holder %q", got)
 	}
-	if got := VolumeConsumer([]v1alpha1.VirtualMachine{vm}, nil, "d"); got != "vm" {
+	if got := VolumeConsumer([]computev1.VirtualMachine{vm}, nil, "d"); got != "vm" {
 		t.Fatalf("holder %q", got)
 	}
 	if got := VolumeConsumer(nil, nil, "d"); got != "" {

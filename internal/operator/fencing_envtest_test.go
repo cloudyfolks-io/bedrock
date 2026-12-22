@@ -16,7 +16,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/bmc/bmctest"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -69,9 +70,9 @@ func TestFencingOnAnAPIServer(t *testing.T) {
 			renewed = metav1.NewMicroTime(time.Now().Add(time.Hour))
 		}
 		must(t, c.Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: nodeLeaseNamespace, Name: name}, Spec: coordinationv1.LeaseSpec{RenewTime: &renewed}}))
-		host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}}
+		host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}}
 		if !alive {
-			host.Spec.BMC = &v1alpha1.BMCSpec{Address: server.URL, SecretRef: "bmc-n2", SystemID: "1", InsecureSkipVerify: true}
+			host.Spec.BMC = &platformv1.BMCSpec{Address: server.URL, SecretRef: "bmc-n2", SystemID: "1", InsecureSkipVerify: true}
 		}
 		must(t, c.Create(ctx, host))
 		reported := metav1.NewTime(past)
@@ -96,12 +97,12 @@ func TestFencingOnAnAPIServer(t *testing.T) {
 	}
 	go func() { _ = mgr.Start(ctx) }()
 
-	host := func() v1alpha1.Host {
-		var host v1alpha1.Host
+	host := func() platformv1.Host {
+		var host platformv1.Host
 		must(t, c.Get(ctx, client.ObjectKey{Name: "n2"}, &host))
 		return host
 	}
-	waitLong(t, "the fence of n2", func() bool { return fencePhase(host()) == v1alpha1.FencePhaseFenced })
+	waitLong(t, "the fence of n2", func() bool { return fencePhase(host()) == platformv1.FencePhaseFenced })
 	if resets := server.SystemState("1").Resets; !slices.Equal(resets, []string{"ForceOff"}) {
 		t.Fatalf("resets %v", resets)
 	}
@@ -109,7 +110,7 @@ func TestFencingOnAnAPIServer(t *testing.T) {
 	if fenced.Status.Fencing.ConfirmedBy != confirmedByBMC || fenced.Status.Fencing.BootID != "boot-n2" || len(fenced.Status.Fencing.Blocklist) != 0 {
 		t.Fatalf("fencing %+v (no Ceph, no blocklist)", fenced.Status.Fencing)
 	}
-	if !v1alpha1.IsConditionTrue(fenced.Status.Conditions, v1alpha1.ConditionFenced) || !v1alpha1.IsConditionTrue(fenced.Status.Conditions, v1alpha1.ConditionBMCVerified) {
+	if !commonv1.IsConditionTrue(fenced.Status.Conditions, platformv1.ConditionFenced) || !commonv1.IsConditionTrue(fenced.Status.Conditions, platformv1.ConditionBMCVerified) {
 		t.Fatalf("conditions %+v", fenced.Status.Conditions)
 	}
 	var node corev1.Node
@@ -137,13 +138,13 @@ func TestFencingOnAnAPIServer(t *testing.T) {
 
 	waitLong(t, "the release of n2", func() bool {
 		phase := fencePhase(host())
-		return phase != v1alpha1.FencePhaseFenced && phase != v1alpha1.FencePhaseRecovering
+		return phase != platformv1.FencePhaseFenced && phase != platformv1.FencePhaseRecovering
 	})
 	must(t, c.Get(ctx, client.ObjectKey{Name: "n2"}, &node))
 	if hasOutOfServiceTaint(node) {
 		t.Fatalf("taints %+v", node.Spec.Taints)
 	}
-	if v1alpha1.IsConditionTrue(host().Status.Conditions, v1alpha1.ConditionFenced) {
+	if commonv1.IsConditionTrue(host().Status.Conditions, platformv1.ConditionFenced) {
 		t.Fatalf("conditions %+v", host().Status.Conditions)
 	}
 	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.Now(), LastHeartbeatTime: metav1.Now()}}
@@ -156,13 +157,13 @@ func TestFencingOnAnAPIServer(t *testing.T) {
 func TestHostCRDAcceptsTheFencingFields(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h1"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}, BMC: &v1alpha1.BMCSpec{Address: "https://10.1.0.11", SecretRef: "bmc-h1", SystemID: "System.Embedded.1", InsecureSkipVerify: true}}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h1"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}, BMC: &platformv1.BMCSpec{Address: "https://10.1.0.11", SecretRef: "bmc-h1", SystemID: "System.Embedded.1", InsecureSkipVerify: true}}}
 	must(t, c.Create(ctx, host))
 	now := metav1.NewTime(time.Now().Truncate(time.Second))
-	host.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseFenced, ConfirmedAt: &now, ConfirmedBy: "bmc", BootID: "b", Blocklist: []string{"10.0.0.1:0/0"}, Tainted: true, Failures: 1}
+	host.Status.Fencing = &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseFenced, ConfirmedAt: &now, ConfirmedBy: "bmc", BootID: "b", Blocklist: []string{"10.0.0.1:0/0"}, Tainted: true, Failures: 1}
 	host.Status.Inventory.Firmware.SystemUUID = "u"
 	must(t, c.Status().Update(ctx, host))
-	var got v1alpha1.Host
+	var got platformv1.Host
 	must(t, c.Get(ctx, client.ObjectKey{Name: "h1"}, &got))
 	if got.Spec.BMC.SystemID != "System.Embedded.1" || !got.Spec.BMC.InsecureSkipVerify || got.Status.Fencing == nil || got.Status.Fencing.Blocklist[0] != "10.0.0.1:0/0" || got.Status.Inventory.Firmware.SystemUUID != "u" {
 		t.Fatalf("host %+v", got)
@@ -171,7 +172,7 @@ func TestHostCRDAcceptsTheFencingFields(t *testing.T) {
 	if err := c.Status().Update(ctx, &got); err == nil {
 		t.Fatal("an unknown phase must be refused")
 	}
-	bad := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h2"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}, BMC: &v1alpha1.BMCSpec{Address: "", SecretRef: "x"}}}
+	bad := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h2"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}, BMC: &platformv1.BMCSpec{Address: "", SecretRef: "x"}}}
 	if err := c.Create(ctx, bad); err == nil {
 		t.Fatal("an empty BMC address must be refused")
 	}
@@ -191,7 +192,7 @@ func TestFencingChecksTheBMCAgainWhenItsSecretChanges(t *testing.T) {
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: "bmc-n1"}, Data: map[string][]byte{"username": []byte(server.Username), "password": []byte("wrong")}}
 	must(t, c.Create(ctx, secret))
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}, BMC: &v1alpha1.BMCSpec{Address: server.URL, SecretRef: "bmc-n1", SystemID: "1", InsecureSkipVerify: true}}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}, BMC: &platformv1.BMCSpec{Address: server.URL, SecretRef: "bmc-n1", SystemID: "1", InsecureSkipVerify: true}}}
 	must(t, c.Create(ctx, host))
 	host.Status.Inventory.Firmware.SystemUUID = "00000000-0000-0000-0000-000000000001"
 	must(t, c.Status().Update(ctx, host))
@@ -212,9 +213,9 @@ func TestFencingChecksTheBMCAgainWhenItsSecretChanges(t *testing.T) {
 	go func() { _ = mgr.Start(ctx) }()
 
 	verified := func() *metav1.Condition {
-		var got v1alpha1.Host
+		var got platformv1.Host
 		must(t, c.Get(ctx, client.ObjectKey{Name: "n1"}, &got))
-		return meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionBMCVerified)
+		return meta.FindStatusCondition(got.Status.Conditions, platformv1.ConditionBMCVerified)
 	}
 	waitLong(t, "the 401 of the wrong password", func() bool {
 		condition := verified()

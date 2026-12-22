@@ -11,7 +11,7 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 type LDAPConn interface {
@@ -20,7 +20,7 @@ type LDAPConn interface {
 	Close() error
 }
 
-type LDAPDialer func(ctx context.Context, provider v1alpha1.IdentityProvider, caBundle []byte) (LDAPConn, error)
+type LDAPDialer func(ctx context.Context, provider iamv1.IdentityProvider, caBundle []byte) (LDAPConn, error)
 
 const defaultLDAPTimeout = 10 * time.Second
 
@@ -51,7 +51,7 @@ type ldapDialOutcome struct {
 	err  error
 }
 
-func dialLDAPConn(provider v1alpha1.IdentityProvider, scheme string, dialer *net.Dialer, tlsConfig *tls.Config, timeout time.Duration) ldapDialOutcome {
+func dialLDAPConn(provider iamv1.IdentityProvider, scheme string, dialer *net.Dialer, tlsConfig *tls.Config, timeout time.Duration) ldapDialOutcome {
 	if scheme == "ldaps" {
 		conn, err := ldap.DialURL(provider.Spec.LDAP.URL, ldap.DialWithDialer(dialer), ldap.DialWithTLSConfig(tlsConfig))
 		if err != nil {
@@ -94,7 +94,7 @@ func bindToContext(ctx context.Context, conn *ldap.Conn) LDAPConn {
 	return &ctxBoundLDAPConn{LDAPConn: conn, stop: stop}
 }
 
-func DialLDAP(ctx context.Context, provider v1alpha1.IdentityProvider, caBundle []byte) (LDAPConn, error) {
+func DialLDAP(ctx context.Context, provider iamv1.IdentityProvider, caBundle []byte) (LDAPConn, error) {
 	parsed, err := url.Parse(provider.Spec.LDAP.URL)
 	if err != nil {
 		return nil, err

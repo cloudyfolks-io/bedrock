@@ -13,31 +13,32 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
 func baseBuildInput() BuildInput {
 	return BuildInput{
-		Build: v1alpha1.Build{
+		Build: computev1.Build{
 			ObjectMeta: metav1.ObjectMeta{Name: "shop-1", Namespace: "t1-prod", UID: "uid-9"},
-			Spec: v1alpha1.BuildSpec{
-				Type: v1alpha1.BuildTypeDockerfile,
-				Source: v1alpha1.BuildSource{Git: v1alpha1.BuildGitSource{
+			Spec: computev1.BuildSpec{
+				Type: computev1.BuildTypeDockerfile,
+				Source: computev1.BuildSource{Git: computev1.BuildGitSource{
 					URL:       "https://git.test/acme/shop.git",
 					Revision:  "0123456789abcdef",
 					SecretRef: "git-credentials",
 				}},
 				ContextPath:    ".",
 				DockerfilePath: "Dockerfile",
-				Output:         v1alpha1.BuildOutput{Image: "registry.test/acme/shop:1", PushSecretRef: "registry-credentials"},
-				Size:           v1alpha1.BuildSizeMedium,
-				Network:        v1alpha1.BuildNetwork{SubnetRef: "default"},
+				Output:         computev1.BuildOutput{Image: "registry.test/acme/shop:1", PushSecretRef: "registry-credentials"},
+				Size:           computev1.BuildSizeMedium,
+				Network:        computev1.BuildNetwork{SubnetRef: "default"},
 			},
 		},
 		GitAuth:       true,
-		Labels:        v1alpha1.TenantLabels("Build", "shop-1", "t1", "prod"),
+		Labels:        commonv1.TenantLabels("Build", "shop-1", "t1", "prod"),
 		NIC:           network.NIC{Namespace: "t1-prod", Subnet: "default"},
 		DNSServers:    []string{"10.0.0.2", "10.0.0.3"},
 		GitImage:      "alpine/git:v2.54.0",
@@ -49,7 +50,7 @@ func baseBuildInput() BuildInput {
 	}
 }
 
-func withBuildSpec(change func(*v1alpha1.BuildSpec)) BuildInput {
+func withBuildSpec(change func(*computev1.BuildSpec)) BuildInput {
 	in := baseBuildInput()
 	change(&in.Build.Spec)
 	return in
@@ -94,7 +95,7 @@ func TestRenderBuildJobAndPodFields(t *testing.T) {
 	if len(owner) != 1 || owner[0].Kind != "Build" || owner[0].Name != "shop-1" || owner[0].UID != "uid-9" || !*owner[0].Controller || !*owner[0].BlockOwnerDeletion {
 		t.Fatalf("owner %+v", owner)
 	}
-	if job.Labels[v1alpha1.LabelKind] != "Build" || job.Labels[v1alpha1.LabelTenant] != "t1" || job.Labels[v1alpha1.LabelProject] != "prod" {
+	if job.Labels[commonv1.LabelKind] != "Build" || job.Labels[commonv1.LabelTenant] != "t1" || job.Labels[commonv1.LabelProject] != "prod" {
 		t.Fatalf("labels %v", job.Labels)
 	}
 
@@ -129,7 +130,7 @@ func TestRenderBuildJobAndPodFields(t *testing.T) {
 			t.Errorf("pod label %s = %q, want %q", key, podMeta.Labels[key], value)
 		}
 	}
-	if podMeta.Labels[v1alpha1.LabelKind] != "Build" || podMeta.Labels[v1alpha1.LabelName] != "shop-1" {
+	if podMeta.Labels[commonv1.LabelKind] != "Build" || podMeta.Labels[commonv1.LabelName] != "shop-1" {
 		t.Fatalf("pod selector labels %v", podMeta.Labels)
 	}
 }
@@ -164,7 +165,7 @@ func TestBuildctlArgsWithoutCache(t *testing.T) {
 }
 
 func TestBuildctlArgsWithCacheAndPaths(t *testing.T) {
-	in := withBuildSpec(func(spec *v1alpha1.BuildSpec) {
+	in := withBuildSpec(func(spec *computev1.BuildSpec) {
 		spec.Cache.Enabled = true
 		spec.ContextPath = "services/api"
 		spec.DockerfilePath = "services/api/docker/Dockerfile.prod"
@@ -188,7 +189,7 @@ func TestBuildctlArgsWithCacheAndPaths(t *testing.T) {
 }
 
 func TestBuildctlArgsUseDefaultsForEmptyPaths(t *testing.T) {
-	in := withBuildSpec(func(spec *v1alpha1.BuildSpec) {
+	in := withBuildSpec(func(spec *computev1.BuildSpec) {
 		spec.ContextPath = ""
 		spec.DockerfilePath = ""
 	})
@@ -252,7 +253,7 @@ func TestGitCloneRunsFirstAsNonRootWithoutTheTokenInTheScriptOrURL(t *testing.T)
 }
 
 func TestGitCloneWithoutSecretHasNoCredentialEnv(t *testing.T) {
-	in := withBuildSpec(func(spec *v1alpha1.BuildSpec) { spec.Source.Git.SecretRef = "" })
+	in := withBuildSpec(func(spec *computev1.BuildSpec) { spec.Source.Git.SecretRef = "" })
 	job, _ := mustRenderBuild(t, in)
 	for _, e := range job.Spec.Template.Spec.InitContainers[0].Env {
 		if e.ValueFrom != nil {
@@ -341,7 +342,7 @@ func TestPushSecretIsMountedAsDockerConfigInTheBuildContainer(t *testing.T) {
 
 func TestBuildVolumesUseTheTierScratchLimit(t *testing.T) {
 	for size, scratch := range map[string]string{"s": "5Gi", "m": "10Gi", "l": "20Gi"} {
-		in := withBuildSpec(func(spec *v1alpha1.BuildSpec) { spec.Size = size })
+		in := withBuildSpec(func(spec *computev1.BuildSpec) { spec.Size = size })
 		job, _ := mustRenderBuild(t, in)
 		limits := map[string]resource.Quantity{}
 		for _, volume := range job.Spec.Template.Spec.Volumes {
@@ -381,7 +382,7 @@ func TestBuildTierResources(t *testing.T) {
 		{"xl", "1", "2", "2Gi", "4Gi", "10Gi"},
 	}
 	for _, tc := range cases {
-		in := withBuildSpec(func(spec *v1alpha1.BuildSpec) { spec.Size = tc.size })
+		in := withBuildSpec(func(spec *computev1.BuildSpec) { spec.Size = tc.size })
 		job, _ := mustRenderBuild(t, in)
 		pod := job.Spec.Template.Spec
 		for _, c := range append(append([]corev1.Container{}, pod.InitContainers...), pod.Containers...) {
@@ -403,7 +404,7 @@ func TestBuildTierResources(t *testing.T) {
 
 func allBuildInputs() []BuildInput {
 	var inputs []BuildInput
-	for _, buildType := range []string{v1alpha1.BuildTypeDockerfile, v1alpha1.BuildTypeBuildpacks} {
+	for _, buildType := range []string{computev1.BuildTypeDockerfile, computev1.BuildTypeBuildpacks} {
 		for _, size := range []string{"", "s", "m", "l"} {
 			for _, cache := range []bool{false, true} {
 				for _, mirrors := range [][]settings.RegistryMirror{nil, {{Upstream: "docker.io", Target: "r.test/d"}}} {
@@ -548,7 +549,7 @@ func TestRenderBuildDoesNotChangeItsInput(t *testing.T) {
 }
 
 func TestRenderBuildRefusesAnUnknownType(t *testing.T) {
-	in := withBuildSpec(func(spec *v1alpha1.BuildSpec) { spec.Type = "nix" })
+	in := withBuildSpec(func(spec *computev1.BuildSpec) { spec.Type = "nix" })
 	if _, err := RenderBuild(in); err == nil {
 		t.Fatal("an unknown type must fail")
 	}

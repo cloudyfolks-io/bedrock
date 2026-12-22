@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 )
 
@@ -81,12 +81,12 @@ func TestSessionSecretNameAndLabels(t *testing.T) {
 	if len(stored.Name) != 3+64 || strings.Contains(stored.Name, cookie) {
 		t.Fatalf("name %q", stored.Name)
 	}
-	if stored.Labels[v1alpha1.LabelKind] != "ProxySession" || stored.Labels[v1alpha1.LabelName] == "" {
+	if stored.Labels[commonv1.LabelKind] != "ProxySession" || stored.Labels[commonv1.LabelName] == "" {
 		t.Fatalf("labels %v", stored.Labels)
 	}
 	managed := false
 	for _, entry := range stored.ManagedFields {
-		managed = managed || entry.Manager == v1alpha1.ProxyFieldManager
+		managed = managed || entry.Manager == commonv1.ProxyFieldManager
 	}
 	if !managed {
 		t.Fatalf("managedFields %v", stored.ManagedFields)

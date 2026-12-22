@@ -27,13 +27,14 @@ func OperatorRules() []rbacv1.PolicyRule {
 		rule("storage.k8s.io", []string{"storageclasses"}, "list", "watch"),
 		rule("fabric.cloudyfolks.io", []string{"security-groups"}, "get"),
 		rule("fabric.cloudyfolks.io", []string{"ips"}, "get", "list", "watch"),
-		rule("bedrock.cloudyfolks.io", []string{"virtualmachines/finalizers", "volumes/finalizers", "volumesnapshots/finalizers"}, "update"),
+		rule("compute.cloudyfolks.io", []string{"virtualmachines/finalizers"}, "update"),
+		rule("storage.cloudyfolks.io", []string{"volumes/finalizers", "volumesnapshots/finalizers"}, "update"),
 	}
 }
 
 func ProxyRules() []rbacv1.PolicyRule {
 	return []rbacv1.PolicyRule{
-		rule("bedrock.cloudyfolks.io", []string{"virtualmachines"}, "get", "patch"),
+		rule("compute.cloudyfolks.io", []string{"virtualmachines"}, "get", "patch"),
 		rule("", []string{"namespaces"}, "get"),
 		rule("kubevirt.io", []string{"virtualmachineinstancemigrations"}, "create"),
 		rule("snapshot.kubevirt.io", []string{"virtualmachinesnapshots"}, "create", "list"),

@@ -15,13 +15,13 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
 func createControlPlaneHost(t *testing.T, name string, roles ...string) {
 	t.Helper()
-	h := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: roles}}
+	h := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: roles}}
 	if err := k8sClient.Create(context.Background(), h); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func createControlPlaneHost(t *testing.T, name string, roles ...string) {
 
 func createSetting(t *testing.T, key, value string) {
 	t.Helper()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: v1alpha1.SettingSpec{Value: value}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: platformv1.SettingSpec{Value: value}}
 	if err := k8sClient.Create(context.Background(), setting); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func at(value string) time.Time {
 }
 
 func TestEtcdSnapshotRunsWhenDue(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	setEtcdSchedule(t, "0 2 * * *")
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
@@ -98,7 +98,7 @@ func TestEtcdSnapshotRunsWhenDue(t *testing.T) {
 }
 
 func TestEtcdSnapshotSealsToAdminRecipients(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	admin := newRecipient(t)
 	createSetting(t, archiveRecipientsKey, admin.Recipient().String())
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-08T02:30:00Z"))
@@ -116,7 +116,7 @@ func TestEtcdSnapshotSealsToAdminRecipients(t *testing.T) {
 }
 
 func TestEtcdSnapshotWithoutAHostKeyFailsAndBacksOff(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
 	writeFixtureFile(t, filepath.Join(deps.Root, "etc"), "a file where the key directory must go")
@@ -129,7 +129,7 @@ func TestEtcdSnapshotWithoutAHostKeyFailsAndBacksOff(t *testing.T) {
 }
 
 func TestEtcdSnapshotDueUsesTheNewestArchive(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
 	writeFixtureFile(t, filepath.Join(deps.Root, backupDir, "etcd-20261008T020000Z.tar.gz"), "snapshot")
@@ -149,7 +149,7 @@ func TestEtcdSnapshotDueUsesTheNewestArchive(t *testing.T) {
 }
 
 func TestEtcdSnapshotDueCountsSealedArchives(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
 	writeFixtureFile(t, filepath.Join(deps.Root, backupDir, "etcd-20261008T020000Z.tar.gz.age"), "snapshot")
@@ -162,7 +162,7 @@ func TestEtcdSnapshotDueCountsSealedArchives(t *testing.T) {
 }
 
 func TestEtcdSnapshotSkipsWorkers(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleWorkload)
+	createControlPlaneHost(t, "node-a", platformv1.RoleWorkload)
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
 	if err := RunEtcdSnapshots(context.Background(), k8sClient, deps); err != nil {
@@ -174,7 +174,7 @@ func TestEtcdSnapshotSkipsWorkers(t *testing.T) {
 }
 
 func TestEtcdSnapshotKeepsSevenNewest(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-01T02:00:00Z"))
 	for day := 0; day < 8; day++ {
@@ -191,7 +191,7 @@ func TestEtcdSnapshotKeepsSevenNewest(t *testing.T) {
 }
 
 func TestEtcdSnapshotKeepsSevenNewestOfMixedArchives(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-01T02:00:00Z"))
 	older := []string{"etcd-20260920T020000Z.tar.gz", "etcd-20260921T020000Z.tar.gz.age", "etcd-20260922T020000Z.tar.gz", "etcd-20260923T020000Z.tar.gz.age", "etcd-20260924T020000Z.tar.gz"}
 	for _, name := range older {
@@ -214,7 +214,7 @@ func TestEtcdSnapshotKeepsSevenNewestOfMixedArchives(t *testing.T) {
 }
 
 func TestEtcdSnapshotInvalidScheduleReturnsAnError(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	setEtcdSchedule(t, "@daily")
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
@@ -227,7 +227,7 @@ func TestEtcdSnapshotInvalidScheduleReturnsAnError(t *testing.T) {
 }
 
 func TestEtcdSnapshotFailureLeavesNoPartialArchive(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	exec := &fakeK0sBackup{err: errors.New("etcd unavailable")}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
 	err := RunEtcdSnapshots(context.Background(), k8sClient, deps)
@@ -252,7 +252,7 @@ func TestAgentBackupRBACManifest(t *testing.T) {
 	if err := sigyaml.Unmarshal([]byte(documents[0]), &role); err != nil {
 		t.Fatal(err)
 	}
-	if len(role.Rules) != 1 || !slices.Equal(role.Rules[0].Resources, []string{"settings"}) || !slices.Equal(role.Rules[0].Verbs, []string{"get"}) || !slices.Equal(role.Rules[0].ResourceNames, append([]string{"backup.etcd-schedule", "backup.archive-recipients"}, k0s.KubeletSettingKeys...)) || !slices.Equal(role.Rules[0].APIGroups, []string{"bedrock.cloudyfolks.io"}) {
+	if len(role.Rules) != 1 || !slices.Equal(role.Rules[0].Resources, []string{"settings"}) || !slices.Equal(role.Rules[0].Verbs, []string{"get"}) || !slices.Equal(role.Rules[0].ResourceNames, append([]string{"backup.etcd-schedule", "backup.archive-recipients"}, k0s.KubeletSettingKeys...)) || !slices.Equal(role.Rules[0].APIGroups, []string{"platform.cloudyfolks.io"}) {
 		t.Fatalf("rules %+v", role.Rules)
 	}
 	var binding rbacv1.ClusterRoleBinding
@@ -265,7 +265,7 @@ func TestAgentBackupRBACManifest(t *testing.T) {
 }
 
 func TestEtcdSnapshotIgnoresAndRemovesPartialFiles(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
 	stale := filepath.Join(deps.Root, backupDir, "etcd-20261008T020000Z.tar.gz.partial")
@@ -321,7 +321,7 @@ func TestEtcdBackoffDoublesUpToTheInterval(t *testing.T) {
 }
 
 func TestEtcdSnapshotWaitsAfterAFailure(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	exec := &fakeK0sBackup{err: errors.New("etcd unavailable")}
 	start := at("2026-10-08T02:30:00Z")
 	deps := snapshotDeps(t, exec, start)

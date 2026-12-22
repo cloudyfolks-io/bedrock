@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 var epoch = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
@@ -21,34 +21,34 @@ func quantity(text string) *resource.Quantity {
 	return &parsed
 }
 
-func projectAt(name string, offset time.Duration, quota v1alpha1.ProjectQuota, namespace string) v1alpha1.Project {
-	return v1alpha1.Project{
+func projectAt(name string, offset time.Duration, quota iamv1.ProjectQuota, namespace string) iamv1.Project {
+	return iamv1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(epoch.Add(offset))},
-		Spec:       v1alpha1.ProjectSpec{TenantRef: "acme", Quota: quota},
-		Status:     v1alpha1.ProjectStatus{Namespace: namespace},
+		Spec:       iamv1.ProjectSpec{TenantRef: "acme", Quota: quota},
+		Status:     iamv1.ProjectStatus{Namespace: namespace},
 	}
 }
 
-func cpuQuota(cpu string) v1alpha1.ProjectQuota {
-	return v1alpha1.ProjectQuota{CPU: quantity(cpu)}
+func cpuQuota(cpu string) iamv1.ProjectQuota {
+	return iamv1.ProjectQuota{CPU: quantity(cpu)}
 }
 
-func shuffles(projects []v1alpha1.Project) [][]v1alpha1.Project {
+func shuffles(projects []iamv1.Project) [][]iamv1.Project {
 	n := len(projects)
-	out := make([][]v1alpha1.Project, 0, n)
+	out := make([][]iamv1.Project, 0, n)
 	for shift := 0; shift < n; shift++ {
-		rotated := append(append([]v1alpha1.Project{}, projects[shift:]...), projects[:shift]...)
+		rotated := append(append([]iamv1.Project{}, projects[shift:]...), projects[:shift]...)
 		out = append(out, rotated)
 	}
 	return out
 }
 
 func TestDecideAdmitsInCreationOrder(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{Projects: ptr.To(int32(2))}
-	projects := []v1alpha1.Project{
-		projectAt("first", 0, v1alpha1.ProjectQuota{}, ""),
-		projectAt("second", time.Second, v1alpha1.ProjectQuota{}, ""),
-		projectAt("third", 2*time.Second, v1alpha1.ProjectQuota{}, ""),
+	ceiling := iamv1.TenantQuota{Projects: ptr.To(int32(2))}
+	projects := []iamv1.Project{
+		projectAt("first", 0, iamv1.ProjectQuota{}, ""),
+		projectAt("second", time.Second, iamv1.ProjectQuota{}, ""),
+		projectAt("third", 2*time.Second, iamv1.ProjectQuota{}, ""),
 	}
 	for _, order := range shuffles(projects) {
 		if got := Decide(ceiling, order, "first"); !got.Admitted {
@@ -65,8 +65,8 @@ func TestDecideAdmitsInCreationOrder(t *testing.T) {
 }
 
 func TestDecideTieBreaksByName(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{Projects: ptr.To(int32(1))}
-	projects := []v1alpha1.Project{projectAt("b", 0, v1alpha1.ProjectQuota{}, ""), projectAt("a", 0, v1alpha1.ProjectQuota{}, "")}
+	ceiling := iamv1.TenantQuota{Projects: ptr.To(int32(1))}
+	projects := []iamv1.Project{projectAt("b", 0, iamv1.ProjectQuota{}, ""), projectAt("a", 0, iamv1.ProjectQuota{}, "")}
 	if got := Decide(ceiling, projects, "a"); !got.Admitted {
 		t.Fatalf("a: %+v", got)
 	}
@@ -76,16 +76,16 @@ func TestDecideTieBreaksByName(t *testing.T) {
 }
 
 func TestDecideProjectCountCeiling(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{Projects: ptr.To(int32(0))}
-	got := Decide(ceiling, []v1alpha1.Project{projectAt("a", 0, v1alpha1.ProjectQuota{}, "")}, "a")
+	ceiling := iamv1.TenantQuota{Projects: ptr.To(int32(0))}
+	got := Decide(ceiling, []iamv1.Project{projectAt("a", 0, iamv1.ProjectQuota{}, "")}, "a")
 	if got.Admitted || got.Message != "tenant acme allows 0 projects" {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestDecideAllocationCeiling(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{CPU: quantity("8")}
-	projects := []v1alpha1.Project{projectAt("older", 0, cpuQuota("5"), ""), projectAt("newer", time.Second, cpuQuota("4"), "")}
+	ceiling := iamv1.TenantQuota{CPU: quantity("8")}
+	projects := []iamv1.Project{projectAt("older", 0, cpuQuota("5"), ""), projectAt("newer", time.Second, cpuQuota("4"), "")}
 	got := Decide(ceiling, projects, "newer")
 	if got.Admitted || got.QuotaAllowed || got.Reason != ReasonTenantQuotaExceeded || !strings.Contains(got.Message, "cpu") {
 		t.Fatalf("got %+v", got)
@@ -96,18 +96,18 @@ func TestDecideAllocationCeiling(t *testing.T) {
 }
 
 func TestDecideChecksEveryAllocatedResource(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{Memory: quantity("16Gi"), Storage: quantity("200Gi")}
+	ceiling := iamv1.TenantQuota{Memory: quantity("16Gi"), Storage: quantity("200Gi")}
 	cases := []struct {
 		name     string
-		first    v1alpha1.ProjectQuota
-		second   v1alpha1.ProjectQuota
+		first    iamv1.ProjectQuota
+		second   iamv1.ProjectQuota
 		resource string
 	}{
-		{"memory", v1alpha1.ProjectQuota{Memory: quantity("10Gi"), Storage: quantity("150Gi")}, v1alpha1.ProjectQuota{Memory: quantity("10Gi"), Storage: quantity("10Gi")}, "memory"},
-		{"storage", v1alpha1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("150Gi")}, v1alpha1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("60Gi")}, "storage"},
+		{"memory", iamv1.ProjectQuota{Memory: quantity("10Gi"), Storage: quantity("150Gi")}, iamv1.ProjectQuota{Memory: quantity("10Gi"), Storage: quantity("10Gi")}, "memory"},
+		{"storage", iamv1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("150Gi")}, iamv1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("60Gi")}, "storage"},
 	}
 	for _, c := range cases {
-		projects := []v1alpha1.Project{projectAt("a", 0, c.first, ""), projectAt("b", time.Second, c.second, "")}
+		projects := []iamv1.Project{projectAt("a", 0, c.first, ""), projectAt("b", time.Second, c.second, "")}
 		got := Decide(ceiling, projects, "b")
 		if got.Admitted || got.Reason != ReasonTenantQuotaExceeded || !strings.Contains(got.Message, c.resource) {
 			t.Fatalf("%s: %+v", c.name, got)
@@ -116,11 +116,11 @@ func TestDecideChecksEveryAllocatedResource(t *testing.T) {
 }
 
 func TestDecideKeepsProvisionedProjects(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{Projects: ptr.To(int32(1))}
-	projects := []v1alpha1.Project{
-		projectAt("newer", time.Second, v1alpha1.ProjectQuota{}, "acme-newer"),
-		projectAt("older", 0, v1alpha1.ProjectQuota{}, "acme-older"),
-		projectAt("fresh", 2*time.Second, v1alpha1.ProjectQuota{}, ""),
+	ceiling := iamv1.TenantQuota{Projects: ptr.To(int32(1))}
+	projects := []iamv1.Project{
+		projectAt("newer", time.Second, iamv1.ProjectQuota{}, "acme-newer"),
+		projectAt("older", 0, iamv1.ProjectQuota{}, "acme-older"),
+		projectAt("fresh", 2*time.Second, iamv1.ProjectQuota{}, ""),
 	}
 	for _, name := range []string{"newer", "older"} {
 		if got := Decide(ceiling, projects, name); !got.Admitted {
@@ -133,8 +133,8 @@ func TestDecideKeepsProvisionedProjects(t *testing.T) {
 }
 
 func TestDecideProvisionedOverAllocationLosesOnlyTheQuota(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{CPU: quantity("8")}
-	projects := []v1alpha1.Project{projectAt("a-data", 0, cpuQuota("4"), "acme-a-data"), projectAt("b-web", time.Second, cpuQuota("6"), "acme-b-web")}
+	ceiling := iamv1.TenantQuota{CPU: quantity("8")}
+	projects := []iamv1.Project{projectAt("a-data", 0, cpuQuota("4"), "acme-a-data"), projectAt("b-web", time.Second, cpuQuota("6"), "acme-b-web")}
 	got := Decide(ceiling, projects, "b-web")
 	if !got.Admitted || got.QuotaAllowed || got.Reason != ReasonTenantQuotaExceeded {
 		t.Fatalf("got %+v", got)
@@ -145,31 +145,31 @@ func TestDecideProvisionedOverAllocationLosesOnlyTheQuota(t *testing.T) {
 }
 
 func TestDecideUnsetCeilingIsUnlimited(t *testing.T) {
-	projects := []v1alpha1.Project{projectAt("a", 0, cpuQuota("1000"), ""), projectAt("b", time.Second, cpuQuota("1000"), "")}
+	projects := []iamv1.Project{projectAt("a", 0, cpuQuota("1000"), ""), projectAt("b", time.Second, cpuQuota("1000"), "")}
 	for _, name := range []string{"a", "b"} {
-		if got := Decide(v1alpha1.TenantQuota{}, projects, name); !got.Admitted || !got.QuotaAllowed {
+		if got := Decide(iamv1.TenantQuota{}, projects, name); !got.Admitted || !got.QuotaAllowed {
 			t.Fatalf("%s: %+v", name, got)
 		}
 	}
 }
 
 func TestDecideUnknownProjectIsTheZeroDecision(t *testing.T) {
-	if got := Decide(v1alpha1.TenantQuota{}, nil, "ghost"); got != (Decision{}) {
+	if got := Decide(iamv1.TenantQuota{}, nil, "ghost"); got != (Decision{}) {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestQuotaHardMapsEveryResource(t *testing.T) {
-	got := QuotaHard(v1alpha1.ProjectQuota{CPU: quantity("8"), Memory: quantity("16Gi"), Storage: quantity("200Gi"), VMs: ptr.To(int32(5)), Containers: ptr.To(int32(12)), KubernetesClusters: ptr.To(int32(2)), Databases: ptr.To(int32(5)), Registries: ptr.To(int32(3))})
+	got := QuotaHard(iamv1.ProjectQuota{CPU: quantity("8"), Memory: quantity("16Gi"), Storage: quantity("200Gi"), VMs: ptr.To(int32(5)), Containers: ptr.To(int32(12)), KubernetesClusters: ptr.To(int32(2)), Databases: ptr.To(int32(5)), Registries: ptr.To(int32(3))})
 	want := map[corev1.ResourceName]string{
 		"requests.cpu":     "8",
 		"requests.memory":  "16Gi",
 		"requests.storage": "200Gi",
-		"count/virtualmachines.bedrock.cloudyfolks.io":    "5",
-		"count/containers.bedrock.cloudyfolks.io":         "12",
-		"count/kubernetesclusters.bedrock.cloudyfolks.io": "2",
-		"count/databases.bedrock.cloudyfolks.io":          "5",
-		"count/registries.bedrock.cloudyfolks.io":         "3",
+		"count/virtualmachines.compute.cloudyfolks.io":    "5",
+		"count/containers.compute.cloudyfolks.io":         "12",
+		"count/kubernetesclusters.compute.cloudyfolks.io": "2",
+		"count/databases.database.cloudyfolks.io":         "5",
+		"count/registries.registry.cloudyfolks.io":        "3",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
@@ -186,7 +186,7 @@ func TestQuotaHardOmitsUnsetResources(t *testing.T) {
 	if got := QuotaHard(cpuQuota("2")); len(got) != 1 {
 		t.Fatalf("got %v", got)
 	}
-	if got := QuotaHard(v1alpha1.ProjectQuota{}); got == nil || len(got) != 0 {
+	if got := QuotaHard(iamv1.ProjectQuota{}); got == nil || len(got) != 0 {
 		t.Fatalf("got %#v", got)
 	}
 }
@@ -196,11 +196,11 @@ func TestProjectUsageMapsBack(t *testing.T) {
 		"requests.cpu":     resource.MustParse("2"),
 		"requests.memory":  resource.MustParse("4Gi"),
 		"requests.storage": resource.MustParse("10Gi"),
-		"count/virtualmachines.bedrock.cloudyfolks.io":    resource.MustParse("3"),
-		"count/containers.bedrock.cloudyfolks.io":         resource.MustParse("4"),
-		"count/kubernetesclusters.bedrock.cloudyfolks.io": resource.MustParse("1"),
-		"count/databases.bedrock.cloudyfolks.io":          resource.MustParse("2"),
-		"count/registries.bedrock.cloudyfolks.io":         resource.MustParse("2"),
+		"count/virtualmachines.compute.cloudyfolks.io":    resource.MustParse("3"),
+		"count/containers.compute.cloudyfolks.io":         resource.MustParse("4"),
+		"count/kubernetesclusters.compute.cloudyfolks.io": resource.MustParse("1"),
+		"count/databases.database.cloudyfolks.io":         resource.MustParse("2"),
+		"count/registries.registry.cloudyfolks.io":        resource.MustParse("2"),
 		"pods": resource.MustParse("9"),
 	}
 	got := ProjectUsage(used)
@@ -214,11 +214,11 @@ func TestProjectUsageMapsBack(t *testing.T) {
 }
 
 func TestTenantUsageSumsProjects(t *testing.T) {
-	first := projectAt("a", 0, v1alpha1.ProjectQuota{}, "")
-	first.Status.Usage = v1alpha1.ProjectQuota{CPU: quantity("2"), Memory: quantity("4Gi")}
-	second := projectAt("b", 0, v1alpha1.ProjectQuota{}, "")
-	second.Status.Usage = v1alpha1.ProjectQuota{CPU: quantity("3"), Storage: quantity("10Gi")}
-	got := TenantUsage([]v1alpha1.Project{first, second}, 2)
+	first := projectAt("a", 0, iamv1.ProjectQuota{}, "")
+	first.Status.Usage = iamv1.ProjectQuota{CPU: quantity("2"), Memory: quantity("4Gi")}
+	second := projectAt("b", 0, iamv1.ProjectQuota{}, "")
+	second.Status.Usage = iamv1.ProjectQuota{CPU: quantity("3"), Storage: quantity("10Gi")}
+	got := TenantUsage([]iamv1.Project{first, second}, 2)
 	if fmt.Sprintf("%s %s %s %d %d", got.CPU, got.Memory, got.Storage, *got.Projects, *got.ElasticIPs) != "5 4Gi 10Gi 2 2" {
 		t.Fatalf("got %+v", got)
 	}
@@ -232,29 +232,29 @@ func TestTenantUsageWithoutProjects(t *testing.T) {
 }
 
 func TestDecideRequiresEveryCeilingedResource(t *testing.T) {
-	full := v1alpha1.ProjectQuota{CPU: quantity("1"), Memory: quantity("1Gi"), Storage: quantity("1Gi")}
+	full := iamv1.ProjectQuota{CPU: quantity("1"), Memory: quantity("1Gi"), Storage: quantity("1Gi")}
 	cases := []struct {
 		name     string
-		ceiling  v1alpha1.TenantQuota
-		without  func(v1alpha1.ProjectQuota) v1alpha1.ProjectQuota
+		ceiling  iamv1.TenantQuota
+		without  func(iamv1.ProjectQuota) iamv1.ProjectQuota
 		resource string
 	}{
-		{"cpu", v1alpha1.TenantQuota{CPU: quantity("8")}, func(q v1alpha1.ProjectQuota) v1alpha1.ProjectQuota { q.CPU = nil; return q }, "cpu"},
-		{"memory", v1alpha1.TenantQuota{Memory: quantity("16Gi")}, func(q v1alpha1.ProjectQuota) v1alpha1.ProjectQuota { q.Memory = nil; return q }, "memory"},
-		{"storage", v1alpha1.TenantQuota{Storage: quantity("200Gi")}, func(q v1alpha1.ProjectQuota) v1alpha1.ProjectQuota { q.Storage = nil; return q }, "storage"},
+		{"cpu", iamv1.TenantQuota{CPU: quantity("8")}, func(q iamv1.ProjectQuota) iamv1.ProjectQuota { q.CPU = nil; return q }, "cpu"},
+		{"memory", iamv1.TenantQuota{Memory: quantity("16Gi")}, func(q iamv1.ProjectQuota) iamv1.ProjectQuota { q.Memory = nil; return q }, "memory"},
+		{"storage", iamv1.TenantQuota{Storage: quantity("200Gi")}, func(q iamv1.ProjectQuota) iamv1.ProjectQuota { q.Storage = nil; return q }, "storage"},
 	}
 	for _, c := range cases {
-		missing := []v1alpha1.Project{projectAt("a", 0, c.without(full), "")}
+		missing := []iamv1.Project{projectAt("a", 0, c.without(full), "")}
 		got := Decide(c.ceiling, missing, "a")
 		if got.Admitted || got.QuotaAllowed || got.Reason != ReasonQuotaRequired || !strings.Contains(got.Message, c.resource) {
 			t.Fatalf("%s unprovisioned: %+v", c.name, got)
 		}
-		kept := []v1alpha1.Project{projectAt("a", 0, c.without(full), "acme-a")}
+		kept := []iamv1.Project{projectAt("a", 0, c.without(full), "acme-a")}
 		got = Decide(c.ceiling, kept, "a")
 		if !got.Admitted || got.QuotaAllowed || got.Reason != ReasonQuotaRequired {
 			t.Fatalf("%s provisioned: %+v", c.name, got)
 		}
-		complete := []v1alpha1.Project{projectAt("a", 0, full, "")}
+		complete := []iamv1.Project{projectAt("a", 0, full, "")}
 		if got := Decide(c.ceiling, complete, "a"); !got.Admitted || !got.QuotaAllowed {
 			t.Fatalf("%s complete: %+v", c.name, got)
 		}
@@ -262,26 +262,26 @@ func TestDecideRequiresEveryCeilingedResource(t *testing.T) {
 }
 
 func TestDecideAcceptsUnsetResourcesWithoutCeiling(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{CPU: quantity("8")}
-	projects := []v1alpha1.Project{projectAt("a", 0, cpuQuota("1"), "")}
+	ceiling := iamv1.TenantQuota{CPU: quantity("8")}
+	projects := []iamv1.Project{projectAt("a", 0, cpuQuota("1"), "")}
 	if got := Decide(ceiling, projects, "a"); !got.Admitted || !got.QuotaAllowed {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestDecideConflictedProjectHoldsNoSlot(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{Projects: ptr.To(int32(1))}
-	stuck := projectAt("a-stuck", 0, v1alpha1.ProjectQuota{}, "")
+	ceiling := iamv1.TenantQuota{Projects: ptr.To(int32(1))}
+	stuck := projectAt("a-stuck", 0, iamv1.ProjectQuota{}, "")
 	stuck.Status.Conditions = []metav1.Condition{{Type: ConditionNamespaceReady, Status: metav1.ConditionFalse, Reason: ReasonNamespaceConflict}}
-	projects := []v1alpha1.Project{stuck, projectAt("b-free", time.Second, v1alpha1.ProjectQuota{}, "")}
+	projects := []iamv1.Project{stuck, projectAt("b-free", time.Second, iamv1.ProjectQuota{}, "")}
 	if got := Decide(ceiling, projects, "b-free"); !got.Admitted {
 		t.Fatalf("b-free: %+v", got)
 	}
 }
 
 func TestDecideDeniedProvisionedProjectDoesNotPoisonLaterOnes(t *testing.T) {
-	ceiling := v1alpha1.TenantQuota{CPU: quantity("8")}
-	projects := []v1alpha1.Project{
+	ceiling := iamv1.TenantQuota{CPU: quantity("8")}
+	projects := []iamv1.Project{
 		projectAt("a", 0, cpuQuota("4"), "acme-a"),
 		projectAt("b", time.Second, cpuQuota("6"), "acme-b"),
 		projectAt("c", 2*time.Second, cpuQuota("3"), "acme-c"),

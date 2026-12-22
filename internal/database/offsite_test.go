@@ -12,7 +12,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 
 	"github.com/cloudyfolks-io/bedrock/internal/backup/target"
 )
@@ -71,13 +72,13 @@ func TestRcloneImageFromRelease(t *testing.T) {
 func offsiteFixture(t *testing.T, enabled, targetValue string) (*OffsiteReconciler, client.Client) {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, batchv1.AddToScheme, v1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, batchv1.AddToScheme, bedrockapi.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
 	}
-	setting := func(name, value string) *v1alpha1.Setting {
-		return &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SettingSpec{Value: value}}
+	setting := func(name, value string) *platformv1.Setting {
+		return &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.SettingSpec{Value: value}}
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		setting("database.enabled", enabled), setting("backup.target", targetValue), setting("backup.credentials-secret", "creds"),

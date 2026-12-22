@@ -7,7 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -39,7 +39,7 @@ func reserved(address string, why string) *Violation {
 	return &Violation{Reason: ReasonAddressReserved, Message: fmt.Sprintf("the address %s is %s", address, why)}
 }
 
-func CheckAddress(provider v1alpha1.ProviderNetworkSpec, address string) *Violation {
+func CheckAddress(provider platformv1.ProviderNetworkSpec, address string) *Violation {
 	if address == "" {
 		return nil
 	}

@@ -5,10 +5,10 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func cdiInfraOf(t *testing.T, hosts []v1alpha1.Host) map[string]any {
+func cdiInfraOf(t *testing.T, hosts []platformv1.Host) map[string]any {
 	t.Helper()
 	out, err := RenderVirtualization(AddonInput{Settings: map[string]string{"virt.emulation": "false"}, Hosts: hosts})
 	if err != nil {
@@ -23,8 +23,8 @@ func cdiInfraOf(t *testing.T, hosts []v1alpha1.Host) map[string]any {
 }
 
 func TestCDIInfraScalesWithTheControllers(t *testing.T) {
-	single := cdiInfraOf(t, []v1alpha1.Host{hostWithRoles("n1", v1alpha1.RoleControlPlane), hostWithRoles("w1", v1alpha1.RoleWorkload), hostWithRoles("w2", v1alpha1.RoleWorkload)})
-	three := cdiInfraOf(t, []v1alpha1.Host{hostWithRoles("n1", v1alpha1.RoleControlPlane), hostWithRoles("n2", v1alpha1.RoleControlPlane), hostWithRoles("n3", v1alpha1.RoleControlPlane)})
+	single := cdiInfraOf(t, []platformv1.Host{hostWithRoles("n1", platformv1.RoleControlPlane), hostWithRoles("w1", platformv1.RoleWorkload), hostWithRoles("w2", platformv1.RoleWorkload)})
+	three := cdiInfraOf(t, []platformv1.Host{hostWithRoles("n1", platformv1.RoleControlPlane), hostWithRoles("n2", platformv1.RoleControlPlane), hostWithRoles("n3", platformv1.RoleControlPlane)})
 	for _, field := range []string{"apiServerReplicas", "deploymentReplicas", "uploadProxyReplicas"} {
 		if single[field] != int64(1) {
 			t.Errorf("one controller: %s = %v, want 1 (set, so a shrink removes the second replica)", field, single[field])

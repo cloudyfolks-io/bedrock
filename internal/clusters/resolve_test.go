@@ -13,12 +13,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
-func resolveCluster(t *testing.T, h *harness, cluster *v1alpha1.KubernetesCluster) (Resolved, *Gate) {
+func resolveCluster(t *testing.T, h *harness, cluster *computev1.KubernetesCluster) (Resolved, *Gate) {
 	t.Helper()
 	resolved, gate, err := h.r.resolver().Resolve(context.Background(), *cluster)
 	if err != nil {
@@ -54,7 +57,7 @@ func TestResolveSucceedsWithTheFixture(t *testing.T) {
 func TestResolveSingleInterfaceControlPlaneRuntimeOverrides(t *testing.T) {
 	t.Run("configured", func(t *testing.T) {
 		h := newHarness(t,
-			&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: v1alpha1.SettingSpec{Value: "kata-custom"}},
+			&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: platformv1.SettingSpec{Value: "kata-custom"}},
 			&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata-custom"}, Handler: "kata"},
 		)
 		resolved, gate := resolveCluster(t, h, testCluster2("prod"))
@@ -63,14 +66,14 @@ func TestResolveSingleInterfaceControlPlaneRuntimeOverrides(t *testing.T) {
 		}
 	})
 	t.Run("none", func(t *testing.T) {
-		h := newHarness(t, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: v1alpha1.SettingSpec{Value: container.RuntimeNone}})
+		h := newHarness(t, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: platformv1.SettingSpec{Value: container.RuntimeNone}})
 		resolved, gate := resolveCluster(t, h, testCluster2("prod"))
 		if gate != nil || resolved.RuntimeClass != "" {
 			t.Fatalf("resolved %+v gate %+v", resolved, gate)
 		}
 	})
 	t.Run("missing", func(t *testing.T) {
-		h := newHarness(t, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: v1alpha1.SettingSpec{Value: "missing"}})
+		h := newHarness(t, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: platformv1.SettingSpec{Value: "missing"}})
 		_, gate := resolveCluster(t, h, testCluster2("prod"))
 		requireGate(t, gate, ReasonRuntimeUnavailable)
 	})
@@ -89,13 +92,13 @@ func TestResolveKeepsTheRecordedAddress(t *testing.T) {
 func TestResolveAddonDisabled(t *testing.T) {
 	cases := map[string]func(*harness){
 		"addon object missing": func(h *harness) {
-			addon := &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "clusters"}}
+			addon := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "clusters"}}
 			if err := h.client.Delete(context.Background(), addon); err != nil {
 				t.Fatal(err)
 			}
 		},
 		"addon off": func(h *harness) {
-			var addon v1alpha1.Addon
+			var addon platformv1.Addon
 			if err := h.client.Get(context.Background(), client.ObjectKey{Name: "clusters"}, &addon); err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +145,7 @@ func TestResolveSubnetGates(t *testing.T) {
 	})
 	t.Run("not ready", func(t *testing.T) {
 		h := newHarness(t)
-		var subnet v1alpha1.Subnet
+		var subnet networkv1.Subnet
 		_ = h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: "default"}, &subnet)
 		subnet.Status.Conditions = nil
 		if err := h.client.Status().Update(context.Background(), &subnet); err != nil {
@@ -153,7 +156,7 @@ func TestResolveSubnetGates(t *testing.T) {
 	})
 	t.Run("network without a vpc", func(t *testing.T) {
 		h := newHarness(t)
-		var parent v1alpha1.Network
+		var parent networkv1.Network
 		_ = h.client.Get(context.Background(), client.ObjectKey{Name: fixtureNetwork}, &parent)
 		parent.Status.VPC = ""
 		if err := h.client.Status().Update(context.Background(), &parent); err != nil {
@@ -167,7 +170,7 @@ func TestResolveSubnetGates(t *testing.T) {
 func TestResolveNoExternalPath(t *testing.T) {
 	t.Run("external off", func(t *testing.T) {
 		h := newHarness(t)
-		var parent v1alpha1.Network
+		var parent networkv1.Network
 		_ = h.client.Get(context.Background(), client.ObjectKey{Name: fixtureNetwork}, &parent)
 		parent.Spec.EnableExternal = false
 		if err := h.client.Update(context.Background(), &parent); err != nil {
@@ -178,7 +181,7 @@ func TestResolveNoExternalPath(t *testing.T) {
 	})
 	t.Run("external not connected", func(t *testing.T) {
 		h := newHarness(t)
-		var parent v1alpha1.Network
+		var parent networkv1.Network
 		_ = h.client.Get(context.Background(), client.ObjectKey{Name: fixtureNetwork}, &parent)
 		parent.Status.Conditions = nil
 		if err := h.client.Status().Update(context.Background(), &parent); err != nil {
@@ -199,7 +202,7 @@ func TestResolveSecurityGroups(t *testing.T) {
 	})
 	t.Run("worker group not ready", func(t *testing.T) {
 		h := newHarness(t)
-		var group v1alpha1.SecurityGroup
+		var group networkv1.SecurityGroup
 		_ = h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: "extra"}, &group)
 		group.Status.Conditions = nil
 		if err := h.client.Status().Update(context.Background(), &group); err != nil {
@@ -241,14 +244,14 @@ func TestResolveCIDRs(t *testing.T) {
 	}
 }
 
-func subnetOf(name, networkRef, cidr string) *v1alpha1.Subnet {
-	return &v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: name}, Spec: v1alpha1.SubnetSpec{NetworkRef: networkRef, CIDR: cidr}}
+func subnetOf(name, networkRef, cidr string) *networkv1.Subnet {
+	return &networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: name}, Spec: networkv1.SubnetSpec{NetworkRef: networkRef, CIDR: cidr}}
 }
 
 func TestResolveCIDRAgainstThePlatformPlanes(t *testing.T) {
 	for _, key := range []string{"network.load-balancer.cidr", "network.services.identity-range"} {
 		t.Run(key, func(t *testing.T) {
-			h := newHarness(t, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: v1alpha1.SettingSpec{Value: "100.65.4.0/24"}})
+			h := newHarness(t, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: platformv1.SettingSpec{Value: "100.65.4.0/24"}})
 			_, gate := resolveCluster(t, h, testCluster2("prod"))
 			requireGate(t, gate, ReasonCIDROverlap)
 		})
@@ -256,7 +259,7 @@ func TestResolveCIDRAgainstThePlatformPlanes(t *testing.T) {
 }
 
 func TestResolveIgnoresTheReservedRangeSettingForTheDefaultCIDRs(t *testing.T) {
-	h := newHarness(t, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.reserved-cidrs"}, Spec: v1alpha1.SettingSpec{Value: "100.64.0.0/10"}})
+	h := newHarness(t, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.reserved-cidrs"}, Spec: platformv1.SettingSpec{Value: "100.64.0.0/10"}})
 	if _, gate := resolveCluster(t, h, testCluster2("prod")); gate != nil {
 		t.Fatalf("the default CIDRs of the cluster live inside k0s and need no platform range: %+v", gate)
 	}
@@ -279,7 +282,7 @@ func TestResolveVersion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var objects []client.Object
 			if tc.setting != "" {
-				objects = append(objects, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "clusters.versions"}, Spec: v1alpha1.SettingSpec{Value: tc.setting}})
+				objects = append(objects, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "clusters.versions"}, Spec: platformv1.SettingSpec{Value: tc.setting}})
 			}
 			h := newHarness(t, objects...)
 			cluster := testCluster2("prod")
@@ -335,20 +338,20 @@ func TestResolveAddressGates(t *testing.T) {
 	}
 }
 
-func statusCluster(name, address string) *v1alpha1.KubernetesCluster {
+func statusCluster(name, address string) *computev1.KubernetesCluster {
 	cluster := testCluster2(name)
 	cluster.Status.ControlPlane.Address = address
 	return cluster
 }
 
-func olderPinned(name, address string) *v1alpha1.KubernetesCluster {
+func olderPinned(name, address string) *computev1.KubernetesCluster {
 	cluster := testCluster2(name)
 	cluster.CreationTimestamp = metav1.NewTime(epoch.Add(-time.Hour))
 	cluster.Spec.ControlPlane.Address = address
 	return cluster
 }
 
-func youngerPinned(name, address string) *v1alpha1.KubernetesCluster {
+func youngerPinned(name, address string) *computev1.KubernetesCluster {
 	cluster := testCluster2(name)
 	cluster.CreationTimestamp = metav1.NewTime(epoch.Add(time.Hour))
 	cluster.Spec.ControlPlane.Address = address
@@ -356,10 +359,10 @@ func youngerPinned(name, address string) *v1alpha1.KubernetesCluster {
 }
 
 func TestResolveFullSubnetIsExhausted(t *testing.T) {
-	objects := []client.Object{&v1alpha1.Subnet{
+	objects := []client.Object{&networkv1.Subnet{
 		ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "tiny"},
-		Spec:       v1alpha1.SubnetSpec{NetworkRef: fixtureNetwork, CIDR: "10.100.9.0/28"},
-		Status:     v1alpha1.SubnetStatus{CommonStatus: v1alpha1.CommonStatus{Conditions: ready()}},
+		Spec:       networkv1.SubnetSpec{NetworkRef: fixtureNetwork, CIDR: "10.100.9.0/28"},
+		Status:     networkv1.SubnetStatus{CommonStatus: commonv1.CommonStatus{Conditions: ready()}},
 	}}
 	h := newHarness(t, objects...)
 	cluster := testCluster2("prod")
@@ -372,7 +375,7 @@ func TestResolveFullSubnetIsExhausted(t *testing.T) {
 }
 
 func TestResolveExcludedRangesAreSkipped(t *testing.T) {
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	h := newHarness(t)
 	_ = h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: "default"}, &subnet)
 	subnet.Spec.ExcludeIPs = []string{"10.100.0.10..10.100.0.19"}
@@ -388,7 +391,7 @@ func TestResolveExcludedRangesAreSkipped(t *testing.T) {
 func TestGroupNamesAreSortedAndUnique(t *testing.T) {
 	spec := testCluster().Spec
 	spec.ControlPlane.SecurityGroups = []string{"z", "k8s"}
-	spec.Workers = []v1alpha1.KubernetesWorker{testWorker("a"), testWorker("b")}
+	spec.Workers = []computev1.KubernetesWorker{testWorker("a"), testWorker("b")}
 	got := GroupNames(spec)
 	want := []string{"extra", "k8s", "z"}
 	if len(got) != len(want) {
@@ -401,7 +404,7 @@ func TestGroupNamesAreSortedAndUnique(t *testing.T) {
 	}
 }
 
-func pickAddress(t *testing.T, h *harness, cluster *v1alpha1.KubernetesCluster) string {
+func pickAddress(t *testing.T, h *harness, cluster *computev1.KubernetesCluster) string {
 	t.Helper()
 	resolved, gate := resolveCluster(t, h, cluster)
 	if gate != nil {
@@ -411,17 +414,17 @@ func pickAddress(t *testing.T, h *harness, cluster *v1alpha1.KubernetesCluster) 
 }
 
 func TestTheFreePickAvoidsEveryPinnedAddress(t *testing.T) {
-	vm := &v1alpha1.VirtualMachine{
+	vm := &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "vm"},
-		Spec:       v1alpha1.VirtualMachineSpec{InstanceType: "u1.nano", Networks: []v1alpha1.VMNetwork{{SubnetRef: "default", Address: "10.100.0.11"}}},
+		Spec:       computev1.VirtualMachineSpec{InstanceType: "u1.nano", Networks: []computev1.VMNetwork{{SubnetRef: "default", Address: "10.100.0.11"}}},
 	}
-	otherSubnetVM := &v1alpha1.VirtualMachine{
+	otherSubnetVM := &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "vm2"},
-		Spec:       v1alpha1.VirtualMachineSpec{InstanceType: "u1.nano", Networks: []v1alpha1.VMNetwork{{SubnetRef: "other", Address: "10.100.0.10"}}},
+		Spec:       computev1.VirtualMachineSpec{InstanceType: "u1.nano", Networks: []computev1.VMNetwork{{SubnetRef: "other", Address: "10.100.0.10"}}},
 	}
-	container := &v1alpha1.Container{
+	container := &computev1.Container{
 		ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "c"},
-		Spec:       v1alpha1.ContainerSpec{Image: "x", Network: v1alpha1.ContainerNetwork{Address: "10.100.0.12"}},
+		Spec:       computev1.ContainerSpec{Image: "x", Network: computev1.ContainerNetwork{Address: "10.100.0.12"}},
 	}
 	otherWorkers := testCluster2("other")
 	otherWorkers.Spec.Workers[0].Address = "10.100.0.13"

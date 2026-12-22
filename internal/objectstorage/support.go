@@ -13,7 +13,8 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
@@ -76,7 +77,7 @@ func updateStatus[T client.Object](ctx context.Context, c client.Client, obj T, 
 			return err
 		}
 		mutate(latest)
-		return c.Status().Update(ctx, latest, client.FieldOwner(v1alpha1.ObjectStorageFieldManager))
+		return c.Status().Update(ctx, latest, client.FieldOwner(storagev1.ObjectStorageFieldManager))
 	})
 }
 
@@ -109,7 +110,7 @@ func LoadProject(ctx context.Context, c client.Client, namespace string) (Projec
 		return Project{}, false, client.IgnoreNotFound(err)
 	}
 	labels := ns.GetLabels()
-	project := Project{Namespace: namespace, Tenant: labels[v1alpha1.LabelTenant], Name: labels[v1alpha1.LabelProject], UID: ns.GetUID(), AdoptedAccount: ns.GetAnnotations()[AccountNameAnnotation]}
+	project := Project{Namespace: namespace, Tenant: labels[commonv1.LabelTenant], Name: labels[commonv1.LabelProject], UID: ns.GetUID(), AdoptedAccount: ns.GetAnnotations()[AccountNameAnnotation]}
 	return project, project.Tenant != "" && project.Name != "", nil
 }
 

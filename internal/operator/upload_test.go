@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func uploadInput(host, ca string) AddonInput {
@@ -165,7 +165,7 @@ func TestUploadAddonFollowsTheCDICA(t *testing.T) {
 func TestInputReadsTheUploadProxyCA(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	cluster := v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}}
+	cluster := platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}}
 	r := &AddonReconciler{Client: c}
 
 	in, err := r.input(ctx, cluster)

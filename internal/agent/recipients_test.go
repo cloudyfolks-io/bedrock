@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func newRecipient(t *testing.T) *age.X25519Identity {
@@ -78,7 +78,7 @@ func TestArchiveRecipientsInvalidSettingFallsBackToHost(t *testing.T) {
 }
 
 var settingReadFailures = map[string]error{
-	"forbidden": apierrors.NewForbidden(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "settings"}, archiveRecipientsKey, errors.New("denied")),
+	"forbidden": apierrors.NewForbidden(schema.GroupResource{Group: platformv1.GroupVersion.Group, Resource: "settings"}, archiveRecipientsKey, errors.New("denied")),
 	"timeout":   apierrors.NewTimeoutError("the server was too slow", 1),
 	"plain":     errors.New("connection refused"),
 }
@@ -145,7 +145,7 @@ func TestBackupFailsWhenTheRecipientsCannotBeRead(t *testing.T) {
 }
 
 func TestEtcdSnapshotBacksOffAndRetriesWhenTheRecipientsCannotBeRead(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	exec := &fakeK0sBackup{}
 	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
 	failing := clientFailingOnRecipients(t, settingReadFailures["forbidden"])

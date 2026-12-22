@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 // labelCPUManager is the node label that virt-handler sets when the kubelet
@@ -17,8 +17,8 @@ const labelCPUManager = "kubevirt.io/cpumanager"
 // awaitDedicatedCPUHost reports a virtual machine that waits for dedicated
 // CPUs which no host offers. KubeVirt keeps it pending and starts it when a
 // host appears.
-func (r *VirtualMachineReconciler) awaitDedicatedCPUHost(ctx context.Context, vm v1alpha1.VirtualMachine, phase string) (outcome, error) {
-	if !vm.Spec.Running || (phase != v1alpha1.VMPhaseStarting && phase != v1alpha1.VMPhaseFailed) {
+func (r *VirtualMachineReconciler) awaitDedicatedCPUHost(ctx context.Context, vm computev1.VirtualMachine, phase string) (outcome, error) {
+	if !vm.Spec.Running || (phase != computev1.VMPhaseStarting && phase != computev1.VMPhaseFailed) {
 		return outcome{}, nil
 	}
 	dedicated, err := r.wantsDedicatedCPUs(ctx, vm)
@@ -38,7 +38,7 @@ func (r *VirtualMachineReconciler) awaitDedicatedCPUHost(ctx context.Context, vm
 	}, nil
 }
 
-func (r *VirtualMachineReconciler) wantsDedicatedCPUs(ctx context.Context, vm v1alpha1.VirtualMachine) (bool, error) {
+func (r *VirtualMachineReconciler) wantsDedicatedCPUs(ctx context.Context, vm computev1.VirtualMachine) (bool, error) {
 	if vm.Spec.CPU != nil && vm.Spec.CPU.Dedicated {
 		return true, nil
 	}

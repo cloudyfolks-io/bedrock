@@ -15,7 +15,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/tenancy"
@@ -110,11 +111,11 @@ func ProjectsHandler(u *Upstream, privileged client.Reader) http.Handler {
 	})
 }
 
-func listAllProjects(ctx context.Context, reader client.Reader) ([]v1alpha1.Project, error) {
-	var all []v1alpha1.Project
+func listAllProjects(ctx context.Context, reader client.Reader) ([]iamv1.Project, error) {
+	var all []iamv1.Project
 	options := []client.ListOption{client.Limit(projectPage)}
 	for {
-		var page v1alpha1.ProjectList
+		var page iamv1.ProjectList
 		if err := reader.List(ctx, &page, options...); err != nil {
 			return nil, err
 		}
@@ -126,7 +127,7 @@ func listAllProjects(ctx context.Context, reader client.Reader) ([]v1alpha1.Proj
 	}
 }
 
-func visibleProjects(ctx context.Context, reviews reviewer, projects []v1alpha1.Project) ([]projectView, error) {
+func visibleProjects(ctx context.Context, reviews reviewer, projects []iamv1.Project) ([]projectView, error) {
 	projects = slices.Clone(projects)
 	sort.Slice(projects, func(i, j int) bool { return projects[i].Name < projects[j].Name })
 	listAll, err := reviews.all(ctx, []authorizationv1.ResourceAttributes{listProjectsAttributes()})
@@ -136,7 +137,7 @@ func visibleProjects(ctx context.Context, reviews reviewer, projects []v1alpha1.
 	if listAll[0].Allowed {
 		return viewsOf(projects), nil
 	}
-	namespaced := make([]v1alpha1.Project, 0, len(projects))
+	namespaced := make([]iamv1.Project, 0, len(projects))
 	attributes := make([]authorizationv1.ResourceAttributes, 0, len(projects))
 	for _, project := range projects {
 		if namespace := projectListNamespace(project); namespace != "" {
@@ -148,7 +149,7 @@ func visibleProjects(ctx context.Context, reviews reviewer, projects []v1alpha1.
 	if err != nil {
 		return nil, err
 	}
-	allowed := make([]v1alpha1.Project, 0, len(namespaced))
+	allowed := make([]iamv1.Project, 0, len(namespaced))
 	for i, result := range results {
 		if result.Allowed {
 			allowed = append(allowed, namespaced[i])
@@ -157,7 +158,7 @@ func visibleProjects(ctx context.Context, reviews reviewer, projects []v1alpha1.
 	return viewsOf(allowed), nil
 }
 
-func viewsOf(projects []v1alpha1.Project) []projectView {
+func viewsOf(projects []iamv1.Project) []projectView {
 	views := make([]projectView, 0, len(projects))
 	for _, project := range projects {
 		views = append(views, projectView{
@@ -170,7 +171,7 @@ func viewsOf(projects []v1alpha1.Project) []projectView {
 	return views
 }
 
-func projectListNamespace(project v1alpha1.Project) string {
+func projectListNamespace(project iamv1.Project) string {
 	condition := meta.FindStatusCondition(project.Status.Conditions, tenancy.ConditionNamespaceReady)
 	if condition != nil && (condition.Reason == tenancy.ReasonNamespaceConflict || condition.Reason == tenancy.ReasonNamespaceTerminating) {
 		return ""
@@ -179,11 +180,11 @@ func projectListNamespace(project v1alpha1.Project) string {
 }
 
 func listProjectsAttributes() authorizationv1.ResourceAttributes {
-	return authorizationv1.ResourceAttributes{Verb: "list", Group: v1alpha1.GroupVersion.Group, Resource: "projects"}
+	return authorizationv1.ResourceAttributes{Verb: "list", Group: iamv1.GroupVersion.Group, Resource: "projects"}
 }
 
 func projectProbe(namespace string) authorizationv1.ResourceAttributes {
-	return authorizationv1.ResourceAttributes{Verb: "list", Group: v1alpha1.GroupVersion.Group, Resource: "virtualmachines", Namespace: namespace}
+	return authorizationv1.ResourceAttributes{Verb: "list", Group: computev1.GroupVersion.Group, Resource: "virtualmachines", Namespace: namespace}
 }
 
 func validChecks(checks []accessCheck) bool {

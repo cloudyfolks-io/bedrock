@@ -19,7 +19,7 @@ it("shows in-flight writes on the matching row and detail without changing serve
   if (!def || !object || !deleting) throw new Error("missing virtual machine fixture");
   deleting.metadata.deletionTimestamp = "2026-10-09T00:00:00Z";
   const ref = refOf(def);
-  const path = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines";
+  const path = "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines";
   let finish!: () => void;
   const request = new Promise<void>((resolve) => { finish = resolve; });
 

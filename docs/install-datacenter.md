@@ -203,7 +203,7 @@ export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 ## Step 2: Write cluster.yaml
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: dc1

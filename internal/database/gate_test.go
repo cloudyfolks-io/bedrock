@@ -9,7 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -19,8 +20,8 @@ const (
 	haproxy  = "docker.io/library/haproxy:3.2-alpine@sha256:254e6370f01cd654e0744edf607c67f33777c1b6a9dc0d4b28bcba7171460122"
 )
 
-func goldenDatabase() v1alpha1.Database {
-	return v1alpha1.Database{
+func goldenDatabase() databasev1.Database {
+	return databasev1.Database{
 		ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: "acme-web", UID: gateUID},
 		Spec:       newSpec(),
 	}
@@ -110,7 +111,7 @@ func TestGateObjectsGolden(t *testing.T) {
 func TestLegacyEndpointUsesTheProtectedManagedGate(t *testing.T) {
 	proxy := goldenProxy()
 	db := proxy.Database
-	db.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "100.69.0.10", LoadBalancerRef: "source-frontend", Port: 6432}
+	db.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "100.69.0.10", LoadBalancerRef: "source-frontend", Port: 6432}
 	proxy.Database = db
 	proxy.NIC.Class = network.NetworkClassManaged
 	proxy.VIP = "10.96.0.40"
@@ -186,7 +187,7 @@ func TestGateObjectsAreAdoptedAndHaveNoOwnerReference(t *testing.T) {
 	}
 	for _, obj := range objects {
 		labels := obj.GetLabels()
-		if labels[v1alpha1.LabelKind] != Kind || labels[LabelInstance] != "db-"+gateUID || labels[LabelManagedBy] != ManagedBy || labels[v1alpha1.LabelTenant] != "acme" {
+		if labels[commonv1.LabelKind] != Kind || labels[LabelInstance] != "db-"+gateUID || labels[LabelManagedBy] != ManagedBy || labels[commonv1.LabelTenant] != "acme" {
 			t.Errorf("%s labels %v", obj.GetKind(), labels)
 		}
 		if len(obj.GetOwnerReferences()) != 0 || obj.GetAnnotations()["bedrock.cloudyfolks.io/owner-uid"] != gateUID {
@@ -225,7 +226,7 @@ func TestCertificatesLabelTheirSecretsSoTheDeleteAndTheSweeperFindThem(t *testin
 	proxy, _ := ProxyObjects(goldenProxy())
 	for name, certificate := range map[string]*unstructured.Unstructured{"server": objectOfKind(gate, "Certificate"), "client": objectOfKind(proxy, "Certificate")} {
 		labels, _, _ := unstructured.NestedStringMap(certificate.Object, "spec", "secretTemplate", "labels")
-		if labels[LabelInstance] != "db-"+gateUID || labels[LabelManagedBy] != ManagedBy || labels[v1alpha1.LabelKind] != Kind || labels[v1alpha1.LabelTenant] != "acme" || labels[v1alpha1.LabelProject] != "web" || labels[v1alpha1.LabelName] != "orders" {
+		if labels[LabelInstance] != "db-"+gateUID || labels[LabelManagedBy] != ManagedBy || labels[commonv1.LabelKind] != Kind || labels[commonv1.LabelTenant] != "acme" || labels[commonv1.LabelProject] != "web" || labels[commonv1.LabelName] != "orders" {
 			t.Errorf("%s certificate secret labels %v", name, labels)
 		}
 	}

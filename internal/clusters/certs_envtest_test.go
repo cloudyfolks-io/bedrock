@@ -22,7 +22,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -48,7 +50,7 @@ func apiServer(t *testing.T) client.Client {
 		if envErr = clientgoscheme.AddToScheme(scheme); envErr != nil {
 			return
 		}
-		if envErr = v1alpha1.AddToScheme(scheme); envErr != nil {
+		if envErr = bedrockapi.AddToScheme(scheme); envErr != nil {
 			return
 		}
 		envServer = &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
@@ -72,7 +74,7 @@ type apiFixture struct {
 	t         *testing.T
 	c         client.Client
 	namespace string
-	cluster   v1alpha1.KubernetesCluster
+	cluster   computev1.KubernetesCluster
 	k0s       *unstructured.Unstructured
 	sets      map[string]*appsv1.StatefulSet
 	now       time.Time
@@ -156,11 +158,11 @@ func newAPIFixture(t *testing.T) *apiFixture {
 		f.namespace = f.namespace[:63]
 	}
 	f.namespace = strings.TrimRight(f.namespace, "-")
-	f.create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.namespace, Labels: map[string]string{v1alpha1.LabelTenant: "t", v1alpha1.LabelProject: "renew"}}})
+	f.create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: f.namespace, Labels: map[string]string{commonv1.LabelTenant: "t", commonv1.LabelProject: "renew"}}})
 	cluster := testCluster2("prod")
 	cluster.Namespace, cluster.UID, cluster.CreationTimestamp, cluster.ResourceVersion = f.namespace, "", metav1.Time{}, ""
 	cluster.Spec.Workers = nil
-	cluster.Spec.ControlPlane.Replicas = ptr.To(v1alpha1.ControlPlaneReplicasHighlyAvailable)
+	cluster.Spec.ControlPlane.Replicas = ptr.To(computev1.ControlPlaneReplicasHighlyAvailable)
 	f.create(cluster)
 	f.cluster = *cluster
 	k0s := &unstructured.Unstructured{Object: map[string]any{
@@ -216,11 +218,11 @@ func (f *apiFixture) reconciler() *Reconciler {
 }
 
 // step runs the certificate part of one reconcile and writes the status.
-func (f *apiFixture) step() v1alpha1.KubernetesClusterStatus {
+func (f *apiFixture) step() computev1.KubernetesClusterStatus {
 	f.t.Helper()
 	ctx := context.Background()
 	r := f.reconciler()
-	var cluster v1alpha1.KubernetesCluster
+	var cluster computev1.KubernetesCluster
 	if err := f.c.Get(ctx, client.ObjectKeyFromObject(&f.cluster), &cluster); err != nil {
 		f.t.Fatal(err)
 	}
@@ -281,7 +283,7 @@ func TestEnvtestRenewalOfAHighlyAvailableClusterKeepsTheQuorum(t *testing.T) {
 	f.k0smotronGone()
 	status := f.step()
 	if status.CertificateRenewal != nil || !slices.ContainsFunc(status.Conditions, func(c metav1.Condition) bool {
-		return c.Type == v1alpha1.ConditionCertificatesRenewing && c.Reason == ReasonRenewalWaiting && strings.Contains(c.Message, "k0smotron controller is not available")
+		return c.Type == computev1.ConditionCertificatesRenewing && c.Reason == ReasonRenewalWaiting && strings.Contains(c.Message, "k0smotron controller is not available")
 	}) {
 		t.Fatalf("without k0smotron nothing starts: %+v", status)
 	}
@@ -289,7 +291,7 @@ func TestEnvtestRenewalOfAHighlyAvailableClusterKeepsTheQuorum(t *testing.T) {
 		t.Fatalf("certificates %+v", status.Certificates)
 	}
 	f.k0smotronAvailable()
-	if status = f.step(); status.CertificateRenewal == nil || status.CertificateRenewal.Phase != v1alpha1.KubernetesRenewalSecrets {
+	if status = f.step(); status.CertificateRenewal == nil || status.CertificateRenewal.Phase != computev1.KubernetesRenewalSecrets {
 		t.Fatalf("status %+v", status)
 	}
 	f.step()
@@ -316,7 +318,7 @@ func TestEnvtestRenewalOfAHighlyAvailableClusterKeepsTheQuorum(t *testing.T) {
 	for _, name := range EtcdLeafSecretNames(f.cluster.Name) {
 		f.secret(name, time.Now().Add(K0sCertificateLifetime))
 	}
-	if status = f.step(); status.CertificateRenewal.Phase != v1alpha1.KubernetesRenewalEtcd || len(status.CertificateRenewal.Pods) != 3 {
+	if status = f.step(); status.CertificateRenewal.Phase != computev1.KubernetesRenewalEtcd || len(status.CertificateRenewal.Pods) != 3 {
 		t.Fatalf("status %+v", status.CertificateRenewal)
 	}
 	etcd := EtcdStatefulSetName(f.cluster.Name)
@@ -340,7 +342,7 @@ func TestEnvtestRenewalOfAHighlyAvailableClusterKeepsTheQuorum(t *testing.T) {
 		}
 		f.replacePod(etcd, missing[0])
 	}
-	if status = f.step(); status.CertificateRenewal.Phase != v1alpha1.KubernetesRenewalControlPlane {
+	if status = f.step(); status.CertificateRenewal.Phase != computev1.KubernetesRenewalControlPlane {
 		t.Fatalf("status %+v", status.CertificateRenewal)
 	}
 	controlPlane := StatefulSetName(f.cluster.Name)
@@ -356,7 +358,7 @@ func TestEnvtestRenewalOfAHighlyAvailableClusterKeepsTheQuorum(t *testing.T) {
 	if status.CertificateRenewal != nil || status.CertificatesRenewedAt == nil {
 		t.Fatalf("status %+v", status)
 	}
-	if slices.ContainsFunc(status.Conditions, func(c metav1.Condition) bool { return c.Type == v1alpha1.ConditionCertificatesRenewing }) {
+	if slices.ContainsFunc(status.Conditions, func(c metav1.Condition) bool { return c.Type == computev1.ConditionCertificatesRenewing }) {
 		t.Fatalf("conditions %+v", status.Conditions)
 	}
 }
@@ -379,7 +381,7 @@ func TestEnvtestARestartedOperatorResumesFromTheStatus(t *testing.T) {
 	f.replacePod(etcd, missing[0])
 	// Every step builds a new reconciler: the state is only in the API.
 	before := f.step().CertificateRenewal
-	if before.Phase != v1alpha1.KubernetesRenewalEtcd || len(f.missingPods(etcd)) != 1 || f.missingPods(etcd)[0] == missing[0] {
+	if before.Phase != computev1.KubernetesRenewalEtcd || len(f.missingPods(etcd)) != 1 || f.missingPods(etcd)[0] == missing[0] {
 		t.Fatalf("the resumed roll must take the next old member: %+v %v", before, f.missingPods(etcd))
 	}
 }

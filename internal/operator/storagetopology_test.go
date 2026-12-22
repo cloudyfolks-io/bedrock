@@ -8,7 +8,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestRatchetReplicas(t *testing.T) {
@@ -40,7 +40,7 @@ func TestStorageTopologyRatchetsReplicasOnce(t *testing.T) {
 	c, cfg := StartTestEnv(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	setting := &v1alpha1.Setting{}
+	setting := &platformv1.Setting{}
 	setting.Name = storageReplicasKey
 	setting.Spec.Value = "1"
 	if err := c.Create(ctx, setting); err != nil {
@@ -61,8 +61,8 @@ func TestStorageTopologyRatchetsReplicasOnce(t *testing.T) {
 	}
 	go func() { _ = mgr.Start(ctx) }()
 
-	readSetting := func() v1alpha1.Setting {
-		var current v1alpha1.Setting
+	readSetting := func() platformv1.Setting {
+		var current platformv1.Setting
 		if err := c.Get(ctx, client.ObjectKey{Name: storageReplicasKey}, &current); err != nil {
 			t.Fatal(err)
 		}

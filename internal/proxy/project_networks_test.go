@@ -17,7 +17,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/tenancy"
 )
 
@@ -27,7 +29,7 @@ func TestProjectNetworksUseTheCallersRealKubernetesPermissions(t *testing.T) {
 	project := projectNamed("network-home", "acme-network-home")
 	outside := projectNamed("network-outside", "beta-network-outside")
 	outside.Spec.TenantRef = "beta"
-	for _, item := range []*v1alpha1.Project{project, outside} {
+	for _, item := range []*iamv1.Project{project, outside} {
 		status := item.Status
 		if err := reader.Create(ctx, item); err != nil {
 			t.Fatal(err)
@@ -46,8 +48,8 @@ func TestProjectNetworksUseTheCallersRealKubernetesPermissions(t *testing.T) {
 		&rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{Name: projectRole.Name, Namespace: project.Status.Namespace},
 			Rules: []rbacv1.PolicyRule{
-				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"virtualmachines"}, Verbs: []string{"list"}},
-				{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"networks"}, Verbs: []string{"get"}, ResourceNames: []string{"network-home-hidden"}},
+				{APIGroups: []string{computev1.GroupVersion.Group}, Resources: []string{"virtualmachines"}, Verbs: []string{"list"}},
+				{APIGroups: []string{networkv1.GroupVersion.Group}, Resources: []string{"networks"}, Verbs: []string{"get"}, ResourceNames: []string{"network-home-hidden"}},
 			},
 		},
 		&rbacv1.RoleBinding{
@@ -57,7 +59,7 @@ func TestProjectNetworksUseTheCallersRealKubernetesPermissions(t *testing.T) {
 		},
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: networkRole.Name},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"networks"}, Verbs: []string{"get", "list", "watch"}, ResourceNames: []string{"network-home-main", "network-outside-shared"}}},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{networkv1.GroupVersion.Group}, Resources: []string{"networks"}, Verbs: []string{"get", "list", "watch"}, ResourceNames: []string{"network-home-main", "network-outside-shared"}}},
 		},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: networkRole.Name},
@@ -104,7 +106,7 @@ func TestProjectNetworksUseTheCallersRealKubernetesPermissions(t *testing.T) {
 			if tc.status != http.StatusOK {
 				return
 			}
-			var list v1alpha1.NetworkList
+			var list networkv1.NetworkList
 			if err := json.Unmarshal(answer.Body.Bytes(), &list); err != nil {
 				t.Fatal(err)
 			}
@@ -139,7 +141,7 @@ func TestProjectNetworksRejectBlockedNamespacesBeforeAuthorization(t *testing.T)
 			project := projectWithBlockedNamespace("network-home", "acme-network-home", reason)
 			reader := interceptor.NewClient(fakeReader(t), interceptor.Funcs{
 				List: func(_ context.Context, _ client.WithWatch, objects client.ObjectList, _ ...client.ListOption) error {
-					objects.(*v1alpha1.ProjectList).Items = []v1alpha1.Project{*project}
+					objects.(*iamv1.ProjectList).Items = []iamv1.Project{*project}
 					return nil
 				},
 			})
@@ -172,9 +174,9 @@ func TestProjectNetworkRequestHasABoundedDeadline(t *testing.T) {
 	}
 }
 
-func testNetwork(name, tenant string) *v1alpha1.Network {
-	return &v1alpha1.Network{
+func testNetwork(name, tenant string) *networkv1.Network {
+	return &networkv1.Network{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.NetworkSpec{TenantRef: tenant, CIDRs: []string{"10.100.0.0/16"}},
+		Spec:       networkv1.NetworkSpec{TenantRef: tenant, CIDRs: []string{"10.100.0.0/16"}},
 	}
 }

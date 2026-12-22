@@ -12,7 +12,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
@@ -104,7 +105,7 @@ func objectKey(name string) client.ObjectKey {
 }
 
 func objectLabels(kind, name string) map[string]string {
-	return map[string]string{v1alpha1.LabelKind: kind, v1alpha1.LabelName: v1alpha1.LabelValue(name)}
+	return map[string]string{commonv1.LabelKind: kind, commonv1.LabelName: commonv1.LabelValue(name)}
 }
 
 func due(expiresAt metav1.Time, now time.Time) bool {
@@ -112,5 +113,5 @@ func due(expiresAt metav1.Time, now time.Time) bool {
 }
 
 func authnOwner() client.FieldOwner {
-	return client.FieldOwner(v1alpha1.AuthnFieldManager)
+	return client.FieldOwner(iamv1.AuthnFieldManager)
 }

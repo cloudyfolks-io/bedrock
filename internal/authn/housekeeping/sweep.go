@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -32,13 +32,13 @@ func Sweep(ctx context.Context, c client.Client, now time.Time) (Swept, error) {
 		list  client.ObjectList
 		match func(client.Object) bool
 	}{
-		{&swept.AuthRequests, &v1alpha1.AuthRequestList{}, func(o client.Object) bool { return due(o.(*v1alpha1.AuthRequest).Spec.ExpiresAt, now) }},
-		{&swept.AuthCodes, &v1alpha1.AuthCodeList{}, func(o client.Object) bool { return due(o.(*v1alpha1.AuthCode).Spec.ExpiresAt, now) }},
-		{&swept.RefreshTokens, &v1alpha1.RefreshTokenList{}, func(o client.Object) bool { return due(o.(*v1alpha1.RefreshToken).Spec.ExpiresAt, now) }},
-		{&swept.Sessions, &v1alpha1.SessionList{}, func(o client.Object) bool { return due(o.(*v1alpha1.Session).Spec.ExpiresAt, now) }},
-		{&swept.DeviceRequests, &v1alpha1.DeviceRequestList{}, func(o client.Object) bool { return due(o.(*v1alpha1.DeviceRequest).Spec.ExpiresAt, now) }},
-		{&swept.APITokens, &v1alpha1.APITokenList{}, func(o client.Object) bool { return apiTokenExpired(*o.(*v1alpha1.APIToken), now) }},
-		{&swept.PendingCredentials, &v1alpha1.CredentialList{}, func(o client.Object) bool { return pendingTooLong(*o.(*v1alpha1.Credential), now) }},
+		{&swept.AuthRequests, &iamv1.AuthRequestList{}, func(o client.Object) bool { return due(o.(*iamv1.AuthRequest).Spec.ExpiresAt, now) }},
+		{&swept.AuthCodes, &iamv1.AuthCodeList{}, func(o client.Object) bool { return due(o.(*iamv1.AuthCode).Spec.ExpiresAt, now) }},
+		{&swept.RefreshTokens, &iamv1.RefreshTokenList{}, func(o client.Object) bool { return due(o.(*iamv1.RefreshToken).Spec.ExpiresAt, now) }},
+		{&swept.Sessions, &iamv1.SessionList{}, func(o client.Object) bool { return due(o.(*iamv1.Session).Spec.ExpiresAt, now) }},
+		{&swept.DeviceRequests, &iamv1.DeviceRequestList{}, func(o client.Object) bool { return due(o.(*iamv1.DeviceRequest).Spec.ExpiresAt, now) }},
+		{&swept.APITokens, &iamv1.APITokenList{}, func(o client.Object) bool { return apiTokenExpired(*o.(*iamv1.APIToken), now) }},
+		{&swept.PendingCredentials, &iamv1.CredentialList{}, func(o client.Object) bool { return pendingTooLong(*o.(*iamv1.Credential), now) }},
 	}
 	for _, step := range steps {
 		count, err := deleteMatching(ctx, c, step.list, step.match)
@@ -85,7 +85,7 @@ func sweepSigningKeys(ctx context.Context, c client.Client, now time.Time) (int,
 		}
 		count++
 	}
-	var list v1alpha1.SigningKeyList
+	var list iamv1.SigningKeyList
 	if err := c.List(ctx, &list, client.InNamespace(release.SystemNamespace)); err != nil {
 		return count, errors.Join(errs, err)
 	}
@@ -145,18 +145,18 @@ func due(expiresAt metav1.Time, now time.Time) bool {
 	return !now.Before(expiresAt.Time)
 }
 
-func apiTokenExpired(token v1alpha1.APIToken, now time.Time) bool {
+func apiTokenExpired(token iamv1.APIToken, now time.Time) bool {
 	return token.Spec.ExpiresAt != nil && due(*token.Spec.ExpiresAt, now)
 }
 
-func pendingTooLong(credential v1alpha1.Credential, now time.Time) bool {
-	return credential.Spec.Method == v1alpha1.MethodTOTP &&
+func pendingTooLong(credential iamv1.Credential, now time.Time) bool {
+	return credential.Spec.Method == iamv1.MethodTOTP &&
 		credential.Status.EnrolledAt == nil &&
 		!now.Before(enrollWriteAt(credential).Add(pendingCredentialLifetime))
 }
 
-func enrollWriteAt(credential v1alpha1.Credential) time.Time {
-	if raw, ok := credential.Annotations[v1alpha1.AnnotationEnrollWriteAt]; ok {
+func enrollWriteAt(credential iamv1.Credential) time.Time {
+	if raw, ok := credential.Annotations[iamv1.AnnotationEnrollWriteAt]; ok {
 		if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
 			return parsed
 		}

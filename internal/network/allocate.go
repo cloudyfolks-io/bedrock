@@ -7,13 +7,14 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
 var ErrNoFreeAddress = errors.New("the subnet has no free address")
 
-func LowestFreeAddress(subnet v1alpha1.Subnet, taken map[netip.Addr]bool) (string, error) {
+func LowestFreeAddress(subnet networkv1.Subnet, taken map[netip.Addr]bool) (string, error) {
 	prefix, err := netip.ParsePrefix(subnet.Spec.CIDR)
 	if err != nil {
 		return "", err
@@ -26,7 +27,7 @@ func LowestFreeAddress(subnet v1alpha1.Subnet, taken map[netip.Addr]bool) (strin
 	return "", ErrNoFreeAddress
 }
 
-func TakenAddresses(ctx context.Context, live client.Reader, subnet v1alpha1.Subnet, reserved []string) (map[netip.Addr]bool, error) {
+func TakenAddresses(ctx context.Context, live client.Reader, subnet networkv1.Subnet, reserved []string) (map[netip.Addr]bool, error) {
 	taken := map[netip.Addr]bool{}
 	add := func(address string) {
 		if addr, err := netip.ParseAddr(address); err == nil {
@@ -43,7 +44,7 @@ func TakenAddresses(ctx context.Context, live client.Reader, subnet v1alpha1.Sub
 	for _, ip := range ips {
 		add(fabric.IPAddress(ip))
 	}
-	var machines v1alpha1.VirtualMachineList
+	var machines computev1.VirtualMachineList
 	if err := live.List(ctx, &machines, client.InNamespace(subnet.Namespace)); err != nil {
 		return nil, err
 	}
@@ -54,7 +55,7 @@ func TakenAddresses(ctx context.Context, live client.Reader, subnet v1alpha1.Sub
 			}
 		}
 	}
-	var containers v1alpha1.ContainerList
+	var containers computev1.ContainerList
 	if err := live.List(ctx, &containers, client.InNamespace(subnet.Namespace)); err != nil {
 		return nil, err
 	}
@@ -66,14 +67,14 @@ func TakenAddresses(ctx context.Context, live client.Reader, subnet v1alpha1.Sub
 	return taken, nil
 }
 
-func subnetOfContainer(container v1alpha1.Container) string {
+func subnetOfContainer(container computev1.Container) string {
 	if container.Spec.Network.SubnetRef == "" {
 		return defaultSubnetName
 	}
 	return container.Spec.Network.SubnetRef
 }
 
-func AllocateAddress(ctx context.Context, live client.Reader, subnet v1alpha1.Subnet, reserved []string) (string, error) {
+func AllocateAddress(ctx context.Context, live client.Reader, subnet networkv1.Subnet, reserved []string) (string, error) {
 	taken, err := TakenAddresses(ctx, live, subnet, reserved)
 	if err != nil {
 		return "", err

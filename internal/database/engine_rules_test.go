@@ -7,11 +7,11 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
-func specOf(engine string, edit func(*v1alpha1.DatabaseSpec)) v1alpha1.DatabaseSpec {
-	spec := v1alpha1.DatabaseSpec{Engine: engine, Version: "1", Class: "small", StorageGi: 10, Backup: v1alpha1.DatabaseBackupSpec{Enabled: engine != v1alpha1.DatabaseEngineValkey}}
+func specOf(engine string, edit func(*databasev1.DatabaseSpec)) databasev1.DatabaseSpec {
+	spec := databasev1.DatabaseSpec{Engine: engine, Version: "1", Class: "small", StorageGi: 10, Backup: databasev1.DatabaseBackupSpec{Enabled: engine != databasev1.DatabaseEngineValkey}}
 	if edit != nil {
 		edit(&spec)
 	}
@@ -19,31 +19,31 @@ func specOf(engine string, edit func(*v1alpha1.DatabaseSpec)) v1alpha1.DatabaseS
 }
 
 func TestEngineRulesForValkey(t *testing.T) {
-	single := v1alpha1.DatabaseClassSpec{}
-	highAvailability := v1alpha1.DatabaseClassSpec{HighAvailability: true}
+	single := databasev1.DatabaseClassSpec{}
+	highAvailability := databasev1.DatabaseClassSpec{HighAvailability: true}
 	cases := []struct {
 		name   string
-		spec   v1alpha1.DatabaseSpec
-		class  v1alpha1.DatabaseClassSpec
+		spec   databasev1.DatabaseSpec
+		class  databasev1.DatabaseClassSpec
 		reason string
 	}{
 		{"single instance", specOf("valkey", nil), single, ""},
 		{"high availability class", specOf("valkey", nil), highAvailability, ReasonInstancesUnsupported},
-		{"backup", specOf("valkey", func(s *v1alpha1.DatabaseSpec) { s.Backup.Enabled = true }), single, ReasonBackupUnsupported},
-		{"restore", specOf("valkey", func(s *v1alpha1.DatabaseSpec) { s.Restore = &v1alpha1.DatabaseRestore{SourceUID: "abc"} }), single, ReasonRestoreUnsupported},
+		{"backup", specOf("valkey", func(s *databasev1.DatabaseSpec) { s.Backup.Enabled = true }), single, ReasonBackupUnsupported},
+		{"restore", specOf("valkey", func(s *databasev1.DatabaseSpec) { s.Restore = &databasev1.DatabaseRestore{SourceUID: "abc"} }), single, ReasonRestoreUnsupported},
 		{"mysql high availability", specOf("mysql", nil), highAvailability, ""},
-		{"mysql restore", specOf("mysql", func(s *v1alpha1.DatabaseSpec) { s.Restore = &v1alpha1.DatabaseRestore{SourceUID: "abc"} }), single, ""},
-		{"mysql target time", specOf("mysql", func(s *v1alpha1.DatabaseSpec) {
+		{"mysql restore", specOf("mysql", func(s *databasev1.DatabaseSpec) { s.Restore = &databasev1.DatabaseRestore{SourceUID: "abc"} }), single, ""},
+		{"mysql target time", specOf("mysql", func(s *databasev1.DatabaseSpec) {
 			at := metav1.NewTime(time.Unix(1700000000, 123456000).UTC())
-			s.Restore = &v1alpha1.DatabaseRestore{SourceUID: "abc", TargetTime: &at}
+			s.Restore = &databasev1.DatabaseRestore{SourceUID: "abc", TargetTime: &at}
 		}), single, ReasonRestoreTimeUnsupported},
-		{"postgresql target time", specOf("postgresql", func(s *v1alpha1.DatabaseSpec) {
+		{"postgresql target time", specOf("postgresql", func(s *databasev1.DatabaseSpec) {
 			at := metav1.NewTime(time.Unix(1700000000, 123456000).UTC())
-			s.Restore = &v1alpha1.DatabaseRestore{SourceUID: "abc", TargetTime: &at}
+			s.Restore = &databasev1.DatabaseRestore{SourceUID: "abc", TargetTime: &at}
 		}), single, ""},
-		{"postgresql inexact target time", specOf("postgresql", func(s *v1alpha1.DatabaseSpec) {
+		{"postgresql inexact target time", specOf("postgresql", func(s *databasev1.DatabaseSpec) {
 			at := metav1.NewTime(time.Unix(1700000000, 123456001).UTC())
-			s.Restore = &v1alpha1.DatabaseRestore{SourceUID: "abc", TargetTime: &at}
+			s.Restore = &databasev1.DatabaseRestore{SourceUID: "abc", TargetTime: &at}
 		}), single, ReasonRestoreTimeUnsupported},
 	}
 	for _, c := range cases {
@@ -86,13 +86,13 @@ func TestOperationReasonsAreListedOnce(t *testing.T) {
 func TestValkeyOnAHighAvailabilityClassShowsInstancesUnsupported(t *testing.T) {
 	c := startEnv(t)
 	setSetting(t, c, "database.enabled", "true")
-	class := &v1alpha1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: "ha-" + nextSequence()}, Spec: v1alpha1.DatabaseClassSpec{
+	class := &databasev1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: "ha-" + nextSequence()}, Spec: databasev1.DatabaseClassSpec{
 		CPU: mustQuantity("1"), Memory: mustQuantity("1Gi"), MinStorageGi: 1, MaxStorageGi: 100, HighAvailability: true, Enabled: true,
 	}}
 	create(t, c, class)
 	t.Cleanup(func() { _ = c.Delete(context.Background(), class) })
-	db := newDatabase(t, c, projectNamespace(t, c), "cache", func(spec *v1alpha1.DatabaseSpec) {
-		spec.Engine = v1alpha1.DatabaseEngineValkey
+	db := newDatabase(t, c, projectNamespace(t, c), "cache", func(spec *databasev1.DatabaseSpec) {
+		spec.Engine = databasev1.DatabaseEngineValkey
 		spec.Backup.Enabled = false
 		spec.Class = class.Name
 	})

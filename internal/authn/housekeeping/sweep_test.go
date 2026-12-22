@@ -14,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 )
 
@@ -44,28 +44,28 @@ func (f *failingListClient) List(ctx context.Context, list client.ObjectList, op
 	return f.Client.List(ctx, list, opts...)
 }
 
-func authCode(name string, expiresAt metav1.Time) *v1alpha1.AuthCode {
-	return &v1alpha1.AuthCode{ObjectMeta: objectMeta(name), Spec: v1alpha1.AuthCodeSpec{AuthRequest: "live-request", ExpiresAt: expiresAt}}
+func authCode(name string, expiresAt metav1.Time) *iamv1.AuthCode {
+	return &iamv1.AuthCode{ObjectMeta: objectMeta(name), Spec: iamv1.AuthCodeSpec{AuthRequest: "live-request", ExpiresAt: expiresAt}}
 }
 
-func refreshToken(name string, expiresAt metav1.Time) *v1alpha1.RefreshToken {
-	return &v1alpha1.RefreshToken{ObjectMeta: objectMeta(name), Spec: v1alpha1.RefreshTokenSpec{Family: "family", UserRef: "alice", ClientID: "bedrock-cli", AuthTime: metav1.NewTime(time.Now()), ExpiresAt: expiresAt}}
+func refreshToken(name string, expiresAt metav1.Time) *iamv1.RefreshToken {
+	return &iamv1.RefreshToken{ObjectMeta: objectMeta(name), Spec: iamv1.RefreshTokenSpec{Family: "family", UserRef: "alice", ClientID: "bedrock-cli", AuthTime: metav1.NewTime(time.Now()), ExpiresAt: expiresAt}}
 }
 
-func session(name string, expiresAt metav1.Time) *v1alpha1.Session {
-	return &v1alpha1.Session{ObjectMeta: objectMeta(name), Spec: v1alpha1.SessionSpec{UserRef: "alice", AuthTime: metav1.NewTime(time.Now()), ExpiresAt: expiresAt}}
+func session(name string, expiresAt metav1.Time) *iamv1.Session {
+	return &iamv1.Session{ObjectMeta: objectMeta(name), Spec: iamv1.SessionSpec{UserRef: "alice", AuthTime: metav1.NewTime(time.Now()), ExpiresAt: expiresAt}}
 }
 
-func deviceRequest(name string, expiresAt metav1.Time) *v1alpha1.DeviceRequest {
-	return &v1alpha1.DeviceRequest{ObjectMeta: objectMeta(name), Spec: v1alpha1.DeviceRequestSpec{ClientID: "bedrock-cli", UserCodeHash: "hash", ExpiresAt: expiresAt}}
+func deviceRequest(name string, expiresAt metav1.Time) *iamv1.DeviceRequest {
+	return &iamv1.DeviceRequest{ObjectMeta: objectMeta(name), Spec: iamv1.DeviceRequestSpec{ClientID: "bedrock-cli", UserCodeHash: "hash", ExpiresAt: expiresAt}}
 }
 
-func apiToken(name string, expiresAt *metav1.Time) *v1alpha1.APIToken {
-	return &v1alpha1.APIToken{ObjectMeta: objectMeta(name), Spec: v1alpha1.APITokenSpec{UserRef: "alice", Scopes: []string{"kubernetes"}, ExpiresAt: expiresAt}}
+func apiToken(name string, expiresAt *metav1.Time) *iamv1.APIToken {
+	return &iamv1.APIToken{ObjectMeta: objectMeta(name), Spec: iamv1.APITokenSpec{UserRef: "alice", Scopes: []string{"kubernetes"}, ExpiresAt: expiresAt}}
 }
 
-func credential(name, method string) *v1alpha1.Credential {
-	return &v1alpha1.Credential{ObjectMeta: objectMeta(name), Spec: v1alpha1.CredentialSpec{UserRef: "alice", Method: method, SecretRef: name}}
+func credential(name, method string) *iamv1.Credential {
+	return &iamv1.Credential{ObjectMeta: objectMeta(name), Spec: iamv1.CredentialSpec{UserRef: "alice", Method: method, SecretRef: name}}
 }
 
 func present(t *testing.T, c client.Client, obj client.Object) bool {
@@ -91,9 +91,9 @@ func TestSweepDeletesOnlyExpired(t *testing.T) {
 		session("expired-session", expired),
 		deviceRequest("expired-device", expired),
 		apiToken("expired-token", &expired),
-		credential("pending-totp", v1alpha1.MethodTOTP),
+		credential("pending-totp", iamv1.MethodTOTP),
 	}
-	enrolled := credential("enrolled-totp", v1alpha1.MethodTOTP)
+	enrolled := credential("enrolled-totp", iamv1.MethodTOTP)
 	kept := []client.Object{
 		authRequest("live-request", live),
 		authCode("live-code", live),
@@ -103,7 +103,7 @@ func TestSweepDeletesOnlyExpired(t *testing.T) {
 		apiToken("live-token", &live),
 		apiToken("forever-token", nil),
 		enrolled,
-		credential("alice-password", v1alpha1.MethodPassword),
+		credential("alice-password", iamv1.MethodPassword),
 	}
 	create(t, c, append(append([]client.Object{}, gone...), kept...)...)
 	enrolled.Status.EnrolledAt = &metav1.Time{Time: start}
@@ -157,13 +157,13 @@ func TestSweepUsesLatestEnrollmentWrite(t *testing.T) {
 	ctx := context.Background()
 	start := time.Now().UTC()
 
-	protected := credential("recent-reenroll", v1alpha1.MethodTOTP)
+	protected := credential("recent-reenroll", iamv1.MethodTOTP)
 	create(t, c, protected)
 	if err := c.Get(ctx, client.ObjectKeyFromObject(protected), protected); err != nil {
 		t.Fatal(err)
 	}
-	protected.Annotations = map[string]string{v1alpha1.AnnotationEnrollWriteAt: start.Add(59 * time.Minute).Format(time.RFC3339Nano)}
-	if err := c.Update(ctx, protected, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+	protected.Annotations = map[string]string{iamv1.AnnotationEnrollWriteAt: start.Add(59 * time.Minute).Format(time.RFC3339Nano)}
+	if err := c.Update(ctx, protected, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,7 +190,7 @@ func TestSweepDeleteConflictIsNotCounted(t *testing.T) {
 
 	hook := &hookClient{Client: c}
 	hook.afterList = func() {
-		var live v1alpha1.AuthRequest
+		var live iamv1.AuthRequest
 		if err := c.Get(ctx, objectKey(req.Name), &live); err != nil {
 			t.Fatal(err)
 		}
@@ -247,9 +247,9 @@ func TestSweepKeepsAYoungOrphanSigningKey(t *testing.T) {
 	c, _ := startTestEnv(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	orphan := &v1alpha1.SigningKey{
+	orphan := &iamv1.SigningKey{
 		ObjectMeta: objectMeta("k-20260928t120000z"),
-		Spec:       v1alpha1.SigningKeySpec{Algorithm: v1alpha1.AlgorithmES256, SecretRef: "k-20260928t120000z", NotBefore: metav1.NewTime(now), RetireAfter: metav1.NewTime(now.Add(keys.Lifetime))},
+		Spec:       iamv1.SigningKeySpec{Algorithm: iamv1.AlgorithmES256, SecretRef: "k-20260928t120000z", NotBefore: metav1.NewTime(now), RetireAfter: metav1.NewTime(now.Add(keys.Lifetime))},
 	}
 	create(t, c, orphan)
 
@@ -269,9 +269,9 @@ func TestSweepDeletesAnOldOrphanSigningKey(t *testing.T) {
 	c, _ := startTestEnv(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	orphan := &v1alpha1.SigningKey{
+	orphan := &iamv1.SigningKey{
 		ObjectMeta: objectMeta("k-20260928t120000z"),
-		Spec:       v1alpha1.SigningKeySpec{Algorithm: v1alpha1.AlgorithmES256, SecretRef: "k-20260928t120000z", NotBefore: metav1.NewTime(now), RetireAfter: metav1.NewTime(now.Add(keys.Lifetime))},
+		Spec:       iamv1.SigningKeySpec{Algorithm: iamv1.AlgorithmES256, SecretRef: "k-20260928t120000z", NotBefore: metav1.NewTime(now), RetireAfter: metav1.NewTime(now.Add(keys.Lifetime))},
 	}
 	create(t, c, orphan)
 
@@ -314,7 +314,7 @@ func TestSweepDeletesAnOldSigningKeyWithAnUndecodableSecret(t *testing.T) {
 	if swept.SigningKeys != 1 {
 		t.Fatalf("a signing key with an undecodable secret older than 10 minutes must be deleted, got %+v", swept)
 	}
-	var gone v1alpha1.SigningKey
+	var gone iamv1.SigningKey
 	if err := c.Get(ctx, objectKey(key.ID), &gone); !apierrors.IsNotFound(err) {
 		t.Fatalf("the SigningKey must be deleted, err %v", err)
 	}
@@ -374,7 +374,7 @@ func TestRotateIsIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var list v1alpha1.SigningKeyList
+	var list iamv1.SigningKeyList
 	if err := c.List(ctx, &list, client.InNamespace("bedrock-system")); err != nil || len(list.Items) != 2 {
 		t.Fatalf("two rotations twice must give two keys, got %d, err %v", len(list.Items), err)
 	}
@@ -383,15 +383,15 @@ func TestRotateIsIdempotent(t *testing.T) {
 func TestRotateOnAlreadyExistsReturnsNilAndDeletesNothing(t *testing.T) {
 	c, _ := startTestEnv(t)
 	ctx := context.Background()
-	orphan := &v1alpha1.SigningKey{
+	orphan := &iamv1.SigningKey{
 		ObjectMeta: objectMeta("k-20260928t120000z"),
-		Spec:       v1alpha1.SigningKeySpec{Algorithm: v1alpha1.AlgorithmES256, SecretRef: "k-20260928t120000z", NotBefore: metav1.NewTime(t0), RetireAfter: metav1.NewTime(t0.Add(keys.Lifetime))},
+		Spec:       iamv1.SigningKeySpec{Algorithm: iamv1.AlgorithmES256, SecretRef: "k-20260928t120000z", NotBefore: metav1.NewTime(t0), RetireAfter: metav1.NewTime(t0.Add(keys.Lifetime))},
 	}
 	create(t, c, orphan)
 	if err := Rotate(ctx, c, rand.Reader, t0.Add(500*time.Millisecond)); err != nil {
 		t.Fatalf("an AlreadyExists from Save must not be an error, another replica already won: %v", err)
 	}
-	var got v1alpha1.SigningKey
+	var got iamv1.SigningKey
 	if err := c.Get(ctx, objectKey(orphan.Name), &got); err != nil {
 		t.Fatalf("Rotate must not delete the existing SigningKey on AlreadyExists: %v", err)
 	}

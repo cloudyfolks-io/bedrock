@@ -5,14 +5,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 // VlanInterfacesOf returns the sorted host VLAN interfaces that the provider
 // networks on iface declare (the one-bond layout). They stay kernel VLAN
 // devices with their addresses: the kernel delivers their VLAN before the
 // OVS bridge of iface, so they keep working while iface is a bridge port.
-func VlanInterfacesOf(iface string, pns []v1alpha1.ProviderNetworkSpec) []string {
+func VlanInterfacesOf(iface string, pns []platformv1.ProviderNetworkSpec) []string {
 	var out []string
 	for _, pn := range pns {
 		if pn.Interface == iface {
@@ -36,7 +36,7 @@ func VlanInterfacesOf(iface string, pns []v1alpha1.ProviderNetworkSpec) []string
 // lowers maps an interface to the devices under it (the parent of a VLAN
 // interface, the members of a bond), from /sys/class/net/<name>/lower_*;
 // it may be nil. The parent of a name with a dot always counts.
-func ManagementProviderConflict(management string, pns []v1alpha1.ProviderNetworkSpec, lowers map[string][]string) error {
+func ManagementProviderConflict(management string, pns []platformv1.ProviderNetworkSpec, lowers map[string][]string) error {
 	if management == "" {
 		return nil
 	}

@@ -11,17 +11,18 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
-func validTenant(name string) *v1alpha1.Tenant {
-	return &v1alpha1.Tenant{
+func validTenant(name string) *iamv1.Tenant {
+	return &iamv1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.TenantSpec{
+		Spec: iamv1.TenantSpec{
 			DisplayName: "Acme",
-			Owners:      []v1alpha1.SubjectRef{{Kind: v1alpha1.SubjectKindUser, Name: "alice"}},
-			Quota:       v1alpha1.TenantQuota{CPU: ptr.To(resource.MustParse("64")), Memory: ptr.To(resource.MustParse("256Gi")), ElasticIPs: ptr.To(int32(4)), Projects: ptr.To(int32(10))},
-			Network:     v1alpha1.TenantNetworkSpec{VPCCIDR: "10.100.0.0/16"},
+			Owners:      []iamv1.SubjectRef{{Kind: iamv1.SubjectKindUser, Name: "alice"}},
+			Quota:       iamv1.TenantQuota{CPU: ptr.To(resource.MustParse("64")), Memory: ptr.To(resource.MustParse("256Gi")), ElasticIPs: ptr.To(int32(4)), Projects: ptr.To(int32(10))},
+			Network:     iamv1.TenantNetworkSpec{VPCCIDR: "10.100.0.0/16"},
 		},
 	}
 }
@@ -47,7 +48,7 @@ func TestTenantValidation(t *testing.T) {
 	createInvalid(t, c, badCIDR, "vpcCIDR must be a CIDR")
 
 	badOwner := validTenant("bad-owner")
-	badOwner.Spec.Owners = []v1alpha1.SubjectRef{{Kind: "Robot", Name: "r2"}}
+	badOwner.Spec.Owners = []iamv1.SubjectRef{{Kind: "Robot", Name: "r2"}}
 	createInvalid(t, c, badOwner, "Unsupported value")
 
 	createInvalid(t, c, validTenant("Acme"), "the name must be lowercase letters and digits only")
@@ -58,17 +59,17 @@ func TestTenantValidation(t *testing.T) {
 func TestProjectValidation(t *testing.T) {
 	c, _ := StartTestEnv(t)
 
-	project := &v1alpha1.Project{
+	project := &iamv1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: "shop"},
-		Spec: v1alpha1.ProjectSpec{
+		Spec: iamv1.ProjectSpec{
 			TenantRef: "acme",
-			Members:   []v1alpha1.ProjectMember{{Ref: v1alpha1.SubjectRef{Kind: v1alpha1.SubjectKindGroup, Name: "devs"}, Role: v1alpha1.MemberRoleEditor}},
-			Quota:     v1alpha1.ProjectQuota{CPU: ptr.To(resource.MustParse("8")), VMs: ptr.To(int32(5)), Containers: ptr.To(int32(12)), KubernetesClusters: ptr.To(int32(3)), Registries: ptr.To(int32(3))},
+			Members:   []iamv1.ProjectMember{{Ref: iamv1.SubjectRef{Kind: iamv1.SubjectKindGroup, Name: "devs"}, Role: iamv1.MemberRoleEditor}},
+			Quota:     iamv1.ProjectQuota{CPU: ptr.To(resource.MustParse("8")), VMs: ptr.To(int32(5)), Containers: ptr.To(int32(12)), KubernetesClusters: ptr.To(int32(3)), Registries: ptr.To(int32(3))},
 		},
 	}
 	createValid(t, c, project)
 
-	project.Status.Namespace = v1alpha1.ProjectNamespace("acme", "shop")
+	project.Status.Namespace = iamv1.ProjectNamespace("acme", "shop")
 	if err := c.Status().Update(context.Background(), project); err != nil {
 		t.Fatalf("status must be writable through the status subresource: %v", err)
 	}
@@ -76,31 +77,31 @@ func TestProjectValidation(t *testing.T) {
 	project.Spec.TenantRef = "other"
 	updateInvalid(t, c, project, "tenantRef is immutable")
 
-	badRole := &v1alpha1.Project{
+	badRole := &iamv1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: "bad-role"},
-		Spec: v1alpha1.ProjectSpec{
+		Spec: iamv1.ProjectSpec{
 			TenantRef: "acme",
-			Members:   []v1alpha1.ProjectMember{{Ref: v1alpha1.SubjectRef{Kind: v1alpha1.SubjectKindUser, Name: "bob"}, Role: "admin"}},
+			Members:   []iamv1.ProjectMember{{Ref: iamv1.SubjectRef{Kind: iamv1.SubjectKindUser, Name: "bob"}, Role: "admin"}},
 		},
 	}
 	createInvalid(t, c, badRole, "Unsupported value")
 
-	negative := &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "negative"}, Spec: v1alpha1.ProjectSpec{TenantRef: "acme", Quota: v1alpha1.ProjectQuota{Registries: ptr.To(int32(-1))}}}
+	negative := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "negative"}, Spec: iamv1.ProjectSpec{TenantRef: "acme", Quota: iamv1.ProjectQuota{Registries: ptr.To(int32(-1))}}}
 	createInvalid(t, c, negative, "registries")
 
-	badTenantRef := &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "bad-ref"}, Spec: v1alpha1.ProjectSpec{TenantRef: strings.Repeat("a", 31)}}
+	badTenantRef := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "bad-ref"}, Spec: iamv1.ProjectSpec{TenantRef: strings.Repeat("a", 31)}}
 	createInvalid(t, c, badTenantRef, "spec.tenantRef")
 
-	longName := &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("p", 31)}, Spec: v1alpha1.ProjectSpec{TenantRef: "acme"}}
+	longName := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("p", 31)}, Spec: iamv1.ProjectSpec{TenantRef: "acme"}}
 	createInvalid(t, c, longName, "the name must have at most 30 characters")
 }
 
 func TestNetworkValidation(t *testing.T) {
 	c, _ := StartTestEnv(t)
 
-	network := &v1alpha1.Network{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DefaultNetworkName("acme")},
-		Spec:       v1alpha1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16", EnableExternal: true},
+	network := &networkv1.Network{
+		ObjectMeta: metav1.ObjectMeta{Name: iamv1.DefaultNetworkName("acme")},
+		Spec:       networkv1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16", EnableExternal: true},
 	}
 	createValid(t, c, network)
 
@@ -112,47 +113,47 @@ func TestNetworkValidation(t *testing.T) {
 	network.Spec.CIDR = "10.101.0.0/16"
 	updateInvalid(t, c, network, "cidr is immutable")
 
-	var fresh v1alpha1.Network
+	var fresh networkv1.Network
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(network), &fresh); err != nil {
 		t.Fatal(err)
 	}
 	fresh.Spec.TenantRef = "other"
 	updateInvalid(t, c, &fresh, "tenantRef is immutable")
 
-	createInvalid(t, c, &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "bad"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDR: "10.0.0.0"}}, "cidr must be a CIDR")
+	createInvalid(t, c, &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "bad"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDR: "10.0.0.0"}}, "cidr must be a CIDR")
 }
 
-func networkWith(name string, spec v1alpha1.NetworkSpec) *v1alpha1.Network {
+func networkWith(name string, spec networkv1.NetworkSpec) *networkv1.Network {
 	spec.TenantRef = "acme"
-	return &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
+	return &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
 }
 
 func TestNetworkRangesValidation(t *testing.T) {
 	c, _ := StartTestEnv(t)
-	createValid(t, c, networkWith("ranges-old", v1alpha1.NetworkSpec{CIDR: "10.100.0.0/16"}))
-	createValid(t, c, networkWith("ranges-several", v1alpha1.NetworkSpec{CIDRs: []string{"10.0.0.0/16", "172.16.0.0/16", "192.168.0.0/24"}}))
-	createValid(t, c, networkWith("ranges-wide", v1alpha1.NetworkSpec{CIDRs: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}}))
+	createValid(t, c, networkWith("ranges-old", networkv1.NetworkSpec{CIDR: "10.100.0.0/16"}))
+	createValid(t, c, networkWith("ranges-several", networkv1.NetworkSpec{CIDRs: []string{"10.0.0.0/16", "172.16.0.0/16", "192.168.0.0/24"}}))
+	createValid(t, c, networkWith("ranges-wide", networkv1.NetworkSpec{CIDRs: []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}}))
 
-	createInvalid(t, c, networkWith("ranges-both", v1alpha1.NetworkSpec{CIDR: "10.100.0.0/16", CIDRs: []string{"10.100.0.0/16"}}), "set exactly one of cidr and cidrs")
-	createInvalid(t, c, networkWith("ranges-none", v1alpha1.NetworkSpec{}), "set exactly one of cidr and cidrs")
-	createInvalid(t, c, networkWith("ranges-nested", v1alpha1.NetworkSpec{CIDRs: []string{"10.0.0.0/16", "10.0.1.0/24"}}), "the cidrs must not overlap each other")
-	createInvalid(t, c, networkWith("ranges-nested-first", v1alpha1.NetworkSpec{CIDRs: []string{"10.0.1.0/24", "10.0.0.0/16"}}), "the cidrs must not overlap each other")
-	createInvalid(t, c, networkWith("ranges-twice", v1alpha1.NetworkSpec{CIDRs: []string{"10.0.0.0/16", "10.0.0.0/16"}}), "Duplicate value")
-	createInvalid(t, c, networkWith("ranges-host-bits", v1alpha1.NetworkSpec{CIDRs: []string{"10.0.0.5/16"}}), "every cidrs entry must be a canonical IPv4 network")
-	createInvalid(t, c, networkWith("ranges-ipv6", v1alpha1.NetworkSpec{CIDRs: []string{"fd00::/64"}}), "every cidrs entry must be a canonical IPv4 network")
-	createInvalid(t, c, networkWith("ranges-text", v1alpha1.NetworkSpec{CIDRs: []string{"nonsense"}}), "every cidrs entry must be a canonical IPv4 network")
+	createInvalid(t, c, networkWith("ranges-both", networkv1.NetworkSpec{CIDR: "10.100.0.0/16", CIDRs: []string{"10.100.0.0/16"}}), "set exactly one of cidr and cidrs")
+	createInvalid(t, c, networkWith("ranges-none", networkv1.NetworkSpec{}), "set exactly one of cidr and cidrs")
+	createInvalid(t, c, networkWith("ranges-nested", networkv1.NetworkSpec{CIDRs: []string{"10.0.0.0/16", "10.0.1.0/24"}}), "the cidrs must not overlap each other")
+	createInvalid(t, c, networkWith("ranges-nested-first", networkv1.NetworkSpec{CIDRs: []string{"10.0.1.0/24", "10.0.0.0/16"}}), "the cidrs must not overlap each other")
+	createInvalid(t, c, networkWith("ranges-twice", networkv1.NetworkSpec{CIDRs: []string{"10.0.0.0/16", "10.0.0.0/16"}}), "Duplicate value")
+	createInvalid(t, c, networkWith("ranges-host-bits", networkv1.NetworkSpec{CIDRs: []string{"10.0.0.5/16"}}), "every cidrs entry must be a canonical IPv4 network")
+	createInvalid(t, c, networkWith("ranges-ipv6", networkv1.NetworkSpec{CIDRs: []string{"fd00::/64"}}), "every cidrs entry must be a canonical IPv4 network")
+	createInvalid(t, c, networkWith("ranges-text", networkv1.NetworkSpec{CIDRs: []string{"nonsense"}}), "every cidrs entry must be a canonical IPv4 network")
 
 	many := make([]string, 9)
 	for i := range many {
 		many[i] = fmt.Sprintf("10.%d.0.0/16", i)
 	}
-	createInvalid(t, c, networkWith("ranges-many", v1alpha1.NetworkSpec{CIDRs: many}), "must have at most 8 items")
+	createInvalid(t, c, networkWith("ranges-many", networkv1.NetworkSpec{CIDRs: many}), "must have at most 8 items")
 }
 
 func TestNetworkRangesMigration(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	old := networkWith("migrate-old", v1alpha1.NetworkSpec{CIDR: "10.100.0.0/16"})
+	old := networkWith("migrate-old", networkv1.NetworkSpec{CIDR: "10.100.0.0/16"})
 	createValid(t, c, old)
 
 	keepBoth := old.DeepCopy()
@@ -207,16 +208,16 @@ func TestNetworkVrfIDValidation(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	for _, id := range []int32{1, 7, 252, 256, 1000, 60001, 65535} {
-		createValid(t, c, networkWith(fmt.Sprintf("vrf-ok-%d", id), v1alpha1.NetworkSpec{CIDR: "10.100.0.0/16", VrfID: ptr.To(id)}))
+		createValid(t, c, networkWith(fmt.Sprintf("vrf-ok-%d", id), networkv1.NetworkSpec{CIDR: "10.100.0.0/16", VrfID: ptr.To(id)}))
 	}
 	for _, id := range []int32{0, -1, 65536} {
-		createInvalid(t, c, networkWith(fmt.Sprintf("vrf-range-%d", id+1), v1alpha1.NetworkSpec{CIDR: "10.100.0.0/16", VrfID: ptr.To(id)}), "vrfId")
+		createInvalid(t, c, networkWith(fmt.Sprintf("vrf-range-%d", id+1), networkv1.NetworkSpec{CIDR: "10.100.0.0/16", VrfID: ptr.To(id)}), "vrfId")
 	}
 	for _, id := range []int32{253, 254, 255} {
-		createInvalid(t, c, networkWith(fmt.Sprintf("vrf-host-%d", id), v1alpha1.NetworkSpec{CIDR: "10.100.0.0/16", VrfID: ptr.To(id)}), "vrfId must not be a host routing table")
+		createInvalid(t, c, networkWith(fmt.Sprintf("vrf-host-%d", id), networkv1.NetworkSpec{CIDR: "10.100.0.0/16", VrfID: ptr.To(id)}), "vrfId must not be a host routing table")
 	}
 
-	pinned := networkWith("vrf-pinned", v1alpha1.NetworkSpec{CIDR: "10.100.0.0/16", VrfID: ptr.To(int32(1500))})
+	pinned := networkWith("vrf-pinned", networkv1.NetworkSpec{CIDR: "10.100.0.0/16", VrfID: ptr.To(int32(1500))})
 	createValid(t, c, pinned)
 
 	changed := pinned.DeepCopy()
@@ -233,7 +234,7 @@ func TestNetworkVrfIDValidation(t *testing.T) {
 		t.Fatalf("an update of another field must be accepted: %v", err)
 	}
 
-	free := networkWith("vrf-later", v1alpha1.NetworkSpec{CIDR: "10.100.0.0/16"})
+	free := networkWith("vrf-later", networkv1.NetworkSpec{CIDR: "10.100.0.0/16"})
 	createValid(t, c, free)
 	free.Spec.VrfID = ptr.To(int32(1600))
 	updateInvalid(t, c, free, "vrfId can only be set when the Network is created")

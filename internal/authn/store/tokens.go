@@ -14,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -87,7 +87,7 @@ func scopesOfAccessTokenID(id string) ([]string, bool) {
 }
 
 type RefreshTokenRequest struct {
-	Object v1alpha1.RefreshToken
+	Object iamv1.RefreshToken
 	scopes []string
 }
 
@@ -180,12 +180,12 @@ func (s *Store) familyOf(request op.TokenRequest) (string, error) {
 	return secret.Base62(s.random, familyLength)
 }
 
-func refreshTokenObject(name, family string, request op.IDTokenRequest, session string, expiresAt time.Time) v1alpha1.RefreshToken {
+func refreshTokenObject(name, family string, request op.IDTokenRequest, session string, expiresAt time.Time) iamv1.RefreshToken {
 	labels := objectLabels("RefreshToken", name)
-	labels[v1alpha1.LabelFamily] = family
-	return v1alpha1.RefreshToken{
+	labels[iamv1.LabelFamily] = family
+	return iamv1.RefreshToken{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace, Labels: labels},
-		Spec: v1alpha1.RefreshTokenSpec{
+		Spec: iamv1.RefreshTokenSpec{
 			Family:    family,
 			UserRef:   request.GetSubject(),
 			ClientID:  request.GetClientID(),
@@ -199,7 +199,7 @@ func refreshTokenObject(name, family string, request op.IDTokenRequest, session 
 	}
 }
 
-func (s *Store) storeRefreshToken(ctx context.Context, request op.TokenRequest, next v1alpha1.RefreshToken, now time.Time) error {
+func (s *Store) storeRefreshToken(ctx context.Context, request op.TokenRequest, next iamv1.RefreshToken, now time.Time) error {
 	previous, ok := request.(*RefreshTokenRequest)
 	if !ok {
 		return s.client.Create(ctx, &next, authnOwner())
@@ -207,7 +207,7 @@ func (s *Store) storeRefreshToken(ctx context.Context, request op.TokenRequest, 
 	return s.rotate(ctx, previous.Object, next, now)
 }
 
-func (s *Store) rotate(ctx context.Context, previous, next v1alpha1.RefreshToken, now time.Time) error {
+func (s *Store) rotate(ctx context.Context, previous, next iamv1.RefreshToken, now time.Time) error {
 	used := previous.DeepCopy()
 	used.Status.UsedAt = &metav1.Time{Time: now}
 	err := s.client.Status().Update(ctx, used, authnOwner())
@@ -220,7 +220,7 @@ func (s *Store) rotate(ctx context.Context, previous, next v1alpha1.RefreshToken
 	if err := s.client.Create(ctx, &next, authnOwner()); err != nil {
 		return err
 	}
-	if err := s.reader.Get(ctx, objectKey(previous.Name), &v1alpha1.RefreshToken{}); err != nil {
+	if err := s.reader.Get(ctx, objectKey(previous.Name), &iamv1.RefreshToken{}); err != nil {
 		if !apierrors.IsNotFound(err) {
 			return err
 		}
@@ -233,26 +233,26 @@ func reused(errs ...error) error {
 	return oidc.ErrInvalidGrant().WithDescription("refresh token was already used").WithParent(errors.Join(append([]error{errRefreshReused}, errs...)...))
 }
 
-func (s *Store) revokeFamily(ctx context.Context, trigger v1alpha1.RefreshToken) error {
+func (s *Store) revokeFamily(ctx context.Context, trigger iamv1.RefreshToken) error {
 	if err := client.IgnoreNotFound(s.client.Delete(ctx, &trigger)); err != nil {
 		slog.ErrorContext(ctx, "refresh token family revocation failed", "error", err)
 		return err
 	}
-	selector := []client.DeleteAllOfOption{client.InNamespace(release.SystemNamespace), client.MatchingLabels{v1alpha1.LabelFamily: trigger.Spec.Family}}
-	if err := s.client.DeleteAllOf(ctx, &v1alpha1.RefreshToken{}, selector...); err != nil {
+	selector := []client.DeleteAllOfOption{client.InNamespace(release.SystemNamespace), client.MatchingLabels{iamv1.LabelFamily: trigger.Spec.Family}}
+	if err := s.client.DeleteAllOf(ctx, &iamv1.RefreshToken{}, selector...); err != nil {
 		slog.ErrorContext(ctx, "refresh token family revocation failed", "error", err)
 		return err
 	}
 	return nil
 }
 
-func (s *Store) refreshToken(ctx context.Context, token string) (v1alpha1.RefreshToken, error) {
-	var stored v1alpha1.RefreshToken
+func (s *Store) refreshToken(ctx context.Context, token string) (iamv1.RefreshToken, error) {
+	var stored iamv1.RefreshToken
 	if err := s.reader.Get(ctx, objectKey(secret.SHA256Hex(token)), &stored); err != nil {
-		return v1alpha1.RefreshToken{}, err
+		return iamv1.RefreshToken{}, err
 	}
 	if due(stored.Spec.ExpiresAt, s.clock()) {
-		return v1alpha1.RefreshToken{}, notFoundError{kind: "RefreshToken"}
+		return iamv1.RefreshToken{}, notFoundError{kind: "RefreshToken"}
 	}
 	return stored, nil
 }
@@ -287,7 +287,7 @@ func (s *Store) RevokeToken(ctx context.Context, tokenOrTokenID, userID, clientI
 	if userID == "" {
 		name = secret.SHA256Hex(tokenOrTokenID)
 	}
-	var stored v1alpha1.RefreshToken
+	var stored iamv1.RefreshToken
 	err := s.reader.Get(ctx, objectKey(name), &stored)
 	if isNotFound(err) {
 		return nil
@@ -306,7 +306,7 @@ func (s *Store) RevokeToken(ctx context.Context, tokenOrTokenID, userID, clientI
 
 func (s *Store) TerminateSession(ctx context.Context, userID, clientID string) error {
 	byUser := client.MatchingFields{fieldUserRef: userID}
-	var tokens v1alpha1.RefreshTokenList
+	var tokens iamv1.RefreshTokenList
 	if err := s.reader.List(ctx, &tokens, client.InNamespace(release.SystemNamespace), byUser); err != nil {
 		return err
 	}
@@ -318,5 +318,5 @@ func (s *Store) TerminateSession(ctx context.Context, userID, clientID string) e
 			return err
 		}
 	}
-	return s.client.DeleteAllOf(ctx, &v1alpha1.Session{}, client.InNamespace(release.SystemNamespace), byUser)
+	return s.client.DeleteAllOf(ctx, &iamv1.Session{}, client.InNamespace(release.SystemNamespace), byUser)
 }

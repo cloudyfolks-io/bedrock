@@ -9,7 +9,7 @@ import (
 
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 var yamlFence = regexp.MustCompile("(?s)```yaml\n(.*?)```")
@@ -22,7 +22,7 @@ func TestGuideExamplesDecode(t *testing.T) {
 	decoded := 0
 	for _, match := range yamlFence.FindAllStringSubmatch(string(content), -1) {
 		block := match[1]
-		if !strings.HasPrefix(block, "apiVersion: bedrock.cloudyfolks.io/v1alpha1") {
+		if !strings.HasPrefix(block, "apiVersion: compute.cloudyfolks.io/v1alpha1") {
 			continue
 		}
 		var meta struct {
@@ -33,9 +33,9 @@ func TestGuideExamplesDecode(t *testing.T) {
 		}
 		switch meta.Kind {
 		case "Image":
-			err = sigyaml.UnmarshalStrict([]byte(block), &v1alpha1.Image{})
+			err = sigyaml.UnmarshalStrict([]byte(block), &computev1.Image{})
 		case "ClusterImage":
-			err = sigyaml.UnmarshalStrict([]byte(block), &v1alpha1.ClusterImage{})
+			err = sigyaml.UnmarshalStrict([]byte(block), &computev1.ClusterImage{})
 		default:
 			t.Fatalf("unexpected kind %q in the guide", meta.Kind)
 		}

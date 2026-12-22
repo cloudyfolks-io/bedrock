@@ -9,13 +9,13 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 )
 
-func registryObject(name, projectName string) *v1alpha1.Registry {
-	return &v1alpha1.Registry{
+func registryObject(name, projectName string) *registryv1.Registry {
+	return &registryv1.Registry{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec:       v1alpha1.RegistryProjectSpec{Name: projectName},
+		Spec:       registryv1.RegistryProjectSpec{Name: projectName},
 	}
 }
 
@@ -26,8 +26,8 @@ func TestRegistryValidation(t *testing.T) {
 	full := registryObject("full", "acme-images")
 	full.Spec.QuotaGB = ptr.To(int64(10))
 	full.Spec.ForceDestroy = true
-	full.Spec.Retention = &v1alpha1.RegistryRetention{KeepLastN: ptr.To(int32(10)), RetainDays: ptr.To(int32(30)), TagPattern: "v*", RetainUntagged: true, Schedule: "daily"}
-	full.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x", AuthHeaderSecretRef: &v1alpha1.RegistrySecretKeyRef{Name: "hook", Key: "token"}}
+	full.Spec.Retention = &registryv1.RegistryRetention{KeepLastN: ptr.To(int32(10)), RetainDays: ptr.To(int32(30)), TagPattern: "v*", RetainUntagged: true, Schedule: "daily"}
+	full.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.example.test/x", AuthHeaderSecretRef: &registryv1.RegistrySecretKeyRef{Name: "hook", Key: "token"}}
 	createValid(t, c, full)
 	full.Status.Host = "registry.example.test"
 	full.Status.ProjectName = "acme-images"
@@ -57,21 +57,21 @@ func TestRegistryRetentionRanges(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	cases := []struct {
 		name      string
-		retention v1alpha1.RegistryRetention
+		retention registryv1.RegistryRetention
 		field     string
 	}{
-		{"keep-zero", v1alpha1.RegistryRetention{KeepLastN: ptr.To(int32(0))}, "keepLastN"},
-		{"keep-big", v1alpha1.RegistryRetention{KeepLastN: ptr.To(int32(1001))}, "keepLastN"},
-		{"days-zero", v1alpha1.RegistryRetention{RetainDays: ptr.To(int32(0))}, "retainDays"},
-		{"days-big", v1alpha1.RegistryRetention{RetainDays: ptr.To(int32(3651))}, "retainDays"},
-		{"schedule", v1alpha1.RegistryRetention{Schedule: "weekly"}, "schedule"},
+		{"keep-zero", registryv1.RegistryRetention{KeepLastN: ptr.To(int32(0))}, "keepLastN"},
+		{"keep-big", registryv1.RegistryRetention{KeepLastN: ptr.To(int32(1001))}, "keepLastN"},
+		{"days-zero", registryv1.RegistryRetention{RetainDays: ptr.To(int32(0))}, "retainDays"},
+		{"days-big", registryv1.RegistryRetention{RetainDays: ptr.To(int32(3651))}, "retainDays"},
+		{"schedule", registryv1.RegistryRetention{Schedule: "weekly"}, "schedule"},
 	}
 	for _, tc := range cases {
 		registry := registryObject(tc.name, "")
 		registry.Spec.Retention = &tc.retention
 		createInvalid(t, c, registry, tc.field)
 	}
-	for _, edge := range []v1alpha1.RegistryRetention{{KeepLastN: ptr.To(int32(1))}, {KeepLastN: ptr.To(int32(1000))}, {RetainDays: ptr.To(int32(1))}, {RetainDays: ptr.To(int32(3650))}, {Schedule: "off"}, {Schedule: "hourly"}} {
+	for _, edge := range []registryv1.RegistryRetention{{KeepLastN: ptr.To(int32(1))}, {KeepLastN: ptr.To(int32(1000))}, {RetainDays: ptr.To(int32(1))}, {RetainDays: ptr.To(int32(3650))}, {Schedule: "off"}, {Schedule: "hourly"}} {
 		registry := registryObject("edge-"+strings.ToLower(edge.Schedule)+string(rune('a'+ptr.Deref(edge.KeepLastN, 0)%26))+string(rune('a'+ptr.Deref(edge.RetainDays, 0)%26)), "")
 		registry.Spec.Retention = &edge
 		createValid(t, c, registry)
@@ -82,11 +82,11 @@ func TestRegistryWebhookNeedsAnHTTPSURL(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	for name, url := range map[string]string{"ftp": "ftp://example.test/x", "empty": "", "space": "https://a b", "http": "http://hooks.example.test/x"} {
 		registry := registryObject("hook-"+name, "")
-		registry.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: url}
+		registry.Spec.Webhook = &registryv1.RegistryWebhook{URL: url}
 		createInvalid(t, c, registry, "url")
 	}
 	registry := registryObject("hook-ok", "")
-	registry.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x"}
+	registry.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.example.test/x"}
 	createValid(t, c, registry)
 }
 
@@ -104,7 +104,7 @@ func TestRegistryNameIsImmutable(t *testing.T) {
 	unnamed.Spec.Name = "acme-late"
 	updateInvalid(t, c, unnamed, "name is immutable")
 
-	var stored v1alpha1.Registry
+	var stored registryv1.Registry
 	if err := c.Get(ctx, client.ObjectKeyFromObject(named), &stored); err != nil {
 		t.Fatal(err)
 	}
@@ -114,10 +114,10 @@ func TestRegistryNameIsImmutable(t *testing.T) {
 	}
 }
 
-func credentialObject(name, registry, permission string) *v1alpha1.RegistryCredential {
-	return &v1alpha1.RegistryCredential{
+func credentialObject(name, registry, permission string) *registryv1.RegistryCredential {
+	return &registryv1.RegistryCredential{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: registry}, Permission: permission},
+		Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: registry}, Permission: permission},
 	}
 }
 
@@ -152,7 +152,7 @@ func TestRegistryCredentialSpecIsImmutable(t *testing.T) {
 	createValid(t, c, credential)
 	credential.Spec.Permission = "manage"
 	updateInvalid(t, c, credential, "spec is immutable")
-	var stored v1alpha1.RegistryCredential
+	var stored registryv1.RegistryCredential
 	if err := c.Get(ctx, client.ObjectKeyFromObject(credential), &stored); err != nil {
 		t.Fatal(err)
 	}

@@ -60,7 +60,7 @@ diagnose_vms() {
 setup_tenant() {
   create_user alice
   kubectl apply -f - <<TENANTS
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: Tenant
 metadata:
   name: $TENANT

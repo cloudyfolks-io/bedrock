@@ -19,14 +19,14 @@ func OperatorRules() []rbacv1.PolicyRule {
 		rule("", []string{"pods"}, "list", "watch"),
 		rule("kubevirt.io", []string{"virtualmachineinstances"}, "list"),
 		rule("", []string{"secrets"}, "get"),
-		rule("bedrock.cloudyfolks.io", []string{"builds/finalizers", "containers/finalizers"}, "update"),
+		rule("compute.cloudyfolks.io", []string{"builds/finalizers", "containers/finalizers"}, "update"),
 	}
 }
 
 func ProxyRules() []rbacv1.PolicyRule {
 	return []rbacv1.PolicyRule{
-		rule("bedrock.cloudyfolks.io", []string{"builds"}, "get"),
-		rule("bedrock.cloudyfolks.io", []string{"containers"}, "get", "patch"),
+		rule("compute.cloudyfolks.io", []string{"builds"}, "get"),
+		rule("compute.cloudyfolks.io", []string{"containers"}, "get", "patch"),
 		rule("batch", []string{"jobs"}, "get"),
 		rule("apps", []string{"deployments"}, "get"),
 		rule("apps", []string{"replicasets"}, "list"),

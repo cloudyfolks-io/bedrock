@@ -8,7 +8,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
@@ -35,7 +35,7 @@ func imageStore(config Config) storeSpec {
 			TargetNamespace: Namespace,
 			AccessKeyNames:  []string{"REGISTRY_STORAGE_S3_ACCESSKEY"},
 			SecretKeyNames:  []string{"REGISTRY_STORAGE_S3_SECRETKEY"},
-			Manager:         v1alpha1.RegistryFieldManager,
+			Manager:         registryv1.RegistryFieldManager,
 		},
 		accessID: "REGISTRY_STORAGE_S3_ACCESSKEY",
 		secret:   "REGISTRY_STORAGE_S3_SECRETKEY",
@@ -51,7 +51,7 @@ func backupStore(config Config) storeSpec {
 			TargetNamespace: Namespace,
 			AccessKeyNames:  []string{"ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"},
 			SecretKeyNames:  []string{"ACCESS_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"},
-			Manager:         v1alpha1.RegistryFieldManager,
+			Manager:         registryv1.RegistryFieldManager,
 		},
 		accessID: "ACCESS_KEY_ID",
 		secret:   "ACCESS_SECRET_KEY",

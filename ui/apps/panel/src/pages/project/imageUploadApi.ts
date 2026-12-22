@@ -16,7 +16,7 @@ export function isUploadUrl(url: string, host: string): boolean {
 }
 
 export function requestUploadToken(http: Http, namespace: string, name: string, signal: AbortSignal): Promise<UploadGrant> {
-  return http.request<UploadGrant>("POST", `/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/${encodeURIComponent(namespace)}/images/${encodeURIComponent(name)}/upload`, { body: {}, signal });
+  return http.request<UploadGrant>("POST", `/apis/compute.cloudyfolks.io/v1alpha1/namespaces/${encodeURIComponent(namespace)}/images/${encodeURIComponent(name)}/upload`, { body: {}, signal });
 }
 
 export function uploadFile(url: string, token: string, file: File, onProgress: (loaded: number, total: number) => void, signal: AbortSignal): Promise<void> {

@@ -9,7 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 const servicesPool = `{"name":"services","role":"services","interface":"b","vlan":20,"cidr":"100.66.0.0/15","gateway":"100.66.0.1","excludeIPs":["100.66.0.1..100.66.0.255","100.67.0.0..100.67.255.254"]}`
@@ -125,8 +126,8 @@ func TestNextServicesIdentitySkipsTheNetworkAndBroadcastAddresses(t *testing.T) 
 	}
 }
 
-func servicesNetwork() v1alpha1.Network {
-	return v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme", UID: types.UID("uid-acme")}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16", EnableExternal: true}}
+func servicesNetwork() networkv1.Network {
+	return networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme", UID: types.UID("uid-acme")}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16", EnableExternal: true}}
 }
 
 func TestServicesPlaneObjects(t *testing.T) {
@@ -157,7 +158,7 @@ func TestServicesPlaneObjects(t *testing.T) {
 	}
 	for _, object := range plane.All() {
 		labels, annotations := object.GetLabels(), object.GetAnnotations()
-		if labels[v1alpha1.LabelKind] != "Network" || labels[v1alpha1.LabelName] != "acme" || labels[LabelManaged] != "true" || annotations[AnnotationOwnerUID] != "uid-acme" {
+		if labels[commonv1.LabelKind] != "Network" || labels[commonv1.LabelName] != "acme" || labels[LabelManaged] != "true" || annotations[AnnotationOwnerUID] != "uid-acme" {
 			t.Fatalf("%s labels %v annotations %v", object.GetName(), labels, annotations)
 		}
 	}

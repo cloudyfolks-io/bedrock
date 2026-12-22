@@ -9,19 +9,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func withEngine(engine string) func(*v1alpha1.DatabaseSpec) {
-	return func(spec *v1alpha1.DatabaseSpec) {
+func withEngine(engine string) func(*databasev1.DatabaseSpec) {
+	return func(spec *databasev1.DatabaseSpec) {
 		spec.Engine = engine
-		spec.Backup.Enabled = engine != v1alpha1.DatabaseEngineValkey
+		spec.Backup.Enabled = engine != databasev1.DatabaseEngineValkey
 	}
 }
 
-func hasFinalizer(t *testing.T, c client.Client, db *v1alpha1.Database) bool {
+func hasFinalizer(t *testing.T, c client.Client, db *databasev1.Database) bool {
 	t.Helper()
-	var current v1alpha1.Database
+	var current databasev1.Database
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(db), &current))
 	return controllerutil.ContainsFinalizer(&current, Finalizer)
 }
@@ -30,7 +31,7 @@ func TestMySQLDatabaseNeedsThePerconaAddon(t *testing.T) {
 	c := startEnv(t)
 	setSetting(t, c, "database.enabled", "true")
 	setAddon(t, c, "cnpg", true)
-	db := newDatabase(t, c, projectNamespace(t, c), "orders", withEngine(v1alpha1.DatabaseEngineMySQL))
+	db := newDatabase(t, c, projectNamespace(t, c), "orders", withEngine(databasev1.DatabaseEngineMySQL))
 	reconcileOnce(t, c, db)
 	if reason := readyReason(t, c, db); reason != ReasonEngineNotAvailable {
 		t.Fatalf("only cnpg is on: reason %s", reason)
@@ -56,7 +57,7 @@ func TestPostgreSQLDatabaseDoesNotRunOnThePerconaAddon(t *testing.T) {
 func TestValkeyDatabaseNeedsNoAddon(t *testing.T) {
 	c := startEnv(t)
 	setSetting(t, c, "database.enabled", "true")
-	db := newDatabase(t, c, projectNamespace(t, c), "cache", withEngine(v1alpha1.DatabaseEngineValkey))
+	db := newDatabase(t, c, projectNamespace(t, c), "cache", withEngine(databasev1.DatabaseEngineValkey))
 	reconcileOnce(t, c, db)
 	if !hasFinalizer(t, c, db) {
 		t.Fatal("a Valkey database got no finalizer without an addon")
@@ -66,7 +67,7 @@ func TestValkeyDatabaseNeedsNoAddon(t *testing.T) {
 func TestValkeyDatabaseStillNeedsTheSetting(t *testing.T) {
 	c := startEnv(t)
 	setSetting(t, c, "database.enabled", "false")
-	db := newDatabase(t, c, projectNamespace(t, c), "cache", withEngine(v1alpha1.DatabaseEngineValkey))
+	db := newDatabase(t, c, projectNamespace(t, c), "cache", withEngine(databasev1.DatabaseEngineValkey))
 	reconcileOnce(t, c, db)
 	if reason := readyReason(t, c, db); reason != ReasonDatabaseDisabled {
 		t.Fatalf("reason %s", reason)
@@ -75,7 +76,7 @@ func TestValkeyDatabaseStillNeedsTheSetting(t *testing.T) {
 
 func TestEngineAddonsAreWatched(t *testing.T) {
 	for name, want := range map[string]bool{"cnpg": true, "percona-ps": true, "kata": false, "loki": false} {
-		addon := &v1alpha1.Addon{}
+		addon := &platformv1.Addon{}
 		addon.Name = name
 		if got := engineAddon(addon); got != want {
 			t.Errorf("addon %s: watched %v, want %v", name, got, want)

@@ -18,7 +18,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
@@ -115,8 +115,8 @@ func TestRenewableCertificatesOfAWorker(t *testing.T) {
 	}
 }
 
-func certRenewHost(role string, grant time.Time) v1alpha1.Host {
-	h := v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "cp-renew", Annotations: map[string]string{v1alpha1.AnnotationCertificateRenew: grant.UTC().Format(time.RFC3339)}}, Spec: v1alpha1.HostSpec{Roles: []string{role}}}
+func certRenewHost(role string, grant time.Time) platformv1.Host {
+	h := platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "cp-renew", Annotations: map[string]string{platformv1.AnnotationCertificateRenew: grant.UTC().Format(time.RFC3339)}}, Spec: platformv1.HostSpec{Roles: []string{role}}}
 	return h
 }
 
@@ -142,16 +142,16 @@ func restartCount(exec *host.FakeExec) int {
 func TestCertRenewWantedOnlyForAFreshGrantOnAController(t *testing.T) {
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	deps, _ := certRenewDeps(t, now)
-	if !certRenewWanted(certRenewHost(v1alpha1.RoleControlPlane, now.Add(-time.Minute)), deps) {
+	if !certRenewWanted(certRenewHost(platformv1.RoleControlPlane, now.Add(-time.Minute)), deps) {
 		t.Fatal("a fresh grant on a controller must restart k0s")
 	}
-	if certRenewWanted(certRenewHost(v1alpha1.RoleWorkload, now.Add(-time.Minute)), deps) {
+	if certRenewWanted(certRenewHost(platformv1.RoleWorkload, now.Add(-time.Minute)), deps) {
 		t.Fatal("a worker has no k0s certificates to renew")
 	}
-	if certRenewWanted(certRenewHost(v1alpha1.RoleControlPlane, now.Add(-v1alpha1.CertificateRenewGrantLifetime-time.Second)), deps) {
+	if certRenewWanted(certRenewHost(platformv1.RoleControlPlane, now.Add(-platformv1.CertificateRenewGrantLifetime-time.Second)), deps) {
 		t.Fatal("an expired grant must not restart k0s")
 	}
-	if certRenewWanted(v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}}, deps) {
+	if certRenewWanted(platformv1.Host{Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}}}, deps) {
 		t.Fatal("no grant, no restart")
 	}
 }
@@ -161,8 +161,8 @@ func TestRenewCertificatesRestartsOnceAndWaitsForTheNewCertificates(t *testing.T
 	deps, exec := certRenewDeps(t, now)
 	k0sPKI(t, deps.Root, now.Add(10*24*time.Hour))
 	deps.Exec = restartHost{FakeExec: exec, onRestart: func() { k0sPKI(t, deps.Root, now.Add(365*24*time.Hour)) }}
-	own := certRenewHost(v1alpha1.RoleControlPlane, now.Add(-time.Minute))
-	grant := own.Annotations[v1alpha1.AnnotationCertificateRenew]
+	own := certRenewHost(platformv1.RoleControlPlane, now.Add(-time.Minute))
+	grant := own.Annotations[platformv1.AnnotationCertificateRenew]
 	if err := renewCertificates(context.Background(), deps, grant); err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +182,8 @@ func TestRenewCertificatesFailsWhenK0sKeepsTheOldCertificates(t *testing.T) {
 	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 	deps, exec := certRenewDeps(t, now)
 	k0sPKI(t, deps.Root, now.Add(10*24*time.Hour))
-	own := certRenewHost(v1alpha1.RoleControlPlane, now.Add(-time.Minute))
-	err := renewCertificates(context.Background(), deps, own.Annotations[v1alpha1.AnnotationCertificateRenew])
+	own := certRenewHost(platformv1.RoleControlPlane, now.Add(-time.Minute))
+	err := renewCertificates(context.Background(), deps, own.Annotations[platformv1.AnnotationCertificateRenew])
 	if err == nil || !strings.Contains(err.Error(), "still expires") {
 		t.Fatalf("error %v", err)
 	}
@@ -198,7 +198,7 @@ func TestRenewCertificatesReadsTheGrantOfItsHost(t *testing.T) {
 	deps.Node = "cp-renew-grant"
 	k0sPKI(t, deps.Root, now.Add(10*24*time.Hour))
 	deps.Exec = restartHost{FakeExec: exec, onRestart: func() { k0sPKI(t, deps.Root, now.Add(365*24*time.Hour)) }}
-	h := hostWithRole(deps.Node, v1alpha1.RoleControlPlane)
+	h := hostWithRole(deps.Node, platformv1.RoleControlPlane)
 	if err := k8sClient.Create(context.Background(), &h); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestRenewCertificatesReadsTheGrantOfItsHost(t *testing.T) {
 	if err := RenewCertificates(context.Background(), k8sClient, deps); err != nil || restartCount(exec) != 0 {
 		t.Fatalf("no grant: %v %v", err, exec.Calls)
 	}
-	h.Annotations = map[string]string{v1alpha1.AnnotationCertificateRenew: now.UTC().Format(time.RFC3339)}
+	h.Annotations = map[string]string{platformv1.AnnotationCertificateRenew: now.UTC().Format(time.RFC3339)}
 	if err := k8sClient.Update(context.Background(), &h); err != nil {
 		t.Fatal(err)
 	}

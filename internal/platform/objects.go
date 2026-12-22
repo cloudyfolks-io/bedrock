@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 const (
@@ -31,7 +31,7 @@ type Owner struct {
 }
 
 func Labels(kind, name, tenant, project string) map[string]string {
-	return v1alpha1.TenantLabels(kind, name, tenant, project)
+	return commonv1.TenantLabels(kind, name, tenant, project)
 }
 
 func Finalizer(kind string) string {
@@ -70,12 +70,12 @@ func Adopt(obj *unstructured.Unstructured, owner Owner) *unstructured.Unstructur
 func OwnerOf(obj *unstructured.Unstructured) Owner {
 	labels, annotations := obj.GetLabels(), obj.GetAnnotations()
 	return Owner{
-		Kind:      labels[v1alpha1.LabelKind],
-		Name:      labels[v1alpha1.LabelName],
+		Kind:      labels[commonv1.LabelKind],
+		Name:      labels[commonv1.LabelName],
 		Namespace: annotations[AnnotationOwnerNamespace],
 		UID:       types.UID(annotations[AnnotationOwnerUID]),
-		Tenant:    labels[v1alpha1.LabelTenant],
-		Project:   labels[v1alpha1.LabelProject],
+		Tenant:    labels[commonv1.LabelTenant],
+		Project:   labels[commonv1.LabelProject],
 	}
 }
 
@@ -102,7 +102,7 @@ func SweepOrphans(ctx context.Context, c client.Client, gvks []schema.GroupVersi
 func orphansOf(ctx context.Context, c client.Client, gvk schema.GroupVersionKind, ownerExists func(context.Context, Owner) (bool, error), scope []client.ListOption) ([]*unstructured.Unstructured, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
-	err := c.List(ctx, list, append([]client.ListOption{client.HasLabels{v1alpha1.LabelKind}}, scope...)...)
+	err := c.List(ctx, list, append([]client.ListOption{client.HasLabels{commonv1.LabelKind}}, scope...)...)
 	if meta.IsNoMatchError(err) {
 		return nil, nil
 	}

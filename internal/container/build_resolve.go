@@ -17,7 +17,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
@@ -41,9 +43,9 @@ type BuildResolver struct {
 	Secrets client.Reader
 }
 
-type buildStep func(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error)
+type buildStep func(ctx context.Context, b computev1.Build, in BuildInput) (BuildInput, *Gate, error)
 
-func (r BuildResolver) Resolve(ctx context.Context, b v1alpha1.Build, labels map[string]string) (BuildInput, *Gate, error) {
+func (r BuildResolver) Resolve(ctx context.Context, b computev1.Build, labels map[string]string) (BuildInput, *Gate, error) {
 	in := BuildInput{Build: b, Labels: labels}
 	steps := []buildStep{r.stepEnabled, r.stepSettings, r.stepTimeout, r.stepSubnet, r.stepDefaultGroup, r.stepSecrets, r.stepKata}
 	for _, step := range steps {
@@ -57,7 +59,7 @@ func (r BuildResolver) Resolve(ctx context.Context, b v1alpha1.Build, labels map
 }
 
 func (r BuildResolver) settingValue(ctx context.Context, key string) (string, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := r.Client.Get(ctx, client.ObjectKey{Name: key}, &setting)
 	if err != nil && !notFound(err) {
 		return "", err
@@ -87,7 +89,7 @@ func (r BuildResolver) durationSetting(ctx context.Context, key string) (time.Du
 
 // stepEnabled keeps the optional Build product off until an administrator
 // turns it on. A disabled cluster creates no Job and reads no Secret.
-func (r BuildResolver) stepEnabled(ctx context.Context, _ v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+func (r BuildResolver) stepEnabled(ctx context.Context, _ computev1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	value, err := r.settingValue(ctx, SettingBuildEnabled)
 	if err != nil {
 		return in, nil, err
@@ -98,7 +100,7 @@ func (r BuildResolver) stepEnabled(ctx context.Context, _ v1alpha1.Build, in Bui
 	return in, nil, nil
 }
 
-func (r BuildResolver) stepSettings(ctx context.Context, _ v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+func (r BuildResolver) stepSettings(ctx context.Context, _ computev1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	images := []struct {
 		key  string
 		into *string
@@ -128,7 +130,7 @@ func (r BuildResolver) stepSettings(ctx context.Context, _ v1alpha1.Build, in Bu
 	return in, nil, nil
 }
 
-func (r BuildResolver) stepTimeout(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+func (r BuildResolver) stepTimeout(ctx context.Context, b computev1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	maximum, gate, err := r.durationSetting(ctx, SettingBuildMaxTimeout)
 	if err != nil || gate != nil {
 		return in, gate, err
@@ -149,7 +151,7 @@ func (r BuildResolver) stepTimeout(ctx context.Context, b v1alpha1.Build, in Bui
 	return in, nil, nil
 }
 
-func (r BuildResolver) stepSubnet(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+func (r BuildResolver) stepSubnet(ctx context.Context, b computev1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	name := b.Spec.Network.SubnetRef
 	if name == "" {
 		return r.managedEgress(ctx, in)
@@ -249,7 +251,7 @@ func (r BuildResolver) checkEgressObject(ctx context.Context, obj *unstructured.
 	return nil, nil
 }
 
-func (r BuildResolver) stepDefaultGroup(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+func (r BuildResolver) stepDefaultGroup(ctx context.Context, b computev1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	if b.Spec.Network.SubnetRef == "" {
 		return in, nil, nil
 	}
@@ -264,7 +266,7 @@ func (r BuildResolver) secretReader() client.Reader {
 	return r.Client
 }
 
-func (r BuildResolver) stepSecrets(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+func (r BuildResolver) stepSecrets(ctx context.Context, b computev1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	push := b.Spec.Output.PushSecretRef
 	pushSecret, gate, err := r.secret(ctx, b.Namespace, push, "push")
 	if err != nil || gate != nil {
@@ -322,7 +324,7 @@ func (r BuildResolver) secret(ctx context.Context, namespace, name, purpose stri
 	return secret, nil, err
 }
 
-func (r BuildResolver) stepKata(ctx context.Context, _ v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+func (r BuildResolver) stepKata(ctx context.Context, _ computev1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	err := r.Client.Get(ctx, client.ObjectKey{Name: BuildRuntimeClass}, &nodev1.RuntimeClass{})
 	if notFound(err) {
 		return in, kataGate("the RuntimeClass %q does not exist", BuildRuntimeClass), nil
@@ -330,9 +332,9 @@ func (r BuildResolver) stepKata(ctx context.Context, _ v1alpha1.Build, in BuildI
 	if err != nil {
 		return in, nil, err
 	}
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	err = r.Client.Get(ctx, client.ObjectKey{Name: addons.Kata}, &addon)
-	if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(addon.Status.Conditions, v1alpha1.ConditionReady)) {
+	if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(addon.Status.Conditions, commonv1.ConditionReady)) {
 		return in, kataGate("the Addon %q is not ready", addons.Kata), nil
 	}
 	return in, nil, err

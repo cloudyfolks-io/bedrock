@@ -6,7 +6,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 func healthy() Observation {
@@ -95,12 +95,12 @@ func TestFailedKeepsTheLastReasonAndNamesTheTimeout(t *testing.T) {
 
 func TestBackupHealth(t *testing.T) {
 	now := mustTime("2026-10-19T12:00:00Z")
-	at := func(hours int) *v1alpha1.DatabaseBackupStatus {
+	at := func(hours int) *databasev1.DatabaseBackupStatus {
 		last := metav1.NewTime(now.Add(-time.Duration(hours) * time.Hour))
-		return &v1alpha1.DatabaseBackupStatus{LastAt: &last, Items: []v1alpha1.DatabaseBackupItem{{ID: "b", Phase: "completed"}}}
+		return &databasev1.DatabaseBackupStatus{LastAt: &last, Items: []databasev1.DatabaseBackupItem{{ID: "b", Phase: "completed"}}}
 	}
 	failed := at(1)
-	failed.Items = []v1alpha1.DatabaseBackupItem{{ID: "bad", Phase: "failed"}, {ID: "b", Phase: "completed"}}
+	failed.Items = []databasev1.DatabaseBackupItem{{ID: "bad", Phase: "failed"}, {ID: "b", Phase: "completed"}}
 	cases := []struct {
 		name    string
 		in      BackupObservation
@@ -115,7 +115,7 @@ func TestBackupHealth(t *testing.T) {
 		{"newest failed", BackupObservation{Enabled: true, Now: now, Status: failed, Age: time.Hour}, false, false, "BackupFailed"},
 		{"new and no backup", BackupObservation{Enabled: true, Now: now, Age: time.Hour}, false, true, "NoBackupYet"},
 		{"old and no backup", BackupObservation{Enabled: true, Now: now, Age: 40 * time.Hour}, false, false, "BackupStale"},
-		{"empty status", BackupObservation{Enabled: true, Now: now, Status: &v1alpha1.DatabaseBackupStatus{}, Age: time.Hour}, false, true, "NoBackupYet"},
+		{"empty status", BackupObservation{Enabled: true, Now: now, Status: &databasev1.DatabaseBackupStatus{}, Age: time.Hour}, false, true, "NoBackupYet"},
 	}
 	for _, c := range cases {
 		got := BackupHealth(c.in)

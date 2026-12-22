@@ -10,7 +10,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
@@ -30,10 +30,10 @@ type Config struct {
 	Modules           []string
 	Sysctls           map[string]string
 	ContainerdMirrors []host.Mirror
-	TenantLegs        []v1alpha1.TenantLegSpec
+	TenantLegs        []platformv1.TenantLegSpec
 }
 
-func Render(cluster v1alpha1.Cluster) Config {
+func Render(cluster platformv1.Cluster) Config {
 	config := Config{Modules: slices.Clone(baselineModules), Sysctls: maps.Clone(baselineSysctls)}
 	if mirror := cluster.Spec.Registry.Mirror; mirror != "" {
 		config.ContainerdMirrors = []host.Mirror{{Registry: "_default", Endpoint: mirror}}

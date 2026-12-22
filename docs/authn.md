@@ -11,7 +11,7 @@ Every cluster needs a platform domain. Set it in `cluster.yaml` before
 `bedrock init`:
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: lab
@@ -188,7 +188,7 @@ itself carries no `amr` claim.
 ### LDAP
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: IdentityProvider
 metadata:
   name: corp-ldap
@@ -231,7 +231,7 @@ LDAP.
 ### OIDC
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: IdentityProvider
 metadata:
   name: corp-oidc
@@ -392,7 +392,7 @@ not sign in twice. Register an `OAuthClient` with the grant type
 audiences:
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: OAuthClient
 metadata:
   name: dadehat-service

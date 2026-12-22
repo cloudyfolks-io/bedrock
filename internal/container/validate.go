@@ -9,14 +9,14 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 type Issue struct{ Field, Message string }
 
 var reservedMountRoots = []string{"/proc", "/sys", "/dev"}
 
-func ValidateContainer(c v1alpha1.Container) []Issue {
+func ValidateContainer(c computev1.Container) []Issue {
 	spec := c.Spec
 	var issues []Issue
 	issues = append(issues, imageIssues(spec.Image)...)
@@ -34,7 +34,7 @@ func imageIssues(image string) []Issue {
 	return nil
 }
 
-func portNameIssues(ports []v1alpha1.ContainerPort) []Issue {
+func portNameIssues(ports []computev1.ContainerPort) []Issue {
 	seen := map[string]bool{}
 	var issues []Issue
 	for index, port := range ports {
@@ -49,7 +49,7 @@ func portNameIssues(ports []v1alpha1.ContainerPort) []Issue {
 	return issues
 }
 
-func resourceIssues(resources v1alpha1.ContainerResources) []Issue {
+func resourceIssues(resources computev1.ContainerResources) []Issue {
 	var issues []Issue
 	for field, value := range map[string]*resource.Quantity{
 		"spec.resources.requests.cpu":    resources.Requests.CPU,
@@ -65,7 +65,7 @@ func resourceIssues(resources v1alpha1.ContainerResources) []Issue {
 	return issues
 }
 
-func probeIssues(probes *v1alpha1.ContainerProbes) []Issue {
+func probeIssues(probes *computev1.ContainerProbes) []Issue {
 	if probes == nil {
 		return nil
 	}
@@ -73,7 +73,7 @@ func probeIssues(probes *v1alpha1.ContainerProbes) []Issue {
 	if probes.Liveness != nil && probes.Liveness.SuccessThreshold != nil && *probes.Liveness.SuccessThreshold != 1 {
 		issues = append(issues, Issue{Field: "spec.probes.liveness.successThreshold", Message: "the value must be 1 for a liveness probe"})
 	}
-	for field, probe := range map[string]*v1alpha1.ContainerProbe{"spec.probes.liveness": probes.Liveness, "spec.probes.readiness": probes.Readiness} {
+	for field, probe := range map[string]*computev1.ContainerProbe{"spec.probes.liveness": probes.Liveness, "spec.probes.readiness": probes.Readiness} {
 		if probe != nil && probe.Exec != nil && len(probe.Exec.Command) > 0 && probe.Exec.Command[0] == "" {
 			issues = append(issues, Issue{Field: field + ".exec.command", Message: "the first word of the command must not be empty"})
 		}
@@ -82,7 +82,7 @@ func probeIssues(probes *v1alpha1.ContainerProbes) []Issue {
 	return issues
 }
 
-func mountIssues(volumes []v1alpha1.ContainerVolume) []Issue {
+func mountIssues(volumes []computev1.ContainerVolume) []Issue {
 	var issues []Issue
 	for index, volume := range volumes {
 		field := fmt.Sprintf("spec.volumes[%d].mountPath", index)

@@ -8,7 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 )
 
@@ -36,8 +36,8 @@ func TestVarsTakeTheNetworksOfTheCluster(t *testing.T) {
 	if before[VarPodCIDR] != config.DefaultPodCIDR || before[VarServiceCIDR] != config.DefaultServiceCIDR || before[VarJoinCIDR] != config.DefaultJoinCIDR {
 		t.Fatalf("without a Cluster the networks are the defaults: %v", before)
 	}
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{
-		API:     v1alpha1.APISpec{VIP: "10.0.10.10"},
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{
+		API:     platformv1.APISpec{VIP: "10.0.10.10"},
 		PodCIDR: "172.20.0.0/16", ServiceCIDR: "172.21.0.0/16", JoinCIDR: "172.22.0.0/16",
 	}}
 	if err := c.Create(ctx, cluster); err != nil {
@@ -55,7 +55,7 @@ func TestVarsTakeTheNetworksOfTheCluster(t *testing.T) {
 func TestClusterNetworksAreImmutable(t *testing.T) {
 	c, _ := startTestEnv(t)
 	ctx := context.Background()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.10.10"}}}
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -65,10 +65,10 @@ func TestClusterNetworksAreImmutable(t *testing.T) {
 	if cluster.Spec.PodCIDR != config.DefaultPodCIDR || cluster.Spec.ServiceCIDR != config.DefaultServiceCIDR || cluster.Spec.JoinCIDR != config.DefaultJoinCIDR {
 		t.Fatalf("a Cluster without networks has the defaults: %+v", cluster.Spec)
 	}
-	for field, mutate := range map[string]func(*v1alpha1.ClusterSpec){
-		"podCIDR":     func(s *v1alpha1.ClusterSpec) { s.PodCIDR = "172.20.0.0/16" },
-		"serviceCIDR": func(s *v1alpha1.ClusterSpec) { s.ServiceCIDR = "172.21.0.0/16" },
-		"joinCIDR":    func(s *v1alpha1.ClusterSpec) { s.JoinCIDR = "172.22.0.0/16" },
+	for field, mutate := range map[string]func(*platformv1.ClusterSpec){
+		"podCIDR":     func(s *platformv1.ClusterSpec) { s.PodCIDR = "172.20.0.0/16" },
+		"serviceCIDR": func(s *platformv1.ClusterSpec) { s.ServiceCIDR = "172.21.0.0/16" },
+		"joinCIDR":    func(s *platformv1.ClusterSpec) { s.JoinCIDR = "172.22.0.0/16" },
 	} {
 		changed := cluster.DeepCopy()
 		mutate(&changed.Spec)

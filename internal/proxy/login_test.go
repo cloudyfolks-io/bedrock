@@ -17,7 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 )
@@ -56,9 +56,9 @@ func newLoginFixture(t *testing.T) *loginFixture {
 func newAuthnSession(t *testing.T, fake *fakeAuthn, life time.Duration) string {
 	t.Helper()
 	name := "sid-login-" + strconv.Itoa(int(sessionCounter.Add(1)))
-	session := &v1alpha1.Session{
+	session := &iamv1.Session{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "bedrock-system"},
-		Spec: v1alpha1.SessionSpec{
+		Spec: iamv1.SessionSpec{
 			UserRef:   "alice",
 			AuthTime:  metav1.Now(),
 			ExpiresAt: metav1.NewTime(time.Now().Add(life)),

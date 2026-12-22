@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "registry.cloudyfolks.io/v1alpha1",
   "kind": "RegistryList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "registry.cloudyfolks.io/v1alpha1",
       "kind": "Registry",
       "metadata": {
         "name": "images",
@@ -42,7 +42,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "registry.cloudyfolks.io/v1alpha1",
       "kind": "Registry",
       "metadata": {
         "name": "taken",

@@ -10,7 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -46,7 +46,7 @@ type ClusterRanges struct {
 	Service    string
 }
 
-func ClusterRangesOf(cluster v1alpha1.Cluster) ClusterRanges {
+func ClusterRangesOf(cluster platformv1.Cluster) ClusterRanges {
 	networks := config.ClusterNetworksOf(cluster.Spec)
 	return ClusterRanges{
 		Management: cluster.Spec.ManagementCIDR,
@@ -57,13 +57,13 @@ func ClusterRangesOf(cluster v1alpha1.Cluster) ClusterRanges {
 }
 
 func DefaultClusterRanges() ClusterRanges {
-	return ClusterRangesOf(v1alpha1.Cluster{})
+	return ClusterRangesOf(platformv1.Cluster{})
 }
 
 func PlatformRanges(cfg Config, cluster ClusterRanges) []string {
 	ranges := []string{cluster.Management, cluster.Join, cluster.Pod}
 	for _, pn := range cfg.ProviderNetworks {
-		if pn.Role == v1alpha1.ProviderRoleTransit || pn.Role == v1alpha1.ProviderRoleServices || pn.Name == cfg.BGP.Transit {
+		if pn.Role == platformv1.ProviderRoleTransit || pn.Role == platformv1.ProviderRoleServices || pn.Name == cfg.BGP.Transit {
 			ranges = append(ranges, pn.CIDR)
 		}
 	}

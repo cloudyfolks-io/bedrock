@@ -1,6 +1,9 @@
 package operator
 
 import (
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,13 +12,14 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	sigyaml "sigs.k8s.io/yaml"
-
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
 
 var cachedKind = regexp.MustCompile(`(?:For|Owns|Watches)\(&(\w+)\.(\w+)\{\}`)
 
-var kindGroups = map[string]string{"corev1": "", "appsv1": "apps", "v1alpha1": v1alpha1.GroupVersion.Group}
+var kindGroups = map[string]string{
+	"corev1": "", "appsv1": "apps",
+	"iamv1": iamv1.GroupVersion.Group, "platformv1": platformv1.GroupVersion.Group, "registryv1": registryv1.GroupVersion.Group,
+}
 
 func TestRegistryControllersOnlyCacheKindsTheRoleCanListAndWatch(t *testing.T) {
 	role, err := OperatorRole(rbacBundle(t))

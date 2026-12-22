@@ -18,7 +18,7 @@ function rootDisk(sizeGi: number | null, storageClass: string) {
 }
 
 function envelope(name: string, namespace: string, spec: Record<string, unknown>): KubeObject {
-  return { apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "VirtualMachine", metadata: { name, namespace }, spec };
+  return { apiVersion: "compute.cloudyfolks.io/v1alpha1", kind: "VirtualMachine", metadata: { name, namespace }, spec };
 }
 
 export function buildDiskVirtualMachine(values: DiskValues, context: WizardContext): KubeObject {

@@ -13,7 +13,8 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -21,7 +22,7 @@ import (
 const testPlatformCA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 
 func authnInput(host, mode string) AddonInput {
-	cluster := v1alpha1.Cluster{}
+	cluster := platformv1.Cluster{}
 	cluster.Spec.API.VIP = "10.0.0.250"
 	settings := map[string]string{"platform.host": host, "platform.tls-mode": mode, "platform.custom-tls": "my-tls", "letsencrypt.email": "ops@example.com", "letsencrypt.solver": "http01"}
 	ca := &corev1.Secret{Data: map[string][]byte{"ca.crt": []byte(testPlatformCA)}}
@@ -53,15 +54,15 @@ func TestRenderAuthnObjects(t *testing.T) {
 		t.Fatalf("rendered %+v", out)
 	}
 	for _, obj := range out.Objects {
-		if obj.GetNamespace() != release.SystemNamespace || obj.GetLabels()[v1alpha1.LabelKind] != obj.GetKind() || obj.GetLabels()[v1alpha1.LabelName] != obj.GetName() {
+		if obj.GetNamespace() != release.SystemNamespace || obj.GetLabels()[commonv1.LabelKind] != obj.GetKind() || obj.GetLabels()[commonv1.LabelName] != obj.GetName() {
 			t.Fatalf("object %s %s meta %s %v", obj.GetKind(), obj.GetName(), obj.GetNamespace(), obj.GetLabels())
 		}
 	}
 	secret := findObject(out.Objects, "Secret", apiserver.SecretName)
-	if secret.GetLabels()[v1alpha1.LabelAuthn] != "true" {
+	if secret.GetLabels()[commonv1.LabelAuthn] != "true" {
 		t.Fatalf("the webhook Secret must carry the authn label: %v", secret.GetLabels())
 	}
-	if cm := findObject(out.Objects, "ConfigMap", apiserver.ConfigMapName); cm.GetLabels()[v1alpha1.LabelAuthn] != "" {
+	if cm := findObject(out.Objects, "ConfigMap", apiserver.ConfigMapName); cm.GetLabels()[commonv1.LabelAuthn] != "" {
 		t.Fatalf("the ConfigMap must not carry the authn label: %v", cm.GetLabels())
 	}
 	route := findObject(out.Objects, "IngressRoute", "bedrock-authn")
@@ -317,7 +318,7 @@ func TestAddonInputReadsAuthnSources(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	cluster := v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
+	cluster := platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.250"}}}
 	r := &AddonReconciler{Client: c}
 	in, err := r.input(ctx, cluster)
 	if err != nil {
@@ -338,8 +339,8 @@ func TestAddonInputReadsAuthnSources(t *testing.T) {
 		deployment,
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: apiserver.TokenSecretName}, Data: map[string][]byte{"token": []byte("bearer-1")}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: "my-tls"}, Data: map[string][]byte{"tls.crt": []byte("CRT"), "tls.key": []byte("KEY"), "ca.crt": []byte("CUSTOM")}},
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.tls-mode"}, Spec: v1alpha1.SettingSpec{Value: "Custom"}},
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.custom-tls"}, Spec: v1alpha1.SettingSpec{Value: "my-tls"}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.tls-mode"}, Spec: platformv1.SettingSpec{Value: "Custom"}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.custom-tls"}, Spec: platformv1.SettingSpec{Value: "my-tls"}},
 	}
 	for _, obj := range objects {
 		if err := c.Create(ctx, obj); err != nil {

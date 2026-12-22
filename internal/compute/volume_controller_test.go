@@ -14,35 +14,37 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
-func reconcileVolume(t *testing.T, c client.Client, ns, name string) v1alpha1.Volume {
+func reconcileVolume(t *testing.T, c client.Client, ns, name string) storagev1.Volume {
 	t.Helper()
 	r := &VolumeReconciler{Client: c}
 	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: ns, Name: name}})
 	must(t, err)
-	var volume v1alpha1.Volume
+	var volume storagev1.Volume
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, &volume); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
 	return volume
 }
 
-func volumeReady(volume v1alpha1.Volume) *metav1.Condition {
-	return meta.FindStatusCondition(volume.Status.Conditions, v1alpha1.ConditionReady)
+func volumeReady(volume storagev1.Volume) *metav1.Condition {
+	return meta.FindStatusCondition(volume.Status.Conditions, commonv1.ConditionReady)
 }
 
-func requireVolumeReason(t *testing.T, volume v1alpha1.Volume, want string) {
+func requireVolumeReason(t *testing.T, volume storagev1.Volume, want string) {
 	t.Helper()
 	if cond := volumeReady(volume); cond == nil || cond.Reason != want {
 		t.Fatalf("Ready %+v, want reason %s", cond, want)
 	}
 }
 
-func newVolume(t *testing.T, c client.Client, ns, name string, mutate func(*v1alpha1.Volume)) {
+func newVolume(t *testing.T, c client.Client, ns, name string, mutate func(*storagev1.Volume)) {
 	t.Helper()
-	volume := v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: v1alpha1.VolumeSpec{SizeGi: 10}}
+	volume := storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: storagev1.VolumeSpec{SizeGi: 10}}
 	mutate(&volume)
 	createObject(t, c, &volume)
 }
@@ -57,8 +59,8 @@ func setDataVolumePhase(t *testing.T, c client.Client, ns, name, phase string) {
 func TestVolumeRendersADataVolume(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
-	newVolume(t, c, ns, "data2", func(v *v1alpha1.Volume) { v.Spec.StorageClass = "block-retain" })
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
+	newVolume(t, c, ns, "data2", func(v *storagev1.Volume) { v.Spec.StorageClass = "block-retain" })
 	volume := reconcileVolume(t, c, ns, "data1")
 	reconcileVolume(t, c, ns, "data2")
 	claim := requirePresent(t, c, dataVolumeGVK, ns, "data1")
@@ -68,7 +70,7 @@ func TestVolumeRendersADataVolume(t *testing.T) {
 	if size != "10Gi" || hasClass || !blank {
 		t.Fatalf("spec %+v", claim.Object["spec"])
 	}
-	if claim.GetAnnotations()["cdi.kubevirt.io/allowClaimAdoption"] != "true" || !reflect.DeepEqual(claim.GetLabels(), v1alpha1.TenantLabels("Volume", "data1", "acme", "web")) {
+	if claim.GetAnnotations()["cdi.kubevirt.io/allowClaimAdoption"] != "true" || !reflect.DeepEqual(claim.GetLabels(), commonv1.TenantLabels("Volume", "data1", "acme", "web")) {
 		t.Fatalf("metadata %+v", claim.Object["metadata"])
 	}
 	refs := claim.GetOwnerReferences()
@@ -95,9 +97,9 @@ func containsString(list []string, want string) bool {
 
 func readySnapshot(t *testing.T, c client.Client, ns, name string, sizeBytes int64) {
 	t.Helper()
-	snapshot := &v1alpha1.VolumeSnapshot{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: v1alpha1.VolumeSnapshotSpec{VolumeRef: "data1"}}
+	snapshot := &storagev1.VolumeSnapshot{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: storagev1.VolumeSnapshotSpec{VolumeRef: "data1"}}
 	createObject(t, c, snapshot)
-	snapshot.Status.Phase, snapshot.Status.SizeBytes = v1alpha1.VolumeSnapshotPhaseReady, sizeBytes
+	snapshot.Status.Phase, snapshot.Status.SizeBytes = computev1.VolumeSnapshotPhaseReady, sizeBytes
 	must(t, c.Status().Update(context.Background(), snapshot))
 }
 
@@ -107,11 +109,11 @@ func TestVolumeSources(t *testing.T) {
 	ns := uniqueNamespace(t, c)
 	readySnapshot(t, c, ns, "snap1", 5<<30)
 	createPVC(t, c, ns, "base", 5, "block")
-	newVolume(t, c, ns, "from-image", func(v *v1alpha1.Volume) {
-		v.Spec.Source = &v1alpha1.VolumeDataSource{Image: &v1alpha1.ImageRef{Name: "ubuntu-24.04", Scope: v1alpha1.ImageScopeCluster}}
+	newVolume(t, c, ns, "from-image", func(v *storagev1.Volume) {
+		v.Spec.Source = &storagev1.VolumeDataSource{Image: &commonv1.ImageRef{Name: "ubuntu-24.04", Scope: commonv1.ImageScopeCluster}}
 	})
-	newVolume(t, c, ns, "from-snapshot", func(v *v1alpha1.Volume) { v.Spec.Source = &v1alpha1.VolumeDataSource{SnapshotRef: "snap1"} })
-	newVolume(t, c, ns, "from-volume", func(v *v1alpha1.Volume) { v.Spec.Source = &v1alpha1.VolumeDataSource{VolumeRef: "base"} })
+	newVolume(t, c, ns, "from-snapshot", func(v *storagev1.Volume) { v.Spec.Source = &storagev1.VolumeDataSource{SnapshotRef: "snap1"} })
+	newVolume(t, c, ns, "from-volume", func(v *storagev1.Volume) { v.Spec.Source = &storagev1.VolumeDataSource{VolumeRef: "base"} })
 	for _, name := range []string{"from-image", "from-snapshot", "from-volume"} {
 		reconcileVolume(t, c, ns, name)
 	}
@@ -130,8 +132,8 @@ func TestVolumeSources(t *testing.T) {
 }
 
 func TestVolumeSourcesStayInNamespace(t *testing.T) {
-	volume := v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-web", Name: "data1"}, Spec: v1alpha1.VolumeSpec{SizeGi: 10}}
-	labels := v1alpha1.TenantLabels("Volume", "data1", "acme", "web")
+	volume := storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-web", Name: "data1"}, Spec: storagev1.VolumeSpec{SizeGi: 10}}
+	labels := commonv1.TenantLabels("Volume", "data1", "acme", "web")
 	cases := map[string]struct {
 		source ClaimSource
 		path   []string
@@ -156,15 +158,15 @@ func TestVolumeWaitsForSource(t *testing.T) {
 	c, _ := startEnv(t)
 	seedCatalog(t, c)
 	ns := uniqueNamespace(t, c)
-	createObject(t, c, &v1alpha1.VolumeSnapshot{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "pending"}, Spec: v1alpha1.VolumeSnapshotSpec{VolumeRef: "data1"}})
-	cases := map[string]*v1alpha1.VolumeDataSource{
+	createObject(t, c, &storagev1.VolumeSnapshot{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "pending"}, Spec: storagev1.VolumeSnapshotSpec{VolumeRef: "data1"}})
+	cases := map[string]*storagev1.VolumeDataSource{
 		"pending-snapshot": {SnapshotRef: "pending"},
 		"missing-clone":    {VolumeRef: "ghost"},
-		"missing-image":    {Image: &v1alpha1.ImageRef{Name: "ghost-image", Scope: v1alpha1.ImageScopeCluster}},
-		"small":            {Image: &v1alpha1.ImageRef{Name: "ubuntu-24.04", Scope: v1alpha1.ImageScopeCluster}},
+		"missing-image":    {Image: &commonv1.ImageRef{Name: "ghost-image", Scope: commonv1.ImageScopeCluster}},
+		"small":            {Image: &commonv1.ImageRef{Name: "ubuntu-24.04", Scope: commonv1.ImageScopeCluster}},
 	}
 	for name, source := range cases {
-		newVolume(t, c, ns, name, func(v *v1alpha1.Volume) {
+		newVolume(t, c, ns, name, func(v *storagev1.Volume) {
 			v.Spec.Source = source
 			if name == "small" {
 				v.Spec.SizeGi = 1
@@ -178,10 +180,10 @@ func TestVolumeWaitsForSource(t *testing.T) {
 func TestVolumeDoesNotRewriteTheDataVolume(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
 	volume := reconcileVolume(t, c, ns, "data1")
 	before := requirePresent(t, c, dataVolumeGVK, ns, "data1")
-	volume.Spec.Bus = v1alpha1.DiskBusSCSI
+	volume.Spec.Bus = computev1.DiskBusSCSI
 	must(t, c.Update(context.Background(), &volume))
 	reconcileVolume(t, c, ns, "data1")
 	after := requirePresent(t, c, dataVolumeGVK, ns, "data1")
@@ -193,7 +195,7 @@ func TestVolumeDoesNotRewriteTheDataVolume(t *testing.T) {
 func TestVolumeExpandsThePVC(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
 	createPVC(t, c, ns, "data1", 10, "block")
 	volume := reconcileVolume(t, c, ns, "data1")
 	setDataVolumePhase(t, c, ns, "data1", "Succeeded")
@@ -205,13 +207,13 @@ func TestVolumeExpandsThePVC(t *testing.T) {
 	if got := pvc.Spec.Resources.Requests.Storage().String(); got != "20Gi" {
 		t.Fatalf("request %s", got)
 	}
-	if volume.Status.Phase != v1alpha1.VolumePhaseResizing {
+	if volume.Status.Phase != computev1.VolumePhaseResizing {
 		t.Fatalf("phase %s", volume.Status.Phase)
 	}
 	pvc.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20Gi")}
 	must(t, c.Status().Update(context.Background(), &pvc))
 	volume = reconcileVolume(t, c, ns, "data1")
-	if volume.Status.Phase != v1alpha1.VolumePhaseAvailable || volume.Status.ActualSizeGi != 20 {
+	if volume.Status.Phase != computev1.VolumePhaseAvailable || volume.Status.ActualSizeGi != 20 {
 		t.Fatalf("status %+v", volume.Status)
 	}
 }
@@ -219,11 +221,11 @@ func TestVolumeExpandsThePVC(t *testing.T) {
 func TestVolumeUsesTheBoundClaimStatus(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
 	reconcileVolume(t, c, ns, "data1")
 	setDataVolumePhase(t, c, ns, "data1", "Succeeded")
 	volume := reconcileVolume(t, c, ns, "data1")
-	if volume.Status.Phase != v1alpha1.VolumePhasePending || volume.Status.ActualSizeGi != 0 {
+	if volume.Status.Phase != computev1.VolumePhasePending || volume.Status.ActualSizeGi != 0 {
 		t.Fatalf("status before the claim exists: %+v", volume.Status)
 	}
 
@@ -232,7 +234,7 @@ func TestVolumeUsesTheBoundClaimStatus(t *testing.T) {
 	setDataVolumePhase(t, c, ns, "data1", "WaitForFirstConsumer")
 	volume = reconcileVolume(t, c, ns, "data1")
 	requireVolumeReason(t, volume, "WaitForFirstConsumer")
-	if volume.Status.Phase != v1alpha1.VolumePhaseAvailable || volume.Status.ActualSizeGi != 0 {
+	if volume.Status.Phase != computev1.VolumePhaseAvailable || volume.Status.ActualSizeGi != 0 {
 		t.Fatalf("status before the first consumer binds the claim: %+v", volume.Status)
 	}
 
@@ -241,14 +243,14 @@ func TestVolumeUsesTheBoundClaimStatus(t *testing.T) {
 	setDataVolumePhase(t, c, ns, "data1", "PendingPopulation")
 	volume = reconcileVolume(t, c, ns, "data1")
 	requireVolumeReason(t, volume, "PendingPopulation")
-	if volume.Status.Phase != v1alpha1.VolumePhaseAvailable || volume.Status.ActualSizeGi != 10 {
+	if volume.Status.Phase != computev1.VolumePhaseAvailable || volume.Status.ActualSizeGi != 10 {
 		t.Fatalf("status while the bound claim needs population: %+v", volume.Status)
 	}
 
 	setDataVolumePhase(t, c, ns, "data1", "Succeeded")
 	volume = reconcileVolume(t, c, ns, "data1")
 	requireVolumeReason(t, volume, "Bound")
-	if volume.Status.Phase != v1alpha1.VolumePhaseAvailable || volume.Status.ActualSizeGi != 10 {
+	if volume.Status.Phase != computev1.VolumePhaseAvailable || volume.Status.ActualSizeGi != 10 {
 		t.Fatalf("status for the bound claim: %+v", volume.Status)
 	}
 
@@ -258,7 +260,7 @@ func TestVolumeUsesTheBoundClaimStatus(t *testing.T) {
 	must(t, c.Update(context.Background(), &volume))
 	volume = reconcileVolume(t, c, ns, "data1")
 	requireVolumeReason(t, volume, "ClaimLost")
-	if volume.Status.Phase != v1alpha1.VolumePhaseFailed || volume.Status.ActualSizeGi != 0 || volumeReady(volume).Status != metav1.ConditionFalse {
+	if volume.Status.Phase != computev1.VolumePhaseFailed || volume.Status.ActualSizeGi != 0 || volumeReady(volume).Status != metav1.ConditionFalse {
 		t.Fatalf("status for the lost claim: %+v", volume.Status)
 	}
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(pvc), pvc))
@@ -271,7 +273,7 @@ func TestVolumeAcceptsAClaimEnlargedByTheFilesystemOverhead(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
 	createPVC(t, c, ns, "data1", 11, "block")
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
 	volume := reconcileVolume(t, c, ns, "data1")
 	if cond := volumeReady(volume); cond != nil && cond.Reason == "ShrinkRefused" {
 		t.Fatalf("Ready %+v", cond)
@@ -283,7 +285,7 @@ func TestVolumeExpansionNeedsExpandableClass(t *testing.T) {
 	ns := uniqueNamespace(t, c)
 	ensureStorageClass(t, c, "fixed", "rook-ceph.rbd.csi.ceph.com", false)
 	createPVC(t, c, ns, "data1", 10, "fixed")
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) { v.Spec.SizeGi = 20 })
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) { v.Spec.SizeGi = 20 })
 	requireVolumeReason(t, reconcileVolume(t, c, ns, "data1"), "ExpansionNotSupported")
 	var pvc corev1.PersistentVolumeClaim
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &pvc))
@@ -320,7 +322,7 @@ func TestVolumeAttachedTo(t *testing.T) {
 	createVM(t, c, ns, "older", noMutation)
 	createVM(t, c, ns, "younger", noMutation)
 	volume := reconcileVolume(t, c, ns, "data1")
-	if volume.Status.AttachedTo != "older" || volume.Status.Phase != v1alpha1.VolumePhaseInUse {
+	if volume.Status.AttachedTo != "older" || volume.Status.Phase != computev1.VolumePhaseInUse {
 		t.Fatalf("status %+v", volume.Status)
 	}
 }
@@ -330,7 +332,7 @@ func TestVolumeDeleteWaitsForTheVM(t *testing.T) {
 	ns := seedPlatform(t, c)
 	reconcileVolume(t, c, ns, "data1")
 	createVM(t, c, ns, "web-1", noMutation)
-	must(t, c.Delete(context.Background(), &v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data1"}}))
+	must(t, c.Delete(context.Background(), &storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data1"}}))
 	volume := reconcileVolume(t, c, ns, "data1")
 	if volume.DeletionTimestamp.IsZero() || !containsString(volume.Finalizers, FinalizerVolumeInUse) {
 		t.Fatalf("volume %+v", volume.ObjectMeta)
@@ -340,7 +342,7 @@ func TestVolumeDeleteWaitsForTheVM(t *testing.T) {
 	vm.Spec.Disks = nil
 	must(t, c.Update(context.Background(), &vm))
 	reconcileVolume(t, c, ns, "data1")
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &v1alpha1.Volume{}); !apierrors.IsNotFound(err) {
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &storagev1.Volume{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the volume must be gone: %v", err)
 	}
 }
@@ -348,7 +350,7 @@ func TestVolumeDeleteWaitsForTheVM(t *testing.T) {
 func TestVolumeRestoreHoldLeavesTheClaimUntouched(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
 	volume := reconcileVolume(t, c, ns, "data1")
 	createPVC(t, c, ns, "data1", 10, "block")
 	var pvc corev1.PersistentVolumeClaim
@@ -369,11 +371,11 @@ func TestVolumeRestoreHoldLeavesTheClaimUntouched(t *testing.T) {
 func TestVolumeClaimsCarryTheTenantLabels(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
 	reconcileVolume(t, c, ns, "data1")
 	createPVC(t, c, ns, "data1", 10, "block")
 	reconcileVolume(t, c, ns, "data1")
-	want := v1alpha1.TenantLabels("Volume", "data1", "acme", "web")
+	want := commonv1.TenantLabels("Volume", "data1", "acme", "web")
 	var pvc corev1.PersistentVolumeClaim
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &pvc))
 	if !reflect.DeepEqual(pvc.Labels, want) || !reflect.DeepEqual(requirePresent(t, c, dataVolumeGVK, ns, "data1").GetLabels(), want) {
@@ -385,7 +387,7 @@ func TestVolumeOutsideProjectNamespaceIsRefused(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := "plain-" + uniqueNamespaceSuffix()
 	createObject(t, c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
 	requireVolumeReason(t, reconcileVolume(t, c, ns, "data1"), "NotInProject")
 	requireAbsent(t, c, dataVolumeGVK, ns, "data1")
 }
@@ -402,15 +404,15 @@ func TestActualSizeGi(t *testing.T) {
 func TestVolumeDeletionIgnoresChangedNamespaceLabels(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	newVolume(t, c, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
 	reconcileVolume(t, c, ns, "data1")
 	var namespace corev1.Namespace
 	must(t, c.Get(context.Background(), client.ObjectKey{Name: ns}, &namespace))
 	namespace.Labels = nil
 	must(t, c.Update(context.Background(), &namespace))
-	must(t, c.Delete(context.Background(), &v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data1"}}))
+	must(t, c.Delete(context.Background(), &storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data1"}}))
 	reconcileVolume(t, c, ns, "data1")
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &v1alpha1.Volume{}); !apierrors.IsNotFound(err) {
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &storagev1.Volume{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the volume must be gone: %v", err)
 	}
 }

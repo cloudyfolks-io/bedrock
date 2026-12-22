@@ -11,7 +11,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const maxSpecBytes = 4 << 20
@@ -19,7 +19,7 @@ const maxSpecBytes = 4 << 20
 // BundleContents is what a bundle archive holds, read without unpacking it.
 type BundleContents struct {
 	Spec    BundleSpec
-	Release v1alpha1.ReleaseSpec
+	Release platformv1.ReleaseSpec
 	Size    int64
 	Sizes   map[string]int64
 }

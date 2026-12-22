@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "compute.cloudyfolks.io/v1alpha1",
   "kind": "ContainerList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "Container",
       "metadata": {
         "name": "web",
@@ -63,7 +63,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "Container",
       "metadata": {
         "name": "worker",

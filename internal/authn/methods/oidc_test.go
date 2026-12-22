@@ -21,7 +21,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 type fakeUpstreamIssuer struct {
@@ -94,20 +95,20 @@ func (f *fakeUpstreamIssuer) token(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func oidcProviderFixture(name, issuer string) v1alpha1.IdentityProvider {
-	return v1alpha1.IdentityProvider{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "IdentityProvider"},
+func oidcProviderFixture(name, issuer string) iamv1.IdentityProvider {
+	return iamv1.IdentityProvider{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "IdentityProvider"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name},
-		Spec: v1alpha1.IdentityProviderSpec{
-			Type:      v1alpha1.MethodOIDC,
+		Spec: iamv1.IdentityProviderSpec{
+			Type:      iamv1.MethodOIDC,
 			SecretRef: name,
-			OIDC:      &v1alpha1.OIDCProvider{Issuer: issuer, ClientID: "bedrock-authn"},
+			OIDC:      &iamv1.OIDCProvider{Issuer: issuer, ClientID: "bedrock-authn"},
 		},
 	}
 }
 
 func fixedRelyingParty(clientSecret string) RelyingParties {
-	return func(ctx context.Context, provider v1alpha1.IdentityProvider, redirectURI string) (rp.RelyingParty, error) {
+	return func(ctx context.Context, provider iamv1.IdentityProvider, redirectURI string) (rp.RelyingParty, error) {
 		return rp.NewRelyingPartyOIDC(ctx, provider.Spec.OIDC.Issuer, provider.Spec.OIDC.ClientID, clientSecret, redirectURI, []string{"openid"}, rp.WithVerifierOpts(rp.WithNonce(expectedNonce)))
 	}
 }
@@ -117,7 +118,7 @@ func TestClaimsIdentityDefaults(t *testing.T) {
 		"sub": "subject-1", "preferred_username": "alice", "email": "alice@example.test", "name": "Alice A",
 		"groups": []any{"eng", "ops"},
 	}
-	identity, err := ClaimsIdentity(v1alpha1.OIDCProvider{}, claims)
+	identity, err := ClaimsIdentity(iamv1.OIDCProvider{}, claims)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +129,7 @@ func TestClaimsIdentityDefaults(t *testing.T) {
 		t.Fatalf("groups = %v", identity.Groups)
 	}
 
-	custom := v1alpha1.OIDCProvider{UsernameClaim: "upn", EmailClaim: "mail", NameClaim: "fullName", GroupsClaim: "roles"}
+	custom := iamv1.OIDCProvider{UsernameClaim: "upn", EmailClaim: "mail", NameClaim: "fullName", GroupsClaim: "roles"}
 	customClaims := map[string]any{"sub": "s2", "upn": "Bob.Custom", "mail": "bob@example.test", "fullName": "Bob C", "roles": []any{"admin"}}
 	identity2, err := ClaimsIdentity(custom, customClaims)
 	if err != nil {
@@ -157,10 +158,10 @@ func TestOIDCRedirectHasPKCEAndNonce(t *testing.T) {
 	}
 	method := NewOIDC(c, fixedRelyingParty("client-secret"))
 	cookie := UpstreamCookie{Verifier: "a-code-verifier-that-is-long-enough-1234567890", Nonce: "a-nonce-value", State: "auth-request-1"}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 	ctx := op.ContextWithIssuer(context.Background(), "https://sso.example.test")
 
-	challenge, err := method.Begin(ctx, Flow{AuthRequest: request}, v1alpha1.User{})
+	challenge, err := method.Begin(ctx, Flow{AuthRequest: request}, iamv1.User{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +188,7 @@ func TestOIDCRefusesAProviderDisabledAfterRedirect(t *testing.T) {
 	c, _ := startTestEnv(t)
 	issuer := newFakeUpstreamIssuer(t)
 	provider := oidcProviderFixture("disabled-oidc", issuer.server.URL)
-	provider.Spec.GroupMapping = []v1alpha1.GroupMapping{{External: "ops", Group: "bedrock-admins"}}
+	provider.Spec.GroupMapping = []iamv1.GroupMapping{{External: "ops", Group: "bedrock-admins"}}
 	ctx := op.ContextWithIssuer(context.Background(), "https://sso.example.test")
 	if err := c.Create(ctx, &provider); err != nil {
 		t.Fatal(err)
@@ -199,15 +200,15 @@ func TestOIDCRefusesAProviderDisabledAfterRedirect(t *testing.T) {
 		"exp": now.Add(time.Hour).Unix(), "iat": now.Unix(), "nonce": cookie.Nonce,
 		"preferred_username": "oidc-disabled-test", "groups": []string{"ops"}, "amr": []string{"mfa"},
 	}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 	flow := Flow{AuthRequest: request, Now: now}
 	setup := fixedRelyingParty("client-secret")
 	upstreamCalls := 0
-	method := NewOIDC(c, func(ctx context.Context, provider v1alpha1.IdentityProvider, redirectURI string) (rp.RelyingParty, error) {
+	method := NewOIDC(c, func(ctx context.Context, provider iamv1.IdentityProvider, redirectURI string) (rp.RelyingParty, error) {
 		upstreamCalls++
 		return setup(ctx, provider, redirectURI)
 	})
-	challenge, err := method.Begin(ctx, flow, v1alpha1.User{})
+	challenge, err := method.Begin(ctx, flow, iamv1.User{})
 	if err != nil || challenge.Type != ChallengeRedirect || upstreamCalls != 1 {
 		t.Fatalf("the enabled provider did not begin a sign-in: %+v, %v", challenge, err)
 	}
@@ -215,7 +216,7 @@ func TestOIDCRefusesAProviderDisabledAfterRedirect(t *testing.T) {
 	if err := c.Update(ctx, &provider); err != nil {
 		t.Fatal(err)
 	}
-	result, err := method.Complete(ctx, flow, v1alpha1.User{}, Answer{Code: "auth-code-1"})
+	result, err := method.Complete(ctx, flow, iamv1.User{}, Answer{Code: "auth-code-1"})
 	if err != nil || result.Failure != FailureProviderError || result.Subject != nil || upstreamCalls != 1 {
 		t.Fatalf("the disabled provider should stop the callback before discovery or exchange: %+v, %v, %d calls", result, err, upstreamCalls)
 	}
@@ -225,17 +226,17 @@ func TestOIDCRefusesAProviderChangedDuringTokenExchange(t *testing.T) {
 	c, _ := startTestEnv(t)
 	for _, tt := range []struct {
 		name   string
-		change func(context.Context, v1alpha1.IdentityProvider) error
+		change func(context.Context, iamv1.IdentityProvider) error
 	}{
-		{"disabled", func(ctx context.Context, provider v1alpha1.IdentityProvider) error {
+		{"disabled", func(ctx context.Context, provider iamv1.IdentityProvider) error {
 			provider.Spec.Disabled = true
 			return c.Update(ctx, &provider)
 		}},
-		{"group-mapping-changed", func(ctx context.Context, provider v1alpha1.IdentityProvider) error {
+		{"group-mapping-changed", func(ctx context.Context, provider iamv1.IdentityProvider) error {
 			provider.Spec.GroupMapping = nil
 			return c.Update(ctx, &provider)
 		}},
-		{"replaced", func(ctx context.Context, provider v1alpha1.IdentityProvider) error {
+		{"replaced", func(ctx context.Context, provider iamv1.IdentityProvider) error {
 			if err := c.Delete(ctx, &provider); err != nil {
 				return err
 			}
@@ -247,7 +248,7 @@ func TestOIDCRefusesAProviderChangedDuringTokenExchange(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			issuer := newFakeUpstreamIssuer(t)
 			provider := oidcProviderFixture("exchange-oidc-"+tt.name, issuer.server.URL)
-			provider.Spec.GroupMapping = []v1alpha1.GroupMapping{{External: "ops", Group: "bedrock-admins"}}
+			provider.Spec.GroupMapping = []iamv1.GroupMapping{{External: "ops", Group: "bedrock-admins"}}
 			ctx := op.ContextWithIssuer(t.Context(), "https://sso.example.test")
 			if err := c.Create(ctx, &provider); err != nil {
 				t.Fatal(err)
@@ -269,9 +270,9 @@ func TestOIDCRefusesAProviderChangedDuringTokenExchange(t *testing.T) {
 				})
 				return changeErr
 			}
-			request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+			request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 			method := NewOIDC(c, fixedRelyingParty("client-secret"))
-			result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, v1alpha1.User{}, Answer{Code: "auth-code-1"})
+			result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, iamv1.User{}, Answer{Code: "auth-code-1"})
 			select {
 			case <-changed:
 				if changeErr != nil {
@@ -283,7 +284,7 @@ func TestOIDCRefusesAProviderChangedDuringTokenExchange(t *testing.T) {
 			if err != nil || result.Failure != FailureProviderError || result.Subject != nil {
 				t.Fatalf("the changed provider should stop sign-in: %+v, %v", result, err)
 			}
-			var users v1alpha1.UserList
+			var users iamv1.UserList
 			if err := c.List(ctx, &users, client.InNamespace(provider.Namespace)); err != nil || len(users.Items) != 0 {
 				t.Fatalf("the changed provider provisioned a user or the user list failed: %d, %v", len(users.Items), err)
 			}
@@ -293,29 +294,29 @@ func TestOIDCRefusesAProviderChangedDuringTokenExchange(t *testing.T) {
 
 func TestOIDCRefusesInvalidProviderConfiguration(t *testing.T) {
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
 		name   string
-		change func(*v1alpha1.IdentityProviderSpec)
+		change func(*iamv1.IdentityProviderSpec)
 	}{
-		{"different type", func(spec *v1alpha1.IdentityProviderSpec) { spec.Type = v1alpha1.IdentityProviderTypeLDAP }},
-		{"missing OIDC configuration", func(spec *v1alpha1.IdentityProviderSpec) { spec.OIDC = nil }},
-		{"empty issuer", func(spec *v1alpha1.IdentityProviderSpec) { spec.OIDC.Issuer = " " }},
-		{"empty client ID", func(spec *v1alpha1.IdentityProviderSpec) { spec.OIDC.ClientID = " " }},
+		{"different type", func(spec *iamv1.IdentityProviderSpec) { spec.Type = iamv1.IdentityProviderTypeLDAP }},
+		{"missing OIDC configuration", func(spec *iamv1.IdentityProviderSpec) { spec.OIDC = nil }},
+		{"empty issuer", func(spec *iamv1.IdentityProviderSpec) { spec.OIDC.Issuer = " " }},
+		{"empty client ID", func(spec *iamv1.IdentityProviderSpec) { spec.OIDC.ClientID = " " }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			provider := oidcProviderFixture("invalid-oidc", "https://issuer.example.test")
 			tt.change(&provider.Spec)
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&provider).Build()
-			method := NewOIDC(c, func(context.Context, v1alpha1.IdentityProvider, string) (rp.RelyingParty, error) {
+			method := NewOIDC(c, func(context.Context, iamv1.IdentityProvider, string) (rp.RelyingParty, error) {
 				t.Fatal("an invalid provider reached upstream discovery")
 				return nil, nil
 			})
 			cookie := UpstreamCookie{Verifier: "verifier-value-long-enough-0123456789", Nonce: "a-nonce-value", State: "auth-request-1"}
-			request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
-			result, err := method.Complete(t.Context(), Flow{AuthRequest: request}, v1alpha1.User{}, Answer{Code: "auth-code-1"})
+			request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+			result, err := method.Complete(t.Context(), Flow{AuthRequest: request}, iamv1.User{}, Answer{Code: "auth-code-1"})
 			if err != nil || result.Failure != FailureProviderError || result.Subject != nil {
 				t.Fatalf("an invalid provider was not refused: %+v, %v", result, err)
 			}
@@ -339,9 +340,9 @@ func TestOIDCRefusesWrongNonce(t *testing.T) {
 		"preferred_username": "alice",
 	}
 	cookie := UpstreamCookie{Verifier: "verifier-value-long-enough-0123456789", Nonce: "expected-nonce", State: "auth-request-1"}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 
-	result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, v1alpha1.User{}, Answer{Code: "auth-code-1"})
+	result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, iamv1.User{}, Answer{Code: "auth-code-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,14 +362,14 @@ func TestOIDCRefusesChangedSubject(t *testing.T) {
 	ctx := op.ContextWithIssuer(context.Background(), "https://sso.example.test")
 	now := time.Now()
 
-	existing := v1alpha1.User{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "User"},
-		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: v1alpha1.UserObjectName("frank")},
-		Spec:       v1alpha1.UserSpec{Username: "frank", Source: provider.Name},
-		Status:     v1alpha1.UserStatus{UpstreamSubject: "original-subject"},
+	existing := iamv1.User{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "User"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: iamv1.UserObjectName("frank")},
+		Spec:       iamv1.UserSpec{Username: "frank", Source: provider.Name},
+		Status:     iamv1.UserStatus{UpstreamSubject: "original-subject"},
 	}
 	cookie := UpstreamCookie{Verifier: "verifier-value-long-enough-0123456789", Nonce: "a-nonce-value", State: "auth-request-1"}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 	issuer.claims = map[string]any{
 		"iss": issuer.server.URL, "sub": "a-different-subject", "aud": provider.Spec.OIDC.ClientID,
 		"exp": now.Add(time.Hour).Unix(), "iat": now.Unix(), "nonce": cookie.Nonce,
@@ -401,7 +402,7 @@ func TestOIDCRefusesALocalUserOfTheSameName(t *testing.T) {
 		"preferred_username": "kim",
 	}
 	cookie := UpstreamCookie{Verifier: "verifier-value-long-enough-0123456789", Nonce: "a-nonce-value", State: "auth-request-1"}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 
 	result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, local, Answer{Code: "auth-code-1"})
 	if err != nil {
@@ -424,14 +425,14 @@ func TestOIDCProvisionsAndUpdatesTheUserWithSubject(t *testing.T) {
 	ctx := op.ContextWithIssuer(context.Background(), "https://sso.example.test")
 	now := time.Now()
 	cookie := UpstreamCookie{Verifier: "verifier-value-long-enough-0123456789", Nonce: "a-nonce-value", State: "auth-request-1"}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 	issuer.claims = map[string]any{
 		"iss": issuer.server.URL, "sub": "upstream-subject-judy", "aud": provider.Spec.OIDC.ClientID,
 		"exp": now.Add(time.Hour).Unix(), "iat": now.Unix(), "nonce": cookie.Nonce,
 		"preferred_username": "judy", "name": "Judy One", "email": "judy@example.test",
 	}
 
-	first, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, v1alpha1.User{}, Answer{Code: "auth-code-1"})
+	first, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, iamv1.User{}, Answer{Code: "auth-code-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,8 +442,8 @@ func TestOIDCProvisionsAndUpdatesTheUserWithSubject(t *testing.T) {
 	if first.Subject.User.Status.UpstreamSubject != "upstream-subject-judy" {
 		t.Fatalf("upstream subject not persisted: %+v", first.Subject.User.Status)
 	}
-	var created v1alpha1.User
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: v1alpha1.UserObjectName("judy")}, &created); err != nil {
+	var created iamv1.User
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: iamv1.UserObjectName("judy")}, &created); err != nil {
 		t.Fatal(err)
 	}
 	if created.Status.UpstreamSubject != "upstream-subject-judy" {
@@ -457,8 +458,8 @@ func TestOIDCProvisionsAndUpdatesTheUserWithSubject(t *testing.T) {
 	if second.Subject == nil {
 		t.Fatalf("second login = %+v", second)
 	}
-	var updated v1alpha1.User
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: v1alpha1.UserObjectName("judy")}, &updated); err != nil {
+	var updated iamv1.User
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: iamv1.UserObjectName("judy")}, &updated); err != nil {
 		t.Fatal(err)
 	}
 	if updated.Spec.DisplayName != "Judy Two" || updated.Status.UpstreamSubject != "upstream-subject-judy" {
@@ -470,7 +471,7 @@ func TestOIDCMapsGroupClaims(t *testing.T) {
 	c, _ := startTestEnv(t)
 	issuer := newFakeUpstreamIssuer(t)
 	provider := oidcProviderFixture("groupmap-oidc", issuer.server.URL)
-	provider.Spec.GroupMapping = []v1alpha1.GroupMapping{{External: "eng", Group: "developers"}}
+	provider.Spec.GroupMapping = []iamv1.GroupMapping{{External: "eng", Group: "developers"}}
 	if err := c.Create(context.Background(), &provider); err != nil {
 		t.Fatal(err)
 	}
@@ -478,14 +479,14 @@ func TestOIDCMapsGroupClaims(t *testing.T) {
 	ctx := op.ContextWithIssuer(context.Background(), "https://sso.example.test")
 	now := time.Now()
 	cookie := UpstreamCookie{Verifier: "verifier-value-long-enough-0123456789", Nonce: "a-nonce-value", State: "auth-request-1"}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 	issuer.claims = map[string]any{
 		"iss": issuer.server.URL, "sub": "upstream-subject-groupmap", "aud": provider.Spec.OIDC.ClientID,
 		"exp": now.Add(time.Hour).Unix(), "iat": now.Unix(), "nonce": cookie.Nonce,
 		"preferred_username": "gina", "groups": []any{"eng", "developers"},
 	}
 
-	result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, v1alpha1.User{}, Answer{Code: "auth-code-1"})
+	result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, iamv1.User{}, Answer{Code: "auth-code-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +508,7 @@ func TestOIDCToleratesARacingFirstLogin(t *testing.T) {
 	}
 	now := time.Now()
 	cookie := UpstreamCookie{Verifier: "verifier-value-long-enough-0123456789", Nonce: "a-nonce-value", State: "auth-request-1"}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 	issuer.claims = map[string]any{
 		"iss": issuer.server.URL, "sub": "upstream-subject-race", "aud": provider.Spec.OIDC.ClientID,
 		"exp": now.Add(time.Hour).Unix(), "iat": now.Unix(), "nonce": cookie.Nonce,
@@ -518,7 +519,7 @@ func TestOIDCToleratesARacingFirstLogin(t *testing.T) {
 	raced := &createRaceClient{Client: c}
 	raced.beforeCreate = func() {
 		winner := NewOIDC(c, fixedRelyingParty("client-secret"))
-		result, err := winner.Complete(ctx, Flow{AuthRequest: request, Now: now}, v1alpha1.User{}, Answer{Code: "auth-code-winner"})
+		result, err := winner.Complete(ctx, Flow{AuthRequest: request, Now: now}, iamv1.User{}, Answer{Code: "auth-code-winner"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -527,7 +528,7 @@ func TestOIDCToleratesARacingFirstLogin(t *testing.T) {
 		}
 	}
 	method := NewOIDC(raced, fixedRelyingParty("client-secret"))
-	result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, v1alpha1.User{}, Answer{Code: "auth-code-loser"})
+	result, err := method.Complete(ctx, Flow{AuthRequest: request, Now: now}, iamv1.User{}, Answer{Code: "auth-code-loser"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +538,7 @@ func TestOIDCToleratesARacingFirstLogin(t *testing.T) {
 	if result.Subject.User.Status.UpstreamSubject != "upstream-subject-race" {
 		t.Fatalf("upstream subject not persisted after the race: %+v", result.Subject.User.Status)
 	}
-	var users v1alpha1.UserList
+	var users iamv1.UserList
 	if err := c.List(context.Background(), &users, client.InNamespace("bedrock-system")); err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +562,7 @@ func TestOIDCConcurrentFirstLoginsProduceOneUser(t *testing.T) {
 	}
 	now := time.Now()
 	cookie := UpstreamCookie{Verifier: "verifier-value-long-enough-0123456789", Nonce: "a-nonce-value", State: "auth-request-1"}
-	request := v1alpha1.AuthRequest{Status: v1alpha1.AuthRequestStatus{Login: v1alpha1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
+	request := iamv1.AuthRequest{Status: iamv1.AuthRequestStatus{Login: iamv1.LoginState{Provider: provider.Name, Upstream: EncodeUpstream(cookie)}}}
 	issuer.claims = map[string]any{
 		"iss": issuer.server.URL, "sub": "upstream-subject-concurrent", "aud": provider.Spec.OIDC.ClientID,
 		"exp": now.Add(time.Hour).Unix(), "iat": now.Unix(), "nonce": cookie.Nonce,
@@ -578,7 +579,7 @@ func TestOIDCConcurrentFirstLoginsProduceOneUser(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i], errs[i] = method.Complete(ctx, Flow{AuthRequest: request, Now: now}, v1alpha1.User{}, Answer{Code: codes[i]})
+			results[i], errs[i] = method.Complete(ctx, Flow{AuthRequest: request, Now: now}, iamv1.User{}, Answer{Code: codes[i]})
 		}(i)
 	}
 	wg.Wait()
@@ -592,7 +593,7 @@ func TestOIDCConcurrentFirstLoginsProduceOneUser(t *testing.T) {
 			t.Fatalf("login %d must succeed: %+v", i, r)
 		}
 	}
-	var users v1alpha1.UserList
+	var users iamv1.UserList
 	if err := c.List(context.Background(), &users, client.InNamespace("bedrock-system")); err != nil {
 		t.Fatal(err)
 	}

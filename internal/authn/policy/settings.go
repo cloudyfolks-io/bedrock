@@ -9,7 +9,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -54,7 +54,7 @@ func ParseSettings(values map[string]string) (Settings, error) {
 }
 
 func ReadSettings(ctx context.Context, c client.Reader) (Settings, error) {
-	var list v1alpha1.SettingList
+	var list platformv1.SettingList
 	if err := c.List(ctx, &list); err != nil {
 		return Settings{}, err
 	}

@@ -144,7 +144,7 @@ stage_prepare() {
 serve_container() {
   local name=$1 address=$2 image=$3 start=$4 extra_env=$5
   kubectl -n "$ns" apply -f - <<CONTAINER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Container
 metadata:
   name: $name
@@ -178,7 +178,7 @@ serve_security_group() {
   # The default group of a project denies all ingress. The build pod reaches
   # the registry and the git server from the same Subnet.
   kubectl -n "$ns" apply -f - <<GROUP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: SecurityGroup
 metadata:
   name: lab-serve
@@ -213,7 +213,7 @@ stage_serve() {
 build_manifest() {
   local name=$1 type=$2 repository=$3 dockerfile=$4 image=$5
   cat <<BUILD
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Build
 metadata:
   name: $name
@@ -294,7 +294,7 @@ build_logs() {
   vip=$(kubectl get cluster cluster -o jsonpath='{.spec.api.vip}')
   kubectl -n cert-manager get secret bedrock-ca -o jsonpath='{.data.ca\.crt}' | base64 -d >"$work/platform-ca.crt"
   curl -fsS --cacert "$work/platform-ca.crt" --resolve "api.$host:443:$vip" -H "Authorization: Bearer $LAB_API_TOKEN" \
-    "https://api.$host/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$ns/builds/$1/logs"
+    "https://api.$host/apis/compute.cloudyfolks.io/v1alpha1/namespaces/$ns/builds/$1/logs"
 }
 
 expect_logs() {

@@ -18,7 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -208,8 +208,8 @@ func (s clusterBuildLogs) Open(ctx context.Context, name string, follow bool) (i
 	return stream, nil
 }
 
-func loadBuild(ctx context.Context, c client.Client, key client.ObjectKey) (v1alpha1.Build, error) {
-	var build v1alpha1.Build
+func loadBuild(ctx context.Context, c client.Client, key client.ObjectKey) (computev1.Build, error) {
+	var build computev1.Build
 	if len(validation.IsDNS1123Label(key.Namespace)) > 0 || len(validation.IsDNS1123Label(key.Name)) > 0 {
 		return build, badRequest("the namespace and the name must be DNS labels")
 	}
@@ -223,7 +223,7 @@ func loadBuild(ctx context.Context, c client.Client, key client.ObjectKey) (v1al
 	return build, nil
 }
 
-func newestBuildPod(ctx context.Context, c client.Client, build v1alpha1.Build) (*corev1.Pod, error) {
+func newestBuildPod(ctx context.Context, c client.Client, build computev1.Build) (*corev1.Pod, error) {
 	var job batchv1.Job
 	err := c.Get(ctx, client.ObjectKeyFromObject(&build), &job)
 	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&job, &build)) {

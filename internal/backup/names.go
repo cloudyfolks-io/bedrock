@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 const (
@@ -19,7 +19,7 @@ const (
 	RepositoryKey         = "repository-password"
 	SnapshotClassName     = "velero-block"
 	RBDDriver             = "rook-ceph.rbd.csi.ceph.com"
-	HoldAnnotation        = v1alpha1.AnnotationRestoreHold
+	HoldAnnotation        = commonv1.AnnotationRestoreHold
 	BackupVMLabel         = "bedrock.cloudyfolks.io/backup-vm"
 	ExcludeFromBackup     = "velero.io/exclude-from-backup"
 	VMSnapshotAnnotation  = "bedrock.cloudyfolks.io/virtual-machine"

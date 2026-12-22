@@ -12,7 +12,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
@@ -28,27 +29,27 @@ func reconcileDNSZone(t *testing.T, c client.Client, namespace, name string, kin
 
 func requireZone(t *testing.T, c client.Client, namespace, name string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	var zone v1alpha1.DNSZone
+	var zone networkv1.DNSZone
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &zone); err != nil {
 		t.Fatal(err)
 	}
-	requireCondition(t, zone.Status.Conditions, v1alpha1.ConditionReady, status, reason)
+	requireCondition(t, zone.Status.Conditions, commonv1.ConditionReady, status, reason)
 }
 
-func zoneFor(namespace, name string, records ...v1alpha1.DNSRecord) *v1alpha1.DNSZone {
-	return &v1alpha1.DNSZone{
+func zoneFor(namespace, name string, records ...networkv1.DNSRecord) *networkv1.DNSZone {
+	return &networkv1.DNSZone{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.DNSZoneSpec{Zone: "internal.e2e", Records: records},
+		Spec:       networkv1.DNSZoneSpec{Zone: "internal.e2e", Records: records},
 	}
 }
 
-var dbRecord = v1alpha1.DNSRecord{Name: "db", IPs: []string{"10.100.1.5"}}
+var dbRecord = networkv1.DNSRecord{Name: "db", IPs: []string{"10.100.1.5"}}
 
 type zoneFixture struct {
 	c         client.Client
 	tenant    string
 	namespace string
-	networks  []v1alpha1.Network
+	networks  []networkv1.Network
 }
 
 func newZoneFixture(t *testing.T) zoneFixture {
@@ -74,7 +75,7 @@ func (f zoneFixture) subnet(t *testing.T, name string, network int, cidr, zone s
 
 func fabricZones(t *testing.T, c client.Client, name string) []*unstructured.Unstructured {
 	t.Helper()
-	zones, err := listObjects(context.Background(), c, fabric.DNSZoneGVK, client.MatchingLabels{v1alpha1.LabelKind: "DNSZone", v1alpha1.LabelName: name})
+	zones, err := listObjects(context.Background(), c, fabric.DNSZoneGVK, client.MatchingLabels{commonv1.LabelKind: "DNSZone", commonv1.LabelName: name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +130,7 @@ func TestDNSZoneFollowsSubnetReferences(t *testing.T) {
 	f.subnet(t, "two", 1, "10.101.1.0/24", "internal")
 	requireAccepted(t, f.c, zoneFor(f.namespace, "internal", dbRecord))
 	reconcileDNSZone(t, f.c, f.namespace, "internal", knowsEverything)
-	var two v1alpha1.Subnet
+	var two networkv1.Subnet
 	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: f.namespace, Name: "two"}, &two); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestDNSZoneUnsupportedWithoutKind(t *testing.T) {
 func TestDNSZoneInvalidRecordsApplyNothing(t *testing.T) {
 	f := newZoneFixture(t)
 	f.subnet(t, "one", 0, "10.100.1.0/24", "internal")
-	requireAccepted(t, f.c, zoneFor(f.namespace, "internal", v1alpha1.DNSRecord{Name: "db", IPs: []string{"not-an-ip"}}))
+	requireAccepted(t, f.c, zoneFor(f.namespace, "internal", networkv1.DNSRecord{Name: "db", IPs: []string{"not-an-ip"}}))
 	reconcileDNSZone(t, f.c, f.namespace, "internal", knowsEverything)
 	requireZone(t, f.c, f.namespace, "internal", metav1.ConditionFalse, ReasonInvalidRecords)
 	if len(fabricZones(t, f.c, "internal")) != 0 {
@@ -171,7 +172,7 @@ func TestDNSZoneWaitsForTheNetworkVpc(t *testing.T) {
 	tenant := unique(t, "acme")
 	ns := newNamespace(t, tenant, "prod")
 	requireAccepted(t, c, policySubnet(ns, "one", "missing-network", "10.100.1.0/24"))
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "one"}, &subnet); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestDNSZoneDeletionRemovesFabricZones(t *testing.T) {
 	if len(fabricZones(t, f.c, "internal")) != 0 {
 		t.Fatal("the Fabric zones must be deleted")
 	}
-	if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(zone), &v1alpha1.DNSZone{}); !apierrors.IsNotFound(err) {
+	if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(zone), &networkv1.DNSZone{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}
 }

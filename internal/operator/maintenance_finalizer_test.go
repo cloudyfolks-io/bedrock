@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func (w *maintWorld) hasFinalizer(name string) bool {
@@ -27,7 +27,7 @@ func (w *maintWorld) hasFinalizer(name string) bool {
 }
 
 func (w *maintWorld) hostGone(name string) bool {
-	err := w.c.Get(w.ctx, client.ObjectKey{Name: name}, &v1alpha1.Host{})
+	err := w.c.Get(w.ctx, client.ObjectKey{Name: name}, &platformv1.Host{})
 	return apierrors.IsNotFound(err)
 }
 
@@ -67,7 +67,7 @@ func TestMaintenanceFinalizerFollowsTheMaintenance(t *testing.T) {
 	w.health, w.checks = "HEALTH_WARN", []string{"OSD_DOWN"}
 	w.setMaintenance("n3", true)
 	w.reconcile("n3")
-	if w.hasFinalizer("n3") || w.condition("n3").Reason != v1alpha1.ReasonMaintenanceRefused {
+	if w.hasFinalizer("n3") || w.condition("n3").Reason != platformv1.ReasonMaintenanceRefused {
 		t.Fatal("a refused maintenance has nothing to undo")
 	}
 	w.health, w.checks = "HEALTH_OK", nil
@@ -78,7 +78,7 @@ func TestMaintenanceFinalizerFollowsTheMaintenance(t *testing.T) {
 	for range 3 {
 		w.reconcile("n3")
 	}
-	if !v1alpha1.InMaintenance(w.host("n3")) || !w.hasFinalizer("n3") {
+	if !platformv1.InMaintenance(w.host("n3")) || !w.hasFinalizer("n3") {
 		t.Fatal("in maintenance with the finalizer")
 	}
 	w.setMaintenance("n3", false)
@@ -205,9 +205,9 @@ func TestMaintenanceFinalizerAgainstTheAPIServer(t *testing.T) {
 	must(t, c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}))
 	for _, name := range []string{"n1", "n2", "n3"} {
 		createNodeWithStatus(t, ctx, c, readyNode(name, "amd64"))
-		host := v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane, v1alpha1.RoleWorkload}}}
+		host := platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane, platformv1.RoleWorkload}}}
 		must(t, c.Create(ctx, &host))
-		host.Status = v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{EtcdHealthy: true, EtcdMembers: 3}, ReportedAt: &metav1.Time{Time: now}}
+		host.Status = platformv1.HostStatus{Checks: &platformv1.HostChecks{EtcdHealthy: true, EtcdMembers: 3}, ReportedAt: &metav1.Time{Time: now}}
 		must(t, c.Status().Update(ctx, &host))
 	}
 	instance := &unstructured.Unstructured{Object: map[string]any{
@@ -230,7 +230,7 @@ func TestMaintenanceFinalizerAgainstTheAPIServer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var host v1alpha1.Host
+	var host platformv1.Host
 	must(t, c.Get(ctx, client.ObjectKey{Name: "n3"}, &host))
 	host.Spec.Maintenance = true
 	must(t, c.Update(ctx, &host))

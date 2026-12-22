@@ -35,7 +35,7 @@ import (
 	ktypes "k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
@@ -277,10 +277,10 @@ func newIntegration(t *testing.T) *integration {
 			"vic":  {"get registries acme/images"},
 		},
 	}
-	credential := func(ns, credentialName, permission string) *v1alpha1.RegistryCredential {
-		return &v1alpha1.RegistryCredential{
+	credential := func(ns, credentialName, permission string) *registryv1.RegistryCredential {
+		return &registryv1.RegistryCredential{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: credentialName, UID: ktypes.UID("cred-" + ns + "-" + credentialName), Generation: 1},
-			Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: "images"}, Permission: permission},
+			Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: permission},
 		}
 	}
 	i.cluster = fakeCluster(t, access, namespace("acme", "ns-a"), namespace("globex", "ns-g"),
@@ -633,7 +633,7 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/copy"+manifest, manage, accept, nil); status != http.StatusNotFound {
 			t.Fatalf("the deleted manifest: HTTP %d", status)
 		}
-		var credential v1alpha1.RegistryCredential
+		var credential registryv1.RegistryCredential
 		if err := i.cluster.Get(t.Context(), client.ObjectKey{Namespace: "acme", Name: "ci"}, &credential); err != nil {
 			t.Fatal(err)
 		}

@@ -20,12 +20,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 const projectNamespace = "acme-prod"
 
-var projectLabels = map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "prod"}
+var projectLabels = map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "prod"}
 
 func veleroObject(kind, version, name string, spec, status map[string]any, labels map[string]string) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{Object: map[string]any{}}
@@ -43,7 +46,7 @@ func veleroObject(kind, version, name string, spec, status map[string]any, label
 }
 
 func vmbVeleroLabels(vmb string) map[string]string {
-	return v1alpha1.TenantLabels("VirtualMachineBackup", vmb, "acme", "prod")
+	return commonv1.TenantLabels("VirtualMachineBackup", vmb, "acme", "prod")
 }
 
 func createFixtureBackup(t *testing.T, name, vmb, phase, completed string) {
@@ -88,10 +91,10 @@ func createVM(t *testing.T, name string, volumes ...string) {
 	t.Helper()
 	ensureProject(t)
 	ctx := context.Background()
-	vm := &v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: projectNamespace}, Spec: v1alpha1.VirtualMachineSpec{InstanceType: "small", RootDisk: v1alpha1.VMRootDisk{SizeGi: 10}}}
+	vm := &computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: projectNamespace}, Spec: computev1.VirtualMachineSpec{InstanceType: "small", RootDisk: computev1.VMRootDisk{SizeGi: 10}}}
 	for _, volume := range volumes {
-		vm.Spec.Disks = append(vm.Spec.Disks, v1alpha1.VMDisk{VolumeRef: volume})
-		v := &v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Name: volume, Namespace: projectNamespace}, Spec: v1alpha1.VolumeSpec{SizeGi: 5}}
+		vm.Spec.Disks = append(vm.Spec.Disks, computev1.VMDisk{VolumeRef: volume})
+		v := &storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Name: volume, Namespace: projectNamespace}, Spec: storagev1.VolumeSpec{SizeGi: 5}}
 		if err := k8sClient.Create(ctx, v); err != nil {
 			t.Fatal(err)
 		}
@@ -101,13 +104,13 @@ func createVM(t *testing.T, name string, volumes ...string) {
 	}
 }
 
-func createVMB(t *testing.T, name string, spec v1alpha1.VirtualMachineBackupSpec) *v1alpha1.VirtualMachineBackup {
+func createVMB(t *testing.T, name string, spec storagev1.VirtualMachineBackupSpec) *storagev1.VirtualMachineBackup {
 	t.Helper()
 	ensureProject(t)
 	if spec.Target == "" {
 		spec.Target = "default"
 	}
-	vmb := &v1alpha1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: projectNamespace}, Spec: spec}
+	vmb := &storagev1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: projectNamespace}, Spec: spec}
 	if err := k8sClient.Create(context.Background(), vmb); err != nil {
 		t.Fatal(err)
 	}
@@ -133,25 +136,25 @@ func reconcileVMB(t *testing.T, r *BackupReconciler, name string) ctrl.Result {
 	return result
 }
 
-func getVMB(t *testing.T, name string) *v1alpha1.VirtualMachineBackup {
+func getVMB(t *testing.T, name string) *storagev1.VirtualMachineBackup {
 	t.Helper()
-	vmb := &v1alpha1.VirtualMachineBackup{}
+	vmb := &storagev1.VirtualMachineBackup{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: name}, vmb); err != nil {
 		t.Fatal(err)
 	}
 	return vmb
 }
 
-func readyOf(vmb *v1alpha1.VirtualMachineBackup) (metav1.ConditionStatus, string) {
+func readyOf(vmb *storagev1.VirtualMachineBackup) (metav1.ConditionStatus, string) {
 	for _, c := range vmb.Status.Conditions {
-		if c.Type == v1alpha1.ConditionReady {
+		if c.Type == commonv1.ConditionReady {
 			return c.Status, c.Reason
 		}
 	}
 	return "", ""
 }
 
-func requireReady(t *testing.T, vmb *v1alpha1.VirtualMachineBackup, status metav1.ConditionStatus, reason string) {
+func requireReady(t *testing.T, vmb *storagev1.VirtualMachineBackup, status metav1.ConditionStatus, reason string) {
 	t.Helper()
 	gotStatus, gotReason := readyOf(vmb)
 	if gotStatus != status || gotReason != reason {
@@ -174,7 +177,7 @@ var testNow = time.Now().UTC()
 func TestBackupOneShotCreatesOneVeleroBackup(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "oneshot-vm", "oneshot-data")
-	createVMB(t, "once", v1alpha1.VirtualMachineBackupSpec{VMRef: "oneshot-vm"})
+	createVMB(t, "once", storagev1.VirtualMachineBackupSpec{VMRef: "oneshot-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "once")
 	reconcileVMB(t, r, "once")
@@ -187,14 +190,14 @@ func TestBackupOneShotCreatesOneVeleroBackup(t *testing.T) {
 		t.Fatalf("selectors %v", selectors)
 	}
 	vmb := getVMB(t, "once")
-	if vmb.Status.Phase != v1alpha1.BackupPhaseInProgress {
+	if vmb.Status.Phase != storagev1.BackupPhaseInProgress {
 		t.Fatalf("phase %q", vmb.Status.Phase)
 	}
-	vm := &v1alpha1.VirtualMachine{}
+	vm := &computev1.VirtualMachine{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "oneshot-vm"}, vm); err != nil || vm.Labels[BackupVMLabel] != "oneshot-vm" || vm.Labels[ExcludeFromBackup] != "true" {
 		t.Fatalf("vm labels %v %v", vm.Labels, err)
 	}
-	volume := &v1alpha1.Volume{}
+	volume := &storagev1.Volume{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "oneshot-data"}, volume); err != nil || volume.Labels[BackupVMLabel] != "oneshot-vm" {
 		t.Fatalf("volume labels %v %v", volume.Labels, err)
 	}
@@ -206,7 +209,7 @@ func TestBackupOneShotCreatesOneVeleroBackup(t *testing.T) {
 func TestBackupScheduleAppliesTheSchedule(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "sched-vm")
-	createVMB(t, "sched", v1alpha1.VirtualMachineBackupSpec{VMRef: "sched-vm", Schedule: "0 2 * * *", Keep: 7})
+	createVMB(t, "sched", storagev1.VirtualMachineBackupSpec{VMRef: "sched-vm", Schedule: "0 2 * * *", Keep: 7})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "sched")
 	schedules := listVelero(t, "Schedule", vmbVeleroLabels("sched"))
@@ -235,7 +238,7 @@ func TestBackupScheduleAppliesTheSchedule(t *testing.T) {
 func TestBackupStatusFromVelero(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "status-vm")
-	createVMB(t, "stat", v1alpha1.VirtualMachineBackupSpec{VMRef: "status-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "stat", storagev1.VirtualMachineBackupSpec{VMRef: "status-vm", Schedule: "0 2 * * *"})
 	older := "stat-20261007020000"
 	newer := "stat-20261008020000"
 	createFixtureBackup(t, older, "stat", "Completed", "2026-10-07T02:05:00Z")
@@ -256,7 +259,7 @@ func TestBackupStatusFromVelero(t *testing.T) {
 	if first.ID != newer || first.SizeBytes != 1073741824 || !first.Time.Time.Equal(time.Date(2026, 10, 8, 2, 5, 0, 0, time.UTC)) {
 		t.Fatalf("first %+v", first)
 	}
-	if vmb.Status.LastBackup == nil || !vmb.Status.LastBackup.Time.Equal(first.Time.Time) || vmb.Status.Phase != v1alpha1.BackupPhaseCompleted {
+	if vmb.Status.LastBackup == nil || !vmb.Status.LastBackup.Time.Equal(first.Time.Time) || vmb.Status.Phase != storagev1.BackupPhaseCompleted {
 		t.Fatalf("status %+v", vmb.Status)
 	}
 	requireReady(t, vmb, metav1.ConditionTrue, ReasonScheduled)
@@ -264,7 +267,7 @@ func TestBackupStatusFromVelero(t *testing.T) {
 
 func TestBackupWaitsForTheLocation(t *testing.T) {
 	createVM(t, "wait-vm")
-	createVMB(t, "wait", v1alpha1.VirtualMachineBackupSpec{VMRef: "wait-vm"})
+	createVMB(t, "wait", storagev1.VirtualMachineBackupSpec{VMRef: "wait-vm"})
 	r := newBackupReconciler(testNow)
 	removeLocation(t)
 	reconcileVMB(t, r, "wait")
@@ -282,7 +285,7 @@ func TestBackupWaitsForTheLocation(t *testing.T) {
 
 func TestBackupNeedsTheVirtualMachine(t *testing.T) {
 	setLocation(t, "Available")
-	createVMB(t, "novm", v1alpha1.VirtualMachineBackupSpec{VMRef: "missing"})
+	createVMB(t, "novm", storagev1.VirtualMachineBackupSpec{VMRef: "missing"})
 	r := newBackupReconciler(testNow)
 	result := reconcileVMB(t, r, "novm")
 	requireReady(t, getVMB(t, "novm"), metav1.ConditionFalse, ReasonVirtualMachineNotFound)
@@ -296,13 +299,13 @@ func TestBackupRefusesBadInput(t *testing.T) {
 	createVM(t, "bad-vm")
 	cases := []struct {
 		name   string
-		spec   v1alpha1.VirtualMachineBackupSpec
+		spec   storagev1.VirtualMachineBackupSpec
 		reason string
 	}{
-		{"bad-target", v1alpha1.VirtualMachineBackupSpec{VMRef: "bad-vm", Target: "other"}, ReasonTargetNotFound},
-		{"bad-freq", v1alpha1.VirtualMachineBackupSpec{VMRef: "bad-vm", Schedule: "* * * * *"}, ReasonScheduleTooFrequent},
-		{"bad-keep", v1alpha1.VirtualMachineBackupSpec{VMRef: "bad-vm", Schedule: "0 2 * * *", Keep: 400}, ReasonKeepInvalid},
-		{"bad-cron", v1alpha1.VirtualMachineBackupSpec{VMRef: "bad-vm", Schedule: "@daily"}, ReasonScheduleInvalid},
+		{"bad-target", storagev1.VirtualMachineBackupSpec{VMRef: "bad-vm", Target: "other"}, ReasonTargetNotFound},
+		{"bad-freq", storagev1.VirtualMachineBackupSpec{VMRef: "bad-vm", Schedule: "* * * * *"}, ReasonScheduleTooFrequent},
+		{"bad-keep", storagev1.VirtualMachineBackupSpec{VMRef: "bad-vm", Schedule: "0 2 * * *", Keep: 400}, ReasonKeepInvalid},
+		{"bad-cron", storagev1.VirtualMachineBackupSpec{VMRef: "bad-vm", Schedule: "@daily"}, ReasonScheduleInvalid},
 	}
 	r := newBackupReconciler(testNow)
 	for _, tc := range cases {
@@ -319,7 +322,7 @@ func TestBackupOutsideAProjectNamespace(t *testing.T) {
 	if err := ensureNamespace(context.Background(), "plain", nil); err != nil {
 		t.Fatal(err)
 	}
-	vmb := &v1alpha1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: "stray", Namespace: "plain"}, Spec: v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default"}}
+	vmb := &storagev1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: "stray", Namespace: "plain"}, Spec: storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default"}}
 	if err := k8sClient.Create(context.Background(), vmb); err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +330,7 @@ func TestBackupOutsideAProjectNamespace(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(vmb)}); err != nil {
 		t.Fatal(err)
 	}
-	got := &v1alpha1.VirtualMachineBackup{}
+	got := &storagev1.VirtualMachineBackup{}
 	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(vmb), got); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +340,7 @@ func TestBackupOutsideAProjectNamespace(t *testing.T) {
 func TestBackupFailedOneShotIsNotRetried(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "fail-vm")
-	createVMB(t, "fail", v1alpha1.VirtualMachineBackupSpec{VMRef: "fail-vm"})
+	createVMB(t, "fail", storagev1.VirtualMachineBackupSpec{VMRef: "fail-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "fail")
 	name := oneShotOf(t, "fail")
@@ -351,7 +354,7 @@ func TestBackupFailedOneShotIsNotRetried(t *testing.T) {
 	}
 	reconcileVMB(t, r, "fail")
 	vmb := getVMB(t, "fail")
-	if vmb.Status.Phase != v1alpha1.BackupPhaseFailed {
+	if vmb.Status.Phase != storagev1.BackupPhaseFailed {
 		t.Fatalf("phase %q", vmb.Status.Phase)
 	}
 	requireReady(t, vmb, metav1.ConditionFalse, ReasonBackupFailed)
@@ -362,7 +365,7 @@ func TestBackupFailedOneShotIsNotRetried(t *testing.T) {
 	if len(listVelero(t, "Backup", vmbVeleroLabels("fail"))) != 0 {
 		t.Fatal("a failed one-shot backup must not be retried")
 	}
-	if got := getVMB(t, "fail").Status.Phase; got != v1alpha1.BackupPhaseFailed {
+	if got := getVMB(t, "fail").Status.Phase; got != storagev1.BackupPhaseFailed {
 		t.Fatalf("phase after delete %q", got)
 	}
 }
@@ -376,7 +379,7 @@ func deleteRequestFor(t *testing.T, backupName string) error {
 func TestBackupPrunesBeyondKeep(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "prune-vm")
-	createVMB(t, "prune", v1alpha1.VirtualMachineBackupSpec{VMRef: "prune-vm", Schedule: "0 2 * * *", Keep: 2})
+	createVMB(t, "prune", storagev1.VirtualMachineBackupSpec{VMRef: "prune-vm", Schedule: "0 2 * * *", Keep: 2})
 	for i, day := range []string{"05", "06", "07", "08"} {
 		createFixtureBackup(t, "prune-2026100"+string(rune('1'+i)), "prune", "Completed", "2026-10-"+day+"T02:05:00Z")
 	}
@@ -403,7 +406,7 @@ func TestBackupPrunesBeyondKeep(t *testing.T) {
 func TestBackupPruneIgnoresOneShots(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "keep1-vm")
-	createVMB(t, "keep1", v1alpha1.VirtualMachineBackupSpec{VMRef: "keep1-vm", Keep: 1})
+	createVMB(t, "keep1", storagev1.VirtualMachineBackupSpec{VMRef: "keep1-vm", Keep: 1})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "keep1")
 	created, err := getVelero(t, "Backup", oneShotOf(t, "keep1"))
@@ -423,7 +426,7 @@ func TestBackupPruneIgnoresOneShots(t *testing.T) {
 func TestBackupDeletionDeletesTheScheduleAndBackups(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "del-vm")
-	createVMB(t, "del", v1alpha1.VirtualMachineBackupSpec{VMRef: "del-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "del", storagev1.VirtualMachineBackupSpec{VMRef: "del-vm", Schedule: "0 2 * * *"})
 	createFixtureBackup(t, "del-20261007", "del", "Completed", "2026-10-07T02:05:00Z")
 	createFixtureBackup(t, "del-20261008", "del", "Completed", "2026-10-08T02:05:00Z")
 	r := newBackupReconciler(testNow)
@@ -460,14 +463,14 @@ func TestBackupDeletionDeletesTheScheduleAndBackups(t *testing.T) {
 		}
 	}
 	reconcileVMB(t, r, "del")
-	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "del"}, &v1alpha1.VirtualMachineBackup{})
+	err = k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "del"}, &storagev1.VirtualMachineBackup{})
 	requireGone(t, err)
 }
 
 func TestBackupDeletionTimesOut(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "late-vm")
-	createVMB(t, "late", v1alpha1.VirtualMachineBackupSpec{VMRef: "late-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "late", storagev1.VirtualMachineBackupSpec{VMRef: "late-vm", Schedule: "0 2 * * *"})
 	createFixtureBackup(t, "late-20261008", "late", "Completed", "2026-10-08T02:05:00Z")
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "late")
@@ -477,7 +480,7 @@ func TestBackupDeletionTimesOut(t *testing.T) {
 	recorder := record.NewFakeRecorder(10)
 	late := &BackupReconciler{Client: k8sClient, Now: func() time.Time { return time.Now().Add(11 * time.Minute) }, Recorder: recorder}
 	reconcileVMB(t, late, "late")
-	err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "late"}, &v1alpha1.VirtualMachineBackup{})
+	err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "late"}, &storagev1.VirtualMachineBackup{})
 	requireGone(t, err)
 	events := drainEvents(recorder)
 	if len(events) != 1 || !strings.Contains(events[0], "BackupsLeftBehind") || !strings.Contains(events[0], "1") {
@@ -490,11 +493,11 @@ func TestBackupDeletionWithoutVelero(t *testing.T) {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	now := metav1.NewTime(testNow)
-	vmb := &v1alpha1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: projectNamespace, Finalizers: []string{BackupFinalizer}, DeletionTimestamp: &now}, Spec: v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default"}}
+	vmb := &storagev1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: projectNamespace, Finalizers: []string{BackupFinalizer}, DeletionTimestamp: &now}, Spec: storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default"}}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: projectNamespace, Labels: projectLabels}}
 	missing := func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
 		return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "velero.io", Kind: "Schedule"}}
@@ -504,14 +507,14 @@ func TestBackupDeletionWithoutVelero(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(vmb)}); err != nil {
 		t.Fatal(err)
 	}
-	err := c.Get(context.Background(), client.ObjectKeyFromObject(vmb), &v1alpha1.VirtualMachineBackup{})
+	err := c.Get(context.Background(), client.ObjectKeyFromObject(vmb), &storagev1.VirtualMachineBackup{})
 	requireGone(t, err)
 }
 
 func TestBackupScheduleRejectedByVelero(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "invalid-vm")
-	createVMB(t, "invalid", v1alpha1.VirtualMachineBackupSpec{VMRef: "invalid-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "invalid", storagev1.VirtualMachineBackupSpec{VMRef: "invalid-vm", Schedule: "0 2 * * *"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "invalid")
 	requireReady(t, getVMB(t, "invalid"), metav1.ConditionTrue, ReasonScheduled)
@@ -534,7 +537,7 @@ func TestBackupScheduleRejectedByVelero(t *testing.T) {
 func TestBackupRetriesAFailedDeleteRequest(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "retry-vm")
-	createVMB(t, "retry", v1alpha1.VirtualMachineBackupSpec{VMRef: "retry-vm", Schedule: "0 2 * * *", Keep: 1})
+	createVMB(t, "retry", storagev1.VirtualMachineBackupSpec{VMRef: "retry-vm", Schedule: "0 2 * * *", Keep: 1})
 	createFixtureBackup(t, "retry-20261007", "retry", "Completed", "2026-10-07T02:05:00Z")
 	createFixtureBackup(t, "retry-20261008", "retry", "Completed", "2026-10-08T02:05:00Z")
 	failed := DeleteBackupRequest(fixtureScope, "retry-20261007")
@@ -560,11 +563,11 @@ func TestBackupNamesAreLimitedTo63Characters(t *testing.T) {
 	ensureProject(t)
 	ctx := context.Background()
 	long := strings.Repeat("a", 64)
-	vmb := &v1alpha1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: long, Namespace: projectNamespace}, Spec: v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default"}}
+	vmb := &storagev1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: long, Namespace: projectNamespace}, Spec: storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default"}}
 	if err := k8sClient.Create(ctx, vmb); !apierrors.IsInvalid(err) {
 		t.Fatalf("a 64 character backup name must be invalid, got %v", err)
 	}
-	vmr := &v1alpha1.VirtualMachineRestore{ObjectMeta: metav1.ObjectMeta{Name: long, Namespace: projectNamespace}, Spec: v1alpha1.VirtualMachineRestoreSpec{BackupRef: "daily", Replace: true}}
+	vmr := &storagev1.VirtualMachineRestore{ObjectMeta: metav1.ObjectMeta{Name: long, Namespace: projectNamespace}, Spec: storagev1.VirtualMachineRestoreSpec{BackupRef: "daily", Replace: true}}
 	if err := k8sClient.Create(ctx, vmr); !apierrors.IsInvalid(err) {
 		t.Fatalf("a 64 character restore name must be invalid, got %v", err)
 	}
@@ -578,22 +581,22 @@ func TestBackupLabelsTheRootVolumeOfAVM(t *testing.T) {
 	setLocation(t, "Available")
 	ensureProject(t)
 	ctx := context.Background()
-	root := &v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Name: "boot-root", Namespace: projectNamespace}, Spec: v1alpha1.VolumeSpec{SizeGi: 5}}
+	root := &storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Name: "boot-root", Namespace: projectNamespace}, Spec: storagev1.VolumeSpec{SizeGi: 5}}
 	if err := k8sClient.Create(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	vm := &v1alpha1.VirtualMachine{
+	vm := &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: "boot-vm", Namespace: projectNamespace},
-		Spec:       v1alpha1.VirtualMachineSpec{InstanceType: "small", RootDisk: v1alpha1.VMRootDisk{VolumeRef: "boot-root"}},
+		Spec:       computev1.VirtualMachineSpec{InstanceType: "small", RootDisk: computev1.VMRootDisk{VolumeRef: "boot-root"}},
 	}
 	if err := k8sClient.Create(ctx, vm); err != nil {
 		t.Fatal(err)
 	}
-	createVMB(t, "boot-once", v1alpha1.VirtualMachineBackupSpec{VMRef: "boot-vm"})
+	createVMB(t, "boot-once", storagev1.VirtualMachineBackupSpec{VMRef: "boot-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "boot-once")
 	reconcileVMB(t, r, "boot-once")
-	labeled := &v1alpha1.Volume{}
+	labeled := &storagev1.Volume{}
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: projectNamespace, Name: "boot-root"}, labeled); err != nil || labeled.Labels[BackupVMLabel] != "boot-vm" {
 		t.Fatalf("root volume labels %v %v", labeled.Labels, err)
 	}
@@ -603,22 +606,22 @@ func TestBackupUnlabelsAVolumeThatLeftTheVM(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "swap-vm", "swap-data")
 	ctx := context.Background()
-	stale := &v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Name: "swap-old", Namespace: projectNamespace, Labels: map[string]string{BackupVMLabel: "swap-vm"}}, Spec: v1alpha1.VolumeSpec{SizeGi: 5}}
+	stale := &storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Name: "swap-old", Namespace: projectNamespace, Labels: map[string]string{BackupVMLabel: "swap-vm"}}, Spec: storagev1.VolumeSpec{SizeGi: 5}}
 	if err := k8sClient.Create(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
-	createVMB(t, "swap-once", v1alpha1.VirtualMachineBackupSpec{VMRef: "swap-vm"})
+	createVMB(t, "swap-once", storagev1.VirtualMachineBackupSpec{VMRef: "swap-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "swap-once")
 	reconcileVMB(t, r, "swap-once")
-	got := &v1alpha1.Volume{}
+	got := &storagev1.Volume{}
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: projectNamespace, Name: "swap-old"}, got); err != nil {
 		t.Fatal(err)
 	}
 	if _, labeled := got.Labels[BackupVMLabel]; labeled {
 		t.Fatalf("labels %v", got.Labels)
 	}
-	kept := &v1alpha1.Volume{}
+	kept := &storagev1.Volume{}
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: projectNamespace, Name: "swap-data"}, kept); err != nil || kept.Labels[BackupVMLabel] != "swap-vm" {
 		t.Fatalf("attached volume labels %v %v", kept.Labels, err)
 	}
@@ -628,7 +631,7 @@ func TestBackupKeepsTheLabelWhileAnInstanceMountsTheVolume(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "mount-vm", "mount-data")
 	ctx := context.Background()
-	old := &v1alpha1.Volume{ObjectMeta: metav1.ObjectMeta{Name: "mount-old", Namespace: projectNamespace, Labels: map[string]string{BackupVMLabel: "mount-vm"}}, Spec: v1alpha1.VolumeSpec{SizeGi: 5}}
+	old := &storagev1.Volume{ObjectMeta: metav1.ObjectMeta{Name: "mount-old", Namespace: projectNamespace, Labels: map[string]string{BackupVMLabel: "mount-vm"}}, Spec: storagev1.VolumeSpec{SizeGi: 5}}
 	if err := k8sClient.Create(ctx, old); err != nil {
 		t.Fatal(err)
 	}
@@ -644,11 +647,11 @@ func TestBackupKeepsTheLabelWhileAnInstanceMountsTheVolume(t *testing.T) {
 	if err := k8sClient.Create(ctx, vmi); err != nil {
 		t.Fatal(err)
 	}
-	createVMB(t, "mount-once", v1alpha1.VirtualMachineBackupSpec{VMRef: "mount-vm"})
+	createVMB(t, "mount-once", storagev1.VirtualMachineBackupSpec{VMRef: "mount-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "mount-once")
 	reconcileVMB(t, r, "mount-once")
-	got := &v1alpha1.Volume{}
+	got := &storagev1.Volume{}
 	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: projectNamespace, Name: "mount-old"}, got); err != nil || got.Labels[BackupVMLabel] != "mount-vm" {
 		t.Fatalf("labels while mounted %v %v", got.Labels, err)
 	}
@@ -670,7 +673,7 @@ func TestBackupKeepsTheLabelWhileAnInstanceMountsTheVolume(t *testing.T) {
 func TestBackupDeletionLetsGoOfTheBackupsOfAGoneTarget(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "gone-vm")
-	createVMB(t, "gone", v1alpha1.VirtualMachineBackupSpec{VMRef: "gone-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "gone", storagev1.VirtualMachineBackupSpec{VMRef: "gone-vm", Schedule: "0 2 * * *"})
 	createFixtureBackup(t, "gone-20261007", "gone", "Completed", "2026-10-07T02:05:00Z")
 	createFixtureBackup(t, "gone-20261008", "gone", "Completed", "2026-10-08T02:05:00Z")
 	r := newBackupReconciler(testNow)
@@ -687,7 +690,7 @@ func TestBackupDeletionLetsGoOfTheBackupsOfAGoneTarget(t *testing.T) {
 	recorder := record.NewFakeRecorder(10)
 	r.Recorder = recorder
 	reconcileVMB(t, r, "gone")
-	requireGone(t, k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "gone"}, &v1alpha1.VirtualMachineBackup{}))
+	requireGone(t, k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "gone"}, &storagev1.VirtualMachineBackup{}))
 	for _, id := range []string{"gone-20261007", "gone-20261008"} {
 		// The operator may not delete Velero backups; they stay.
 		if _, err := getVelero(t, "Backup", id); err != nil {
@@ -711,7 +714,7 @@ func TestBackupDeletionLetsGoOfTheBackupsOfAGoneTarget(t *testing.T) {
 func TestBackupDeletionThatKeepsFailingEndsAtTheTimeout(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "stuck-vm")
-	createVMB(t, "stuck", v1alpha1.VirtualMachineBackupSpec{VMRef: "stuck-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "stuck", storagev1.VirtualMachineBackupSpec{VMRef: "stuck-vm", Schedule: "0 2 * * *"})
 	createFixtureBackup(t, "stuck-20261008", "stuck", "Completed", "2026-10-08T02:05:00Z")
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "stuck")
@@ -739,7 +742,7 @@ func TestBackupDeletionThatKeepsFailingEndsAtTheTimeout(t *testing.T) {
 	failNextRequest()
 	late := &BackupReconciler{Client: k8sClient, Now: func() time.Time { return time.Now().Add(11 * time.Minute) }, Recorder: recorder}
 	reconcileVMB(t, late, "stuck")
-	requireGone(t, k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "stuck"}, &v1alpha1.VirtualMachineBackup{}))
+	requireGone(t, k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "stuck"}, &storagev1.VirtualMachineBackup{}))
 	events := strings.Join(drainEvents(recorder), "\n")
 	for _, want := range []string{ReasonDeletionFailed, "object store unreachable", ReasonLeftBehind} {
 		if !strings.Contains(events, want) {

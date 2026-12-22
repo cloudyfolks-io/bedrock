@@ -17,7 +17,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -56,7 +57,7 @@ func createOldImageUsers(t *testing.T, ctx context.Context, c client.Client) {
 		pod, done,
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"}, Spec: appsv1.DeploymentSpec{Replicas: ptr.To[int32](0), Selector: selector, Template: template(oldScaled)}},
 		&batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "default"}, Spec: batchv1.CronJobSpec{Schedule: "0 0 1 1 *", Suspend: ptr.To(true), JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: cronSpec}}}},
-		&v1alpha1.DatabaseVersion{ObjectMeta: metav1.ObjectMeta{Name: "valkey-9"}, Spec: v1alpha1.DatabaseVersionSpec{Engine: "valkey", Major: "9", Port: 6379, Image: oldCustom + "@sha256:" + strings.Repeat("a", 64)}},
+		&databasev1.DatabaseVersion{ObjectMeta: metav1.ObjectMeta{Name: "valkey-9"}, Spec: databasev1.DatabaseVersionSpec{Engine: "valkey", Major: "9", Port: 6379, Image: oldCustom + "@sha256:" + strings.Repeat("a", 64)}},
 		history("bedrock-system"),
 	} {
 		if err := c.Create(ctx, obj); err != nil {
@@ -86,15 +87,15 @@ func operatorClient(t *testing.T, ctx context.Context, admin client.Client, read
 	return reader("as-operator")
 }
 
-func oldImagesHost(name string, spec v1alpha1.ReleaseSpec, images ...string) *v1alpha1.Host {
-	return &v1alpha1.Host{
+func oldImagesHost(name string, spec platformv1.ReleaseSpec, images ...string) *platformv1.Host {
+	return &platformv1.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.HostSpec{Roles: []string{"control-plane"}},
-		Status:     v1alpha1.HostStatus{AgentVersion: spec.Version, K0sVersion: spec.K0sVersion, OlderImages: images},
+		Spec:       platformv1.HostSpec{Roles: []string{"control-plane"}},
+		Status:     platformv1.HostStatus{AgentVersion: spec.Version, K0sVersion: spec.K0sVersion, OlderImages: images},
 	}
 }
 
-func createHost(t *testing.T, ctx context.Context, c client.Client, host *v1alpha1.Host) {
+func createHost(t *testing.T, ctx context.Context, c client.Client, host *platformv1.Host) {
 	t.Helper()
 	status := host.Status
 	if err := c.Create(ctx, host); err != nil {
@@ -106,10 +107,10 @@ func createHost(t *testing.T, ctx context.Context, c client.Client, host *v1alph
 	}
 }
 
-func oldImagesOf(t *testing.T, ctx context.Context, c client.Client) *v1alpha1.OldImagesStatus {
+func oldImagesOf(t *testing.T, ctx context.Context, c client.Client) *platformv1.OldImagesStatus {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	return cluster.Status.OldImages
@@ -120,11 +121,11 @@ func TestOldImages(t *testing.T) {
 	ctx := context.Background()
 	bundle := testBundle(t)
 	createOldImageUsers(t, ctx, admin)
-	createClusterWithStatus(t, ctx, admin, v1alpha1.ClusterStatus{Version: bundle.Spec.Version})
+	createClusterWithStatus(t, ctx, admin, platformv1.ClusterStatus{Version: bundle.Spec.Version})
 	reader := operatorClient(t, ctx, admin, func(user string) client.Client { return impersonateAs(t, cfg, user, []string{"system:authenticated"}) })
 	now := time.Now().Truncate(time.Second)
 	old := &OldImages{Client: admin, Reader: reader, Bundle: bundle, Now: func() time.Time { return now }}
-	run := func() *v1alpha1.OldImagesStatus {
+	run := func() *platformv1.OldImagesStatus {
 		t.Helper()
 		if err := old.Run(ctx); err != nil {
 			t.Fatal(err)
@@ -150,7 +151,7 @@ func TestOldImages(t *testing.T) {
 	for _, kept := range got.Kept {
 		users[kept.Image] = strings.Join(kept.UsedBy, ",")
 	}
-	want := map[string]string{oldCron: "CronJob default/nightly", oldCustom: "DatabaseVersion.bedrock.cloudyfolks.io valkey-9", oldRunning: "Pod default/running", oldScaled: "Deployment default/web"}
+	want := map[string]string{oldCron: "CronJob default/nightly", oldCustom: "DatabaseVersion.database.cloudyfolks.io valkey-9", oldRunning: "Pod default/running", oldScaled: "Deployment default/web"}
 	if len(users) != len(want) {
 		t.Fatalf("kept %v", users)
 	}
@@ -160,9 +161,9 @@ func TestOldImages(t *testing.T) {
 		}
 	}
 
-	waits := func(change func(*v1alpha1.Host), message string) {
+	waits := func(change func(*platformv1.Host), message string) {
 		t.Helper()
-		var current v1alpha1.Host
+		var current platformv1.Host
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(host), &current); err != nil {
 			t.Fatal(err)
 		}
@@ -189,11 +190,11 @@ func TestOldImages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	waits(func(h *v1alpha1.Host) { h.Spec.Maintenance = true }, "in maintenance")
-	waits(func(h *v1alpha1.Host) {
-		h.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving, StartedAt: metav1.NewTime(now)}
+	waits(func(h *platformv1.Host) { h.Spec.Maintenance = true }, "in maintenance")
+	waits(func(h *platformv1.Host) {
+		h.Status.Maintenance = &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseLeaving, StartedAt: metav1.NewTime(now)}
 	}, "in maintenance")
-	waits(func(h *v1alpha1.Host) { h.Status.AgentVersion = "v0.0.1" }, "does not run release")
+	waits(func(h *platformv1.Host) { h.Status.AgentVersion = "v0.0.1" }, "does not run release")
 
 	// A kind that the operator does not know keeps every image.
 	crd := &apiextensionsv1.CustomResourceDefinition{
@@ -235,7 +236,7 @@ func TestOldImagesWaitsForTheRecordedRelease(t *testing.T) {
 	admin, _ := StartTestEnv(t)
 	ctx := context.Background()
 	bundle := testBundle(t)
-	createClusterWithStatus(t, ctx, admin, v1alpha1.ClusterStatus{Version: "v0.0.1"})
+	createClusterWithStatus(t, ctx, admin, platformv1.ClusterStatus{Version: "v0.0.1"})
 	createHost(t, ctx, admin, oldImagesHost("node-a", bundle.Spec, oldUnused))
 	old := &OldImages{Client: admin, Reader: admin, Bundle: bundle, Now: time.Now}
 	if err := old.Run(ctx); err != nil {

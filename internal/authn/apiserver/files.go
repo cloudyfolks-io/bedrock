@@ -8,7 +8,7 @@ import (
 	clientcmdv1 "k8s.io/client-go/tools/clientcmd/api/v1"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 const (
@@ -44,8 +44,8 @@ func AuthenticationConfig(in Inputs) ([]byte, error) {
 		"jwt": []any{map[string]any{
 			"issuer": issuer(in),
 			"claimMappings": map[string]any{
-				"username": map[string]any{"claim": "sub", "prefix": v1alpha1.AuthnPrefix},
-				"groups":   map[string]any{"claim": "groups", "prefix": v1alpha1.AuthnPrefix},
+				"username": map[string]any{"claim": "sub", "prefix": iamv1.AuthnPrefix},
+				"groups":   map[string]any{"claim": "groups", "prefix": iamv1.AuthnPrefix},
 			},
 		}},
 	})

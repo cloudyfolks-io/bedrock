@@ -17,7 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func snapshotInstanceType(obj *unstructured.Unstructured) string {
@@ -35,7 +36,7 @@ func waitUntilQuiet(t *testing.T, ctx context.Context, vmb string) {
 	const steady = 10
 	last, unchanged := "", 0
 	err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 30*time.Second, true, func(context.Context) (bool, error) {
-		current := &v1alpha1.VirtualMachineBackup{}
+		current := &storagev1.VirtualMachineBackup{}
 		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: projectNamespace, Name: vmb}, current); err != nil {
 			return false, nil
 		}
@@ -57,10 +58,10 @@ func waitUntilQuiet(t *testing.T, ctx context.Context, vmb string) {
 func TestVirtualMachineChangeQueuesItsBackups(t *testing.T) {
 	ensureProject(t)
 	for name, vm := range map[string]string{"watch-a": "watch-vm", "watch-b": "watch-vm", "watch-other": "other-vm"} {
-		createVMB(t, name, v1alpha1.VirtualMachineBackupSpec{VMRef: vm})
+		createVMB(t, name, storagev1.VirtualMachineBackupSpec{VMRef: vm})
 	}
 	r := newBackupReconciler(testNow)
-	vm := &v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "watch-vm", Namespace: projectNamespace}}
+	vm := &computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "watch-vm", Namespace: projectNamespace}}
 	var got []string
 	for _, request := range r.backupsOfVM(context.Background(), vm) {
 		if request.Namespace != projectNamespace {
@@ -77,7 +78,7 @@ func TestVirtualMachineChangeQueuesItsBackups(t *testing.T) {
 func TestVirtualMachineChangeRefreshesTheScheduleThroughTheWatch(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "live-vm")
-	createVMB(t, "live", v1alpha1.VirtualMachineBackupSpec{VMRef: "live-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "live", storagev1.VirtualMachineBackupSpec{VMRef: "live-vm", Schedule: "0 2 * * *"})
 	createFixtureBackup(t, "live-20261008", "live", "Completed", "2026-10-08T02:05:00Z")
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:     scheme,
@@ -109,6 +110,6 @@ func TestVirtualMachineChangeRefreshesTheScheduleThroughTheWatch(t *testing.T) {
 	}
 	waitForInstanceType("small")
 	waitUntilQuiet(t, ctx, "live")
-	updateVM(t, "live-vm", func(vm *v1alpha1.VirtualMachine) { vm.Spec.InstanceType = "large" })
+	updateVM(t, "live-vm", func(vm *computev1.VirtualMachine) { vm.Spec.InstanceType = "large" })
 	waitForInstanceType("large")
 }

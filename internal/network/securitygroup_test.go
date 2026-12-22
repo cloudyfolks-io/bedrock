@@ -10,22 +10,22 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
 const sgNamespace = "t1-prod"
 
-func tcpRule(port int32, cidr string) v1alpha1.SecurityGroupRule {
-	return v1alpha1.SecurityGroupRule{Protocol: "tcp", Port: port, CIDR: cidr}
+func tcpRule(port int32, cidr string) networkv1.SecurityGroupRule {
+	return networkv1.SecurityGroupRule{Protocol: "tcp", Port: port, CIDR: cidr}
 }
 
-func normalized(t *testing.T, rules ...v1alpha1.SecurityGroupRule) []Rule {
+func normalized(t *testing.T, rules ...networkv1.SecurityGroupRule) []Rule {
 	t.Helper()
 	return NormalizeRules(rules)
 }
 
-func fabricRules(t *testing.T, rules ...v1alpha1.SecurityGroupRule) []fabric.SGRule {
+func fabricRules(t *testing.T, rules ...networkv1.SecurityGroupRule) []fabric.SGRule {
 	t.Helper()
 	got, violation := FabricRules(sgNamespace, normalized(t, rules...))
 	if violation != nil {
@@ -43,28 +43,28 @@ func TestFabricRulesAddressRule(t *testing.T) {
 }
 
 func TestFabricRulesPortRange(t *testing.T) {
-	got := fabricRules(t, v1alpha1.SecurityGroupRule{Protocol: "udp", Port: 5000, EndPort: 5010, CIDR: "10.0.0.0/8"})
+	got := fabricRules(t, networkv1.SecurityGroupRule{Protocol: "udp", Port: 5000, EndPort: 5010, CIDR: "10.0.0.0/8"})
 	if got[0].PortMin != 5000 || got[0].PortMax != 5010 {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestFabricRulesICMPAndAllHaveNoPorts(t *testing.T) {
-	got := fabricRules(t, v1alpha1.SecurityGroupRule{Protocol: "icmp", CIDR: "10.0.0.0/8"}, v1alpha1.SecurityGroupRule{CIDR: "10.1.0.0/16"})
+	got := fabricRules(t, networkv1.SecurityGroupRule{Protocol: "icmp", CIDR: "10.0.0.0/8"}, networkv1.SecurityGroupRule{CIDR: "10.1.0.0/16"})
 	if got[0].Protocol != "icmp" || got[1].Protocol != "all" || got[0].PortMin != 0 || got[1].PortMax != 0 {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestFabricRulesSecurityGroupRef(t *testing.T) {
-	got := fabricRules(t, v1alpha1.SecurityGroupRule{Protocol: "tcp", Port: 5432, SecurityGroupRef: "web"})
+	got := fabricRules(t, networkv1.SecurityGroupRule{Protocol: "tcp", Port: 5432, SecurityGroupRef: "web"})
 	if got[0].RemoteType != "securityGroup" || got[0].RemoteSecurityGroup != FabricName(sgNamespace, "web") || got[0].RemoteAddress != "" {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestFabricRulesRefuseIPv6(t *testing.T) {
-	_, v := FabricRules(sgNamespace, normalized(t, v1alpha1.SecurityGroupRule{CIDR: "fd00::/64"}))
+	_, v := FabricRules(sgNamespace, normalized(t, networkv1.SecurityGroupRule{CIDR: "fd00::/64"}))
 	if v == nil || v.Reason != ReasonUnsupported || !strings.Contains(v.Message, "IPv6") {
 		t.Fatalf("violation %+v", v)
 	}
@@ -290,8 +290,8 @@ func probeGrid() []Probe {
 	return probes
 }
 
-func ruleSets() [][]v1alpha1.SecurityGroupRule {
-	return [][]v1alpha1.SecurityGroupRule{
+func ruleSets() [][]networkv1.SecurityGroupRule {
+	return [][]networkv1.SecurityGroupRule{
 		nil,
 		{tcpRule(443, "0.0.0.0/0")},
 		{tcpRule(22, "10.0.0.0/8")},
@@ -329,7 +329,7 @@ func lowerProtocol(p Probe) Probe {
 	return p
 }
 
-func oracleFor(t *testing.T, set []v1alpha1.SecurityGroupRule, direction string) ([]fabric.SGRule, *networkingv1.NetworkPolicy) {
+func oracleFor(t *testing.T, set []networkv1.SecurityGroupRule, direction string) ([]fabric.SGRule, *networkingv1.NetworkPolicy) {
 	t.Helper()
 	rules := NormalizeRules(set)
 	fabricSet, violation := FabricRules(sgNamespace, rules)
@@ -375,7 +375,7 @@ func TestPolicyMirrorsTheFabricGroupForTCPAndUDP(t *testing.T) {
 }
 
 func TestPolicyRendersPortRanges(t *testing.T) {
-	np := PolicyFor(sgNamespace, "web", normalized(t, v1alpha1.SecurityGroupRule{Protocol: "tcp", Port: 80, EndPort: 90, CIDR: "10.0.0.0/8"}), nil, nil)
+	np := PolicyFor(sgNamespace, "web", normalized(t, networkv1.SecurityGroupRule{Protocol: "tcp", Port: 80, EndPort: 90, CIDR: "10.0.0.0/8"}), nil, nil)
 	port := np.Spec.Ingress[0].Ports[0]
 	if port.Port == nil || *port.Port != intstr.FromInt32(80) || port.EndPort == nil || *port.EndPort != 90 || *port.Protocol != "TCP" {
 		t.Fatalf("port %+v", port)
@@ -386,7 +386,7 @@ func TestPolicyRendersPortRanges(t *testing.T) {
 }
 
 func TestPolicyOmitsICMPRules(t *testing.T) {
-	np := PolicyFor(sgNamespace, "web", normalized(t, v1alpha1.SecurityGroupRule{Protocol: "icmp", CIDR: "10.0.0.0/8"}), nil, nil)
+	np := PolicyFor(sgNamespace, "web", normalized(t, networkv1.SecurityGroupRule{Protocol: "icmp", CIDR: "10.0.0.0/8"}), nil, nil)
 	if len(np.Spec.Ingress) != 0 {
 		t.Fatalf("ingress %+v", np.Spec.Ingress)
 	}

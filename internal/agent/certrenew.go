@@ -10,7 +10,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 // certRenewMarker holds the last grant of a certificate renewal this host
@@ -24,21 +24,21 @@ const certRenewMarker = "var/lib/bedrock/certificate-renew"
 // restart renews them for another year. It then waits until the new
 // certificates are on disk and the local API server and etcd answer.
 func RenewCertificates(ctx context.Context, c client.Client, deps Deps) error {
-	var own v1alpha1.Host
+	var own platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: deps.Node}, &own); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if !certRenewWanted(own, deps) {
 		return nil
 	}
-	return renewCertificates(ctx, deps, own.Annotations[v1alpha1.AnnotationCertificateRenew])
+	return renewCertificates(ctx, deps, own.Annotations[platformv1.AnnotationCertificateRenew])
 }
 
-func certRenewWanted(own v1alpha1.Host, deps Deps) bool {
-	if !v1alpha1.HostHasRole(own, v1alpha1.RoleControlPlane) || !v1alpha1.CertificateRenewGrantFresh(own, deps.Now()) {
+func certRenewWanted(own platformv1.Host, deps Deps) bool {
+	if !platformv1.HostHasRole(own, platformv1.RoleControlPlane) || !platformv1.CertificateRenewGrantFresh(own, deps.Now()) {
 		return false
 	}
-	return readCertRenewMarker(deps.Root) != own.Annotations[v1alpha1.AnnotationCertificateRenew]
+	return readCertRenewMarker(deps.Root) != own.Annotations[platformv1.AnnotationCertificateRenew]
 }
 
 func renewCertificates(ctx context.Context, deps Deps, grant string) error {
@@ -50,7 +50,7 @@ func renewCertificates(ctx context.Context, deps Deps, grant string) error {
 	if _, err := deps.Exec.Run(ctx, "systemctl", "restart", "--no-block", k0sControllerUnit); err != nil {
 		return fmt.Errorf("certificates: restart %s: %w", k0sControllerUnit, err)
 	}
-	renewBy := deps.Now().Add(v1alpha1.CertificateRenewBefore)
+	renewBy := deps.Now().Add(platformv1.CertificateRenewBefore)
 	observed, err := waitClear(ctx, deps.K0sTimeout, deps.K0sPoll, func(probeCtx context.Context) string {
 		return certRenewProblem(probeCtx, deps, renewBy)
 	})

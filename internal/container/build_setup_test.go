@@ -11,7 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
@@ -19,7 +19,7 @@ import (
 
 func buildPhase(t *testing.T, c client.Client, namespace, name string) (string, string) {
 	t.Helper()
-	var build v1alpha1.Build
+	var build computev1.Build
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &build); err != nil {
 		return "", ""
 	}
@@ -39,12 +39,12 @@ func TestSetupRunsBuildsAndFollowsTheirJobs(t *testing.T) {
 	createBuild(t, c, ns, "shop", noBuildMutation)
 	eventually(t, "the disabled gate", func() bool {
 		phase, reason := buildPhase(t, c, ns, "shop")
-		return phase == v1alpha1.BuildPhasePending && reason == ReasonBuildDisabled
+		return phase == computev1.BuildPhasePending && reason == ReasonBuildDisabled
 	})
 	setSetting(t, c, SettingBuildEnabled, "true")
 	eventually(t, "the subnet gate", func() bool {
 		phase, reason := buildPhase(t, c, ns, "shop")
-		return phase == v1alpha1.BuildPhasePending && reason == ReasonSubnetNotFound
+		return phase == computev1.BuildPhasePending && reason == ReasonSubnetNotFound
 	})
 
 	createSubnet(t, c, ns, "default", metav1.ConditionTrue)
@@ -54,13 +54,13 @@ func TestSetupRunsBuildsAndFollowsTheirJobs(t *testing.T) {
 	})
 	eventually(t, "the starting build", func() bool {
 		phase, reason := buildPhase(t, c, ns, "shop")
-		return phase == v1alpha1.BuildPhasePending && reason == ReasonStarting
+		return phase == computev1.BuildPhasePending && reason == ReasonStarting
 	})
 
 	completeJob(t, c, ns, "shop")
 	eventually(t, "the finished build", func() bool {
 		phase, _ := buildPhase(t, c, ns, "shop")
-		return phase == v1alpha1.BuildPhaseSucceeded
+		return phase == computev1.BuildPhaseSucceeded
 	})
 }
 
@@ -112,7 +112,7 @@ func testManagedEgressWatch(t *testing.T, pending string) {
 	createBuild(t, c, ns, "shop", withoutSubnet)
 	eventually(t, "the managed egress gate", func() bool {
 		phase, reason := buildPhase(t, c, ns, "shop")
-		return phase == v1alpha1.BuildPhasePending && reason == ReasonManagedEgressNotConfigured
+		return phase == computev1.BuildPhasePending && reason == ReasonManagedEgressNotConfigured
 	})
 	requireNoJob(t, c, ns, "shop")
 	switch pending {
@@ -153,13 +153,13 @@ func TestBuildManagedEgressWatch(t *testing.T) {
 	project := createBuild(t, c, "acme-web", "project", noBuildMutation)
 	started := createBuild(t, c, "acme-api", "started", withoutSubnet)
 	createBuild(t, c, "acme-web", "ungated", withoutSubnet)
-	for _, build := range []*v1alpha1.Build{&pending, &project, &started} {
-		updateStatus(t, c, build, func(b *v1alpha1.Build) {
-			b.Status.Phase = v1alpha1.BuildPhasePending
+	for _, build := range []*computev1.Build{&pending, &project, &started} {
+		updateStatus(t, c, build, func(b *computev1.Build) {
+			b.Status.Phase = computev1.BuildPhasePending
 			b.Status.Reason = ReasonManagedEgressNotConfigured
 		})
 	}
-	updateStatus(t, c, &started, func(b *v1alpha1.Build) { b.Status.JobName = b.Name })
+	updateStatus(t, c, &started, func(b *computev1.Build) { b.Status.JobName = b.Name })
 	workload := ready.DeepCopy()
 	workload.SetName(network.TenantWorkloadSubnet)
 	if !changes.Create(event.CreateEvent{Object: workload}) {

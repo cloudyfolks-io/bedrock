@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "network.cloudyfolks.io/v1alpha1",
   "kind": "LoadBalancerList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "network.cloudyfolks.io/v1alpha1",
       "kind": "LoadBalancer",
       "metadata": {
         "name": "web-lb",

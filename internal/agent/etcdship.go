@@ -20,7 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	backupapi "github.com/cloudyfolks-io/bedrock/internal/backup"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/seal"
@@ -50,11 +50,11 @@ type shipState struct {
 }
 
 func RunEtcdShip(ctx context.Context, c client.Client, deps Deps) error {
-	var own v1alpha1.Host
+	var own platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: deps.Node}, &own); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if !v1alpha1.HostHasRole(own, v1alpha1.RoleControlPlane) {
+	if !platformv1.HostHasRole(own, platformv1.RoleControlPlane) {
 		return nil
 	}
 	previous := readShipState(deps.Root)
@@ -186,7 +186,7 @@ func shipCondition(deps Deps, generation int64) []metav1.Condition {
 	if state.Reason == "" {
 		return nil
 	}
-	return []metav1.Condition{condition(v1alpha1.ConditionEtcdOffClusterCopy, metav1.ConditionFalse, state.Reason, state.Message, generation)}
+	return []metav1.Condition{condition(platformv1.ConditionEtcdOffClusterCopy, metav1.ConditionFalse, state.Reason, state.Message, generation)}
 }
 
 func readShipState(root string) shipState {
@@ -228,7 +228,7 @@ func removeShipState(root string) error {
 }
 
 func settingValue(ctx context.Context, c client.Client, key string) (string, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(ctx, client.ObjectKey{Name: key}, &setting); client.IgnoreNotFound(err) != nil {
 		return "", err
 	}

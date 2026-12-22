@@ -11,7 +11,7 @@ import VolumeDetailPage from "./VolumeDetailPage";
 import VolumesPage from "./VolumesPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumes";
+const base = "/apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumes";
 const list = volumes as unknown as KubeList;
 
 function render(route = "/p/web/volumes", allow = (_check: Check) => true) {

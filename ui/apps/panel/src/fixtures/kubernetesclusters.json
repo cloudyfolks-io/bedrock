@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "compute.cloudyfolks.io/v1alpha1",
   "kind": "KubernetesClusterList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "KubernetesCluster",
       "metadata": {
         "name": "prod",
@@ -91,7 +91,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "KubernetesCluster",
       "metadata": {
         "name": "staging",

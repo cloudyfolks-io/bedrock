@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
 	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
@@ -20,9 +20,9 @@ import (
 
 func primaryGVK(kind string) schema.GroupVersionKind {
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.ClusterGVK
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.DeploymentGVK
 	}
 	return ClusterGVK
@@ -30,9 +30,9 @@ func primaryGVK(kind string) schema.GroupVersionKind {
 
 func renderFor(kind string, spec engine.Spec) ([]*unstructured.Unstructured, error) {
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.Render(spec)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.Render(spec)
 	}
 	return postgres.Render(spec)
@@ -40,9 +40,9 @@ func renderFor(kind string, spec engine.Spec) ([]*unstructured.Unstructured, err
 
 func healthFor(kind string, obj *unstructured.Unstructured) engine.Health {
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.Health(obj)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.Health(obj)
 	}
 	return postgres.Health(obj)
@@ -51,9 +51,9 @@ func healthFor(kind string, obj *unstructured.Unstructured) engine.Health {
 func readyInstances(kind string, obj *unstructured.Unstructured) int32 {
 	path := []string{"status", "readyInstances"}
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		path = []string{"status", "mysql", "ready"}
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		path = []string{"status", "readyReplicas"}
 	}
 	ready, _, _ := unstructured.NestedInt64(obj.Object, path...)
@@ -62,10 +62,10 @@ func readyInstances(kind string, obj *unstructured.Unstructured) int32 {
 
 func reportedImage(kind string, obj *unstructured.Unstructured) string {
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		image, _, _ := unstructured.NestedString(obj.Object, "spec", "mysql", "image")
 		return image
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		containers, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")
 		for _, item := range containers {
 			if container, ok := item.(map[string]any); ok && container["name"] == "valkey" {
@@ -81,9 +81,9 @@ func reportedImage(kind string, obj *unstructured.Unstructured) string {
 
 func backupGVK(kind string) (schema.GroupVersionKind, bool) {
 	switch kind {
-	case v1alpha1.DatabaseEnginePostgreSQL:
+	case databasev1.DatabaseEnginePostgreSQL:
 		return BackupGVK, true
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.BackupGVK, true
 	}
 	return schema.GroupVersionKind{}, false
@@ -153,8 +153,8 @@ func (r *Reconciler) expansionAllowed(ctx context.Context) (bool, error) {
 	return err == nil && class.AllowVolumeExpansion != nil && *class.AllowVolumeExpansion, err
 }
 
-func (r *Reconciler) upgradeTargets(ctx context.Context, db v1alpha1.Database, appliedVersion string) ([]string, error) {
-	var current v1alpha1.DatabaseVersion
+func (r *Reconciler) upgradeTargets(ctx context.Context, db databasev1.Database, appliedVersion string) ([]string, error) {
+	var current databasev1.DatabaseVersion
 	err := r.Live.Get(ctx, client.ObjectKey{Name: db.Spec.Engine + "-" + appliedVersion}, &current)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
@@ -164,7 +164,7 @@ func (r *Reconciler) upgradeTargets(ctx context.Context, db v1alpha1.Database, a
 	}
 	var targets []string
 	for _, major := range current.Spec.UpgradeTo {
-		var target v1alpha1.DatabaseVersion
+		var target databasev1.DatabaseVersion
 		err := r.Live.Get(ctx, client.ObjectKey{Name: db.Spec.Engine + "-" + major}, &target)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, err
@@ -200,19 +200,19 @@ func (r *Reconciler) operationFacts(ctx context.Context, in *flow) (OperationFac
 func liveInstances(kind string, obj *unstructured.Unstructured) int {
 	path := []string{"spec", "instances"}
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		path = []string{"spec", "mysql", "size"}
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return 0
 	}
 	have, _, _ := unstructured.NestedInt64(obj.Object, path...)
 	return int(have)
 }
 
-func appliedOf(db v1alpha1.Database) v1alpha1.DatabaseApplied {
-	return v1alpha1.DatabaseApplied{
+func appliedOf(db databasev1.Database) databasev1.DatabaseApplied {
+	return databasev1.DatabaseApplied{
 		Class: db.Spec.Class, Version: db.Spec.Version, StorageGi: db.Spec.StorageGi, Suspended: db.Spec.Suspended,
-		RestartToken: db.Annotations[v1alpha1.AnnotationRestart],
+		RestartToken: db.Annotations[databasev1.AnnotationRestart],
 	}
 }
 
@@ -225,7 +225,7 @@ func hasStep(steps []Step, want Step) bool {
 	return false
 }
 
-func imageFor(db v1alpha1.Database, catalogImage string, plan Result) string {
+func imageFor(db databasev1.Database, catalogImage string, plan Result) string {
 	appliedVersion := db.Spec.Version
 	if db.Status.Applied != nil {
 		appliedVersion = db.Status.Applied.Version

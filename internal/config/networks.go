@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -60,7 +60,7 @@ func DefaultNetworks() Networks {
 
 // NetworksOf returns the networks of an init config. An empty field keeps
 // the default.
-func NetworksOf(cfg v1alpha1.ClusterConfig) Networks {
+func NetworksOf(cfg platformv1.ClusterConfig) Networks {
 	fabric := cfg.Spec.Network.Fabric
 	return Networks{
 		Pod:     cmp.Or(fabric.PodCIDR, DefaultPodCIDR),
@@ -71,7 +71,7 @@ func NetworksOf(cfg v1alpha1.ClusterConfig) Networks {
 
 // ClusterNetworksOf returns the networks recorded in the Cluster. A cluster
 // installed before the networks were recorded has the defaults.
-func ClusterNetworksOf(spec v1alpha1.ClusterSpec) Networks {
+func ClusterNetworksOf(spec platformv1.ClusterSpec) Networks {
 	return Networks{
 		Pod:     cmp.Or(spec.PodCIDR, DefaultPodCIDR),
 		Service: cmp.Or(spec.ServiceCIDR, DefaultServiceCIDR),

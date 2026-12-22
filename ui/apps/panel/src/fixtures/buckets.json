@@ -1,0 +1,46 @@
+{
+  "apiVersion": "storage.cloudyfolks.io/v1alpha1",
+  "kind": "BucketList",
+  "metadata": {
+    "resourceVersion": "100"
+  },
+  "items": [
+    {
+      "apiVersion": "storage.cloudyfolks.io/v1alpha1",
+      "kind": "Bucket",
+      "metadata": {
+        "name": "assets",
+        "uid": "uid-bucket-assets",
+        "resourceVersion": "100",
+        "creationTimestamp": "2026-10-01T10:00:00Z",
+        "namespace": "acme-web"
+      },
+      "spec": {
+        "bucketName": "acme-web-assets",
+        "versioning": true,
+        "quota": {
+          "bytes": "100Gi",
+          "objects": 1000000
+        }
+      },
+      "status": {
+        "bucketName": "acme-web-assets",
+        "endpoint": "https://s3.lab.example.test",
+        "usage": {
+          "bytes": 5368709120,
+          "objects": 42,
+          "sampledAt": "2026-10-01T10:05:00Z"
+        },
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "reason": "Ready",
+            "message": "",
+            "lastTransitionTime": "2026-10-01T10:00:00Z"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func alertsNamed(t *testing.T, rule string) map[string]map[string]any {
@@ -126,7 +126,7 @@ func TestCertificateRenewalStalledAlertFiresBetweenTheRenewalAndTheExpiryAlert(t
 	if severity := alert["labels"].(map[string]any)["severity"]; severity != "warning" {
 		t.Errorf("severity %v", severity)
 	}
-	if renew := v1alpha1.CertificateRenewBefore; renew <= 45*24*time.Hour {
+	if renew := platformv1.CertificateRenewBefore; renew <= 45*24*time.Hour {
 		t.Errorf("the renewal starts at %s: the alert at 45 days must leave it time", renew)
 	}
 }

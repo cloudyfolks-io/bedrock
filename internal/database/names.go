@@ -1,14 +1,14 @@
 package database
 
 import (
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
-	PlatformNamespace = v1alpha1.DatabasePlatformNamespace
+	PlatformNamespace = databasev1.DatabasePlatformNamespace
 	Kind              = "Database"
-	QuotaName         = v1alpha1.DatabaseQuotaName
+	QuotaName         = databasev1.DatabaseQuotaName
 	EnginesPolicy     = "engines"
 
 	LabelManagedBy  = "app.kubernetes.io/managed-by"

@@ -7,7 +7,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
 )
 
@@ -15,9 +16,9 @@ var (
 	PodMonitorGVK = schema.GroupVersionKind{Group: "monitoring.coreos.com", Version: "v1", Kind: "PodMonitor"}
 
 	engineAddons = map[string]string{
-		v1alpha1.DatabaseEnginePostgreSQL: "cnpg",
-		v1alpha1.DatabaseEngineMySQL:      "percona-ps",
-		v1alpha1.DatabaseEngineValkey:     "",
+		databasev1.DatabaseEnginePostgreSQL: "cnpg",
+		databasev1.DatabaseEngineMySQL:      "percona-ps",
+		databasev1.DatabaseEngineValkey:     "",
 	}
 )
 
@@ -42,7 +43,7 @@ func engineAvailable(ctx context.Context, c client.Reader, engine string) (bool,
 	if name == "" {
 		return true, nil
 	}
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	err := c.Get(ctx, client.ObjectKey{Name: name}, &addon)
 	if apierrors.IsNotFound(err) {
 		return false, nil

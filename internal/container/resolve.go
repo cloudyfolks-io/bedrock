@@ -13,7 +13,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -42,12 +46,12 @@ type Resolver struct {
 
 type resolved struct {
 	RenderInput
-	subnet v1alpha1.Subnet
+	subnet networkv1.Subnet
 }
 
-type resolveStep func(ctx context.Context, c v1alpha1.Container, in resolved) (resolved, *Gate, error)
+type resolveStep func(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error)
 
-func SubnetName(spec v1alpha1.ContainerSpec) string {
+func SubnetName(spec computev1.ContainerSpec) string {
 	if spec.Network.SubnetRef == "" {
 		return DefaultSubnetName
 	}
@@ -58,7 +62,7 @@ func notFound(err error) bool {
 	return apierrors.IsNotFound(err) || meta.IsNoMatchError(err)
 }
 
-func (r Resolver) Resolve(ctx context.Context, c v1alpha1.Container, labels map[string]string) (RenderInput, *Gate, error) {
+func (r Resolver) Resolve(ctx context.Context, c computev1.Container, labels map[string]string) (RenderInput, *Gate, error) {
 	in := resolved{RenderInput: RenderInput{Container: c, Labels: labels}}
 	steps := []resolveStep{r.stepSubnet, r.stepAddress, r.stepSecurityGroups, r.stepDefaultGroup, r.stepVolumes, r.stepRuntime, r.stepPullSecrets}
 	for _, step := range steps {
@@ -71,7 +75,7 @@ func (r Resolver) Resolve(ctx context.Context, c v1alpha1.Container, labels map[
 	return in.RenderInput, nil, nil
 }
 
-func (r Resolver) stepSubnet(ctx context.Context, c v1alpha1.Container, in resolved) (resolved, *Gate, error) {
+func (r Resolver) stepSubnet(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error) {
 	name := SubnetName(c.Spec)
 	subnet, cfg, gate, err := r.resolveSubnet(ctx, c.Namespace, name)
 	if err != nil || gate != nil {
@@ -83,7 +87,7 @@ func (r Resolver) stepSubnet(ctx context.Context, c v1alpha1.Container, in resol
 		return in, nil, err
 	}
 	if c.Spec.Probes != nil && in.NIC.Class == "" {
-		for _, probe := range []*v1alpha1.ContainerProbe{c.Spec.Probes.Liveness, c.Spec.Probes.Readiness} {
+		for _, probe := range []*computev1.ContainerProbe{c.Spec.Probes.Liveness, c.Spec.Probes.Readiness} {
 			if probe != nil && (probe.HTTPGet != nil || probe.TCPSocket != nil || probe.GRPC != nil) {
 				return in, gateOf(ReasonInvalidSpec, "network probes need the tenant management network"), nil
 			}
@@ -93,8 +97,8 @@ func (r Resolver) stepSubnet(ctx context.Context, c v1alpha1.Container, in resol
 	return in, nil, nil
 }
 
-func (r Resolver) resolveSubnet(ctx context.Context, namespace, name string) (v1alpha1.Subnet, network.Config, *Gate, error) {
-	var subnet v1alpha1.Subnet
+func (r Resolver) resolveSubnet(ctx context.Context, namespace, name string) (networkv1.Subnet, network.Config, *Gate, error) {
+	var subnet networkv1.Subnet
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &subnet)
 	if notFound(err) {
 		return subnet, network.Config{}, gateOf(ReasonSubnetNotFound, "the subnet %q does not exist", name), nil
@@ -102,10 +106,10 @@ func (r Resolver) resolveSubnet(ctx context.Context, namespace, name string) (v1
 	if err != nil {
 		return subnet, network.Config{}, nil, err
 	}
-	if !meta.IsStatusConditionTrue(subnet.Status.Conditions, v1alpha1.ConditionReady) {
+	if !meta.IsStatusConditionTrue(subnet.Status.Conditions, commonv1.ConditionReady) {
 		return subnet, network.Config{}, gateOf(ReasonSubnetNotReady, "the subnet %q is not ready", name), nil
 	}
-	var parent v1alpha1.Network
+	var parent networkv1.Network
 	err = r.Client.Get(ctx, client.ObjectKey{Name: subnet.Spec.NetworkRef}, &parent)
 	if err != nil && !notFound(err) {
 		return subnet, network.Config{}, nil, err
@@ -120,14 +124,14 @@ func (r Resolver) resolveSubnet(ctx context.Context, namespace, name string) (v1
 	return subnet, cfg, nil, nil
 }
 
-func DNSServersOf(subnet v1alpha1.Subnet, fallback []string) []string {
+func DNSServersOf(subnet networkv1.Subnet, fallback []string) []string {
 	if len(subnet.Spec.DNSServers) > 0 {
 		return slices.Clone(subnet.Spec.DNSServers)
 	}
 	return slices.Clone(fallback)
 }
 
-func (r Resolver) stepAddress(ctx context.Context, c v1alpha1.Container, in resolved) (resolved, *Gate, error) {
+func (r Resolver) stepAddress(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error) {
 	addresses := PinnedAddresses(c.Spec)
 	if len(addresses) == 0 {
 		return in, nil, nil
@@ -137,7 +141,7 @@ func (r Resolver) stepAddress(ctx context.Context, c v1alpha1.Container, in reso
 			return in, &Gate{Reason: violation.Reason, Message: violation.Message}, nil
 		}
 	}
-	var containers v1alpha1.ContainerList
+	var containers computev1.ContainerList
 	if err := r.Client.List(ctx, &containers, client.InNamespace(c.Namespace)); err != nil {
 		return in, nil, err
 	}
@@ -160,7 +164,7 @@ func (r Resolver) stepAddress(ctx context.Context, c v1alpha1.Container, in reso
 	return in, nil, nil
 }
 
-func pinnedBy(containers []v1alpha1.Container, c v1alpha1.Container) (string, string, bool) {
+func pinnedBy(containers []computev1.Container, c computev1.Container) (string, string, bool) {
 	mine := PinnedAddresses(c.Spec)
 	for index := range containers {
 		other := containers[index]
@@ -181,7 +185,7 @@ func heldByOther(ips []*unstructured.Unstructured, address, namespace string, ow
 	})
 }
 
-func (r Resolver) podNames(ctx context.Context, c v1alpha1.Container) ([]string, error) {
+func (r Resolver) podNames(ctx context.Context, c computev1.Container) ([]string, error) {
 	pods, err := network.PodsOfContainer(ctx, r.Client, c)
 	if err != nil {
 		return nil, err
@@ -193,11 +197,11 @@ func (r Resolver) podNames(ctx context.Context, c v1alpha1.Container) ([]string,
 	return names, nil
 }
 
-func (r Resolver) stepSecurityGroups(ctx context.Context, c v1alpha1.Container, in resolved) (resolved, *Gate, error) {
+func (r Resolver) stepSecurityGroups(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error) {
 	for _, name := range c.Spec.Network.SecurityGroups {
-		var group v1alpha1.SecurityGroup
+		var group networkv1.SecurityGroup
 		err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: name}, &group)
-		if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(group.Status.Conditions, v1alpha1.ConditionReady)) {
+		if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(group.Status.Conditions, commonv1.ConditionReady)) {
 			return in, gateOf(ReasonSecurityGroupNotReady, "the security group %q is not ready", name), nil
 		}
 		if err != nil {
@@ -207,7 +211,7 @@ func (r Resolver) stepSecurityGroups(ctx context.Context, c v1alpha1.Container, 
 	return in, nil, nil
 }
 
-func (r Resolver) stepDefaultGroup(ctx context.Context, c v1alpha1.Container, in resolved) (resolved, *Gate, error) {
+func (r Resolver) stepDefaultGroup(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error) {
 	if len(c.Spec.Network.SecurityGroups) > 0 {
 		return in, nil, nil
 	}
@@ -226,20 +230,20 @@ func (r Resolver) defaultGroupGate(ctx context.Context, namespace string) (*Gate
 	return nil, err
 }
 
-func (r Resolver) stepVolumes(ctx context.Context, c v1alpha1.Container, in resolved) (resolved, *Gate, error) {
+func (r Resolver) stepVolumes(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error) {
 	if len(c.Spec.Volumes) == 0 {
 		return in, nil, nil
 	}
-	var vms v1alpha1.VirtualMachineList
+	var vms computev1.VirtualMachineList
 	if err := r.Client.List(ctx, &vms, client.InNamespace(c.Namespace)); err != nil {
 		return in, nil, err
 	}
-	var containers v1alpha1.ContainerList
+	var containers computev1.ContainerList
 	if err := r.Client.List(ctx, &containers, client.InNamespace(c.Namespace)); err != nil {
 		return in, nil, err
 	}
 	for _, mount := range c.Spec.Volumes {
-		var volume v1alpha1.Volume
+		var volume storagev1.Volume
 		err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: mount.VolumeRef}, &volume)
 		if notFound(err) {
 			return in, gateOf(ReasonVolumeNotFound, "the volume %q does not exist", mount.VolumeRef), nil
@@ -265,7 +269,7 @@ func (r Resolver) stepVolumes(ctx context.Context, c v1alpha1.Container, in reso
 }
 
 func (r Resolver) RuntimeClassName(ctx context.Context) (string, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := r.Client.Get(ctx, client.ObjectKey{Name: RuntimeSetting}, &setting)
 	if err != nil && !notFound(err) {
 		return "", err
@@ -283,7 +287,7 @@ func runtimeClassOf(value string) string {
 	return value
 }
 
-func (r Resolver) stepRuntime(ctx context.Context, _ v1alpha1.Container, in resolved) (resolved, *Gate, error) {
+func (r Resolver) stepRuntime(ctx context.Context, _ computev1.Container, in resolved) (resolved, *Gate, error) {
 	name, err := r.RuntimeClassName(ctx)
 	if err != nil {
 		return in, nil, err
@@ -312,7 +316,7 @@ func hasDockerConfig(secret corev1.Secret) bool {
 	return false
 }
 
-func (r Resolver) stepPullSecrets(ctx context.Context, c v1alpha1.Container, in resolved) (resolved, *Gate, error) {
+func (r Resolver) stepPullSecrets(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error) {
 	reader := r.Secrets
 	if reader == nil {
 		reader = r.Client

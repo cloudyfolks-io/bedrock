@@ -10,7 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func TestUserDataIsVerbatimWithoutKeys(t *testing.T) {
@@ -143,18 +144,18 @@ func TestUserDataRefusesOversizeOutput(t *testing.T) {
 
 func TestCloudInitSourcesFromSecret(t *testing.T) {
 	secret := &corev1.Secret{Data: map[string][]byte{"userdata": []byte("u"), "networkdata": []byte("n")}}
-	user, network, err := CloudInitSources(&v1alpha1.VMCloudInit{SecretRef: "s"}, secret)
+	user, network, err := CloudInitSources(&computev1.VMCloudInit{SecretRef: "s"}, secret)
 	if err != nil || user != "u" || network != "n" {
 		t.Fatalf("%q %q %v", user, network, err)
 	}
-	if _, _, err := CloudInitSources(&v1alpha1.VMCloudInit{SecretRef: "s"}, &corev1.Secret{}); err == nil {
+	if _, _, err := CloudInitSources(&computev1.VMCloudInit{SecretRef: "s"}, &corev1.Secret{}); err == nil {
 		t.Error("a Secret without userdata must be refused")
 	}
-	user, network, err = CloudInitSources(&v1alpha1.VMCloudInit{UserData: "a", NetworkData: "b"}, nil)
+	user, network, err = CloudInitSources(&computev1.VMCloudInit{UserData: "a", NetworkData: "b"}, nil)
 	if err != nil || user != "a" || network != "b" {
 		t.Fatalf("%q %q %v", user, network, err)
 	}
-	if _, _, err := CloudInitSources(&v1alpha1.VMCloudInit{SecretRef: "s", UserData: "a"}, secret); err == nil {
+	if _, _, err := CloudInitSources(&computev1.VMCloudInit{SecretRef: "s", UserData: "a"}, secret); err == nil {
 		t.Error("a Secret with inline data must be refused")
 	}
 	if user, network, err := CloudInitSources(nil, nil); err != nil || user != "" || network != "" {
@@ -163,14 +164,14 @@ func TestCloudInitSourcesFromSecret(t *testing.T) {
 }
 
 func TestCloudInitSecretShape(t *testing.T) {
-	vm := v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-web", Name: "web-1", UID: types.UID("u1")}}
+	vm := computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-web", Name: "web-1", UID: types.UID("u1")}}
 	labels := map[string]string{"a": "b"}
 	secret := CloudInitSecret(vm, labels, "user", "network")
 	if secret.Name != "web-1-cloudinit" || secret.Type != corev1.SecretTypeOpaque || string(secret.Data["userdata"]) != "user" || string(secret.Data["networkdata"]) != "network" || !reflect.DeepEqual(secret.Labels, labels) {
 		t.Fatalf("secret %+v", secret)
 	}
 	ref := secret.OwnerReferences[0]
-	if ref.APIVersion != "bedrock.cloudyfolks.io/v1alpha1" || ref.Kind != "VirtualMachine" || ref.Controller == nil || !*ref.Controller || ref.UID != "u1" {
+	if ref.APIVersion != "compute.cloudyfolks.io/v1alpha1" || ref.Kind != "VirtualMachine" || ref.Controller == nil || !*ref.Controller || ref.UID != "u1" {
 		t.Fatalf("owner %+v", ref)
 	}
 	if _, found := CloudInitSecret(vm, labels, "user", "").Data["networkdata"]; found {
@@ -183,13 +184,13 @@ func TestCloudInitSecretShape(t *testing.T) {
 }
 
 func TestOwnerLabelsNeedTenantAndProject(t *testing.T) {
-	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"}}}
+	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "web"}}}
 	got, ok := OwnerLabels("VirtualMachine", "web-1", ns)
-	want := v1alpha1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
+	want := commonv1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
 	if !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%+v %v", got, ok)
 	}
-	ns.Labels = map[string]string{v1alpha1.LabelTenant: "acme"}
+	ns.Labels = map[string]string{commonv1.LabelTenant: "acme"}
 	if _, ok := OwnerLabels("VirtualMachine", "web-1", ns); ok {
 		t.Fatal("a missing project label must be refused")
 	}
@@ -198,7 +199,7 @@ func TestOwnerLabelsNeedTenantAndProject(t *testing.T) {
 // KubeVirt refuses an empty NoCloud source: "userDataBase64, userData,
 // networkDataBase64 or networkData is required", and the VM crash loops.
 func TestCloudInitSecretOfAVMWithoutCloudInitIsNotEmpty(t *testing.T) {
-	vm := v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "p"}}
+	vm := computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "p"}}
 	for _, userData := range []string{"", " \n"} {
 		if got := string(CloudInitSecret(vm, nil, userData, "").Data["userdata"]); got != "#cloud-config\n" {
 			t.Fatalf("user data %q: %q", userData, got)

@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const cirrosRef = "quay.io/kubevirt/cirros-container-disk-demo:v1.9.0@sha256:ebdb8d8b9b480f6ee7664ed3fdde8428767664f507d98f94090edeff04d7ebf2"
@@ -26,14 +26,14 @@ func fromYAML(t *testing.T, text string) *unstructured.Unstructured {
 	return obj
 }
 
-func ubuntuSubject(spec v1alpha1.ImageSpec) Subject {
+func ubuntuSubject(spec computev1.ImageSpec) Subject {
 	img := ubuntuImage()
 	img.Spec = spec
 	return SubjectOfImage(img, "acme", "web")
 }
 
-func registrySpec(image string) v1alpha1.ImageSpec {
-	return v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{Registry: &v1alpha1.ImageRegistrySource{Image: image}}, SizeGi: 10}
+func registrySpec(image string) computev1.ImageSpec {
+	return computev1.ImageSpec{Source: computev1.ImageSource{Registry: &computev1.ImageRegistrySource{Image: image}}, SizeGi: 10}
 }
 
 func nested(t *testing.T, obj *unstructured.Unstructured, fields ...string) any {
@@ -47,7 +47,7 @@ func nested(t *testing.T, obj *unstructured.Unstructured, fields ...string) any 
 
 func TestDataImportCronForARegistryImage(t *testing.T) {
 	spec := registrySpec("quay.io/containerdisks/ubuntu:24.04")
-	spec.Refresh = &v1alpha1.ImageRefresh{Schedule: "0 3 * * *", Keep: 2}
+	spec.Refresh = &computev1.ImageRefresh{Schedule: "0 3 * * *", Keep: 2}
 	want := fromYAML(t, `
 apiVersion: cdi.kubevirt.io/v1beta1
 kind: DataImportCron
@@ -60,7 +60,7 @@ metadata:
     bedrock.cloudyfolks.io/tenant: acme
     bedrock.cloudyfolks.io/project: web
   ownerReferences:
-    - apiVersion: bedrock.cloudyfolks.io/v1alpha1
+    - apiVersion: compute.cloudyfolks.io/v1alpha1
       kind: Image
       name: ubuntu
       uid: 11111111-2222-3333-4444-555555555555
@@ -124,7 +124,7 @@ func TestRegistryWithPullSecretUsesPodPull(t *testing.T) {
 
 func TestImportDataVolumeSources(t *testing.T) {
 	cases := map[string]struct {
-		spec   v1alpha1.ImageSpec
+		spec   computev1.ImageSpec
 		size   int32
 		source map[string]any
 	}{
@@ -134,19 +134,19 @@ func TestImportDataVolumeSources(t *testing.T) {
 			source: map[string]any{"registry": map[string]any{"url": "docker://quay.io/containerdisks/ubuntu:24.04", "pullMethod": "node"}},
 		},
 		"http": {
-			spec: v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{HTTP: &v1alpha1.ImageHTTPSource{URL: "https://example.com/d.qcow2", Checksum: "sha256:abc", SecretRef: "http-auth"}}},
+			spec: computev1.ImageSpec{Source: computev1.ImageSource{HTTP: &computev1.ImageHTTPSource{URL: "https://example.com/d.qcow2", Checksum: "sha256:abc", SecretRef: "http-auth"}}},
 			size: 20,
 			source: map[string]any{"http": map[string]any{
 				"url": "https://example.com/d.qcow2", "checksum": "sha256:abc", "secretRef": "http-auth",
 			}},
 		},
 		"upload": {
-			spec:   v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{Upload: &v1alpha1.ImageUploadSource{}}},
+			spec:   computev1.ImageSpec{Source: computev1.ImageSource{Upload: &computev1.ImageUploadSource{}}},
 			size:   5,
 			source: map[string]any{"upload": map[string]any{}},
 		},
 		"volumeRef": {
-			spec:   v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{VolumeRef: &v1alpha1.ImageVolumeSource{Name: "web-root"}}},
+			spec:   computev1.ImageSpec{Source: computev1.ImageSource{VolumeRef: &computev1.ImageVolumeSource{Name: "web-root"}}},
 			size:   12,
 			source: map[string]any{"pvc": map[string]any{"namespace": "acme-web", "name": "web-root"}},
 		},
@@ -177,7 +177,7 @@ func TestImportDataVolumeSources(t *testing.T) {
 }
 
 func TestHTTPSourceCertConfigMap(t *testing.T) {
-	spec := v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{HTTP: &v1alpha1.ImageHTTPSource{URL: "https://example.com/d.qcow2"}}}
+	spec := computev1.ImageSpec{Source: computev1.ImageSource{HTTP: &computev1.ImageHTTPSource{URL: "https://example.com/d.qcow2"}}}
 	img := ubuntuImage()
 	img.Spec = spec
 	cert := func(s Subject, extraCA bool) (any, bool) {
@@ -199,7 +199,7 @@ func TestHTTPSourceCertConfigMap(t *testing.T) {
 }
 
 func TestISOIsMarkedReadOnly(t *testing.T) {
-	iso := ubuntuSubject(v1alpha1.ImageSpec{Type: v1alpha1.ImageTypeISO, Source: v1alpha1.ImageSource{Upload: &v1alpha1.ImageUploadSource{}}})
+	iso := ubuntuSubject(computev1.ImageSpec{Type: computev1.ImageTypeISO, Source: computev1.ImageSource{Upload: &computev1.ImageUploadSource{}}})
 	disk := ubuntuSubject(registrySpec("quay.io/containerdisks/ubuntu:24.04"))
 	build := func(s Subject) []*unstructured.Unstructured {
 		return []*unstructured.Unstructured{ImportDataVolume(s, 2), GoldenSnapshot(s, "ubuntu-import", "sha256:abc"), DataSource(s, "ubuntu", "snap")}
@@ -248,7 +248,7 @@ func TestDataSourceForASnapshot(t *testing.T) {
 
 func TestClusterImageObjectsLiveInTheCatalogNamespace(t *testing.T) {
 	catalog := ubuntuImage()
-	cluster := v1alpha1.ClusterImage{ObjectMeta: catalog.ObjectMeta, Spec: registrySpec("quay.io/containerdisks/ubuntu:24.04")}
+	cluster := computev1.ClusterImage{ObjectMeta: catalog.ObjectMeta, Spec: registrySpec("quay.io/containerdisks/ubuntu:24.04")}
 	cluster.Namespace = ""
 	s := SubjectOfClusterImage(cluster)
 	dv := ImportDataVolume(s, 10)

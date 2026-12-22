@@ -16,7 +16,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/kinds"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
@@ -44,10 +47,10 @@ func (r *BuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	pending := handler.EnqueueRequestsFromMapFunc(r.pendingBuilds)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("build").
-		For(&v1alpha1.Build{}).
+		For(&computev1.Build{}).
 		Owns(&batchv1.Job{}).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(buildOfPod)).
-		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.buildsOfSubnet)).
+		Watches(&networkv1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.buildsOfSubnet)).
 		Watches(buildNetworkObject(fabric.SubnetGVK), pending, builder.WithPredicates(managedEgressSubnetChanged())).
 		Watches(buildNetworkObject(fabric.VpcGVK), pending, builder.WithPredicates(network.EgressVpcChanged())).
 		Watches(buildNetworkObject(fabric.OvnEipGVK), pending, builder.WithPredicates(network.EgressNATChanged(r.Client))).
@@ -56,8 +59,8 @@ func (r *BuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return obj.GetNamespace() == network.VPCAttachmentNamespace && obj.GetName() == network.VPCAttachmentName ||
 				obj.GetNamespace() == network.EgressAttachmentNamespace && obj.GetName() == network.EgressAttachmentName
 		}))).
-		Watches(&v1alpha1.Cluster{}, pending).
-		Watches(&v1alpha1.Setting{}, pending, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		Watches(&platformv1.Cluster{}, pending).
+		Watches(&platformv1.Setting{}, pending, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return strings.HasPrefix(obj.GetName(), "network.") || obj.GetName() == SettingBuildEnabled
 		}))).
 		Complete(r)
@@ -78,7 +81,7 @@ func managedEgressSubnetChanged() predicate.Predicate {
 
 func (r *BuildReconciler) pendingBuilds(ctx context.Context, obj client.Object) []reconcile.Request {
 	_, managed := obj.(*unstructured.Unstructured)
-	var builds v1alpha1.BuildList
+	var builds computev1.BuildList
 	if err := r.Client.List(ctx, &builds); err != nil {
 		return nil
 	}
@@ -96,14 +99,14 @@ func (r *BuildReconciler) pendingBuilds(ctx context.Context, obj client.Object) 
 
 func buildOfPod(_ context.Context, obj client.Object) []reconcile.Request {
 	labels := obj.GetLabels()
-	if labels[v1alpha1.LabelKind] != BuildKind || labels[v1alpha1.LabelName] == "" {
+	if labels[commonv1.LabelKind] != BuildKind || labels[commonv1.LabelName] == "" {
 		return nil
 	}
-	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: labels[v1alpha1.LabelName]}}}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: labels[commonv1.LabelName]}}}
 }
 
 func (r *BuildReconciler) buildsOfSubnet(ctx context.Context, obj client.Object) []reconcile.Request {
-	var list v1alpha1.BuildList
+	var list computev1.BuildList
 	if err := r.Client.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 		return nil
 	}

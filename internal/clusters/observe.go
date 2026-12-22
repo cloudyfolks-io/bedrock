@@ -12,10 +12,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func (r *Reconciler) observe(ctx context.Context, cluster v1alpha1.KubernetesCluster) (Observed, error) {
+func (r *Reconciler) observe(ctx context.Context, cluster computev1.KubernetesCluster) (Observed, error) {
 	controlPlane, err := r.observeControlPlane(ctx, cluster)
 	if err != nil {
 		return Observed{}, err
@@ -36,7 +37,7 @@ func (r *Reconciler) observe(ctx context.Context, cluster v1alpha1.KubernetesClu
 		}
 		if found {
 			view.Exists, view.Phase = true, vm.Status.Phase
-			if ready := meta.FindStatusCondition(vm.Status.Conditions, v1alpha1.ConditionReady); ready != nil && ready.Status != metav1.ConditionTrue {
+			if ready := meta.FindStatusCondition(vm.Status.Conditions, commonv1.ConditionReady); ready != nil && ready.Status != metav1.ConditionTrue {
 				view.Reason, view.Message = ready.Reason, ready.Message
 			}
 			observed.VMNames[worker.Name] = vm.Name
@@ -46,7 +47,7 @@ func (r *Reconciler) observe(ctx context.Context, cluster v1alpha1.KubernetesClu
 	return observed, nil
 }
 
-func (r *Reconciler) observeControlPlane(ctx context.Context, cluster v1alpha1.KubernetesCluster) (ControlPlaneView, error) {
+func (r *Reconciler) observeControlPlane(ctx context.Context, cluster computev1.KubernetesCluster) (ControlPlaneView, error) {
 	replicas := Replicas(cluster.Spec)
 	view := ControlPlaneView{Replicas: replicas}
 	desired := &unstructured.Unstructured{}
@@ -83,7 +84,7 @@ func (r *Reconciler) observeControlPlane(ctx context.Context, cluster v1alpha1.K
 
 // readyPods counts the ready pods of a StatefulSet that the k0smotron
 // Cluster owns.
-func (r *Reconciler) readyPods(ctx context.Context, cluster v1alpha1.KubernetesCluster, k0s *unstructured.Unstructured, statefulSet string, pods []string) (int32, error) {
+func (r *Reconciler) readyPods(ctx context.Context, cluster computev1.KubernetesCluster, k0s *unstructured.Unstructured, statefulSet string, pods []string) (int32, error) {
 	var sts appsv1.StatefulSet
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: statefulSet}, &sts)
 	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&sts, k0s)) {
@@ -118,7 +119,7 @@ func podReady(pod corev1.Pod) bool {
 	return false
 }
 
-func (r *Reconciler) kubeconfigExists(ctx context.Context, cluster v1alpha1.KubernetesCluster, k0s *unstructured.Unstructured) (bool, error) {
+func (r *Reconciler) kubeconfigExists(ctx context.Context, cluster computev1.KubernetesCluster, k0s *unstructured.Unstructured) (bool, error) {
 	var secret corev1.Secret
 	err := r.secretReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: KubeconfigSecretName(cluster.Name)}, &secret)
 	if apierrors.IsNotFound(err) {

@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -24,7 +24,7 @@ func (h Holder) String() string {
 	return h.Kind + "/" + h.Name
 }
 
-func VolumeHolder(volume string, vms []v1alpha1.VirtualMachine, containers []v1alpha1.Container) (Holder, bool) {
+func VolumeHolder(volume string, vms []computev1.VirtualMachine, containers []computev1.Container) (Holder, bool) {
 	var holder Holder
 	var oldest metav1.Object
 	consider := func(candidate Holder, object metav1.Object) {
@@ -33,12 +33,12 @@ func VolumeHolder(volume string, vms []v1alpha1.VirtualMachine, containers []v1a
 		}
 	}
 	for index := range vms {
-		if slices.Contains(v1alpha1.VolumeRefs(vms[index]), volume) {
+		if slices.Contains(computev1.VolumeRefs(vms[index]), volume) {
 			consider(Holder{Kind: kindVirtualMachine, Name: vms[index].Name}, &vms[index])
 		}
 	}
 	for index := range containers {
-		if slices.ContainsFunc(containers[index].Spec.Volumes, func(mount v1alpha1.ContainerVolume) bool { return mount.VolumeRef == volume }) {
+		if slices.ContainsFunc(containers[index].Spec.Volumes, func(mount computev1.ContainerVolume) bool { return mount.VolumeRef == volume }) {
 			consider(Holder{Kind: Kind, Name: containers[index].Name}, &containers[index])
 		}
 	}

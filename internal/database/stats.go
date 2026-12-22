@@ -7,7 +7,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
 	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
@@ -18,23 +18,23 @@ const StatsInterval = 5 * time.Minute
 
 func ReadStats(ctx context.Context, kind string, runner engine.Runner) (engine.Stats, error) {
 	switch kind {
-	case v1alpha1.DatabaseEnginePostgreSQL:
+	case databasev1.DatabaseEnginePostgreSQL:
 		return postgres.ReadStats(ctx, runner)
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.ReadStats(ctx, runner)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.ReadStats(ctx, runner)
 	}
 	return engine.Stats{}, errUnknownEngine(kind)
 }
 
-func SampleStats(ctx context.Context, kind string, runner engine.Runner, previous *v1alpha1.DatabaseStats, now time.Time) *v1alpha1.DatabaseStats {
+func SampleStats(ctx context.Context, kind string, runner engine.Runner, previous *databasev1.DatabaseStats, now time.Time) *databasev1.DatabaseStats {
 	stats, err := ReadStats(ctx, kind, runner)
 	if err != nil {
 		return previous
 	}
 	sampled := metav1.NewTime(now)
-	sample := &v1alpha1.DatabaseStats{
+	sample := &databasev1.DatabaseStats{
 		DiskUsedBytes: stats.DiskUsedBytes,
 		Connections:   int32(stats.Connections),
 		SampledAt:     &sampled,
@@ -45,7 +45,7 @@ func SampleStats(ctx context.Context, kind string, runner engine.Runner, previou
 	return sample
 }
 
-func StatsRequeueIn(previous *v1alpha1.DatabaseStats, now time.Time) time.Duration {
+func StatsRequeueIn(previous *databasev1.DatabaseStats, now time.Time) time.Duration {
 	if previous == nil || previous.SampledAt == nil {
 		return 0
 	}

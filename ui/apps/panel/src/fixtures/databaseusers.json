@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "database.cloudyfolks.io/v1alpha1",
   "kind": "DatabaseUserList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "database.cloudyfolks.io/v1alpha1",
       "kind": "DatabaseUser",
       "metadata": {
         "name": "alice",
@@ -44,7 +44,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "database.cloudyfolks.io/v1alpha1",
       "kind": "DatabaseUser",
       "metadata": {
         "name": "reporter",

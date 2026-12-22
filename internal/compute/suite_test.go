@@ -18,7 +18,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
@@ -41,7 +44,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return scheme
@@ -120,7 +123,7 @@ func newProjectNamespace(t *testing.T, c client.Client, name string) {
 	t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   name,
-		Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"},
+		Labels: map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "web"},
 	}}
 	if err := c.Create(context.Background(), ns); err != nil {
 		t.Fatal(err)
@@ -141,17 +144,17 @@ func uniqueNamespace(t *testing.T, c client.Client) string {
 	return name
 }
 
-func fixtureVM(namespace, name string) v1alpha1.VirtualMachine {
-	return v1alpha1.VirtualMachine{
+func fixtureVM(namespace, name string) computev1.VirtualMachine {
+	return computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec: v1alpha1.VirtualMachineSpec{
+		Spec: computev1.VirtualMachineSpec{
 			InstanceType: "u1.medium",
 			Preference:   "ubuntu",
-			Image:        &v1alpha1.ImageRef{Name: "ubuntu-24.04", Scope: v1alpha1.ImageScopeCluster},
-			RootDisk:     v1alpha1.VMRootDisk{SizeGi: 40},
-			Disks:        []v1alpha1.VMDisk{{VolumeRef: "data1"}},
-			Networks:     []v1alpha1.VMNetwork{{SubnetRef: "default", SecurityGroups: []string{"web"}}},
-			CloudInit:    &v1alpha1.VMCloudInit{UserData: "#cloud-config\nhostname: web-1\n"},
+			Image:        &commonv1.ImageRef{Name: "ubuntu-24.04", Scope: commonv1.ImageScopeCluster},
+			RootDisk:     computev1.VMRootDisk{SizeGi: 40},
+			Disks:        []computev1.VMDisk{{VolumeRef: "data1"}},
+			Networks:     []computev1.VMNetwork{{SubnetRef: "default", SecurityGroups: []string{"web"}}},
+			CloudInit:    &computev1.VMCloudInit{UserData: "#cloud-config\nhostname: web-1\n"},
 			SSHKeys:      []string{"alice"},
 			Running:      true,
 		},
@@ -183,7 +186,7 @@ func TestThirdPartyKindsAreServed(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"VirtualMachine", "Volume", "VolumeSnapshot", "SSHKey", "Image", "ClusterImage", "Subnet", "SecurityGroup", "ElasticIP"} {
-		if _, err := c.RESTMapper().RESTMapping(schema.GroupKind{Group: v1alpha1.GroupVersion.Group, Kind: kind}, v1alpha1.GroupVersion.Version); err != nil {
+		if _, err := c.RESTMapper().RESTMapping(schema.GroupKind{Group: bedrockapi.GroupVersionOf(kind).Group, Kind: kind}, platformv1.GroupVersion.Version); err != nil {
 			t.Errorf("bedrock kind %s is not served: %v", kind, err)
 		}
 	}

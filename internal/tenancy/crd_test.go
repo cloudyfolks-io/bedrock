@@ -8,15 +8,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
-func tenantWith(name, vpcCIDR string) *v1alpha1.Tenant {
-	return &v1alpha1.Tenant{
+func tenantWith(name, vpcCIDR string) *iamv1.Tenant {
+	return &iamv1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.TenantSpec{
-			Owners:  []v1alpha1.SubjectRef{{Kind: v1alpha1.SubjectKindUser, Name: "alice"}},
-			Network: v1alpha1.TenantNetworkSpec{VPCCIDR: vpcCIDR},
+		Spec: iamv1.TenantSpec{
+			Owners:  []iamv1.SubjectRef{{Kind: iamv1.SubjectKindUser, Name: "alice"}},
+			Network: iamv1.TenantNetworkSpec{VPCCIDR: vpcCIDR},
 		},
 	}
 }
@@ -58,6 +59,6 @@ func TestVPCCIDRLeavesRoomForASubnet(t *testing.T) {
 
 func TestTenantRefPatternHasNoHyphen(t *testing.T) {
 	c, _ := startEnv(t)
-	requireRefused(t, c, &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: v1alpha1.ProjectSpec{TenantRef: "a-b"}}, "spec.tenantRef")
-	requireRefused(t, c, &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "net"}, Spec: v1alpha1.NetworkSpec{TenantRef: "a-b", CIDR: "10.0.0.0/16"}}, "spec.tenantRef")
+	requireRefused(t, c, &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: iamv1.ProjectSpec{TenantRef: "a-b"}}, "spec.tenantRef")
+	requireRefused(t, c, &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "net"}, Spec: networkv1.NetworkSpec{TenantRef: "a-b", CIDR: "10.0.0.0/16"}}, "spec.tenantRef")
 }

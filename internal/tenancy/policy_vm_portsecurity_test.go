@@ -9,16 +9,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func vmWithPortSecurity(name string, portSecurity *bool) *v1alpha1.VirtualMachine {
-	return &v1alpha1.VirtualMachine{
+func vmWithPortSecurity(name string, portSecurity *bool) *computev1.VirtualMachine {
+	return &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: v1alpha1.VirtualMachineSpec{
+		Spec: computev1.VirtualMachineSpec{
 			InstanceType: "small",
-			RootDisk:     v1alpha1.VMRootDisk{SizeGi: 10},
-			Networks:     []v1alpha1.VMNetwork{{SubnetRef: "default", PortSecurity: portSecurity}},
+			RootDisk:     computev1.VMRootDisk{SizeGi: 10},
+			Networks:     []computev1.VMNetwork{{SubnetRef: "default", PortSecurity: portSecurity}},
 		},
 	}
 }
@@ -53,7 +53,7 @@ func TestNonAdminCannotChangePortSecurityOfAnExistingVM(t *testing.T) {
 	ctx := context.Background()
 	mustCreate(t, admin, vmWithPortSecurity("plain", nil), vmWithPortSecurity("vpn", ptrBool(false)))
 
-	var plain v1alpha1.VirtualMachine
+	var plain computev1.VirtualMachine
 	if err := alice.Get(ctx, client.ObjectKey{Namespace: "default", Name: "plain"}, &plain); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestNonAdminCannotChangePortSecurityOfAnExistingVM(t *testing.T) {
 		t.Fatalf("a tenant user must not turn it off: %v", err)
 	}
 
-	var vpn v1alpha1.VirtualMachine
+	var vpn computev1.VirtualMachine
 	if err := alice.Get(ctx, client.ObjectKey{Namespace: "default", Name: "vpn"}, &vpn); err != nil {
 		t.Fatal(err)
 	}

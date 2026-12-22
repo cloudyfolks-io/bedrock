@@ -26,7 +26,9 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
@@ -553,7 +555,7 @@ func probeDevices(ctx context.Context, deps InitDeps, paths []string) ([]host.De
 // vipNetworkResult resolves the management network and refuses a VIP outside
 // it during preflight, before init installs k0s or writes any host state.
 // kube-vip announces the VIP with ARP on the management interface.
-func vipNetworkResult(ctx context.Context, e host.Exec, cfg *v1alpha1.ClusterConfig) preflight.Result {
+func vipNetworkResult(ctx context.Context, e host.Exec, cfg *platformv1.ClusterConfig) preflight.Result {
 	const name = "vip-network"
 	if cfg.Spec.Network.ManagementCIDR == "" {
 		cidr, err := host.InterfaceCIDR(ctx, e, cfg.Spec.Network.ManagementInterface)
@@ -638,7 +640,7 @@ func removeBundleDir(dir string) {
 	}
 }
 
-func writeK0sConfig(path string, cfg v1alpha1.ClusterConfig, address string, extra map[string]string) error {
+func writeK0sConfig(path string, cfg platformv1.ClusterConfig, address string, extra map[string]string) error {
 	sans := []string{cfg.Spec.API.VIP, "api." + cfg.Spec.Platform.Host}
 	networks := config.NetworksOf(cfg)
 	raw, err := k0s.RenderConfig(k0s.Config{VIP: cfg.Spec.API.VIP, Address: address, SANs: sans, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, APIExtraArgs: apiExtraArgs(extra), NodePortAddresses: nodePortAddresses(cfg.Spec.Network.ManagementCIDR)})
@@ -713,24 +715,24 @@ func kubeVIPData(vip, iface string) map[string]string {
 }
 
 func applyKubeVIPConfig(ctx context.Context, c client.Client, vip, iface string) error {
-	cm := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "kube-vip", Labels: map[string]string{v1alpha1.LabelKind: "KubeVIPConfig", v1alpha1.LabelName: "kube-vip"}}, Data: kubeVIPData(vip, iface)}
+	cm := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "kube-vip", Labels: map[string]string{commonv1.LabelKind: "KubeVIPConfig", commonv1.LabelName: "kube-vip"}}, Data: kubeVIPData(vip, iface)}
 	return ssa.Apply(ctx, c, cm, initFieldOwner)
 }
 
-func createObjects(ctx context.Context, c client.Client, cfg v1alpha1.ClusterConfig, nodeName string, kubelet map[string]string) error {
+func createObjects(ctx context.Context, c client.Client, cfg platformv1.ClusterConfig, nodeName string, kubelet map[string]string) error {
 	for _, setting := range slices.Concat(config.ToSettings(cfg), kubeletSettingObjects(kubelet)) {
 		s := setting
-		s.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Setting"}
+		s.TypeMeta = metav1.TypeMeta{APIVersion: platformv1.GroupVersion.String(), Kind: "Setting"}
 		if err := ssa.Apply(ctx, c, &s, initFieldOwner); err != nil {
 			return err
 		}
 	}
 	cluster := config.ToCluster(cfg)
-	if err := createOrUpdateSpec(ctx, c, &cluster, func(existing *v1alpha1.Cluster) { existing.Spec = cluster.Spec }); err != nil {
+	if err := createOrUpdateSpec(ctx, c, &cluster, func(existing *platformv1.Cluster) { existing.Spec = cluster.Spec }); err != nil {
 		return err
 	}
 	host := config.ToHost(cfg, nodeName)
-	return createOrUpdateSpec(ctx, c, &host, func(existing *v1alpha1.Host) { existing.Spec = host.Spec })
+	return createOrUpdateSpec(ctx, c, &host, func(existing *platformv1.Host) { existing.Spec = host.Spec })
 }
 
 func createOrUpdateSpec[O any, T interface {
@@ -755,8 +757,8 @@ func waitClusterVersion(ctx context.Context, c client.Client, version string) er
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
-		var cluster v1alpha1.Cluster
-		if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err == nil && cluster.Status.Version == version {
+		var cluster platformv1.Cluster
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil && cluster.Status.Version == version {
 			return nil
 		}
 		select {
@@ -952,7 +954,7 @@ func authnSecrets(caCert, caKey []byte, bearer string) []*corev1.Secret {
 }
 
 func ensureAuthnSecret(ctx context.Context, c client.Client, desired *corev1.Secret) error {
-	err := c.Create(ctx, desired.DeepCopy(), client.FieldOwner(v1alpha1.AuthnFieldManager))
+	err := c.Create(ctx, desired.DeepCopy(), client.FieldOwner(iamv1.AuthnFieldManager))
 	if !errors.IsAlreadyExists(err) {
 		return err
 	}
@@ -1000,8 +1002,8 @@ func checkRunningInit(ctx context.Context, k0sClient k0s.Client, newClient func(
 // checkInitNetworks refuses a second init whose networks differ from those
 // of the installed cluster. The networks are fixed at install.
 func checkInitNetworks(ctx context.Context, c client.Client, networks config.Networks) error {
-	var cluster v1alpha1.Cluster
-	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	var cluster platformv1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
 		return nil
 	}
@@ -1012,8 +1014,8 @@ func checkInitNetworks(ctx context.Context, c client.Client, networks config.Net
 }
 
 func checkInitVersion(ctx context.Context, c client.Client, version string) error {
-	var cluster v1alpha1.Cluster
-	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	var cluster platformv1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	if err := client.IgnoreNotFound(err); err != nil && !meta.IsNoMatchError(err) {
 		return err
 	}
@@ -1098,12 +1100,12 @@ func restoreAuthnBootstrap(dir string, ca, token corev1.Secret) error {
 }
 
 func createAdmin(ctx context.Context, c client.Client, random io.Reader) (string, error) {
-	name := v1alpha1.UserObjectName(v1alpha1.UserAdmin)
-	admin := v1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{v1alpha1.LabelKind: "User", v1alpha1.LabelName: name}},
-		Spec:       v1alpha1.UserSpec{Username: v1alpha1.UserAdmin, DisplayName: "Administrator", Groups: []string{v1alpha1.GroupAdmins}, Methods: []string{v1alpha1.MethodPassword}},
+	name := iamv1.UserObjectName(iamv1.UserAdmin)
+	admin := iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{commonv1.LabelKind: "User", commonv1.LabelName: name}},
+		Spec:       iamv1.UserSpec{Username: iamv1.UserAdmin, DisplayName: "Administrator", Groups: []string{iamv1.GroupAdmins}, Methods: []string{iamv1.MethodPassword}},
 	}
-	createErr := c.Create(ctx, &admin, client.FieldOwner(v1alpha1.AuthnFieldManager))
+	createErr := c.Create(ctx, &admin, client.FieldOwner(iamv1.AuthnFieldManager))
 	if createErr != nil && !errors.IsAlreadyExists(createErr) {
 		return "", createErr
 	}
@@ -1137,8 +1139,8 @@ func adminLine(password string) string {
 }
 
 func adminHasCredential(ctx context.Context, c client.Client, name string) (bool, error) {
-	var credential v1alpha1.Credential
-	err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: v1alpha1.CredentialName(name, v1alpha1.MethodPassword)}, &credential)
+	var credential iamv1.Credential
+	err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: iamv1.CredentialName(name, iamv1.MethodPassword)}, &credential)
 	switch {
 	case err == nil:
 		return true, nil
@@ -1151,7 +1153,7 @@ func adminHasCredential(ctx context.Context, c client.Client, name string) (bool
 
 // generatedPassword draws again when the random text happens to hold a short
 // user name.
-func generatedPassword(random io.Reader, user v1alpha1.User) (string, error) {
+func generatedPassword(random io.Reader, user iamv1.User) (string, error) {
 	for {
 		password, err := secret.Base62(random, generatedPasswordLength)
 		if err != nil || methods.CheckPassword(user, password) == nil {

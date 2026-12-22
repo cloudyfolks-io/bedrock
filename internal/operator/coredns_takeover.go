@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -38,8 +38,8 @@ func adoptK0sCoreDNS(c client.Client) func(context.Context, release.Group) error
 }
 
 func markTakeoverDone(ctx context.Context, c client.Client) error {
-	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:"done"}}}`, v1alpha1.AnnotationK0sCoreDNSTakeover)
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}}
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:"done"}}}`, platformv1.AnnotationK0sCoreDNSTakeover)
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}}
 	return c.Patch(ctx, cluster, client.RawPatch(types.MergePatchType, []byte(patch)))
 }
 

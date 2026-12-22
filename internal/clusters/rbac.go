@@ -21,6 +21,6 @@ func OperatorRules() []rbacv1.PolicyRule {
 		// The certificate renewal replaces the etcd and control plane pods
 		// through the eviction API, so the disruption budgets hold.
 		rule("", []string{"pods/eviction"}, "create"),
-		rule("bedrock.cloudyfolks.io", []string{"kubernetesclusters/finalizers"}, "update"),
+		rule("compute.cloudyfolks.io", []string{"kubernetesclusters/finalizers"}, "update"),
 	}
 }

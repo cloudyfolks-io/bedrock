@@ -10,7 +10,9 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 const (
@@ -42,7 +44,7 @@ func importedSnapshot(ns string) *unstructured.Unstructured {
 	obj := emptyOf(csiSnapshotGVK)
 	obj.SetNamespace(ns)
 	obj.SetName(importedSnapshotName)
-	obj.SetLabels(v1alpha1.TenantLabels("VolumeSnapshot", importedSnapshotName, "acme", "web"))
+	obj.SetLabels(commonv1.TenantLabels("VolumeSnapshot", importedSnapshotName, "acme", "web"))
 	obj.Object["spec"] = map[string]any{
 		"volumeSnapshotClassName": "block",
 		"source":                  map[string]any{"volumeSnapshotContentName": importedContentName},
@@ -66,9 +68,9 @@ func TestVolumeSnapshotAdoptsAnImportedStaticSnapshot(t *testing.T) {
 		"restoreSize":                    "10Gi",
 	}
 	must(t, c.Status().Update(context.Background(), csi))
-	createObject(t, c, &v1alpha1.VolumeSnapshot{
+	createObject(t, c, &storagev1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: importedSnapshotName},
-		Spec:       v1alpha1.VolumeSnapshotSpec{VolumeRef: "data1"},
+		Spec:       storagev1.VolumeSnapshotSpec{VolumeRef: "data1"},
 	})
 	r := &VolumeSnapshotReconciler{Client: c}
 	reconcileSnapshot(t, r, ns)
@@ -92,7 +94,7 @@ func TestVolumeSnapshotAdoptsAnImportedStaticSnapshot(t *testing.T) {
 	if handle, _, _ := unstructured.NestedString(content.Object, "spec", "source", "snapshotHandle"); handle != importedHandle {
 		t.Fatalf("handle %q", handle)
 	}
-	if meta.FindStatusCondition(snapshot.Status.Conditions, v1alpha1.ConditionReady).Status != metav1.ConditionTrue {
+	if meta.FindStatusCondition(snapshot.Status.Conditions, commonv1.ConditionReady).Status != metav1.ConditionTrue {
 		t.Fatalf("conditions %+v", snapshot.Status.Conditions)
 	}
 }
@@ -115,9 +117,9 @@ func TestVolumeSnapshotSizesAStaticSnapshotWithoutRestoreSizeFromTheClaim(t *tes
 		"readyToUse":                     true,
 	}
 	must(t, c.Status().Update(context.Background(), csi))
-	createObject(t, c, &v1alpha1.VolumeSnapshot{
+	createObject(t, c, &storagev1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: importedSnapshotName},
-		Spec:       v1alpha1.VolumeSnapshotSpec{VolumeRef: "data1"},
+		Spec:       storagev1.VolumeSnapshotSpec{VolumeRef: "data1"},
 	})
 	reconcileSnapshot(t, &VolumeSnapshotReconciler{Client: c}, ns)
 
@@ -148,9 +150,9 @@ func TestVolumeSnapshotSizePrefersTheContentAnnotation(t *testing.T) {
 		"restoreSize":                    "10Gi",
 	}
 	must(t, c.Status().Update(context.Background(), csi))
-	createObject(t, c, &v1alpha1.VolumeSnapshot{
+	createObject(t, c, &storagev1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: importedSnapshotName},
-		Spec:       v1alpha1.VolumeSnapshotSpec{VolumeRef: "data1"},
+		Spec:       storagev1.VolumeSnapshotSpec{VolumeRef: "data1"},
 	})
 	reconcileSnapshot(t, &VolumeSnapshotReconciler{Client: c}, ns)
 
@@ -168,7 +170,7 @@ func TestParseSizeAnnotationIgnoresInvalidValues(t *testing.T) {
 }
 
 func TestSnapshotConditionReportsAnUnknownSize(t *testing.T) {
-	cond := snapshotCondition(v1alpha1.VolumeSnapshot{}, snapshotOutcome{Phase: v1alpha1.VolumeSnapshotPhaseReady})
+	cond := snapshotCondition(storagev1.VolumeSnapshot{}, snapshotOutcome{Phase: computev1.VolumeSnapshotPhaseReady})
 	if cond.Reason != "SizeUnknown" || cond.Status != metav1.ConditionTrue {
 		t.Fatalf("condition %+v", cond)
 	}

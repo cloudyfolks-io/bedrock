@@ -7,11 +7,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func httpSpec(url string) v1alpha1.ImageSpec {
-	return v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{HTTP: &v1alpha1.ImageHTTPSource{URL: url}}}
+func httpSpec(url string) computev1.ImageSpec {
+	return computev1.ImageSpec{Source: computev1.ImageSource{HTTP: &computev1.ImageHTTPSource{URL: url}}}
 }
 
 func TestImportName(t *testing.T) {
@@ -47,34 +47,34 @@ func TestSourceHashChangesWithTheSource(t *testing.T) {
 	bigger := base
 	bigger.SizeGi = 20
 	iso := base
-	iso.Type = v1alpha1.ImageTypeISO
-	for name, spec := range map[string]v1alpha1.ImageSpec{"url": otherURL, "size": bigger, "type": iso} {
+	iso.Type = computev1.ImageTypeISO
+	for name, spec := range map[string]computev1.ImageSpec{"url": otherURL, "size": bigger, "type": iso} {
 		if SourceHash(spec) == hash {
 			t.Fatalf("%s must change the hash", name)
 		}
 	}
 
 	same := base
-	same.OS = &v1alpha1.ImageOS{Family: "rocky"}
-	same.Type = v1alpha1.ImageTypeDisk
+	same.OS = &computev1.ImageOS{Family: "rocky"}
+	same.Type = computev1.ImageTypeDisk
 	if SourceHash(same) != hash {
 		t.Fatal("os and an explicit disk type must not change the hash")
 	}
-	registry := v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{Registry: &v1alpha1.ImageRegistrySource{Image: "r/i:1"}}}
+	registry := computev1.ImageSpec{Source: computev1.ImageSource{Registry: &computev1.ImageRegistrySource{Image: "r/i:1"}}}
 	withRefresh := registry
-	withRefresh.Refresh = &v1alpha1.ImageRefresh{Schedule: "0 3 * * *"}
+	withRefresh.Refresh = &computev1.ImageRefresh{Schedule: "0 3 * * *"}
 	if SourceHash(registry) != SourceHash(withRefresh) {
 		t.Fatal("refresh must not change the hash")
 	}
 }
 
 func TestSizeGiAndKeepDefaults(t *testing.T) {
-	var spec v1alpha1.ImageSpec
+	var spec computev1.ImageSpec
 	if SizeGi(spec) != 10 || Keep(spec) != 3 {
 		t.Fatalf("defaults %d %d", SizeGi(spec), Keep(spec))
 	}
 	spec.SizeGi = 20
-	spec.Refresh = &v1alpha1.ImageRefresh{Schedule: "0 3 * * *", Keep: 2}
+	spec.Refresh = &computev1.ImageRefresh{Schedule: "0 3 * * *", Keep: 2}
 	if SizeGi(spec) != 20 || Keep(spec) != 2 {
 		t.Fatalf("explicit %d %d", SizeGi(spec), Keep(spec))
 	}
@@ -85,11 +85,11 @@ func TestSizeGiAndKeepDefaults(t *testing.T) {
 }
 
 func TestUsesCron(t *testing.T) {
-	registry := v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{Registry: &v1alpha1.ImageRegistrySource{Image: "r/i:1"}}}
+	registry := computev1.ImageSpec{Source: computev1.ImageSource{Registry: &computev1.ImageRegistrySource{Image: "r/i:1"}}}
 	if UsesCron(registry) {
 		t.Fatal("a registry without refresh uses a DataVolume")
 	}
-	registry.Refresh = &v1alpha1.ImageRefresh{Schedule: "0 3 * * *"}
+	registry.Refresh = &computev1.ImageRefresh{Schedule: "0 3 * * *"}
 	if !UsesCron(registry) {
 		t.Fatal("a registry with a schedule uses a cron")
 	}
@@ -99,17 +99,17 @@ func TestUsesCron(t *testing.T) {
 }
 
 func TestReadOnlyAttach(t *testing.T) {
-	if ReadOnlyAttach(v1alpha1.ImageSpec{Type: v1alpha1.ImageTypeDisk}) || !ReadOnlyAttach(v1alpha1.ImageSpec{Type: v1alpha1.ImageTypeISO}) {
+	if ReadOnlyAttach(computev1.ImageSpec{Type: computev1.ImageTypeDisk}) || !ReadOnlyAttach(computev1.ImageSpec{Type: computev1.ImageTypeISO}) {
 		t.Fatal("only an ISO is attached read-only")
 	}
 }
 
 func TestDataSourceKeys(t *testing.T) {
-	img := v1alpha1.Image{ObjectMeta: metav1.ObjectMeta{Name: "ubuntu", Namespace: "acme-web"}}
+	img := computev1.Image{ObjectMeta: metav1.ObjectMeta{Name: "ubuntu", Namespace: "acme-web"}}
 	if _, ok := DataSourceKeyOfImage(img); ok {
 		t.Fatal("an image that is not Ready has no key")
 	}
-	img.Status.Phase = v1alpha1.ImagePhaseReady
+	img.Status.Phase = computev1.ImagePhaseReady
 	if _, ok := DataSourceKeyOfImage(img); ok {
 		t.Fatal("an image without a data source has no key")
 	}
@@ -119,8 +119,8 @@ func TestDataSourceKeys(t *testing.T) {
 		t.Fatalf("key %v %v", key, ok)
 	}
 
-	catalog := v1alpha1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "ubuntu-24.04"}}
-	catalog.Status.Phase = v1alpha1.ImagePhaseReady
+	catalog := computev1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "ubuntu-24.04"}}
+	catalog.Status.Phase = computev1.ImagePhaseReady
 	catalog.Status.DataSource = "ubuntu-24.04"
 	key, ok = DataSourceKeyOfClusterImage(catalog)
 	if !ok || key.Namespace != "bedrock-images" || key.Name != "ubuntu-24.04" {

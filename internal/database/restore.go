@@ -7,20 +7,20 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 )
 
 type RestoreCheck struct {
-	Target             v1alpha1.Database
-	Source             *v1alpha1.Database
+	Target             databasev1.Database
+	Source             *databasev1.Database
 	TombstoneNamespace string
 	PrefixObjects      int
 	Now                time.Time
 	Imported           *engine.RestoreBackup
 }
 
-func RestoreSpecOf(db v1alpha1.Database) *engine.RestoreSpec {
+func RestoreSpecOf(db databasev1.Database) *engine.RestoreSpec {
 	if db.Spec.Restore == nil {
 		return nil
 	}
@@ -75,13 +75,13 @@ func checkLiveSource(in RestoreCheck) *Refusal {
 	return nil
 }
 
-func LoadRestoreCheck(ctx context.Context, c client.Reader, store BackupStore, cfg Config, db v1alpha1.Database, now time.Time) (RestoreCheck, error) {
+func LoadRestoreCheck(ctx context.Context, c client.Reader, store BackupStore, cfg Config, db databasev1.Database, now time.Time) (RestoreCheck, error) {
 	check := RestoreCheck{Target: db, Now: now}
 	if db.Spec.Restore == nil {
 		return check, nil
 	}
 	sourceUID := db.Spec.Restore.SourceUID
-	var databases v1alpha1.DatabaseList
+	var databases databasev1.DatabaseList
 	if err := c.List(ctx, &databases); err != nil {
 		return check, err
 	}

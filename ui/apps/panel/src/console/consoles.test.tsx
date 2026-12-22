@@ -56,7 +56,7 @@ describe("consoles", () => {
     await waitFor(() => expect(mocks.createVnc).toHaveBeenCalledTimes(1));
     const [target, url] = mocks.createVnc.mock.calls[0] as [HTMLElement, string];
     expect(target.getAttribute("dir")).toBe("ltr");
-    expect(url).toMatch(/^wss?:\/\/.+\/apis\/bedrock\.cloudyfolks\.io\/.+\/console\/vnc$/);
+    expect(url).toMatch(/^wss?:\/\/.+\/apis\/compute\.cloudyfolks\.io\/.+\/console\/vnc$/);
     view.unmount();
     expect(mocks.vncHandle.disconnect).toHaveBeenCalledTimes(1);
   });
@@ -148,7 +148,7 @@ describe("consoles", () => {
 
   it("selects Serial when it is the only offered endpoint, even with both permissions", async () => {
     const original = vm("web-1");
-    renderPanel(<ConsoleTab vm={{ ...original, status: { ...original.status, console: { serialPath: "/apis/bedrock.cloudyfolks.io/v1alpha1/x/console/serial" } } }} allowVnc allowSerial />);
+    renderPanel(<ConsoleTab vm={{ ...original, status: { ...original.status, console: { serialPath: "/apis/compute.cloudyfolks.io/v1alpha1/x/console/serial" } } }} allowVnc allowSerial />);
     expect(await screen.findByRole("tab", { name: "Serial console", selected: true })).toBeTruthy();
     await waitFor(() => expect(mocks.createSerial).toHaveBeenCalledTimes(1));
     expect(mocks.createVnc).not.toHaveBeenCalled();
@@ -169,7 +169,7 @@ describe("consoles", () => {
       <Routes>
         <Route path="/p/:project/vms/:name" element={<VmDetailPage />} />
       </Routes>,
-      { route: "/p/web/vms/web-1", api: { "GET /proxy/v1/projects": { body: projects }, "GET /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1": { body: vm("web-1") } } },
+      { route: "/p/web/vms/web-1", api: { "GET /proxy/v1/projects": { body: projects }, "GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1": { body: vm("web-1") } } },
     );
     await screen.findByRole("heading", { level: 1, name: "web-1" });
     expect(mocks.createVnc).not.toHaveBeenCalled();

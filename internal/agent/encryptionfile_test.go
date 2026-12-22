@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
@@ -17,8 +17,8 @@ func encryptionPath(root string) string {
 	return filepath.Join(root, "etc/bedrock/encryption/encryption.yaml")
 }
 
-func controlPlaneOwn(name string) v1alpha1.Host {
-	return hostWithRole(name, v1alpha1.RoleControlPlane)
+func controlPlaneOwn(name string) platformv1.Host {
+	return hostWithRole(name, platformv1.RoleControlPlane)
 }
 
 func TestEncryptionStatusReportsTheHashOfTheFile(t *testing.T) {
@@ -46,7 +46,7 @@ func TestEncryptionStatusKeepsTheOldAnswerWhenTheAPIServerIsUnknown(t *testing.T
 	deps := authnDeps(t, time.Now())
 	writeFixtureFile(t, encryptionPath(deps.Root), encryptionFixture)
 	own := controlPlaneOwn("node-a")
-	own.Status.Encryption = &v1alpha1.EncryptionFileStatus{RestartPending: true}
+	own.Status.Encryption = &platformv1.EncryptionFileStatus{RestartPending: true}
 	if got := syncEncryptionStatus(deps, own); got == nil || !got.RestartPending {
 		t.Fatalf("status %+v", got)
 	}
@@ -58,7 +58,7 @@ func TestEncryptionStatusIsEmptyOnWorkersAndUnencryptedHosts(t *testing.T) {
 		t.Fatalf("no file: status %+v", got)
 	}
 	writeFixtureFile(t, encryptionPath(deps.Root), encryptionFixture)
-	if got := syncEncryptionStatus(deps, hostWithRole("node-w", v1alpha1.RoleWorkload)); got != nil {
+	if got := syncEncryptionStatus(deps, hostWithRole("node-w", platformv1.RoleWorkload)); got != nil {
 		t.Fatalf("worker: status %+v", got)
 	}
 }
@@ -76,7 +76,7 @@ func TestEncryptionStatusReportsTheFailedHash(t *testing.T) {
 func TestTickReportsTheEncryptionFile(t *testing.T) {
 	createHost(t, "node-enc", false)
 	own := getHost(t, "node-enc")
-	own.Spec.Roles = []string{v1alpha1.RoleControlPlane}
+	own.Spec.Roles = []string{platformv1.RoleControlPlane}
 	if err := k8sClient.Update(context.Background(), &own); err != nil {
 		t.Fatal(err)
 	}

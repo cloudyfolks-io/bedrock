@@ -23,7 +23,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
@@ -35,7 +37,7 @@ func testScheme() (*runtime.Scheme, error) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
-	return scheme, v1alpha1.AddToScheme(scheme)
+	return scheme, bedrockapi.AddToScheme(scheme)
 }
 
 type testOP struct {
@@ -63,10 +65,10 @@ func startTestOP(t *testing.T) testOP {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-system"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Create(ctx, &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "203.0.113.10"}}}); err != nil {
+	if err := c.Create(ctx, &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "203.0.113.10"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Create(ctx, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: v1alpha1.SettingSpec{Value: "test"}}); err != nil {
+	if err := c.Create(ctx, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: platformv1.SettingSpec{Value: "test"}}); err != nil {
 		t.Fatal(err)
 	}
 	key, err := keys.Generate(rand.Reader, time.Now())
@@ -104,13 +106,13 @@ func startTestOP(t *testing.T) testOP {
 
 func createOAuthClient(t *testing.T, c client.Client, clientID string) {
 	t.Helper()
-	object := &v1alpha1.OAuthClient{
+	object := &iamv1.OAuthClient{
 		ObjectMeta: metav1.ObjectMeta{Name: clientID, Namespace: "bedrock-system"},
-		Spec: v1alpha1.OAuthClientSpec{
+		Spec: iamv1.OAuthClientSpec{
 			ClientID:     clientID,
 			Public:       true,
 			RedirectURIs: []string{"http://127.0.0.1/callback"},
-			GrantTypes:   []string{v1alpha1.GrantAuthorizationCode, v1alpha1.GrantRefreshToken, v1alpha1.GrantDeviceCode},
+			GrantTypes:   []string{iamv1.GrantAuthorizationCode, iamv1.GrantRefreshToken, iamv1.GrantDeviceCode},
 		},
 	}
 	if err := c.Create(context.Background(), object); err != nil {
@@ -121,9 +123,9 @@ func createOAuthClient(t *testing.T, c client.Client, clientID string) {
 func createLocalUser(t *testing.T, c client.Client, username, password string) {
 	t.Helper()
 	ctx := context.Background()
-	user := &v1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.UserObjectName(username), Namespace: "bedrock-system"},
-		Spec:       v1alpha1.UserSpec{Username: username, Methods: []string{v1alpha1.MethodPassword}},
+	user := &iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: iamv1.UserObjectName(username), Namespace: "bedrock-system"},
+		Spec:       iamv1.UserSpec{Username: username, Methods: []string{iamv1.MethodPassword}},
 	}
 	if err := c.Create(ctx, user); err != nil {
 		t.Fatal(err)
@@ -132,15 +134,15 @@ func createLocalUser(t *testing.T, c client.Client, username, password string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	credName := v1alpha1.CredentialName(user.Name, v1alpha1.MethodPassword)
-	credential := &v1alpha1.Credential{
+	credName := iamv1.CredentialName(user.Name, iamv1.MethodPassword)
+	credential := &iamv1.Credential{
 		ObjectMeta: metav1.ObjectMeta{Name: credName, Namespace: "bedrock-system"},
-		Spec:       v1alpha1.CredentialSpec{UserRef: user.Name, Method: v1alpha1.MethodPassword, SecretRef: credName},
+		Spec:       iamv1.CredentialSpec{UserRef: user.Name, Method: iamv1.MethodPassword, SecretRef: credName},
 	}
 	if err := c.Create(ctx, credential); err != nil {
 		t.Fatal(err)
 	}
-	credential.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Credential"}
+	credential.TypeMeta = metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Credential"}
 	object := secret.Object(credential, credName, map[string][]byte{"hash": []byte(hash)})
 	if err := c.Create(ctx, object); err != nil {
 		t.Fatal(err)

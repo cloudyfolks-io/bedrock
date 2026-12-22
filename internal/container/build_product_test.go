@@ -25,7 +25,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -71,7 +71,7 @@ func TestValidCABundleAcceptsOnlyCertificates(t *testing.T) {
 }
 
 func TestGitCAReachesOnlyTheCloneContainerAsAFile(t *testing.T) {
-	for _, buildType := range []string{v1alpha1.BuildTypeDockerfile, v1alpha1.BuildTypeBuildpacks} {
+	for _, buildType := range []string{computev1.BuildTypeDockerfile, computev1.BuildTypeBuildpacks} {
 		for _, auth := range []bool{true, false} {
 			in := baseBuildInput()
 			in.Build.Spec.Type = buildType
@@ -226,7 +226,7 @@ func TestBuildDisabledStartsNoJobAndReadsNoSecret(t *testing.T) {
 		}
 		result := reconcileBuild(t, r, ns, "off")
 		got := getBuild(t, c, ns, "off")
-		requireBuildState(t, got, v1alpha1.BuildPhasePending, ReasonBuildDisabled)
+		requireBuildState(t, got, computev1.BuildPhasePending, ReasonBuildDisabled)
 		requireNoJob(t, c, ns, "off")
 		if result.RequeueAfter == 0 || got.Status.JobName != "" {
 			t.Fatalf("value %q: result %+v, jobName %q", value, result, got.Status.JobName)
@@ -236,7 +236,7 @@ func TestBuildDisabledStartsNoJobAndReadsNoSecret(t *testing.T) {
 	setSetting(t, c, SettingBuildEnabled, "true")
 	reconcileBuild(t, r, ns, "off")
 	getJob(t, c, ns, "off")
-	requireBuildState(t, getBuild(t, c, ns, "off"), v1alpha1.BuildPhasePending, ReasonStarting)
+	requireBuildState(t, getBuild(t, c, ns, "off"), computev1.BuildPhasePending, ReasonStarting)
 }
 
 func TestBuildGitSecretShapes(t *testing.T) {
@@ -261,10 +261,10 @@ func TestBuildGitSecretShapes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			createObject(t, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: tc.name}, Data: tc.data})
-			createBuild(t, c, ns, tc.name, func(spec *v1alpha1.BuildSpec) { spec.Source.Git.SecretRef = tc.name })
+			createBuild(t, c, ns, tc.name, func(spec *computev1.BuildSpec) { spec.Source.Git.SecretRef = tc.name })
 			reconcileBuild(t, newBuildReconciler(c), ns, tc.name)
 			got := getBuild(t, c, ns, tc.name)
-			requireBuildState(t, got, v1alpha1.BuildPhasePending, tc.reason)
+			requireBuildState(t, got, computev1.BuildPhasePending, tc.reason)
 			for _, condition := range got.Status.Conditions {
 				if strings.Contains(condition.Message, "gldt-secret") {
 					t.Fatalf("the status shows a credential: %q", condition.Message)
@@ -315,7 +315,7 @@ func TestBuildRecordsTheDigestAndTheCommitOfItsOwnPod(t *testing.T) {
 	completeJob(t, c, ns, "digest")
 	reconcileBuild(t, r, ns, "digest")
 	done := getBuild(t, c, ns, "digest")
-	requireBuildState(t, done, v1alpha1.BuildPhaseSucceeded, ReasonSucceeded)
+	requireBuildState(t, done, computev1.BuildPhaseSucceeded, ReasonSucceeded)
 	if done.Status.Digest != testDigest || done.Status.Commit != testCommit || done.Status.Image != "registry.test/acme/shop:1" {
 		t.Fatalf("status %+v", done.Status)
 	}
@@ -327,7 +327,7 @@ func TestBuildRecordsTheDigestAndTheCommitOfItsOwnPod(t *testing.T) {
 	completeJob(t, c, ns, "garbled")
 	reconcileBuild(t, r, ns, "garbled")
 	plain := getBuild(t, c, ns, "garbled")
-	requireBuildState(t, plain, v1alpha1.BuildPhaseSucceeded, ReasonSucceeded)
+	requireBuildState(t, plain, computev1.BuildPhaseSucceeded, ReasonSucceeded)
 	if plain.Status.Digest != "" || plain.Status.Commit != testCommit {
 		t.Fatalf("a message that is not exactly a digest is not recorded: %+v", plain.Status)
 	}
@@ -340,7 +340,7 @@ func TestBuildRecordsTheDigestAndTheCommitOfItsOwnPod(t *testing.T) {
 	})
 	failJob(t, c, ns, "broken", "BackoffLimitExceeded")
 	reconcileBuild(t, r, ns, "broken")
-	if failed := getBuild(t, c, ns, "broken"); failed.Status.Phase != v1alpha1.BuildPhaseFailed || failed.Status.Digest != "" || failed.Status.Image != "" {
+	if failed := getBuild(t, c, ns, "broken"); failed.Status.Phase != computev1.BuildPhaseFailed || failed.Status.Digest != "" || failed.Status.Image != "" {
 		t.Fatalf("a failed build has no image and no digest: %+v", failed.Status)
 	}
 }
@@ -371,16 +371,16 @@ func (w withoutPods) List(ctx context.Context, list client.ObjectList, opts ...c
 	return w.Client.List(ctx, list, opts...)
 }
 
-func historyBuild(name, phase string, age time.Duration, config v1alpha1.BuildConfig) v1alpha1.Build {
+func historyBuild(name, phase string, age time.Duration, config computev1.BuildConfig) computev1.Build {
 	b := fixtureBuild(config.Namespace, name)
-	b.Labels = map[string]string{v1alpha1.LabelBuildConfig: config.Name}
-	b.Annotations = map[string]string{v1alpha1.AnnotationBuildConfigUID: string(config.UID)}
+	b.Labels = map[string]string{computev1.LabelBuildConfig: config.Name}
+	b.Annotations = map[string]string{computev1.AnnotationBuildConfigUID: string(config.UID)}
 	b.CreationTimestamp = metav1.NewTime(fixedNow.Add(-age))
 	b.Status.Phase = phase
 	return b
 }
 
-func namesOf(builds []v1alpha1.Build) []string {
+func namesOf(builds []computev1.Build) []string {
 	names := []string{}
 	for _, b := range builds {
 		names = append(names, b.Name)
@@ -389,24 +389,24 @@ func namesOf(builds []v1alpha1.Build) []string {
 }
 
 func TestBuildsBeyondHistoryKeepsTheNewestOfEachPhase(t *testing.T) {
-	config := v1alpha1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "shop", UID: "uid-1"}}
+	config := computev1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "shop", UID: "uid-1"}}
 	config.Spec.SuccessfulBuildsHistoryLimit, config.Spec.FailedBuildsHistoryLimit = ptr.To(int32(2)), ptr.To(int32(1))
-	other := v1alpha1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "shop", UID: "uid-of-a-deleted-shop"}}
-	deleting := historyBuild("ok-deleting", v1alpha1.BuildPhaseSucceeded, 9*time.Hour, config)
+	other := computev1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "shop", UID: "uid-of-a-deleted-shop"}}
+	deleting := historyBuild("ok-deleting", computev1.BuildPhaseSucceeded, 9*time.Hour, config)
 	deleting.DeletionTimestamp = ptr.To(metav1.NewTime(fixedNow))
-	unlabelled := historyBuild("ok-unlabelled", v1alpha1.BuildPhaseSucceeded, 9*time.Hour, config)
+	unlabelled := historyBuild("ok-unlabelled", computev1.BuildPhaseSucceeded, 9*time.Hour, config)
 	unlabelled.Labels = nil
-	builds := []v1alpha1.Build{
-		historyBuild("ok-3h", v1alpha1.BuildPhaseSucceeded, 3*time.Hour, config),
-		historyBuild("ok-1h", v1alpha1.BuildPhaseSucceeded, time.Hour, config),
-		historyBuild("ok-4h", v1alpha1.BuildPhaseSucceeded, 4*time.Hour, config),
-		historyBuild("ok-2h", v1alpha1.BuildPhaseSucceeded, 2*time.Hour, config),
-		historyBuild("bad-1h", v1alpha1.BuildPhaseFailed, time.Hour, config),
-		historyBuild("bad-2h", v1alpha1.BuildPhaseFailed, 2*time.Hour, config),
-		historyBuild("running-9h", v1alpha1.BuildPhaseRunning, 9*time.Hour, config),
-		historyBuild("pending-9h", v1alpha1.BuildPhasePending, 9*time.Hour, config),
+	builds := []computev1.Build{
+		historyBuild("ok-3h", computev1.BuildPhaseSucceeded, 3*time.Hour, config),
+		historyBuild("ok-1h", computev1.BuildPhaseSucceeded, time.Hour, config),
+		historyBuild("ok-4h", computev1.BuildPhaseSucceeded, 4*time.Hour, config),
+		historyBuild("ok-2h", computev1.BuildPhaseSucceeded, 2*time.Hour, config),
+		historyBuild("bad-1h", computev1.BuildPhaseFailed, time.Hour, config),
+		historyBuild("bad-2h", computev1.BuildPhaseFailed, 2*time.Hour, config),
+		historyBuild("running-9h", computev1.BuildPhaseRunning, 9*time.Hour, config),
+		historyBuild("pending-9h", computev1.BuildPhasePending, 9*time.Hour, config),
 		historyBuild("new-9h", "", 9*time.Hour, config),
-		historyBuild("old-shop-9h", v1alpha1.BuildPhaseSucceeded, 9*time.Hour, other),
+		historyBuild("old-shop-9h", computev1.BuildPhaseSucceeded, 9*time.Hour, other),
 		deleting, unlabelled,
 	}
 	if got, want := namesOf(BuildsBeyondHistory(config, builds)), []string{"ok-3h", "ok-4h", "bad-2h"}; !reflect.DeepEqual(got, want) {
@@ -426,43 +426,43 @@ func TestBuildConfigReconcilePrunesOnlyItsOwnFinishedBuilds(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	ctx := context.Background()
-	config := v1alpha1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shop"}, Spec: v1alpha1.BuildConfigSpec{BuildSpec: fixtureBuild(ns, "shop").Spec}}
+	config := computev1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shop"}, Spec: computev1.BuildConfigSpec{BuildSpec: fixtureBuild(ns, "shop").Spec}}
 	config.Spec.SuccessfulBuildsHistoryLimit, config.Spec.FailedBuildsHistoryLimit = ptr.To(int32(1)), ptr.To(int32(0))
 	createObject(t, c, &config)
-	make := func(name, phase string, mutate func(*v1alpha1.Build)) {
+	make := func(name, phase string, mutate func(*computev1.Build)) {
 		b := fixtureBuild(ns, name)
-		b.Labels = map[string]string{v1alpha1.LabelBuildConfig: "shop"}
-		b.Annotations = map[string]string{v1alpha1.AnnotationBuildConfigUID: string(config.UID)}
+		b.Labels = map[string]string{computev1.LabelBuildConfig: "shop"}
+		b.Annotations = map[string]string{computev1.AnnotationBuildConfigUID: string(config.UID)}
 		mutate(&b)
 		createObject(t, c, &b)
 		if phase != "" {
-			updateStatus(t, c, &b, func(b *v1alpha1.Build) { b.Status.Phase = phase })
+			updateStatus(t, c, &b, func(b *computev1.Build) { b.Status.Phase = phase })
 		}
 		time.Sleep(1100 * time.Millisecond)
 	}
-	keep := func(*v1alpha1.Build) {}
-	make("ok-old", v1alpha1.BuildPhaseSucceeded, keep)
-	make("bad", v1alpha1.BuildPhaseFailed, keep)
-	make("ok-new", v1alpha1.BuildPhaseSucceeded, keep)
-	make("running", v1alpha1.BuildPhaseRunning, keep)
+	keep := func(*computev1.Build) {}
+	make("ok-old", computev1.BuildPhaseSucceeded, keep)
+	make("bad", computev1.BuildPhaseFailed, keep)
+	make("ok-new", computev1.BuildPhaseSucceeded, keep)
+	make("running", computev1.BuildPhaseRunning, keep)
 	make("fresh", "", keep)
-	make("manual", v1alpha1.BuildPhaseSucceeded, func(b *v1alpha1.Build) { b.Labels, b.Annotations = nil, nil })
-	make("other-uid", v1alpha1.BuildPhaseFailed, func(b *v1alpha1.Build) { b.Annotations[v1alpha1.AnnotationBuildConfigUID] = "not-this-one" })
+	make("manual", computev1.BuildPhaseSucceeded, func(b *computev1.Build) { b.Labels, b.Annotations = nil, nil })
+	make("other-uid", computev1.BuildPhaseFailed, func(b *computev1.Build) { b.Annotations[computev1.AnnotationBuildConfigUID] = "not-this-one" })
 
 	r := &BuildConfigReconciler{Client: c}
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&config)})
 	must(t, err)
 	for name, kept := range map[string]bool{"ok-old": false, "bad": false, "ok-new": true, "running": true, "fresh": true, "manual": true, "other-uid": true} {
-		var b v1alpha1.Build
+		var b computev1.Build
 		err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &b)
 		if gone := apierrors.IsNotFound(err) || (err == nil && !b.DeletionTimestamp.IsZero()); gone == kept {
 			t.Errorf("%s: kept %v, want %v (%v)", name, !gone, kept, err)
 		}
 	}
-	if got := configOfBuild(ctx, &v1alpha1.Build{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "x", Labels: map[string]string{v1alpha1.LabelBuildConfig: "shop"}}}); len(got) != 1 || got[0].Name != "shop" || got[0].Namespace != ns {
+	if got := configOfBuild(ctx, &computev1.Build{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "x", Labels: map[string]string{computev1.LabelBuildConfig: "shop"}}}); len(got) != 1 || got[0].Name != "shop" || got[0].Namespace != ns {
 		t.Errorf("a Build wakes its BuildConfig: %v", got)
 	}
-	if got := configOfBuild(ctx, &v1alpha1.Build{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "x"}}); len(got) != 0 {
+	if got := configOfBuild(ctx, &computev1.Build{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "x"}}); len(got) != 0 {
 		t.Errorf("a Build with no label wakes nothing: %v", got)
 	}
 	must(t, c.Delete(ctx, &config))

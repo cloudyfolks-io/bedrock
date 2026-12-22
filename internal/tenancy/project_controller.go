@@ -19,11 +19,13 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
-var projectGVK = v1alpha1.GroupVersion.WithKind("Project")
+var projectGVK = iamv1.GroupVersion.WithKind("Project")
 
 const (
 	namespaceFree        = "free"
@@ -38,7 +40,7 @@ type ProjectReconciler struct {
 }
 
 func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var project v1alpha1.Project
+	var project iamv1.Project
 	if err := r.Reader.Get(ctx, req.NamespacedName, &project); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -77,19 +79,19 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return ctrl.Result{RequeueAfter: Interval}, applyFailures(observation)
 }
 
-func (r *ProjectReconciler) tenantOf(ctx context.Context, project v1alpha1.Project) (v1alpha1.Tenant, error) {
-	var tenant v1alpha1.Tenant
+func (r *ProjectReconciler) tenantOf(ctx context.Context, project iamv1.Project) (iamv1.Tenant, error) {
+	var tenant iamv1.Tenant
 	err := r.Client.Get(ctx, client.ObjectKey{Name: project.Spec.TenantRef}, &tenant)
 	return tenant, err
 }
 
-func (r *ProjectReconciler) referenceTenant(ctx context.Context, project v1alpha1.Project, tenant v1alpha1.Tenant) (v1alpha1.Project, error) {
+func (r *ProjectReconciler) referenceTenant(ctx context.Context, project iamv1.Project, tenant iamv1.Tenant) (iamv1.Project, error) {
 	if hasReferenceTo(project.OwnerReferences, tenant.UID) {
 		return project, nil
 	}
-	var fresh v1alpha1.Project
+	var fresh iamv1.Project
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		fresh = v1alpha1.Project{}
+		fresh = iamv1.Project{}
 		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(&project), &fresh); err != nil {
 			return err
 		}
@@ -103,7 +105,7 @@ func (r *ProjectReconciler) referenceTenant(ctx context.Context, project v1alpha
 			Name:       tenant.Name,
 			UID:        tenant.UID,
 		})
-		return r.Client.Patch(ctx, &fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.TenancyFieldManager))
+		return r.Client.Patch(ctx, &fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), client.FieldOwner(iamv1.TenancyFieldManager))
 	})
 	return fresh, err
 }
@@ -112,17 +114,17 @@ func hasReferenceTo(references []metav1.OwnerReference, uid types.UID) bool {
 	return slices.ContainsFunc(references, func(reference metav1.OwnerReference) bool { return reference.UID == uid })
 }
 
-func (r *ProjectReconciler) decide(ctx context.Context, tenant v1alpha1.Tenant, project v1alpha1.Project) (Decision, error) {
-	var projects v1alpha1.ProjectList
+func (r *ProjectReconciler) decide(ctx context.Context, tenant iamv1.Tenant, project iamv1.Project) (Decision, error) {
+	var projects iamv1.ProjectList
 	if err := r.Reader.List(ctx, &projects); err != nil {
 		return Decision{}, err
 	}
 	return Decide(tenant.Spec.Quota, projectsOfTenant(tenant.Name, projects.Items), project.Name), nil
 }
 
-func (r *ProjectReconciler) ensureNamespace(ctx context.Context, project v1alpha1.Project) Step {
+func (r *ProjectReconciler) ensureNamespace(ctx context.Context, project iamv1.Project) Step {
 	var existing corev1.Namespace
-	err := r.Reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ProjectNamespace(project.Spec.TenantRef, project.Name)}, &existing)
+	err := r.Reader.Get(ctx, client.ObjectKey{Name: iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name)}, &existing)
 	if apierrors.IsNotFound(err) {
 		return r.applyNamespace(ctx, project)
 	}
@@ -138,11 +140,11 @@ func (r *ProjectReconciler) ensureNamespace(ctx context.Context, project v1alpha
 	return Step{Reason: ReasonNamespaceConflict, Message: "namespace " + existing.Name + " exists and the project does not own it"}
 }
 
-func (r *ProjectReconciler) applyNamespace(ctx context.Context, project v1alpha1.Project) Step {
+func (r *ProjectReconciler) applyNamespace(ctx context.Context, project iamv1.Project) Step {
 	namespace, policy := DesiredNamespace(project), DesiredNetworkPolicy(project)
 	err := errors.Join(
-		ssa.Apply(ctx, r.Client, WithOwner(&namespace, &project, projectGVK), v1alpha1.TenancyFieldManager),
-		ssa.Apply(ctx, r.Client, WithOwner(&policy, &project, projectGVK), v1alpha1.TenancyFieldManager),
+		ssa.Apply(ctx, r.Client, WithOwner(&namespace, &project, projectGVK), iamv1.TenancyFieldManager),
+		ssa.Apply(ctx, r.Client, WithOwner(&policy, &project, projectGVK), iamv1.TenancyFieldManager),
 	)
 	if err != nil {
 		return failedStep(err)
@@ -154,7 +156,7 @@ func failedStep(err error) Step {
 	return Step{Reason: ReasonApplyFailed, Message: err.Error()}
 }
 
-func classifyNamespace(existing *corev1.Namespace, project v1alpha1.Project) string {
+func classifyNamespace(existing *corev1.Namespace, project iamv1.Project) string {
 	if existing == nil {
 		return namespaceFree
 	}
@@ -172,18 +174,18 @@ func classifyNamespace(existing *corev1.Namespace, project v1alpha1.Project) str
 
 func (r *ProjectReconciler) writeStatus(ctx context.Context, observation ProjectObservation) {
 	project := observation.Project
-	body := v1alpha1.Project{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: projectGVK.Kind},
+	body := iamv1.Project{
+		TypeMeta:   metav1.TypeMeta{APIVersion: bedrockapi.GroupVersionOf(projectGVK.Kind).String(), Kind: projectGVK.Kind},
 		ObjectMeta: metav1.ObjectMeta{Name: project.Name},
 		Status:     ProjectStatus(observation),
 	}
-	if err := ssa.ApplyStatus(ctx, r.Client, &body, v1alpha1.TenancyFieldManager); err != nil && !apierrors.IsNotFound(err) {
+	if err := ssa.ApplyStatus(ctx, r.Client, &body, iamv1.TenancyFieldManager); err != nil && !apierrors.IsNotFound(err) {
 		logf.FromContext(ctx).Error(err, "write the project status", "project", project.Name)
 	}
 }
 
 func (r *ProjectReconciler) projectsOfTenantObject(ctx context.Context, obj client.Object) []reconcile.Request {
-	var projects v1alpha1.ProjectList
+	var projects iamv1.ProjectList
 	if err := r.Client.List(ctx, &projects); err != nil {
 		return nil
 	}
@@ -191,21 +193,21 @@ func (r *ProjectReconciler) projectsOfTenantObject(ctx context.Context, obj clie
 }
 
 func (r *ProjectReconciler) waitingSiblingsOf(ctx context.Context, obj client.Object) []reconcile.Request {
-	changed, ok := obj.(*v1alpha1.Project)
+	changed, ok := obj.(*iamv1.Project)
 	if !ok {
 		return nil
 	}
-	var projects v1alpha1.ProjectList
+	var projects iamv1.ProjectList
 	if err := r.Client.List(ctx, &projects); err != nil {
 		return nil
 	}
-	waiting := slices.DeleteFunc(projectsOfTenant(changed.Spec.TenantRef, projects.Items), func(project v1alpha1.Project) bool {
+	waiting := slices.DeleteFunc(projectsOfTenant(changed.Spec.TenantRef, projects.Items), func(project iamv1.Project) bool {
 		return project.Name == changed.Name || project.Status.Namespace != ""
 	})
 	return requestsFor(waiting)
 }
 
-func requestsFor(projects []v1alpha1.Project) []reconcile.Request {
+func requestsFor(projects []iamv1.Project) []reconcile.Request {
 	requests := make([]reconcile.Request, 0, len(projects))
 	for _, project := range projects {
 		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&project)})
@@ -217,17 +219,17 @@ func (r *ProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("project").
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
-		For(&v1alpha1.Project{}).
+		For(&iamv1.Project{}).
 		Owns(&corev1.Namespace{}).
 		Owns(&networkingv1.NetworkPolicy{}).
-		Owns(&v1alpha1.Subnet{}).
+		Owns(&networkv1.Subnet{}).
 		Owns(&rbacv1.RoleBinding{}).
-		Watches(&v1alpha1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.projectsOfTenantObject)).
-		Watches(&v1alpha1.Project{}, handler.EnqueueRequestsFromMapFunc(r.waitingSiblingsOf)).
+		Watches(&iamv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.projectsOfTenantObject)).
+		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(r.waitingSiblingsOf)).
 		Complete(r)
 }
 
-func (r *ProjectReconciler) accessFor(ctx context.Context, project v1alpha1.Project, tenant v1alpha1.Tenant, state quotaState) Step {
+func (r *ProjectReconciler) accessFor(ctx context.Context, project iamv1.Project, tenant iamv1.Tenant, state quotaState) Step {
 	switch state {
 	case quotaPresent:
 		return r.ensureAccess(ctx, project, tenant)

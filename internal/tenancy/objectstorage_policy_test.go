@@ -11,15 +11,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 const reservedNameMessage = "only an administrator may use a reserved bucket name"
 
-func namedBucket(name, bucketName string) *v1alpha1.ObjectStorageBucket {
-	return &v1alpha1.ObjectStorageBucket{
+func namedBucket(name, bucketName string) *storagev1.Bucket {
+	return &storagev1.Bucket{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "t-acme"},
-		Spec:       v1alpha1.ObjectStorageBucketSpec{BucketName: bucketName},
+		Spec:       storagev1.BucketSpec{BucketName: bucketName},
 	}
 }
 
@@ -27,7 +27,7 @@ func bucketNameWorld(t *testing.T) (admin, alice, root client.Client) {
 	t.Helper()
 	admin, cfg := startEnv(t)
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "bucket-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"objectstoragebuckets"}, Verbs: []string{"create", "update", "get"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "bucket-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"storage.cloudyfolks.io"}, Resources: []string{"buckets"}, Verbs: []string{"create", "update", "get"}}}},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "bucket-writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "bucket-writer"},
@@ -100,7 +100,7 @@ func TestBucketNamePolicyAllowsEverythingWithoutItsRules(t *testing.T) {
 const approvalAnnotation = "bedrock.cloudyfolks.io/reserved-name-approved"
 const approvalMessage = "only an administrator may change the reserved name approval"
 
-func approvedBucket(name, bucketName string) *v1alpha1.ObjectStorageBucket {
+func approvedBucket(name, bucketName string) *storagev1.Bucket {
 	bucket := namedBucket(name, bucketName)
 	bucket.Annotations = map[string]string{approvalAnnotation: "true"}
 	return bucket
@@ -108,7 +108,7 @@ func approvedBucket(name, bucketName string) *v1alpha1.ObjectStorageBucket {
 
 func TestNonAdminCannotCreateABucketWithTheApproval(t *testing.T) {
 	_, alice, _ := bucketNameWorld(t)
-	for _, bucket := range []*v1alpha1.ObjectStorageBucket{approvedBucket("named", "acme-data"), approvedBucket("generated", "")} {
+	for _, bucket := range []*storagev1.Bucket{approvedBucket("named", "acme-data"), approvedBucket("generated", "")} {
 		err := alice.Create(context.Background(), bucket)
 		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), approvalMessage) {
 			t.Fatalf("%s: err = %v", bucket.Name, err)
@@ -123,7 +123,7 @@ func TestNonAdminCannotAddChangeOrRemoveTheApproval(t *testing.T) {
 	mustCreate(t, admin, plain, approved)
 	plain.Annotations = map[string]string{approvalAnnotation: "true"}
 	approved.Annotations = map[string]string{}
-	for _, bucket := range []*v1alpha1.ObjectStorageBucket{plain, approved} {
+	for _, bucket := range []*storagev1.Bucket{plain, approved} {
 		err := alice.Update(context.Background(), bucket)
 		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), approvalMessage) {
 			t.Fatalf("%s: err = %v", bucket.Name, err)

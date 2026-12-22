@@ -20,7 +20,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/tenancy"
 )
 
@@ -55,7 +55,7 @@ func seedAliceRBAC(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme-web"}},
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "ops-reader"},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"settings"}, Verbs: []string{"get", "list"}}},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"platform.cloudyfolks.io"}, Resources: []string{"settings"}, Verbs: []string{"get", "list"}}},
 		},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "ops-reader"},
@@ -64,7 +64,7 @@ func seedAliceRBAC(t *testing.T) {
 		},
 		&rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{Name: "vm-lister", Namespace: "acme-web"},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"virtualmachines"}, Verbs: []string{"list"}}},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"compute.cloudyfolks.io"}, Resources: []string{"virtualmachines"}, Verbs: []string{"list"}}},
 		},
 		&rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "vm-lister", Namespace: "acme-web"},
@@ -82,9 +82,9 @@ func TestAuthzBatchKeepsOrder(t *testing.T) {
 	}
 	handler := asCaller(AuthzHandler(u), "token-alice")
 	body := checksBody(
-		`{"verb":"get","group":"bedrock.cloudyfolks.io","resource":"settings"}`,
-		`{"verb":"delete","group":"bedrock.cloudyfolks.io","resource":"hosts"}`,
-		`{"verb":"list","group":"bedrock.cloudyfolks.io","resource":"virtualmachines","namespace":"acme-web"}`,
+		`{"verb":"get","group":"platform.cloudyfolks.io","resource":"settings"}`,
+		`{"verb":"delete","group":"platform.cloudyfolks.io","resource":"hosts"}`,
+		`{"verb":"list","group":"compute.cloudyfolks.io","resource":"virtualmachines","namespace":"acme-web"}`,
 	)
 	var got authzAnswer
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
@@ -188,11 +188,11 @@ func TestAuthzBatchNeedsCSRFOnTheConsole(t *testing.T) {
 	}
 }
 
-func projectNamed(name, namespace string) *v1alpha1.Project {
-	return &v1alpha1.Project{
+func projectNamed(name, namespace string) *iamv1.Project {
+	return &iamv1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.ProjectSpec{TenantRef: "acme", DisplayName: strings.ToUpper(name[:1]) + name[1:]},
-		Status:     v1alpha1.ProjectStatus{Namespace: namespace},
+		Spec:       iamv1.ProjectSpec{TenantRef: "acme", DisplayName: strings.ToUpper(name[:1]) + name[1:]},
+		Status:     iamv1.ProjectStatus{Namespace: namespace},
 	}
 }
 
@@ -248,7 +248,7 @@ func TestProjectsEndpointShortcutForClusterWideList(t *testing.T) {
 	}
 }
 
-func projectWithBlockedNamespace(name, namespace, reason string) *v1alpha1.Project {
+func projectWithBlockedNamespace(name, namespace, reason string) *iamv1.Project {
 	project := projectNamed(name, namespace)
 	project.Generation = 4
 	project.Status.Conditions = []metav1.Condition{{Type: tenancy.ConditionNamespaceReady, Status: metav1.ConditionFalse, Reason: reason, ObservedGeneration: 3}}
@@ -314,7 +314,7 @@ func TestProjectsEndpointListsEveryProjectAndCachesReviews(t *testing.T) {
 
 func TestVisibleProjectsDoesNotReorderItsInput(t *testing.T) {
 	api := newReviewAPI(t, func(a authorizationv1.ResourceAttributes) bool { return a.Resource != "projects" })
-	input := []v1alpha1.Project{*projectNamed("zulu", "ns-z"), *projectNamed("alpha", "ns-a")}
+	input := []iamv1.Project{*projectNamed("zulu", "ns-z"), *projectNamed("alpha", "ns-a")}
 	reviews, err := kubernetesFor(t, api, "caller-token")
 	if err != nil {
 		t.Fatal(err)

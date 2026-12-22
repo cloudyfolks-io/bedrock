@@ -238,7 +238,7 @@ Write one `cluster.yaml` and use the same file on every adopt host.
 `bedrock init` and `bedrock join --adopt-config` both read it.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: cluster

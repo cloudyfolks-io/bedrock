@@ -9,11 +9,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func TestProjectsOfTenant(t *testing.T) {
-	projects := []v1alpha1.Project{*projectFor("a", "acme"), *projectFor("b", "other"), *projectFor("c", "acme")}
+	projects := []iamv1.Project{*projectFor("a", "acme"), *projectFor("b", "other"), *projectFor("c", "acme")}
 	got := projectsOfTenant("acme", projects)
 	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "c" {
 		t.Fatalf("got %+v", got)
@@ -21,7 +22,7 @@ func TestProjectsOfTenant(t *testing.T) {
 }
 
 func TestNetworksOfTenant(t *testing.T) {
-	networks := []v1alpha1.Network{*networkFor("a", "other"), *networkFor("b", "acme"), *networkFor("c", "acme")}
+	networks := []networkv1.Network{*networkFor("a", "other"), *networkFor("b", "acme"), *networkFor("c", "acme")}
 	got := networksOfTenant("acme", networks)
 	if len(got) != 2 || got[0].Name != "b" || got[1].Name != "c" {
 		t.Fatalf("got %+v", got)
@@ -36,13 +37,13 @@ func TestTenantMappers(t *testing.T) {
 	if got := tenantOfNetwork(context.Background(), networkFor("net", "acme")); !reflect.DeepEqual(got, want) {
 		t.Fatalf("network: %v", got)
 	}
-	if got := tenantOfProject(context.Background(), &v1alpha1.Tenant{}); got != nil {
+	if got := tenantOfProject(context.Background(), &iamv1.Tenant{}); got != nil {
 		t.Fatalf("other kind: %v", got)
 	}
 }
 
-func elasticIPIn(name, namespace string) *v1alpha1.ElasticIP {
-	return &v1alpha1.ElasticIP{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: v1alpha1.ElasticIPSpec{ProviderNetwork: "external"}}
+func elasticIPIn(name, namespace string) *networkv1.ElasticIP {
+	return &networkv1.ElasticIP{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: networkv1.ElasticIPSpec{ProviderNetwork: "external"}}
 }
 
 func TestCountElasticIPs(t *testing.T) {

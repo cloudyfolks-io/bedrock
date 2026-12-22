@@ -20,7 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 )
 
@@ -57,9 +57,9 @@ func newResolverFixture(t *testing.T) *resolverFixture {
 	clock.now = time.Now().UTC().Truncate(time.Second)
 	fake := newFakeAuthn(t)
 	subject := "user-" + strconv.Itoa(int(userCounter.Add(1)))
-	user := &v1alpha1.User{
+	user := &iamv1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: subject, Namespace: "bedrock-system"},
-		Spec:       v1alpha1.UserSpec{Username: subject},
+		Spec:       iamv1.UserSpec{Username: subject},
 	}
 	if err := c.Create(context.Background(), user); err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestResolveEndsWhenTheAuthnSessionIsDeleted(t *testing.T) {
 	if _, err := resolver.Resolve(context.Background(), cookie); err != nil {
 		t.Fatal(err)
 	}
-	gone := &v1alpha1.Session{ObjectMeta: metav1.ObjectMeta{Name: fx.sid, Namespace: "bedrock-system"}}
+	gone := &iamv1.Session{ObjectMeta: metav1.ObjectMeta{Name: fx.sid, Namespace: "bedrock-system"}}
 	if err := testClient.Delete(context.Background(), gone); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestResolveEndsWhenTheAuthnSessionIsDeleted(t *testing.T) {
 func TestResolveEndsForDisabledUser(t *testing.T) {
 	fx := newResolverFixture(t)
 	cookie, _ := fx.seed(t, time.Hour)
-	var user v1alpha1.User
+	var user iamv1.User
 	key := client.ObjectKey{Namespace: "bedrock-system", Name: fx.subject}
 	if err := testClient.Get(context.Background(), key, &user); err != nil {
 		t.Fatal(err)

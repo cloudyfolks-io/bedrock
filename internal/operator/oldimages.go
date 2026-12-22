@@ -12,7 +12,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -70,23 +71,23 @@ func (o *OldImages) Start(ctx context.Context) error {
 }
 
 func (o *OldImages) Run(ctx context.Context) error {
-	var cluster v1alpha1.Cluster
-	if err := o.Reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := o.Reader.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if !release.Settled(cluster, o.Bundle.Spec.Version) {
 		return nil
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := o.Reader.List(ctx, &hosts); err != nil {
 		return err
 	}
 	answer := o.answer(ctx, hosts.Items)
-	return writeClusterStatus(ctx, o.Client, func(s *v1alpha1.ClusterStatus) { s.OldImages = answer })
+	return writeClusterStatus(ctx, o.Client, func(s *platformv1.ClusterStatus) { s.OldImages = answer })
 }
 
 // answer is nil when no host holds an image of an older release.
-func (o *OldImages) answer(ctx context.Context, hosts []v1alpha1.Host) *v1alpha1.OldImagesStatus {
+func (o *OldImages) answer(ctx context.Context, hosts []platformv1.Host) *platformv1.OldImagesStatus {
 	var candidates []string
 	for _, host := range hosts {
 		candidates = append(candidates, host.Status.OlderImages...)
@@ -94,7 +95,7 @@ func (o *OldImages) answer(ctx context.Context, hosts []v1alpha1.Host) *v1alpha1
 	if len(candidates) == 0 {
 		return nil
 	}
-	answer := &v1alpha1.OldImagesStatus{Release: o.Bundle.Spec.Version, CheckedAt: metav1.NewTime(o.Now())}
+	answer := &platformv1.OldImagesStatus{Release: o.Bundle.Spec.Version, CheckedAt: metav1.NewTime(o.Now())}
 	if reason := hostsNotReady(hosts, o.Bundle.Spec); reason != "" {
 		answer.Message = reason
 		return answer
@@ -109,7 +110,7 @@ func (o *OldImages) answer(ctx context.Context, hosts []v1alpha1.Host) *v1alpha1
 }
 
 // hostsNotReady says why a host can still need what the cluster does not show.
-func hostsNotReady(hosts []v1alpha1.Host, spec v1alpha1.ReleaseSpec) string {
+func hostsNotReady(hosts []platformv1.Host, spec platformv1.ReleaseSpec) string {
 	for _, host := range hosts {
 		switch {
 		case host.Spec.Maintenance || host.Status.Maintenance != nil:
@@ -197,7 +198,7 @@ func servedKind(crd unstructured.Unstructured) schema.GroupVersionKind {
 // withoutOwnAnswer drops the status that lists the candidates themselves.
 func withoutOwnAnswer(obj unstructured.Unstructured) unstructured.Unstructured {
 	gvk := obj.GroupVersionKind()
-	if gvk.Group == v1alpha1.GroupVersion.Group && (gvk.Kind == "Cluster" || gvk.Kind == "Host") {
+	if bedrockapi.Serves(gvk.Group) && (gvk.Kind == "Cluster" || gvk.Kind == "Host") {
 		unstructured.RemoveNestedField(obj.Object, "status")
 	}
 	return obj

@@ -7,17 +7,16 @@ import type { FakeRoute } from "../../test/fakeApi";
 import { renderPanel } from "../../test/renderPanel";
 import OverviewPage from "./OverviewPage";
 
-const base = "GET /apis/bedrock.cloudyfolks.io/v1alpha1";
 const empty = { metadata: {}, items: [] };
 
 function show(hostsReply: FakeRoute = { body: hosts }) {
   return renderPanel(<OverviewPage />, {
     route: "/admin/overview",
     api: {
-      [`${base}/hosts`]: hostsReply,
-      [`${base}/tenants`]: { body: tenants },
-      [`${base}/clusterimages`]: { body: empty },
-      [`${base}/addons`]: { body: empty },
+      [`GET /apis/platform.cloudyfolks.io/v1alpha1/hosts`]: hostsReply,
+      [`GET /apis/iam.cloudyfolks.io/v1alpha1/tenants`]: { body: tenants },
+      [`GET /apis/compute.cloudyfolks.io/v1alpha1/clusterimages`]: { body: empty },
+      [`GET /apis/platform.cloudyfolks.io/v1alpha1/addons`]: { body: empty },
     },
   });
 }

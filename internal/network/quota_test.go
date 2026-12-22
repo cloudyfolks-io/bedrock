@@ -9,7 +9,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
 
@@ -27,12 +29,12 @@ func quotaWorld(t *testing.T, limit *int32) *quotaFixture {
 	if err := c.Get(context.Background(), client.ObjectKey{Name: prod}, &namespace); err != nil {
 		t.Fatal(err)
 	}
-	tenant := namespace.Labels[v1alpha1.LabelTenant]
-	requireAccepted(t, c, &v1alpha1.Tenant{
+	tenant := namespace.Labels[commonv1.LabelTenant]
+	requireAccepted(t, c, &iamv1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: tenant},
-		Spec: v1alpha1.TenantSpec{
-			Quota:   v1alpha1.TenantQuota{ElasticIPs: limit},
-			Network: v1alpha1.TenantNetworkSpec{VPCCIDR: "10.100.0.0/16"},
+		Spec: iamv1.TenantSpec{
+			Quota:   iamv1.TenantQuota{ElasticIPs: limit},
+			Network: iamv1.TenantNetworkSpec{VPCCIDR: "10.100.0.0/16"},
 		},
 	})
 	return &quotaFixture{c: c, tenant: tenant, prod: prod, dev: newNamespaceIn(t, c, tenant, "dev")}
@@ -47,7 +49,7 @@ func (f *quotaFixture) request(t *testing.T, namespace, name string) {
 
 func (f *quotaFixture) setLimit(t *testing.T, limit *int32) {
 	t.Helper()
-	var tenant v1alpha1.Tenant
+	var tenant iamv1.Tenant
 	if err := f.c.Get(context.Background(), client.ObjectKey{Name: f.tenant}, &tenant); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +64,7 @@ func requireProvisioned(t *testing.T, c client.Client, namespace, name string) {
 	if got := externalSubnetOf(t, c, namespace, name); got != "provider-a" {
 		t.Fatalf("%s/%s external subnet %q, want provider-a", namespace, name, got)
 	}
-	if ready := meta.FindStatusCondition(getElasticIP(t, c, namespace, name).Status.Conditions, v1alpha1.ConditionReady); ready != nil && ready.Reason == ReasonQuotaExceeded {
+	if ready := meta.FindStatusCondition(getElasticIP(t, c, namespace, name).Status.Conditions, commonv1.ConditionReady); ready != nil && ready.Reason == ReasonQuotaExceeded {
 		t.Fatalf("%s/%s must not wait for the quota", namespace, name)
 	}
 }
@@ -144,13 +146,13 @@ func TestElasticIPWithAFabricObjectAndNoStatusKeepsWorkingOverTheQuota(t *testin
 	reconcileElasticIP(t, f.c, f.prod, "ip1")
 	reconcileElasticIP(t, f.c, f.prod, "ip2")
 	eip := getElasticIP(t, f.c, f.prod, "ip2")
-	eip.Status = v1alpha1.ElasticIPStatus{}
+	eip.Status = networkv1.ElasticIPStatus{}
 	if err := f.c.Status().Update(context.Background(), &eip); err != nil {
 		t.Fatal(err)
 	}
 	f.setLimit(t, limitOf(1))
 	reconcileElasticIP(t, f.c, f.prod, "ip2")
-	if reason := meta.FindStatusCondition(getElasticIP(t, f.c, f.prod, "ip2").Status.Conditions, v1alpha1.ConditionReady).Reason; reason == ReasonQuotaExceeded {
+	if reason := meta.FindStatusCondition(getElasticIP(t, f.c, f.prod, "ip2").Status.Conditions, commonv1.ConditionReady).Reason; reason == ReasonQuotaExceeded {
 		t.Fatal("an ElasticIP with a Fabric object must not wait for the quota")
 	}
 	requireProvisioned(t, f.c, f.prod, "ip2")

@@ -7,7 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -23,7 +24,7 @@ const (
 )
 
 type VpcInput struct {
-	Network v1alpha1.Network
+	Network networkv1.Network
 	Config  Config
 	VrfID   uint32
 
@@ -87,7 +88,7 @@ func configuredEgressMode(in VpcInput) string {
 	}
 }
 
-func sharedEgressRanges(spec v1alpha1.NetworkSpec) []string {
+func sharedEgressRanges(spec networkv1.NetworkSpec) []string {
 	var ranges []string
 	for _, cidr := range spec.Ranges() {
 		if prefix, err := netip.ParsePrefix(cidr); err == nil && insideAny(prefix, servicesSnatCIDRs) {
@@ -206,7 +207,7 @@ func connected(in VpcInput) External {
 	return External{Requested: true, Reason: ReasonConnected}
 }
 
-func composeExternalSubnets(cfg Config, kept, planned []v1alpha1.ProviderNetworkSpec) []string {
+func composeExternalSubnets(cfg Config, kept, planned []platformv1.ProviderNetworkSpec) []string {
 	var subnets []string
 	add := func(subnet string) {
 		if !slices.Contains(subnets, subnet) {
@@ -222,21 +223,21 @@ func composeExternalSubnets(cfg Config, kept, planned []v1alpha1.ProviderNetwork
 	return subnets
 }
 
-func keptPools(cfg Config, attached []string) []v1alpha1.ProviderNetworkSpec {
-	var kept []v1alpha1.ProviderNetworkSpec
+func keptPools(cfg Config, attached []string) []platformv1.ProviderNetworkSpec {
+	var kept []platformv1.ProviderNetworkSpec
 	for _, subnet := range attached {
-		if i := slices.IndexFunc(cfg.ProviderNetworks, func(pn v1alpha1.ProviderNetworkSpec) bool { return ExternalSubnetName(pn.Name) == subnet }); i >= 0 {
+		if i := slices.IndexFunc(cfg.ProviderNetworks, func(pn platformv1.ProviderNetworkSpec) bool { return ExternalSubnetName(pn.Name) == subnet }); i >= 0 {
 			kept = append(kept, cfg.ProviderNetworks[i])
 		}
 	}
 	return kept
 }
 
-func unattachedTenantPools(cfg Config, kept []v1alpha1.ProviderNetworkSpec) []v1alpha1.ProviderNetworkSpec {
-	tenants := slices.DeleteFunc(slices.Clone(cfg.ProviderNetworks), func(pn v1alpha1.ProviderNetworkSpec) bool {
-		return !IsTenantPool(pn) || slices.ContainsFunc(kept, func(k v1alpha1.ProviderNetworkSpec) bool { return k.Name == pn.Name })
+func unattachedTenantPools(cfg Config, kept []platformv1.ProviderNetworkSpec) []platformv1.ProviderNetworkSpec {
+	tenants := slices.DeleteFunc(slices.Clone(cfg.ProviderNetworks), func(pn platformv1.ProviderNetworkSpec) bool {
+		return !IsTenantPool(pn) || slices.ContainsFunc(kept, func(k platformv1.ProviderNetworkSpec) bool { return k.Name == pn.Name })
 	})
-	slices.SortFunc(tenants, func(a, b v1alpha1.ProviderNetworkSpec) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(tenants, func(a, b platformv1.ProviderNetworkSpec) int { return strings.Compare(a.Name, b.Name) })
 	return tenants
 }
 
@@ -249,7 +250,7 @@ func planBGP(in VpcInput) (fabric.VpcSpec, External) {
 	return fabric.VpcSpec{
 		EnableExternal:       true,
 		EnableBfd:            true,
-		ExtraExternalSubnets: composeExternalSubnets(in.Config, keptPools(in.Config, in.Attached), []v1alpha1.ProviderNetworkSpec{transit}),
+		ExtraExternalSubnets: composeExternalSubnets(in.Config, keptPools(in.Config, in.Attached), []platformv1.ProviderNetworkSpec{transit}),
 		DefaultRoute:         &fabric.StaticRoute{CIDR: defaultCIDR, NextHop: transit.Gateway},
 		Dynamic:              &fabric.DynamicRouting{VrfID: in.VrfID, ExternalSubnet: subnet, Redistribute: []string{"nat", "lb"}, LocalOnly: true},
 	}, connected(in)

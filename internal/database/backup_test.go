@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
@@ -188,10 +188,10 @@ func (failingBackupList) List(context.Context, client.ObjectList, ...client.List
 
 func TestBackupStatusClearsAnOldWindowWhenTheListFails(t *testing.T) {
 	last := metav1.NewTime(mustTime("2026-10-18T02:05:00Z"))
-	previous := &v1alpha1.DatabaseBackupStatus{LastAt: &last, PITRFrom: &last, PITRTo: &last, SizeBytes: 4096}
-	for _, engine := range []string{v1alpha1.DatabaseEnginePostgreSQL, v1alpha1.DatabaseEngineMySQL} {
+	previous := &databasev1.DatabaseBackupStatus{LastAt: &last, PITRFrom: &last, PITRTo: &last, SizeBytes: 4096}
+	for _, engine := range []string{databasev1.DatabaseEnginePostgreSQL, databasev1.DatabaseEngineMySQL} {
 		t.Run(engine, func(t *testing.T) {
-			db := &v1alpha1.Database{Spec: v1alpha1.DatabaseSpec{Engine: engine}, Status: v1alpha1.DatabaseStatus{Backup: previous}}
+			db := &databasev1.Database{Spec: databasev1.DatabaseSpec{Engine: engine}, Status: databasev1.DatabaseStatus{Backup: previous}}
 			r := Reconciler{Live: failingBackupList{}}
 			status := r.observeBackup(t.Context(), &flow{db: db}, true)
 			if status.PITRFrom != nil || status.PITRTo != nil || !status.LastAt.Equal(&last) || status.SizeBytes != 4096 {
@@ -228,9 +228,9 @@ func TestNativePostgresRecoveryWindow(t *testing.T) {
 	now := mustTime("2026-10-18T12:00:00Z")
 	last := metav1.NewTime(to)
 	project := Project{Namespace: "test-project", Tenant: "test", Name: "project"}
-	db := v1alpha1.Database{
+	db := databasev1.Database{
 		ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: project.Namespace, UID: "postgres-uid", CreationTimestamp: metav1.NewTime(created)},
-		Spec:       v1alpha1.DatabaseSpec{Engine: v1alpha1.DatabaseEnginePostgreSQL},
+		Spec:       databasev1.DatabaseSpec{Engine: databasev1.DatabaseEnginePostgreSQL},
 	}
 	spec := engine.BackupSpec{Enabled: true, Bucket: "backups", Endpoint: "http://rgw", SecretName: BackupSecretName}
 	store := Adopt(&unstructured.Unstructured{Object: map[string]any{
@@ -332,7 +332,7 @@ func TestNativePostgresRecoveryWindow(t *testing.T) {
 	specWrite := metav1.NewTime(to.Add(-time.Second))
 	fields := metav1.NewFieldsV1(`{"f:spec":{}}`)
 	store.SetManagedFields([]metav1.ManagedFieldsEntry{
-		{Manager: v1alpha1.DatabaseFieldManager, FieldsType: "FieldsV1", Time: &specWrite, FieldsV1: fields},
+		{Manager: databasev1.DatabaseFieldManager, FieldsType: "FieldsV1", Time: &specWrite, FieldsV1: fields},
 		{Manager: "barman", Subresource: "status", FieldsType: "FieldsV1", Time: &statusWrite, FieldsV1: fields},
 	})
 	if start, end := nativeRecoveryWindow(t.Context(), recoveryWindowReader{store: store}, db, project, spec, &last, now); start == nil || end == nil {
@@ -363,17 +363,17 @@ func TestListBackupsKeepsOnlyTheBackupsOfTheCluster(t *testing.T) {
 
 func TestSizeSampleDueFollowsTheTenMinuteInterval(t *testing.T) {
 	now := mustTime("2026-10-19T12:00:00Z")
-	at := func(minutes int) *v1alpha1.DatabaseBackupStatus {
+	at := func(minutes int) *databasev1.DatabaseBackupStatus {
 		sampled := metav1.NewTime(now.Add(-time.Duration(minutes) * time.Minute))
-		return &v1alpha1.DatabaseBackupStatus{SizeSampledAt: &sampled}
+		return &databasev1.DatabaseBackupStatus{SizeSampledAt: &sampled}
 	}
 	cases := []struct {
 		name     string
-		previous *v1alpha1.DatabaseBackupStatus
+		previous *databasev1.DatabaseBackupStatus
 		due      bool
 	}{
 		{"never", nil, true},
-		{"no time", &v1alpha1.DatabaseBackupStatus{}, true},
+		{"no time", &databasev1.DatabaseBackupStatus{}, true},
 		{"one minute ago", at(1), false},
 		{"nine minutes ago", at(9), false},
 		{"ten minutes ago", at(10), true},
@@ -406,7 +406,7 @@ func TestSampleBackupSizeListsThePrefixAtMostEveryTenMinutes(t *testing.T) {
 	if err != nil || size != 1234 || !sampled.Time.Equal(now) || fake.listCount() != 1 {
 		t.Fatalf("first sample: size %d at %v err %v lists %d", size, sampled, err, fake.listCount())
 	}
-	db.Status.Backup = &v1alpha1.DatabaseBackupStatus{SizeBytes: size, SizeSampledAt: sampled}
+	db.Status.Backup = &databasev1.DatabaseBackupStatus{SizeBytes: size, SizeSampledAt: sampled}
 	fake.put(uid+"/wals/2", 100)
 
 	size, sampled, err = SampleBackupSize(ctx, c, store, cfg, *db, now.Add(9*time.Minute))
@@ -419,7 +419,7 @@ func TestSampleBackupSizeListsThePrefixAtMostEveryTenMinutes(t *testing.T) {
 	}
 
 	fake.failList = true
-	db.Status.Backup = &v1alpha1.DatabaseBackupStatus{SizeBytes: size, SizeSampledAt: sampled}
+	db.Status.Backup = &databasev1.DatabaseBackupStatus{SizeBytes: size, SizeSampledAt: sampled}
 	keptSize, keptAt, err := SampleBackupSize(ctx, c, store, cfg, *db, now.Add(30*time.Minute))
 	if err == nil || keptSize != 1334 || !keptAt.Equal(sampled) {
 		t.Fatalf("failed sample: size %d at %v err %v", keptSize, keptAt, err)
@@ -428,11 +428,11 @@ func TestSampleBackupSizeListsThePrefixAtMostEveryTenMinutes(t *testing.T) {
 
 func TestBackupSpecOfCarriesTheSettingsAndTheSecret(t *testing.T) {
 	cfg, _ := ParseConfig(map[string]string{"database.backup.bucket": "my-backups", "database.backup.retention-days": "14"})
-	spec := BackupSpecOf(cfg, BackupStore{Endpoint: "http://rgw", Region: "us-east-1"}, v1alpha1.DatabaseBackupSpec{Enabled: true})
+	spec := BackupSpecOf(cfg, BackupStore{Endpoint: "http://rgw", Region: "us-east-1"}, databasev1.DatabaseBackupSpec{Enabled: true})
 	if !spec.Enabled || spec.Bucket != "my-backups" || spec.Endpoint != "http://rgw" || spec.Region != "us-east-1" || spec.RetentionDays != 14 || spec.SecretName != "database-backups-s3" {
 		t.Fatalf("spec %+v", spec)
 	}
-	if BackupSpecOf(cfg, BackupStore{}, v1alpha1.DatabaseBackupSpec{}).Enabled {
+	if BackupSpecOf(cfg, BackupStore{}, databasev1.DatabaseBackupSpec{}).Enabled {
 		t.Fatal("enabled")
 	}
 }

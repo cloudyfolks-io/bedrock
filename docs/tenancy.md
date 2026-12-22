@@ -14,7 +14,7 @@ A tenant owner creates Projects for the own tenant.
 Apply a Tenant object.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: Tenant
 metadata:
   name: acme
@@ -143,7 +143,7 @@ Before an upgrade, check for existing Services that use a reserved name or these
 Create a Project object as a tenant owner.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: Project
 metadata:
   name: web
@@ -191,10 +191,10 @@ The quota of a project becomes one ApplicationAwareResourceQuota.
 | cpu | requests.cpu |
 | memory | requests.memory |
 | storage | requests.storage |
-| vms | count/virtualmachines.bedrock.cloudyfolks.io |
-| containers | count/containers.bedrock.cloudyfolks.io |
-| kubernetesClusters | count/kubernetesclusters.bedrock.cloudyfolks.io |
-| registries | count/registries.bedrock.cloudyfolks.io |
+| vms | count/virtualmachines.compute.cloudyfolks.io |
+| containers | count/containers.compute.cloudyfolks.io |
+| kubernetesClusters | count/kubernetesclusters.compute.cloudyfolks.io |
+| registries | count/registries.registry.cloudyfolks.io |
 
 A VM counts its CPU and memory under the same keys as a Pod.
 A Container counts the requests of its pods under the same keys.

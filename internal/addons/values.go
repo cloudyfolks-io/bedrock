@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func ResolveValues(def Definition, given map[string]string) (map[string]string, error) {
@@ -57,7 +57,7 @@ func VarName(addon, key string) string {
 	return strings.NewReplacer(".", "_", "-", "_").Replace(strings.ToUpper(name))
 }
 
-func valuesOf(addon v1alpha1.Addon) (map[string]string, error) {
+func valuesOf(addon platformv1.Addon) (map[string]string, error) {
 	if addon.Spec.Values == nil || len(addon.Spec.Values.Raw) == 0 {
 		return map[string]string{}, nil
 	}

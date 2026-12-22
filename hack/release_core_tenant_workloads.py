@@ -8,7 +8,7 @@ from release_smoke_receipt import INDEX, SHA256, _matches, _require_fields, veri
 SCHEMA = "bedrock-core-tenant-runtime/v3"
 LEAF_LIMIT = 16 * 1024
 CHECKS = ("tenant_vm", "tenant_container")
-BEDROCK = "bedrock.cloudyfolks.io/v1alpha1"
+COMPUTE = "compute.cloudyfolks.io/v1alpha1"
 KUBEVIRT = "kubevirt.io/v1"
 APPS = "apps/v1"
 
@@ -40,7 +40,7 @@ def _pod_task(pod, task, *, name, image, claim, target):
 
 def _vm(sample, *, workload, namespace, pin, image):
     vm, vmi, pod = (sample[key] for key in ("vm", "vmi", "pod"))
-    _owned(vm, workload, api=BEDROCK, kind="VirtualMachine", namespace=namespace, label="KubeVirt VM")
+    _owned(vm, workload, api=COMPUTE, kind="VirtualMachine", namespace=namespace, label="KubeVirt VM")
     _owned(vmi, vm, api=KUBEVIRT, kind="VirtualMachine", namespace=namespace, label="KubeVirt VMI",
            fields=("phase", "node", "firmware", "disk"))
     _owned(pod, vmi, api=KUBEVIRT, kind="VirtualMachineInstance", namespace=namespace, label="launcher Pod",
@@ -58,7 +58,7 @@ def _vm(sample, *, workload, namespace, pin, image):
 
 def _container(sample, *, workload, namespace, pin, image):
     deployment, rs, pod = (sample[key] for key in ("deployment", "replicaSet", "pod"))
-    _owned(deployment, workload, api=BEDROCK, kind="Container", namespace=namespace, label="Deployment")
+    _owned(deployment, workload, api=COMPUTE, kind="Container", namespace=namespace, label="Deployment")
     _owned(rs, deployment, api=APPS, kind="Deployment", namespace=namespace, label="ReplicaSet")
     _owned(pod, rs, api=APPS, kind="ReplicaSet", namespace=namespace, label="app Pod",
            fields=("phase", "node", "container", "mount"))

@@ -67,7 +67,10 @@ export S3_NS=backup-e2e
 
 dump_cluster() {
   echo "--- bedrock kinds"
-  dump_api_group bedrock.cloudyfolks.io
+  local group
+  for group in platform iam compute network storage database registry; do
+    dump_api_group "$group.cloudyfolks.io"
+  done
   echo "--- fabric kinds"
   dump_api_group fabric.cloudyfolks.io
   echo "--- kubevirt kinds"

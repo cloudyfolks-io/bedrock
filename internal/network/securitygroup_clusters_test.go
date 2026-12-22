@@ -10,7 +10,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func TestSecurityGroupDeletionWaitsForKubernetesClusters(t *testing.T) {
@@ -20,13 +22,13 @@ func TestSecurityGroupDeletionWaitsForKubernetesClusters(t *testing.T) {
 	workers := securityGroupOf(ns, "workers", nil, nil)
 	requireAccepted(t, c, control)
 	requireAccepted(t, c, workers)
-	cluster := &v1alpha1.KubernetesCluster{
+	cluster := &computev1.KubernetesCluster{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "prod"},
-		Spec: v1alpha1.KubernetesClusterSpec{
+		Spec: computev1.KubernetesClusterSpec{
 			Version:      "v1.36.3+k0s.1",
-			ControlPlane: v1alpha1.KubernetesControlPlane{SecurityGroups: []string{"control"}},
-			Workers: []v1alpha1.KubernetesWorker{{
-				Name: "a", Image: v1alpha1.ImageRef{Name: "ubuntu"}, SecurityGroups: []string{"workers"},
+			ControlPlane: computev1.KubernetesControlPlane{SecurityGroups: []string{"control"}},
+			Workers: []computev1.KubernetesWorker{{
+				Name: "a", Image: commonv1.ImageRef{Name: "ubuntu"}, SecurityGroups: []string{"workers"},
 			}},
 		},
 	}
@@ -42,11 +44,11 @@ func TestSecurityGroupDeletionWaitsForKubernetesClusters(t *testing.T) {
 		}
 		reconcileSecurityGroup(t, c, ns, name)
 		requireGroupCondition(t, c, ns, name, metav1.ConditionFalse, ReasonInUse)
-		var held v1alpha1.SecurityGroup
+		var held networkv1.SecurityGroup
 		if err := c.Get(ctx, client.ObjectKeyFromObject(group), &held); err != nil {
 			t.Fatal(err)
 		}
-		if message := meta.FindStatusCondition(held.Status.Conditions, v1alpha1.ConditionReady).Message; !strings.Contains(message, "KubernetesCluster/prod") {
+		if message := meta.FindStatusCondition(held.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, "KubernetesCluster/prod") {
 			t.Fatalf("message %q", message)
 		}
 	}
@@ -55,7 +57,7 @@ func TestSecurityGroupDeletionWaitsForKubernetesClusters(t *testing.T) {
 	}
 	for _, name := range []string{"control", "workers"} {
 		reconcileSecurityGroup(t, c, ns, name)
-		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &v1alpha1.SecurityGroup{}); !apierrors.IsNotFound(err) {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &networkv1.SecurityGroup{}); !apierrors.IsNotFound(err) {
 			t.Fatalf("the group %s must be gone: %v", name, err)
 		}
 	}

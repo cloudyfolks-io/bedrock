@@ -7,7 +7,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -48,7 +48,7 @@ func oldImagesRules(bundle release.Bundle) []rbacv1.PolicyRule {
 		}
 		group, _, _ := unstructured.NestedString(obj.Object, "spec", "group")
 		plural, _, _ := unstructured.NestedString(obj.Object, "spec", "names", "plural")
-		if group == "" || plural == "" || group == v1alpha1.GroupVersion.Group {
+		if group == "" || plural == "" || bedrockapi.Serves(group) {
 			continue
 		}
 		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{plural}, Verbs: list})

@@ -13,7 +13,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -25,15 +29,15 @@ const (
 type observation struct {
 	Phase      string
 	Node       string
-	Addresses  []v1alpha1.VMAddress
+	Addresses  []computev1.VMAddress
 	ElasticIP  string
-	GuestAgent *v1alpha1.VMGuestAgent
-	Migration  *v1alpha1.VMMigration
+	GuestAgent *computev1.VMGuestAgent
+	Migration  *computev1.VMMigration
 	KubeVirt   ObservedVM
 	Gated      bool
 }
 
-func Refs(vm v1alpha1.VirtualMachine) []string {
+func Refs(vm computev1.VirtualMachine) []string {
 	var keys []string
 	if vm.Spec.Image != nil {
 		keys = append(keys, "image/"+imageScope(*vm.Spec.Image)+"/"+vm.Spec.Image.Name)
@@ -50,18 +54,18 @@ func Refs(vm v1alpha1.VirtualMachine) []string {
 	for _, key := range vm.Spec.SSHKeys {
 		keys = append(keys, "sshkey/"+key)
 	}
-	for _, volume := range v1alpha1.VolumeRefs(vm) {
+	for _, volume := range computev1.VolumeRefs(vm) {
 		keys = append(keys, "volume/"+volume)
 	}
 	sort.Strings(keys)
 	return slices.Compact(keys)
 }
 
-func imageScope(ref v1alpha1.ImageRef) string {
-	if ref.Scope == v1alpha1.ImageScopeProject {
-		return v1alpha1.ImageScopeProject
+func imageScope(ref commonv1.ImageRef) string {
+	if ref.Scope == commonv1.ImageScopeProject {
+		return commonv1.ImageScopeProject
 	}
-	return v1alpha1.ImageScopeCluster
+	return commonv1.ImageScopeCluster
 }
 
 func conditionStatuses(obj *unstructured.Unstructured) map[string]string {
@@ -93,11 +97,11 @@ func failureMessage(obj *unstructured.Unstructured, fallback string) string {
 	return fallback
 }
 
-func elasticIPFor(ips []v1alpha1.ElasticIP, vm string) string {
-	matching := make([]v1alpha1.ElasticIP, 0, len(ips))
+func elasticIPFor(ips []networkv1.ElasticIP, vm string) string {
+	matching := make([]networkv1.ElasticIP, 0, len(ips))
 	for _, ip := range ips {
 		target := ip.Spec.Target
-		if target != nil && target.Kind == v1alpha1.ElasticIPTargetVirtualMachine && target.Name == vm {
+		if target != nil && target.Kind == networkv1.ElasticIPTargetVirtualMachine && target.Name == vm {
 			matching = append(matching, ip)
 		}
 	}
@@ -123,7 +127,7 @@ func expiredSnapshots(snapshots []unstructured.Unstructured, now time.Time) []un
 	return expired
 }
 
-func (r *VirtualMachineReconciler) observe(ctx context.Context, vm v1alpha1.VirtualMachine) (observation, error) {
+func (r *VirtualMachineReconciler) observe(ctx context.Context, vm computev1.VirtualMachine) (observation, error) {
 	obs := observation{}
 	kubeVirt := emptyOf(kubeVirtVMGVK)
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), kubeVirt); err != nil && !notFound(err) {
@@ -156,7 +160,7 @@ func (r *VirtualMachineReconciler) observe(ctx context.Context, vm v1alpha1.Virt
 	}
 	obs.Addresses = AddressesOf(pods.Items, obs.Node, vm.Namespace, subnets)
 
-	var ips v1alpha1.ElasticIPList
+	var ips networkv1.ElasticIPList
 	if err := r.Client.List(ctx, &ips, client.InNamespace(vm.Namespace)); err != nil {
 		return obs, err
 	}
@@ -172,7 +176,7 @@ func (r *VirtualMachineReconciler) observe(ctx context.Context, vm v1alpha1.Virt
 	return obs, nil
 }
 
-func (r *VirtualMachineReconciler) guestAgent(ctx context.Context, vm v1alpha1.VirtualMachine, vmiConditions map[string]string) *v1alpha1.VMGuestAgent {
+func (r *VirtualMachineReconciler) guestAgent(ctx context.Context, vm computev1.VirtualMachine, vmiConditions map[string]string) *computev1.VMGuestAgent {
 	if vmiConditions["AgentConnected"] != "True" || r.GuestInfo == nil {
 		return nil
 	}
@@ -183,10 +187,10 @@ func (r *VirtualMachineReconciler) guestAgent(ctx context.Context, vm v1alpha1.V
 	return &info
 }
 
-func (r *VirtualMachineReconciler) pruneSnapshots(ctx context.Context, vm v1alpha1.VirtualMachine) (bool, error) {
+func (r *VirtualMachineReconciler) pruneSnapshots(ctx context.Context, vm computev1.VirtualMachine) (bool, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(vmSnapshotGVK.GroupVersion().WithKind("VirtualMachineSnapshotList"))
-	selector := client.MatchingLabels{v1alpha1.LabelKind: "VirtualMachine", v1alpha1.LabelName: vm.Name}
+	selector := client.MatchingLabels{commonv1.LabelKind: "VirtualMachine", commonv1.LabelName: vm.Name}
 	if err := r.Client.List(ctx, list, client.InNamespace(vm.Namespace), selector); err != nil {
 		if notFound(err) {
 			return false, nil
@@ -203,8 +207,8 @@ func (r *VirtualMachineReconciler) pruneSnapshots(ctx context.Context, vm v1alph
 }
 
 func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	indexer := func(obj client.Object) []string { return Refs(*obj.(*v1alpha1.VirtualMachine)) }
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &v1alpha1.VirtualMachine{}, refsIndex, indexer); err != nil {
+	indexer := func(obj client.Object) []string { return Refs(*obj.(*computev1.VirtualMachine)) }
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &computev1.VirtualMachine{}, refsIndex, indexer); err != nil {
 		return err
 	}
 	if err := network.IndexFabricIPs(context.Background(), mgr.GetFieldIndexer()); err != nil {
@@ -212,20 +216,20 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("compute-virtualmachine").
-		For(&v1alpha1.VirtualMachine{}).
+		For(&computev1.VirtualMachine{}).
 		Owns(emptyOf(kubeVirtVMGVK)).
 		Owns(emptyOf(dataVolumeGVK)).
 		Watches(emptyOf(kubeVirtVMIGVK), handler.EnqueueRequestsFromMapFunc(sameName)).
 		Watches(emptyOf(kubeVirtMigrationGVK), handler.EnqueueRequestsFromMapFunc(migrationOwner)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(launcherOwner)).
-		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.referrers("subnet/"))).
-		Watches(&v1alpha1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.referrers("securitygroup/"))).
-		Watches(&v1alpha1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.referrers("sshkey/"))).
-		Watches(&v1alpha1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.referrers("volume/"))).
-		Watches(&v1alpha1.Image{}, handler.EnqueueRequestsFromMapFunc(r.referrers("image/project/"))).
-		Watches(&v1alpha1.ClusterImage{}, handler.EnqueueRequestsFromMapFunc(r.referrers("image/cluster/"))).
-		Watches(&v1alpha1.ElasticIP{}, handler.EnqueueRequestsFromMapFunc(targetedVM)).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.affectedBySetting)).
+		Watches(&networkv1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.referrers("subnet/"))).
+		Watches(&networkv1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.referrers("securitygroup/"))).
+		Watches(&computev1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.referrers("sshkey/"))).
+		Watches(&storagev1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.referrers("volume/"))).
+		Watches(&computev1.Image{}, handler.EnqueueRequestsFromMapFunc(r.referrers("image/project/"))).
+		Watches(&computev1.ClusterImage{}, handler.EnqueueRequestsFromMapFunc(r.referrers("image/cluster/"))).
+		Watches(&networkv1.ElasticIP{}, handler.EnqueueRequestsFromMapFunc(targetedVM)).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.affectedBySetting)).
 		Complete(r)
 }
 
@@ -242,8 +246,8 @@ func launcherOwner(_ context.Context, obj client.Object) []reconcile.Request {
 }
 
 func targetedVM(_ context.Context, obj client.Object) []reconcile.Request {
-	ip, ok := obj.(*v1alpha1.ElasticIP)
-	if !ok || ip.Spec.Target == nil || ip.Spec.Target.Kind != v1alpha1.ElasticIPTargetVirtualMachine {
+	ip, ok := obj.(*networkv1.ElasticIP)
+	if !ok || ip.Spec.Target == nil || ip.Spec.Target.Kind != networkv1.ElasticIPTargetVirtualMachine {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: ip.Namespace, Name: ip.Spec.Target.Name}}}
@@ -255,7 +259,7 @@ func (r *VirtualMachineReconciler) referrers(prefix string) handler.MapFunc {
 		if obj.GetNamespace() != "" {
 			options = append(options, client.InNamespace(obj.GetNamespace()))
 		}
-		var vms v1alpha1.VirtualMachineList
+		var vms computev1.VirtualMachineList
 		if err := r.Client.List(ctx, &vms, options...); err != nil {
 			return nil
 		}

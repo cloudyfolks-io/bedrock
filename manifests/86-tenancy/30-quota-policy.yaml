@@ -8,11 +8,11 @@ metadata:
 spec:
   failurePolicy: Fail
   paramKind:
-    apiVersion: bedrock.cloudyfolks.io/v1alpha1
+    apiVersion: iam.cloudyfolks.io/v1alpha1
     kind: Tenant
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [iam.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE]
         resources: [projects]

@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const bedrockImagePrefix = "ghcr.io/cloudyfolks-io/bedrock:"
@@ -216,7 +216,7 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 	for i := range components {
 		components[i].Image = pinnedRefs([]string{components[i].Image}, pins)[0]
 	}
-	spec := v1alpha1.ReleaseSpec{
+	spec := platformv1.ReleaseSpec{
 		Version:     opts.Version,
 		Image:       opts.Image,
 		K0sVersion:  cfg.K0sVersion,
@@ -586,18 +586,18 @@ func mergeRendered(files []rendered) []rendered {
 	return merged
 }
 
-func componentSpecs(cfg BuildConfig, groups []Group, version string) []v1alpha1.ReleaseComponent {
+func componentSpecs(cfg BuildConfig, groups []Group, version string) []platformv1.ReleaseComponent {
 	byName := map[string]Group{}
 	for _, group := range groups {
 		byName[group.Name] = group
 	}
-	specs := make([]v1alpha1.ReleaseComponent, 0, len(cfg.Components))
+	specs := make([]platformv1.ReleaseComponent, 0, len(cfg.Components))
 	for _, component := range cfg.Components {
 		componentVersion := component.Version
 		if componentVersion == "" {
 			componentVersion = version
 		}
-		specs = append(specs, v1alpha1.ReleaseComponent{Name: component.Name, Version: componentVersion, Image: primaryImage(component, ImagesOf([]Group{byName[component.Name]}))})
+		specs = append(specs, platformv1.ReleaseComponent{Name: component.Name, Version: componentVersion, Image: primaryImage(component, ImagesOf([]Group{byName[component.Name]}))})
 	}
 	return specs
 }
@@ -614,7 +614,7 @@ func primaryImage(component ComponentConfig, rendered []string) string {
 	return ""
 }
 
-func writeMetadata(out string, spec v1alpha1.ReleaseSpec, images []string) error {
+func writeMetadata(out string, spec platformv1.ReleaseSpec, images []string) error {
 	raw, err := sigyaml.Marshal(spec)
 	if err != nil {
 		return err

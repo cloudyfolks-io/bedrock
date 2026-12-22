@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -105,7 +105,7 @@ func DNSAddress(apiServiceIP string) (string, bool) {
 }
 
 func settingValues(ctx context.Context, c client.Reader) (map[string]string, error) {
-	var list v1alpha1.SettingList
+	var list platformv1.SettingList
 	err := c.List(ctx, &list)
 	if meta.IsNoMatchError(err) {
 		return nil, nil

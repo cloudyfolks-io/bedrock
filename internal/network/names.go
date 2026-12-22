@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 const (
@@ -117,11 +117,11 @@ func SnatRuleName(network, scope string) string {
 }
 
 func ObjectLabels(kind, name, tenant, project string) map[string]string {
-	labels := map[string]string{v1alpha1.LabelKind: kind, v1alpha1.LabelName: name, LabelManaged: "true"}
+	labels := map[string]string{commonv1.LabelKind: kind, commonv1.LabelName: name, LabelManaged: "true"}
 	if tenant == "" {
 		return labels
 	}
-	for k, v := range v1alpha1.TenantLabels(kind, name, tenant, project) {
+	for k, v := range commonv1.TenantLabels(kind, name, tenant, project) {
 		labels[k] = v
 	}
 	return labels

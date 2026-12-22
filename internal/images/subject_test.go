@@ -6,16 +6,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const testUID = types.UID("11111111-2222-3333-4444-555555555555")
 
-func ubuntuImage() v1alpha1.Image {
-	return v1alpha1.Image{
+func ubuntuImage() computev1.Image {
+	return computev1.Image{
 		ObjectMeta: metav1.ObjectMeta{Name: "ubuntu", Namespace: "acme-web", UID: testUID},
-		Spec: v1alpha1.ImageSpec{
-			Source: v1alpha1.ImageSource{Registry: &v1alpha1.ImageRegistrySource{Image: "quay.io/containerdisks/ubuntu:24.04"}},
+		Spec: computev1.ImageSpec{
+			Source: computev1.ImageSource{Registry: &computev1.ImageRegistrySource{Image: "quay.io/containerdisks/ubuntu:24.04"}},
 			SizeGi: 10,
 		},
 	}
@@ -40,7 +40,7 @@ func TestSubjectOfImageLabelsAndOwner(t *testing.T) {
 	if s.Owner.Controller == nil || !*s.Owner.Controller || s.Owner.BlockOwnerDeletion == nil || !*s.Owner.BlockOwnerDeletion {
 		t.Fatalf("owner must be a blocking controller reference: %+v", s.Owner)
 	}
-	if s.Owner.Kind != "Image" || s.Owner.UID != testUID || s.Owner.APIVersion != "bedrock.cloudyfolks.io/v1alpha1" {
+	if s.Owner.Kind != "Image" || s.Owner.UID != testUID || s.Owner.APIVersion != "compute.cloudyfolks.io/v1alpha1" {
 		t.Fatalf("owner %+v", s.Owner)
 	}
 	if s.Namespace != "acme-web" || s.Kind != "Image" {
@@ -59,7 +59,7 @@ func TestSubjectOfImageWithoutTenantOmitsTheLabels(t *testing.T) {
 }
 
 func TestSubjectOfClusterImageUsesTheCatalogNamespace(t *testing.T) {
-	img := v1alpha1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "ubuntu-24.04", UID: testUID}, Spec: ubuntuImage().Spec}
+	img := computev1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "ubuntu-24.04", UID: testUID}, Spec: ubuntuImage().Spec}
 	s := SubjectOfClusterImage(img)
 	if s.Namespace != "bedrock-images" || s.Kind != "ClusterImage" {
 		t.Fatalf("subject %+v", s)

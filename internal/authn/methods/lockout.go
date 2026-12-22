@@ -5,7 +5,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 const failureWindow = 15 * time.Minute
@@ -14,7 +14,7 @@ const baseLockDuration = 15 * time.Minute
 
 const maxLockDuration = 4 * time.Hour
 
-func Locked(status v1alpha1.UserStatus, now time.Time) bool {
+func Locked(status iamv1.UserStatus, now time.Time) bool {
 	return status.LockedUntil != nil && now.Before(status.LockedUntil.Time)
 }
 
@@ -32,7 +32,7 @@ func LockDuration(locks int32) time.Duration {
 	return d
 }
 
-func RecordFailure(status v1alpha1.UserStatus, threshold int, now time.Time) v1alpha1.UserStatus {
+func RecordFailure(status iamv1.UserStatus, threshold int, now time.Time) iamv1.UserStatus {
 	next := status
 	if next.FailureWindowStart == nil || now.Sub(next.FailureWindowStart.Time) > failureWindow {
 		next.FailureWindowStart = &metav1.Time{Time: now}
@@ -49,7 +49,7 @@ func RecordFailure(status v1alpha1.UserStatus, threshold int, now time.Time) v1a
 	return next
 }
 
-func RecordSuccess(status v1alpha1.UserStatus, now time.Time) v1alpha1.UserStatus {
+func RecordSuccess(status iamv1.UserStatus, now time.Time) iamv1.UserStatus {
 	next := status
 	next.LastLogin = &metav1.Time{Time: now}
 	next.FailedAttempts = 0

@@ -27,7 +27,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -61,9 +62,9 @@ func captureLogs(t *testing.T) *syncBuffer {
 
 func createUser(t *testing.T, c client.Client, username, password string) {
 	t.Helper()
-	user := &v1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.UserObjectName(username), Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.UserSpec{Username: username, Groups: []string{v1alpha1.GroupAdmins}, Methods: []string{v1alpha1.MethodPassword}},
+	user := &iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: iamv1.UserObjectName(username), Namespace: release.SystemNamespace},
+		Spec:       iamv1.UserSpec{Username: username, Groups: []string{iamv1.GroupAdmins}, Methods: []string{iamv1.MethodPassword}},
 	}
 	if err := c.Create(context.Background(), user); err != nil {
 		t.Fatal(err)
@@ -127,7 +128,7 @@ func TestDiscoveryPaths(t *testing.T) {
 		}
 	}
 	grants := stringsOf(discovery["grant_types_supported"])
-	for _, grant := range []string{v1alpha1.GrantAuthorizationCode, v1alpha1.GrantRefreshToken, v1alpha1.GrantDeviceCode, v1alpha1.GrantTokenExchange} {
+	for _, grant := range []string{iamv1.GrantAuthorizationCode, iamv1.GrantRefreshToken, iamv1.GrantDeviceCode, iamv1.GrantTokenExchange} {
 		if !slices.Contains(grants, grant) {
 			t.Fatalf("grant %s missing from %v", grant, grants)
 		}
@@ -226,7 +227,7 @@ func TestAuthorizeRedirectsToLogin(t *testing.T) {
 	if resp.StatusCode != http.StatusFound || match == nil {
 		t.Fatalf("authorize: %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	var stored v1alpha1.AuthRequest
+	var stored iamv1.AuthRequest
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: release.SystemNamespace, Name: match[1]}, &stored); err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestServerLogsNoSecrets(t *testing.T) {
 		t.Fatalf("tokens %v", tokens)
 	}
 	claims := jwtClaims(t, access)
-	if claims["sub"] != "admin" || claims["iss"] != testIssuer || !slices.Contains(stringsOf(claims["aud"]), "bedrock") || !slices.Contains(stringsOf(claims["groups"]), v1alpha1.GroupAdmins) {
+	if claims["sub"] != "admin" || claims["iss"] != testIssuer || !slices.Contains(stringsOf(claims["aud"]), "bedrock") || !slices.Contains(stringsOf(claims["groups"]), iamv1.GroupAdmins) {
 		t.Fatalf("access token claims %v", claims)
 	}
 	secrets = append(secrets, code, access, refresh, idToken)
@@ -397,7 +398,7 @@ func TestServerLogsNoSecrets(t *testing.T) {
 	secrets = append(append(secrets, step.CSRF), cookieValues(resp)...)
 	step, _ = postJSON(t, other, server, "/api/v1/login/answer", step.CSRF, methods.Answer{Type: methods.ChallengeUsername, Username: "admin"})
 	secrets = append(secrets, step.CSRF)
-	if err := c.Delete(context.Background(), &v1alpha1.OAuthClient{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-cli", Namespace: release.SystemNamespace}}); err != nil {
+	if err := c.Delete(context.Background(), &iamv1.OAuthClient{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-cli", Namespace: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
 	payload, err := json.Marshal(methods.Answer{Type: methods.ChallengePassword, Password: password})
@@ -438,12 +439,12 @@ func TestServerLogsNoFactorClientOrTokenSecrets(t *testing.T) {
 	if err := c.Create(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "billing-client", Namespace: release.SystemNamespace}, Data: map[string][]byte{"clientSecret": []byte(clientSecret)}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Create(context.Background(), &v1alpha1.OAuthClient{
+	if err := c.Create(context.Background(), &iamv1.OAuthClient{
 		ObjectMeta: metav1.ObjectMeta{Name: "billing", Namespace: release.SystemNamespace},
-		Spec: v1alpha1.OAuthClientSpec{
+		Spec: iamv1.OAuthClientSpec{
 			ClientID:      "billing",
-			GrantTypes:    []string{v1alpha1.GrantTokenExchange},
-			TokenExchange: &v1alpha1.TokenExchange{Audiences: []string{"billing-api"}},
+			GrantTypes:    []string{iamv1.GrantTokenExchange},
+			TokenExchange: &iamv1.TokenExchange{Audiences: []string{"billing-api"}},
 			SecretRef:     "billing-client",
 		},
 	}); err != nil {
@@ -508,7 +509,7 @@ func TestServerLogsNoFactorClientOrTokenSecrets(t *testing.T) {
 		header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("billing:"+secret)))
 		return header
 	}
-	exchange := url.Values{"grant_type": {v1alpha1.GrantTokenExchange}, "subject_token": {access}, "subject_token_type": {"urn:ietf:params:oauth:token-type:access_token"}, "audience": {"billing-api"}}
+	exchange := url.Values{"grant_type": {iamv1.GrantTokenExchange}, "subject_token": {access}, "subject_token_type": {"urn:ietf:params:oauth:token-type:access_token"}, "audience": {"billing-api"}}
 	exchanged := readJSON[map[string]any](t, request(t, server.Client(), server, http.MethodPost, host, "/oauth/v2/token", strings.NewReader(exchange.Encode()), confidential(clientSecret)), http.StatusOK)
 	exchangedToken, _ := exchanged["access_token"].(string)
 	if exchangedToken == "" {
@@ -993,7 +994,7 @@ func TestCookieKeyIsSharedByReplicas(t *testing.T) {
 	if err := c.Get(context.Background(), key, &first); err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Data["key"]) != 32 || first.Labels[v1alpha1.LabelAuthn] != "true" || first.Labels[v1alpha1.LabelKind] != "CookieKey" {
+	if len(first.Data["key"]) != 32 || first.Labels[commonv1.LabelAuthn] != "true" || first.Labels[commonv1.LabelKind] != "CookieKey" {
 		t.Fatalf("cookie key secret %v %d", first.Labels, len(first.Data["key"]))
 	}
 	newTestServer(t, cfg, time.Now)

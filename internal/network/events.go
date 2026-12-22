@@ -9,7 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const clusterEventNamespace = "default"
@@ -27,7 +28,7 @@ func warn(ctx context.Context, c client.Client, regarding corev1.ObjectReference
 		Type:           corev1.EventTypeWarning,
 		Reason:         reason,
 		Message:        message,
-		Source:         corev1.EventSource{Component: v1alpha1.NetworkFieldManager},
+		Source:         corev1.EventSource{Component: networkv1.NetworkFieldManager},
 		FirstTimestamp: now,
 		LastTimestamp:  now,
 		Count:          1,
@@ -36,5 +37,5 @@ func warn(ctx context.Context, c client.Client, regarding corev1.ObjectReference
 }
 
 func settingReference(key string) corev1.ObjectReference {
-	return corev1.ObjectReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Setting", Name: key}
+	return corev1.ObjectReference{APIVersion: platformv1.GroupVersion.String(), Kind: "Setting", Name: key}
 }

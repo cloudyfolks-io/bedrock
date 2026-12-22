@@ -7,7 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 // BackupUIDLabel names the VirtualMachineBackup that made a Velero Backup or
@@ -36,7 +36,7 @@ func oneShotName(namespace, name, uid string) string {
 // withOwner labels the desired Velero object, and the Backups a Schedule
 // makes, with the UID of the VirtualMachineBackup, and gives a one-shot Backup
 // its own name.
-func withOwner(obj *unstructured.Unstructured, vmb v1alpha1.VirtualMachineBackup, scope Scope) *unstructured.Unstructured {
+func withOwner(obj *unstructured.Unstructured, vmb storagev1.VirtualMachineBackup, scope Scope) *unstructured.Unstructured {
 	uid := string(vmb.UID)
 	if uid == "" {
 		return obj
@@ -69,7 +69,7 @@ func withOwner(obj *unstructured.Unstructured, vmb v1alpha1.VirtualMachineBackup
 // without it was made by an older release; it belongs to this object only if
 // it was created after it, since an older one was left by a former object of
 // the same name.
-func ownedBackups(vmb v1alpha1.VirtualMachineBackup, backups []unstructured.Unstructured) []unstructured.Unstructured {
+func ownedBackups(vmb storagev1.VirtualMachineBackup, backups []unstructured.Unstructured) []unstructured.Unstructured {
 	var owned []unstructured.Unstructured
 	for _, backup := range backups {
 		uid, labelled := backup.GetLabels()[BackupUIDLabel]

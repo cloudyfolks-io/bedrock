@@ -17,15 +17,16 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
-const legacyUserMessage = "this user was made by an older release; delete the ObjectStorageUser and create it again"
+const legacyUserMessage = "this user was made by an older release; delete the BucketUser and create it again"
 
-var userFinalizer = platform.Finalizer("ObjectStorageUser")
+var userFinalizer = platform.Finalizer("BucketUser")
 
 type UserReconciler struct {
 	Client   client.Client
@@ -41,7 +42,7 @@ type userState struct {
 }
 
 func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var user v1alpha1.ObjectStorageUser
+	var user storagev1.BucketUser
 	if err := r.Client.Get(ctx, req.NamespacedName, &user); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -58,17 +59,17 @@ func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	return r.report(ctx, &user, state), nil
 }
 
-func (r *UserReconciler) ensureFinalizer(ctx context.Context, user *v1alpha1.ObjectStorageUser) error {
+func (r *UserReconciler) ensureFinalizer(ctx context.Context, user *storagev1.BucketUser) error {
 	if controllerutil.ContainsFinalizer(user, userFinalizer) {
 		return nil
 	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		latest := &v1alpha1.ObjectStorageUser{}
+		latest := &storagev1.BucketUser{}
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(user), latest); err != nil {
 			return err
 		}
 		controllerutil.AddFinalizer(latest, userFinalizer)
-		if err := r.Client.Update(ctx, latest, client.FieldOwner(v1alpha1.ObjectStorageFieldManager)); err != nil {
+		if err := r.Client.Update(ctx, latest, client.FieldOwner(storagev1.ObjectStorageFieldManager)); err != nil {
 			return err
 		}
 		*user = *latest
@@ -76,7 +77,7 @@ func (r *UserReconciler) ensureFinalizer(ctx context.Context, user *v1alpha1.Obj
 	})
 }
 
-func (r *UserReconciler) finalize(ctx context.Context, user *v1alpha1.ObjectStorageUser) (ctrl.Result, error) {
+func (r *UserReconciler) finalize(ctx context.Context, user *storagev1.BucketUser) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(user, userFinalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -84,17 +85,17 @@ func (r *UserReconciler) finalize(ctx context.Context, user *v1alpha1.ObjectStor
 		return ctrl.Result{}, err
 	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		latest := &v1alpha1.ObjectStorageUser{}
+		latest := &storagev1.BucketUser{}
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(user), latest); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		controllerutil.RemoveFinalizer(latest, userFinalizer)
-		return client.IgnoreNotFound(r.Client.Update(ctx, latest, client.FieldOwner(v1alpha1.ObjectStorageFieldManager)))
+		return client.IgnoreNotFound(r.Client.Update(ctx, latest, client.FieldOwner(storagev1.ObjectStorageFieldManager)))
 	})
 	return ctrl.Result{}, err
 }
 
-func (r *UserReconciler) release(ctx context.Context, user *v1alpha1.ObjectStorageUser) error {
+func (r *UserReconciler) release(ctx context.Context, user *storagev1.BucketUser) error {
 	rgwName := rgwUserOf(user)
 	rook, found, err := getRook(ctx, r.Client, cephObjectStoreUserGVK, client.ObjectKey{Namespace: StoreNamespace, Name: rgwName})
 	if err != nil {
@@ -120,7 +121,7 @@ func (r *UserReconciler) dropPolicy(ctx context.Context, namespace, rgwName stri
 	}
 }
 
-func (r *UserReconciler) converge(ctx context.Context, user *v1alpha1.ObjectStorageUser) (userState, error) {
+func (r *UserReconciler) converge(ctx context.Context, user *storagev1.BucketUser) (userState, error) {
 	project, found, err := LoadProject(ctx, r.Client, user.Namespace)
 	if err != nil {
 		return userState{}, err
@@ -142,12 +143,12 @@ func (r *UserReconciler) converge(ctx context.Context, user *v1alpha1.ObjectStor
 	return r.converged(ctx, user, project, account)
 }
 
-func ownsRookUser(rook *unstructured.Unstructured, user *v1alpha1.ObjectStorageUser) bool {
+func ownsRookUser(rook *unstructured.Unstructured, user *storagev1.BucketUser) bool {
 	owner := platform.OwnerOf(rook)
-	return owner.Kind == "ObjectStorageUser" && owner.Name == user.Name && owner.Namespace == user.Namespace && owner.UID == user.UID
+	return owner.Kind == "BucketUser" && owner.Name == user.Name && owner.Namespace == user.Namespace && owner.UID == user.UID
 }
 
-func (r *UserReconciler) adoptionRefusal(ctx context.Context, user *v1alpha1.ObjectStorageUser, project Project, account Account) (outcome, error) {
+func (r *UserReconciler) adoptionRefusal(ctx context.Context, user *storagev1.BucketUser, project Project, account Account) (outcome, error) {
 	rgwName := rgwUserOf(user)
 	rook, found, err := getRook(ctx, r.Client, cephObjectStoreUserGVK, client.ObjectKey{Namespace: StoreNamespace, Name: rgwName})
 	if err != nil {
@@ -169,21 +170,21 @@ func (r *UserReconciler) adoptionRefusal(ctx context.Context, user *v1alpha1.Obj
 	return r.claimRookUser(ctx, user, project)
 }
 
-func (r *UserReconciler) claimRookUser(ctx context.Context, user *v1alpha1.ObjectStorageUser, project Project) (outcome, error) {
-	err := r.Client.Create(ctx, CephUser(user, project), client.FieldOwner(v1alpha1.ObjectStorageFieldManager))
+func (r *UserReconciler) claimRookUser(ctx context.Context, user *storagev1.BucketUser, project Project) (outcome, error) {
+	err := r.Client.Create(ctx, CephUser(user, project), client.FieldOwner(storagev1.ObjectStorageFieldManager))
 	if apierrors.IsAlreadyExists(err) {
 		return outcome{reason: reasonUserClaimed, message: "the RGW user " + rgwUserOf(user) + " belongs to another object", requeue: steadyRequeue}, nil
 	}
 	return outcome{}, err
 }
 
-func (r *UserReconciler) converged(ctx context.Context, user *v1alpha1.ObjectStorageUser, project Project, account Account) (userState, error) {
+func (r *UserReconciler) converged(ctx context.Context, user *storagev1.BucketUser, project Project, account Account) (userState, error) {
 	if user.Annotations[AdoptUserAnnotation] != "" {
 		if refusal, err := r.adoptionRefusal(ctx, user, project, account); err != nil || refusal.reason != "" {
 			return userState{outcome: refusal}, err
 		}
 	}
-	if err := ssa.Apply(ctx, r.Client, CephUser(user, project), v1alpha1.ObjectStorageFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, CephUser(user, project), storagev1.ObjectStorageFieldManager); err != nil {
 		return userState{}, err
 	}
 	rgwName := rgwUserOf(user)
@@ -210,7 +211,7 @@ func (r *UserReconciler) converged(ctx context.Context, user *v1alpha1.ObjectSto
 	if err != nil {
 		return userState{}, err
 	}
-	if err := ssa.Apply(ctx, r.Client, keysSecret(user, project, keys, PublicEndpoint(rules, r.Endpoint)), v1alpha1.ObjectStorageFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, keysSecret(user, project, keys, PublicEndpoint(rules, r.Endpoint)), storagev1.ObjectStorageFieldManager); err != nil {
 		return userState{}, err
 	}
 	state := userState{secret: keysSecretName(user), arn: UserARN(account.ID, rgwName)}
@@ -223,14 +224,14 @@ func (r *UserReconciler) clearMask(ctx context.Context, rook *unstructured.Unstr
 		return nil
 	}
 	patch := []byte(`{"spec":{"opMask":null}}`)
-	return r.Client.Patch(ctx, rook, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(v1alpha1.ObjectStorageFieldManager))
+	return r.Client.Patch(ctx, rook, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(storagev1.ObjectStorageFieldManager))
 }
 
 func userBlocked(reason, message string, requeue time.Duration) userState {
 	return userState{outcome: outcome{reason: reason, message: message, requeue: requeue}}
 }
 
-func (r *UserReconciler) isLegacy(ctx context.Context, user *v1alpha1.ObjectStorageUser) (bool, error) {
+func (r *UserReconciler) isLegacy(ctx context.Context, user *storagev1.BucketUser) (bool, error) {
 	if user.Spec.Permission == "" {
 		return true, nil
 	}
@@ -246,7 +247,7 @@ func (r *UserReconciler) isLegacy(ctx context.Context, user *v1alpha1.ObjectStor
 	return !hasAccountRef(current), nil
 }
 
-func (r *UserReconciler) applyPolicy(ctx context.Context, user *v1alpha1.ObjectStorageUser, account Account, rgwName string) (outcome, error) {
+func (r *UserReconciler) applyPolicy(ctx context.Context, user *storagev1.BucketUser, account Account, rgwName string) (outcome, error) {
 	scope, err := bucketsInScope(ctx, r.Client, user)
 	if err != nil {
 		return outcome{}, err
@@ -265,14 +266,14 @@ func (r *UserReconciler) applyPolicy(ctx context.Context, user *v1alpha1.ObjectS
 	return outcome{reason: reasonReady, requeue: steadyRequeue}, nil
 }
 
-func (r *UserReconciler) report(ctx context.Context, user *v1alpha1.ObjectStorageUser, state userState) ctrl.Result {
-	err := updateStatus(ctx, r.Client, user, func(latest *v1alpha1.ObjectStorageUser) {
+func (r *UserReconciler) report(ctx context.Context, user *storagev1.BucketUser, state userState) ctrl.Result {
+	err := updateStatus(ctx, r.Client, user, func(latest *storagev1.BucketUser) {
 		latest.Status.ObservedGeneration = latest.Generation
 		if state.secret != "" {
 			latest.Status.CredentialsSecret = state.secret
 			latest.Status.ARN = state.arn
 		}
-		v1alpha1.SetCondition(&latest.Status.Conditions, condition(v1alpha1.ConditionReady, state.ready(), state.reason, state.message, latest.Generation))
+		commonv1.SetCondition(&latest.Status.Conditions, condition(commonv1.ConditionReady, state.ready(), state.reason, state.message, latest.Generation))
 	})
 	if err != nil {
 		logf.FromContext(ctx).Info("status write failed", "error", err.Error())
@@ -281,7 +282,7 @@ func (r *UserReconciler) report(ctx context.Context, user *v1alpha1.ObjectStorag
 }
 
 func (r *UserReconciler) usersOfBucket(ctx context.Context, obj client.Object) []reconcile.Request {
-	var users v1alpha1.ObjectStorageUserList
+	var users storagev1.BucketUserList
 	if err := r.Client.List(ctx, &users, client.InNamespace(obj.GetNamespace())); err != nil {
 		return nil
 	}
@@ -294,7 +295,7 @@ func (r *UserReconciler) usersOfBucket(ctx context.Context, obj client.Object) [
 
 func (r *UserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("objectstorage-user").
-		For(&v1alpha1.ObjectStorageUser{}).
-		Watches(&v1alpha1.ObjectStorageBucket{}, handler.EnqueueRequestsFromMapFunc(r.usersOfBucket)).
+		For(&storagev1.BucketUser{}).
+		Watches(&storagev1.Bucket{}, handler.EnqueueRequestsFromMapFunc(r.usersOfBucket)).
 		Complete(r)
 }

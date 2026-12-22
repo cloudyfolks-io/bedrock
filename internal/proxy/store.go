@@ -16,7 +16,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 const (
@@ -79,7 +79,7 @@ func (s *Store) CreateSession(ctx context.Context, cookieHash string, rec Record
 	if err != nil {
 		return err
 	}
-	return s.client.Create(ctx, secret, client.FieldOwner(v1alpha1.ProxyFieldManager))
+	return s.client.Create(ctx, secret, client.FieldOwner(commonv1.ProxyFieldManager))
 }
 
 func (s *Store) Session(ctx context.Context, cookieHash string) (Record, error) {
@@ -141,7 +141,7 @@ func (s *Store) CreateLogin(ctx context.Context, stateHash string, ls LoginState
 	if err != nil {
 		return err
 	}
-	return s.client.Create(ctx, secret, client.FieldOwner(v1alpha1.ProxyFieldManager))
+	return s.client.Create(ctx, secret, client.FieldOwner(commonv1.ProxyFieldManager))
 }
 
 func (s *Store) TakeLogin(ctx context.Context, stateHash string) (LoginState, error) {
@@ -204,7 +204,7 @@ func (s *Store) writeSession(ctx context.Context, secret *corev1.Secret, rec Rec
 	}
 	updated := secret.DeepCopy()
 	updated.Data = map[string][]byte{sessionKey: data}
-	return s.client.Update(ctx, updated, client.FieldOwner(v1alpha1.ProxyFieldManager))
+	return s.client.Update(ctx, updated, client.FieldOwner(commonv1.ProxyFieldManager))
 }
 
 func withClaim(rec Record, claim *Claim) Record {
@@ -219,8 +219,8 @@ func recordSecret(prefix, kind, hash, key string, value any) (*corev1.Secret, er
 	}
 	meta := objectMeta(prefix, hash)
 	meta.Labels = map[string]string{
-		v1alpha1.LabelKind: kind,
-		v1alpha1.LabelName: hash[:min(labelNameChars, len(hash))],
+		commonv1.LabelKind: kind,
+		commonv1.LabelName: hash[:min(labelNameChars, len(hash))],
 	}
 	return &corev1.Secret{ObjectMeta: meta, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{key: data}}, nil
 }
@@ -230,7 +230,7 @@ func objectMeta(prefix, hash string) metav1.ObjectMeta {
 }
 
 func storeKinds() labels.Selector {
-	requirement, _ := labels.NewRequirement(v1alpha1.LabelKind, selection.In, []string{kindSession, kindLogin})
+	requirement, _ := labels.NewRequirement(commonv1.LabelKind, selection.In, []string{kindSession, kindLogin})
 	return labels.NewSelector().Add(*requirement)
 }
 

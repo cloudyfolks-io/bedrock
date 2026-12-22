@@ -12,7 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/saxess"
@@ -45,9 +45,9 @@ func TestSAxessAdminCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user := &v1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: v1alpha1.UserObjectName("operator"), UID: "original-uid"},
-		Spec:       v1alpha1.UserSpec{Email: "operator@example.com", Groups: []string{v1alpha1.GroupAdmins}},
+	user := &iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: iamv1.UserObjectName("operator"), UID: "original-uid"},
+		Spec:       iamv1.UserSpec{Email: "operator@example.com", Groups: []string{iamv1.GroupAdmins}},
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: "card-state"},

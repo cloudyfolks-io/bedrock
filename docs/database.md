@@ -200,7 +200,7 @@ The sweeper deletes the prefix, the ConfigMap and the Secret after `database.bac
 
 ## Quota and capacity
 
-- The key `count/databases.bedrock.cloudyfolks.io` of the project quota limits the number of `Database` objects. The field is `Project.spec.quota.databases`.
+- The key `count/databases.database.cloudyfolks.io` of the project quota limits the number of `Database` objects. The field is `Project.spec.quota.databases`.
 - The quota `databases` of `bedrock-dbaas` limits the platform. It follows `database.capacity.cpu`, `database.capacity.memory` and `database.capacity.pods`.
 - A new database is refused with the reason `CapacityExceeded` when the used requests plus the new requests are above `database.max-utilization` of the quota.
   A quota without a status gives `CapacityUnknown`. The operator creates nothing before this check.
@@ -291,7 +291,7 @@ A failed read keeps the old values and the old `sampledAt`.
 Read the engine log through the proxy:
 
 ```
-GET /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/<project>/databases/<name>/logs?tail=200
+GET /apis/database.cloudyfolks.io/v1alpha1/namespaces/<project>/databases/<name>/logs?tail=200
 ```
 
 `tail` is 200 by default and 500 at most. The output has a limit of 1 MiB. Project owner, editor and viewer may read it.

@@ -14,14 +14,14 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
 const defaultCPUPercent = 80
 
 type RenderInput struct {
-	Container    v1alpha1.Container
+	Container    computev1.Container
 	Labels       map[string]string
 	NIC          network.NIC
 	DNSServers   []string
@@ -31,7 +31,7 @@ type RenderInput struct {
 func RenderDeployment(in RenderInput) (*unstructured.Unstructured, error) {
 	spec := in.Container.Spec
 	if spec.Probes != nil && in.NIC.Class == "" {
-		for _, probe := range []*v1alpha1.ContainerProbe{spec.Probes.Liveness, spec.Probes.Readiness} {
+		for _, probe := range []*computev1.ContainerProbe{spec.Probes.Liveness, spec.Probes.Readiness} {
 			if probe != nil && (probe.HTTPGet != nil || probe.TCPSocket != nil || probe.GRPC != nil) {
 				return nil, fmt.Errorf("network probes need the tenant management network")
 			}
@@ -100,7 +100,7 @@ func RenderAutoscaler(in RenderInput) (*unstructured.Unstructured, error) {
 	return obj, nil
 }
 
-func metricsOf(scale v1alpha1.ContainerAutoscale) []autoscalingv2.MetricSpec {
+func metricsOf(scale computev1.ContainerAutoscale) []autoscalingv2.MetricSpec {
 	var metrics []autoscalingv2.MetricSpec
 	if scale.CPUPercent != nil {
 		metrics = append(metrics, utilization(corev1.ResourceCPU, *scale.CPUPercent))
@@ -132,7 +132,7 @@ func removeGenerated(obj *unstructured.Unstructured, extra ...string) {
 	}
 }
 
-func replicasOf(spec v1alpha1.ContainerSpec) *int32 {
+func replicasOf(spec computev1.ContainerSpec) *int32 {
 	if spec.Autoscale != nil {
 		return nil
 	}
@@ -142,8 +142,8 @@ func replicasOf(spec v1alpha1.ContainerSpec) *int32 {
 	return ptr.To(*spec.Replicas)
 }
 
-func strategyOf(spec v1alpha1.ContainerSpec) appsv1.DeploymentStrategy {
-	if IsPinned(spec) || len(spec.Volumes) > 0 || spec.Strategy == v1alpha1.ContainerStrategyRecreate {
+func strategyOf(spec computev1.ContainerSpec) appsv1.DeploymentStrategy {
+	if IsPinned(spec) || len(spec.Volumes) > 0 || spec.Strategy == computev1.ContainerStrategyRecreate {
 		return appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
 	}
 	quarter := intstr.FromString("25%")
@@ -162,10 +162,10 @@ func mergedStrings(first, second map[string]string) map[string]string {
 	return out
 }
 
-func podAnnotations(c v1alpha1.Container, attachment network.PodMetadata) map[string]string {
+func podAnnotations(c computev1.Container, attachment network.PodMetadata) map[string]string {
 	annotations := maps.Clone(attachment.Annotations)
-	if restarted, found := c.Annotations[v1alpha1.AnnotationRestartedAt]; found {
-		annotations[v1alpha1.AnnotationRestartedAt] = restarted
+	if restarted, found := c.Annotations[computev1.AnnotationRestartedAt]; found {
+		annotations[computev1.AnnotationRestartedAt] = restarted
 	}
 	return annotations
 }
@@ -192,7 +192,7 @@ func podSpecOf(in RenderInput) corev1.PodSpec {
 	return pod
 }
 
-func appContainerOf(spec v1alpha1.ContainerSpec) corev1.Container {
+func appContainerOf(spec computev1.ContainerSpec) corev1.Container {
 	return corev1.Container{
 		Name:  appContainerName,
 		Image: spec.Image,
@@ -207,7 +207,7 @@ func appContainerOf(spec v1alpha1.ContainerSpec) corev1.Container {
 	}
 }
 
-func envOf(env []v1alpha1.ContainerEnvVar) []corev1.EnvVar {
+func envOf(env []computev1.ContainerEnvVar) []corev1.EnvVar {
 	out := make([]corev1.EnvVar, 0, len(env))
 	for _, variable := range env {
 		entry := corev1.EnvVar{Name: variable.Name, Value: ptr.Deref(variable.Value, "")}
@@ -220,7 +220,7 @@ func envOf(env []v1alpha1.ContainerEnvVar) []corev1.EnvVar {
 	return out
 }
 
-func portsOf(ports []v1alpha1.ContainerPort) []corev1.ContainerPort {
+func portsOf(ports []computev1.ContainerPort) []corev1.ContainerPort {
 	out := make([]corev1.ContainerPort, 0, len(ports))
 	for _, port := range ports {
 		protocol := corev1.Protocol(port.Protocol)
@@ -232,7 +232,7 @@ func portsOf(ports []v1alpha1.ContainerPort) []corev1.ContainerPort {
 	return out
 }
 
-func resourcesOf(resources v1alpha1.ContainerResources) corev1.ResourceRequirements {
+func resourcesOf(resources computev1.ContainerResources) corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
 			corev1.ResourceCPU:    quantityOr(resources.Requests.CPU, "100m"),
@@ -256,7 +256,7 @@ func volumeName(index int) string {
 	return fmt.Sprintf("volume-%d", index)
 }
 
-func volumesOf(volumes []v1alpha1.ContainerVolume) []corev1.Volume {
+func volumesOf(volumes []computev1.ContainerVolume) []corev1.Volume {
 	out := make([]corev1.Volume, 0, len(volumes))
 	for index, volume := range volumes {
 		out = append(out, corev1.Volume{
@@ -267,7 +267,7 @@ func volumesOf(volumes []v1alpha1.ContainerVolume) []corev1.Volume {
 	return out
 }
 
-func mountsOf(volumes []v1alpha1.ContainerVolume) []corev1.VolumeMount {
+func mountsOf(volumes []computev1.ContainerVolume) []corev1.VolumeMount {
 	out := make([]corev1.VolumeMount, 0, len(volumes))
 	for index, volume := range volumes {
 		out = append(out, corev1.VolumeMount{Name: volumeName(index), MountPath: volume.MountPath})
@@ -283,7 +283,7 @@ func pullSecretsOf(names []string) []corev1.LocalObjectReference {
 	return out
 }
 
-func writeProbes(obj *unstructured.Unstructured, probes *v1alpha1.ContainerProbes) error {
+func writeProbes(obj *unstructured.Unstructured, probes *computev1.ContainerProbes) error {
 	if probes == nil {
 		return nil
 	}
@@ -301,7 +301,7 @@ func writeProbes(obj *unstructured.Unstructured, probes *v1alpha1.ContainerProbe
 	return unstructured.SetNestedSlice(obj.Object, []any{app}, "spec", "template", "spec", "containers")
 }
 
-func probeOf(probe v1alpha1.ContainerProbe) map[string]any {
+func probeOf(probe computev1.ContainerProbe) map[string]any {
 	out := map[string]any{
 		"initialDelaySeconds": int64(valueOr(probe.InitialDelaySeconds, 0)),
 		"periodSeconds":       int64(valueOr(probe.PeriodSeconds, 10)),

@@ -13,7 +13,8 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -33,15 +34,15 @@ func NewPassword(c client.Client, random io.Reader, settings func(context.Contex
 	return passwordMethod{client: c, random: random, settings: settings}
 }
 
-func (m passwordMethod) Name() string { return v1alpha1.MethodPassword }
+func (m passwordMethod) Name() string { return iamv1.MethodPassword }
 
 func (m passwordMethod) Kind() Kind { return Primary }
 
-func (m passwordMethod) Begin(ctx context.Context, flow Flow, user v1alpha1.User) (Challenge, error) {
+func (m passwordMethod) Begin(ctx context.Context, flow Flow, user iamv1.User) (Challenge, error) {
 	return Challenge{Type: ChallengePassword, Username: user.Spec.Username}, nil
 }
 
-func (m passwordMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User, answer Answer) (Result, error) {
+func (m passwordMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, answer Answer) (Result, error) {
 	settings, err := m.settings(ctx)
 	if err != nil {
 		return Result{}, err
@@ -72,16 +73,16 @@ func (m passwordMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.U
 	return Result{Subject: &Subject{User: user, AMR: []string{"pwd"}}}, nil
 }
 
-func (m passwordMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer) (Enrollment, error) {
+func (m passwordMethod) Enroll(ctx context.Context, user iamv1.User, input Answer) (Enrollment, error) {
 	return Enrollment{}, errors.New("methods: password has no enrollment step, use SetPassword")
 }
 
-func (m passwordMethod) currentHash(ctx context.Context, user v1alpha1.User) (string, bool, error) {
+func (m passwordMethod) currentHash(ctx context.Context, user iamv1.User) (string, bool, error) {
 	if user.Name == "" {
 		return dummyHash, false, nil
 	}
-	var cred v1alpha1.Credential
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodPassword)
+	var cred iamv1.Credential
+	name := iamv1.CredentialName(user.Name, iamv1.MethodPassword)
 	if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &cred); err != nil {
 		if apierrors.IsNotFound(err) {
 			return dummyHash, false, nil
@@ -95,29 +96,29 @@ func (m passwordMethod) currentHash(ctx context.Context, user v1alpha1.User) (st
 	return string(sec.Data["hash"]), true, nil
 }
 
-func (m passwordMethod) recordFailure(ctx context.Context, user v1alpha1.User, threshold int, now time.Time) error {
+func (m passwordMethod) recordFailure(ctx context.Context, user iamv1.User, threshold int, now time.Time) error {
 	return retry.RetryOnConflict(conflictRetryBackoff, func() error {
-		var fresh v1alpha1.User
+		var fresh iamv1.User
 		if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: user.Name}, &fresh); err != nil {
 			return err
 		}
 		fresh.Status = RecordFailure(fresh.Status, threshold, now)
-		return m.client.Status().Update(ctx, &fresh, client.FieldOwner(v1alpha1.AuthnFieldManager))
+		return m.client.Status().Update(ctx, &fresh, client.FieldOwner(iamv1.AuthnFieldManager))
 	})
 }
 
-func (m passwordMethod) recordSuccess(ctx context.Context, user v1alpha1.User, now time.Time) error {
+func (m passwordMethod) recordSuccess(ctx context.Context, user iamv1.User, now time.Time) error {
 	return retry.RetryOnConflict(conflictRetryBackoff, func() error {
-		var fresh v1alpha1.User
+		var fresh iamv1.User
 		if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: user.Name}, &fresh); err != nil {
 			return err
 		}
 		fresh.Status = RecordSuccess(fresh.Status, now)
-		return m.client.Status().Update(ctx, &fresh, client.FieldOwner(v1alpha1.AuthnFieldManager))
+		return m.client.Status().Update(ctx, &fresh, client.FieldOwner(iamv1.AuthnFieldManager))
 	})
 }
 
-func SetPassword(ctx context.Context, c client.Client, random io.Reader, user v1alpha1.User, password string) error {
+func SetPassword(ctx context.Context, c client.Client, random io.Reader, user iamv1.User, password string) error {
 	if err := CheckPassword(user, password); err != nil {
 		return err
 	}
@@ -125,24 +126,24 @@ func SetPassword(ctx context.Context, c client.Client, random io.Reader, user v1
 	if err != nil {
 		return err
 	}
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodPassword)
-	var cred v1alpha1.Credential
+	name := iamv1.CredentialName(user.Name, iamv1.MethodPassword)
+	var cred iamv1.Credential
 	err = c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &cred)
 	if apierrors.IsNotFound(err) {
-		cred = v1alpha1.Credential{
-			TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Credential"},
-			ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{v1alpha1.LabelKind: "Credential", v1alpha1.LabelName: v1alpha1.LabelValue(name)}},
-			Spec:       v1alpha1.CredentialSpec{UserRef: user.Name, Method: v1alpha1.MethodPassword, SecretRef: name},
+		cred = iamv1.Credential{
+			TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Credential"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{commonv1.LabelKind: "Credential", commonv1.LabelName: commonv1.LabelValue(name)}},
+			Spec:       iamv1.CredentialSpec{UserRef: user.Name, Method: iamv1.MethodPassword, SecretRef: name},
 		}
-		if err := c.Create(ctx, &cred, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		if err := c.Create(ctx, &cred, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return err
 		}
-		cred.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Credential"}
-		if err := c.Create(ctx, secret.Object(&cred, name, map[string][]byte{"hash": []byte(hash)}), client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		cred.TypeMeta = metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Credential"}
+		if err := c.Create(ctx, secret.Object(&cred, name, map[string][]byte{"hash": []byte(hash)}), client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return err
 		}
 		cred.Status.EnrolledAt = &metav1.Time{Time: time.Now()}
-		return c.Status().Update(ctx, &cred, client.FieldOwner(v1alpha1.AuthnFieldManager))
+		return c.Status().Update(ctx, &cred, client.FieldOwner(iamv1.AuthnFieldManager))
 	}
 	if err != nil {
 		return err
@@ -156,6 +157,6 @@ func SetPassword(ctx context.Context, c client.Client, random io.Reader, user v1
 			sec.Data = map[string][]byte{}
 		}
 		sec.Data["hash"] = []byte(hash)
-		return c.Update(ctx, &sec, client.FieldOwner(v1alpha1.AuthnFieldManager))
+		return c.Update(ctx, &sec, client.FieldOwner(iamv1.AuthnFieldManager))
 	})
 }

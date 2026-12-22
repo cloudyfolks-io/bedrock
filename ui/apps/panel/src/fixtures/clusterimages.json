@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "compute.cloudyfolks.io/v1alpha1",
   "kind": "ClusterImageList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "ClusterImage",
       "metadata": {
         "name": "ubuntu-24-04",
@@ -56,7 +56,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "ClusterImage",
       "metadata": {
         "name": "virtio-win",

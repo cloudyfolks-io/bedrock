@@ -7,17 +7,17 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 var fixedNow = time.Date(2026, 10, 8, 0, 0, 0, 0, time.UTC)
 
-func vmbOf(spec v1alpha1.VirtualMachineBackupSpec) v1alpha1.VirtualMachineBackup {
-	return v1alpha1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "acme-prod"}, Spec: spec}
+func vmbOf(spec storagev1.VirtualMachineBackupSpec) storagev1.VirtualMachineBackup {
+	return storagev1.VirtualMachineBackup{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "acme-prod"}, Spec: spec}
 }
 
 func TestOneShotForUsesTheOneShotTTL(t *testing.T) {
-	b, err := OneShotFor(vmbOf(v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default"}), fixtureScope)
+	b, err := OneShotFor(vmbOf(storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default"}), fixtureScope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestOneShotForUsesTheOneShotTTL(t *testing.T) {
 }
 
 func TestScheduleForBuildsTheSchedule(t *testing.T) {
-	s, err := ScheduleFor(vmbOf(v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: "0 2 * * *", Keep: 7}), fixtureScope, fixedNow)
+	s, err := ScheduleFor(vmbOf(storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: "0 2 * * *", Keep: 7}), fixtureScope, fixedNow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,16 +41,16 @@ func TestScheduleForBuildsTheSchedule(t *testing.T) {
 
 func TestScheduleForRefusesFrequentSchedules(t *testing.T) {
 	for _, expr := range []string{"* * * * *", "*/5 * * * *", "*/59 * * * *"} {
-		_, err := ScheduleFor(vmbOf(v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: expr}), fixtureScope, fixedNow)
+		_, err := ScheduleFor(vmbOf(storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: expr}), fixtureScope, fixedNow)
 		if !errors.Is(err, ErrScheduleTooFrequent) {
 			t.Fatalf("%q: got %v", expr, err)
 		}
 	}
-	if _, err := ScheduleFor(vmbOf(v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: "0 * * * *"}), fixtureScope, fixedNow); err != nil {
+	if _, err := ScheduleFor(vmbOf(storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: "0 * * * *"}), fixtureScope, fixedNow); err != nil {
 		t.Fatal(err)
 	}
 	for _, expr := range []string{"@daily", "0 0 2 * * *", ""} {
-		_, err := ScheduleFor(vmbOf(v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: expr}), fixtureScope, fixedNow)
+		_, err := ScheduleFor(vmbOf(storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: expr}), fixtureScope, fixedNow)
 		if !errors.Is(err, ErrScheduleInvalid) {
 			t.Fatalf("%q: got %v", expr, err)
 		}
@@ -58,7 +58,7 @@ func TestScheduleForRefusesFrequentSchedules(t *testing.T) {
 }
 
 func TestForRefusesUnknownTargets(t *testing.T) {
-	spec := v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "other", Schedule: "0 2 * * *"}
+	spec := storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "other", Schedule: "0 2 * * *"}
 	if _, err := ScheduleFor(vmbOf(spec), fixtureScope, fixedNow); !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("schedule: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestForRefusesUnknownTargets(t *testing.T) {
 
 func TestForRefusesBadKeep(t *testing.T) {
 	for _, keep := range []int32{-1, 366} {
-		spec := v1alpha1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: "0 2 * * *", Keep: keep}
+		spec := storagev1.VirtualMachineBackupSpec{VMRef: "web", Target: "default", Schedule: "0 2 * * *", Keep: keep}
 		if _, err := ScheduleFor(vmbOf(spec), fixtureScope, fixedNow); !errors.Is(err, ErrKeepInvalid) {
 			t.Fatalf("schedule keep %d: %v", keep, err)
 		}
@@ -83,10 +83,10 @@ func TestForRefusesBadKeep(t *testing.T) {
 			t.Fatalf("one shot keep %d: %v", keep, err)
 		}
 	}
-	if got := KeepOf(vmbOf(v1alpha1.VirtualMachineBackupSpec{})); got != DefaultKeep {
+	if got := KeepOf(vmbOf(storagev1.VirtualMachineBackupSpec{})); got != DefaultKeep {
 		t.Fatalf("default keep %d", got)
 	}
-	if got := KeepOf(vmbOf(v1alpha1.VirtualMachineBackupSpec{Keep: 3})); got != 3 {
+	if got := KeepOf(vmbOf(storagev1.VirtualMachineBackupSpec{Keep: 3})); got != 3 {
 		t.Fatalf("keep %d", got)
 	}
 }

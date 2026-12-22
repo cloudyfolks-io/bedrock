@@ -10,15 +10,15 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func boolPtr(value bool) *bool { return &value }
 
-func hostWithKVM(kvm *bool) v1alpha1.Host {
-	host := v1alpha1.Host{}
+func hostWithKVM(kvm *bool) platformv1.Host {
+	host := platformv1.Host{}
 	if kvm != nil {
-		host.Status.Checks = &v1alpha1.HostChecks{KVM: kvm}
+		host.Status.Checks = &platformv1.HostChecks{KVM: kvm}
 	}
 	return host
 }
@@ -50,7 +50,7 @@ func TestKVMLabelFollowsTheHostCheck(t *testing.T) {
 func createHostAndNode(t *testing.T, c client.Client, name string, kvm *bool, labels map[string]string) {
 	t.Helper()
 	ctx := context.Background()
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}}
 	if err := c.Create(ctx, host); err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +69,11 @@ func createHostAndNode(t *testing.T, c client.Client, name string, kvm *bool, la
 func setKVM(t *testing.T, c client.Client, name string, kvm *bool) {
 	t.Helper()
 	ctx := context.Background()
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, &host); err != nil {
 		t.Fatal(err)
 	}
-	host.Status.Checks = &v1alpha1.HostChecks{KVM: kvm}
+	host.Status.Checks = &platformv1.HostChecks{KVM: kvm}
 	if err := c.Status().Update(ctx, &host); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestKVMLabelerPatchesTheNode(t *testing.T) {
 
 func TestKVMLabelerIgnoresAHostWithoutANode(t *testing.T) {
 	c := newClient(t)
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "no-node"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "no-node"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}}
 	if err := c.Create(context.Background(), host); err != nil {
 		t.Fatal(err)
 	}

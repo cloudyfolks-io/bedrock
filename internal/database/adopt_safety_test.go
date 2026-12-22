@@ -8,7 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 )
 
@@ -40,9 +40,9 @@ func TestAPasswordSecretOfAnotherProjectIsNeverRead(t *testing.T) {
 func TestAnExistingValkeyAccountWithoutTheAnnotationGivesNameTaken(t *testing.T) {
 	c := startEnv(t)
 	fake := existingAccountEngine()
-	db := readyEngineDatabase(t, c, v1alpha1.DatabaseEngineValkey)
-	user := newUser(t, c, db, "carol", func(u *v1alpha1.DatabaseUser) { u.Spec.KeyPrefix = "p:" })
-	reconcileUserOf(t, c, fake, v1alpha1.DatabaseEngineValkey, user)
+	db := readyEngineDatabase(t, c, databasev1.DatabaseEngineValkey)
+	user := newUser(t, c, db, "carol", func(u *databasev1.DatabaseUser) { u.Spec.KeyPrefix = "p:" })
+	reconcileUserOf(t, c, fake, databasev1.DatabaseEngineValkey, user)
 	reloadUser(t, c, user)
 	if reason, _ := readyReasonOf(user.Status.Conditions); reason != ReasonNameTaken || fake.occurrences("ACL SETUSER carol") != 0 {
 		t.Fatalf("reason %s scripts %v", reason, fake.scripts)
@@ -50,12 +50,12 @@ func TestAnExistingValkeyAccountWithoutTheAnnotationGivesNameTaken(t *testing.T)
 }
 
 func TestAChosenPasswordNeverLeavesTheSecretForMySQLAndValkey(t *testing.T) {
-	for _, kind := range []string{v1alpha1.DatabaseEngineMySQL, v1alpha1.DatabaseEngineValkey} {
+	for _, kind := range []string{databasev1.DatabaseEngineMySQL, databasev1.DatabaseEngineValkey} {
 		c, fake := startEnv(t), &fakeEngine{}
 		db := readyEngineDatabase(t, c, kind)
 		passwordSecret(t, c, db.Namespace, "carol-chosen", chosenPassword)
-		user := newUser(t, c, db, "carol", func(u *v1alpha1.DatabaseUser) {
-			if kind == v1alpha1.DatabaseEngineValkey {
+		user := newUser(t, c, db, "carol", func(u *databasev1.DatabaseUser) {
+			if kind == databasev1.DatabaseEngineValkey {
 				u.Spec.KeyPrefix = "p:"
 			}
 			withPasswordRef("carol-chosen")(u)
@@ -112,11 +112,11 @@ func TestAManagedUserAndSchemaKeepWorkingWithoutTheAnnotation(t *testing.T) {
 }
 
 func TestAnUpgradeSeedsThePasswordDigestWithoutAnEngineCall(t *testing.T) {
-	for _, kind := range []string{v1alpha1.DatabaseEngineMySQL, v1alpha1.DatabaseEngineValkey} {
+	for _, kind := range []string{databasev1.DatabaseEngineMySQL, databasev1.DatabaseEngineValkey} {
 		c, fake := startEnv(t), &fakeEngine{}
 		db := readyEngineDatabase(t, c, kind)
-		user := newUser(t, c, db, "alice", func(u *v1alpha1.DatabaseUser) {
-			if kind == v1alpha1.DatabaseEngineValkey {
+		user := newUser(t, c, db, "alice", func(u *databasev1.DatabaseUser) {
+			if kind == databasev1.DatabaseEngineValkey {
 				u.Spec.KeyPrefix = "p:"
 			}
 		})

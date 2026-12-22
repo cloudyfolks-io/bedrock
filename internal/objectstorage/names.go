@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 const (
@@ -38,7 +38,7 @@ func RGWUserName(namespace, name string) string {
 	return namespace + "." + name
 }
 
-func rgwUserOf(user *v1alpha1.ObjectStorageUser) string {
+func rgwUserOf(user *storagev1.BucketUser) string {
 	if adopted := user.Annotations[AdoptUserAnnotation]; adopted != "" {
 		return adopted
 	}

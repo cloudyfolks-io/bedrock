@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestLoadAppliesDefaults(t *testing.T) {
@@ -33,33 +33,33 @@ func TestLoadAppliesDefaults(t *testing.T) {
 }
 
 func TestValidateRejectsBadInput(t *testing.T) {
-	cases := map[string]func(*v1alpha1.ClusterConfig){
-		"missing vip":      func(c *v1alpha1.ClusterConfig) { c.Spec.API.VIP = "" },
-		"bad vip":          func(c *v1alpha1.ClusterConfig) { c.Spec.API.VIP = "10.0.10" },
-		"bad role":         func(c *v1alpha1.ClusterConfig) { c.Spec.Roles = []string{"storage"} },
-		"no control-plane": func(c *v1alpha1.ClusterConfig) { c.Spec.Roles = []string{"workload"} },
-		"bad eip mode":     func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.EIPMode = "arp" },
-		"bgp vip mode":     func(c *v1alpha1.ClusterConfig) { c.Spec.API.VIPMode = "bgp" },
-		"vip off subnet":   func(c *v1alpha1.ClusterConfig) { c.Spec.Network.ManagementCIDR = "192.168.7.0/24" },
-		"management in the service network": func(c *v1alpha1.ClusterConfig) {
+	cases := map[string]func(*platformv1.ClusterConfig){
+		"missing vip":      func(c *platformv1.ClusterConfig) { c.Spec.API.VIP = "" },
+		"bad vip":          func(c *platformv1.ClusterConfig) { c.Spec.API.VIP = "10.0.10" },
+		"bad role":         func(c *platformv1.ClusterConfig) { c.Spec.Roles = []string{"storage"} },
+		"no control-plane": func(c *platformv1.ClusterConfig) { c.Spec.Roles = []string{"workload"} },
+		"bad eip mode":     func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.EIPMode = "arp" },
+		"bgp vip mode":     func(c *platformv1.ClusterConfig) { c.Spec.API.VIPMode = "bgp" },
+		"vip off subnet":   func(c *platformv1.ClusterConfig) { c.Spec.Network.ManagementCIDR = "192.168.7.0/24" },
+		"management in the service network": func(c *platformv1.ClusterConfig) {
 			c.Spec.API.VIP = "10.100.0.10"
 			c.Spec.Network.ManagementCIDR = "10.100.0.0/24"
 		},
-		"provider in the pod network": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.ProviderNetworks[0].CIDR = "10.16.200.0/24" },
-		"bad cidr":                    func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.16.0.0" },
-		"pod overlaps service":        func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.100.0.0/16" },
-		"join overlaps pod":           func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.JoinCIDR = "10.16.128.0/24" },
-		"service too large":           func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.ServiceCIDR = "172.0.0.0/11" },
-		"pod host bits":               func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "172.20.0.1/16" },
-		"ipv6 pod network":            func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "fd00:10:16::/112" },
-		"management in a custom pod network": func(c *v1alpha1.ClusterConfig) {
+		"provider in the pod network": func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.ProviderNetworks[0].CIDR = "10.16.200.0/24" },
+		"bad cidr":                    func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.16.0.0" },
+		"pod overlaps service":        func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.100.0.0/16" },
+		"join overlaps pod":           func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.JoinCIDR = "10.16.128.0/24" },
+		"service too large":           func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.ServiceCIDR = "172.0.0.0/11" },
+		"pod host bits":               func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "172.20.0.1/16" },
+		"ipv6 pod network":            func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "fd00:10:16::/112" },
+		"management in a custom pod network": func(c *platformv1.ClusterConfig) {
 			c.Spec.Network.Fabric.PodCIDR = "10.0.0.0/16"
 			c.Spec.Network.ManagementCIDR = "10.0.10.0/24"
 		},
-		"provider in a custom join network": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.JoinCIDR = "91.246.0.0/16" },
-		"no version":                        func(c *v1alpha1.ClusterConfig) { c.Spec.Version = "" },
-		"wrong apiVersion":                  func(c *v1alpha1.ClusterConfig) { c.APIVersion = "bedrock.cloudyfolks.io/v1" },
-		"wrong kind":                        func(c *v1alpha1.ClusterConfig) { c.Kind = "Cluster" },
+		"provider in a custom join network": func(c *platformv1.ClusterConfig) { c.Spec.Network.Fabric.JoinCIDR = "91.246.0.0/16" },
+		"no version":                        func(c *platformv1.ClusterConfig) { c.Spec.Version = "" },
+		"wrong apiVersion":                  func(c *platformv1.ClusterConfig) { c.APIVersion = "bedrock.cloudyfolks.io/v1" },
+		"wrong kind":                        func(c *platformv1.ClusterConfig) { c.Kind = "Cluster" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -138,7 +138,7 @@ func TestToObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	cluster := ToCluster(cfg)
-	if cluster.Name != v1alpha1.ClusterName || cluster.Spec.API.VIP != "10.0.10.10" || cluster.Spec.JoinCIDR != "100.64.0.0/16" {
+	if cluster.Name != platformv1.ClusterName || cluster.Spec.API.VIP != "10.0.10.10" || cluster.Spec.JoinCIDR != "100.64.0.0/16" {
 		t.Fatalf("cluster %+v", cluster.Spec)
 	}
 	host := ToHost(cfg, "node-1")
@@ -159,7 +159,7 @@ func TestToObjects(t *testing.T) {
 }
 
 func TestToSettingsVirtualization(t *testing.T) {
-	cfg := v1alpha1.ClusterConfig{}
+	cfg := platformv1.ClusterConfig{}
 	cfg.Spec.Virtualization.Emulation = true
 	for _, s := range ToSettings(cfg) {
 		if s.Name == "virt.emulation" {
@@ -287,7 +287,7 @@ func TestToSettingsCarriesTheProviderNetworkRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Spec.Network.Fabric.ProviderNetworks[0].Role = v1alpha1.ProviderRolePlatform
+	cfg.Spec.Network.Fabric.ProviderNetworks[0].Role = platformv1.ProviderRolePlatform
 	for _, s := range ToSettings(cfg) {
 		if s.Name == "network.provider-networks" && !strings.Contains(s.Spec.Value, `"role":"platform"`) {
 			t.Fatalf("value %q", s.Spec.Value)
@@ -307,7 +307,7 @@ func TestValidateRejectsAnUnknownProviderNetworkRole(t *testing.T) {
 }
 
 func TestToSettingsWithoutProviderNetworks(t *testing.T) {
-	for _, s := range ToSettings(v1alpha1.ClusterConfig{}) {
+	for _, s := range ToSettings(platformv1.ClusterConfig{}) {
 		if s.Name == "network.provider-networks" && s.Spec.Value != "" {
 			t.Fatalf("value %q", s.Spec.Value)
 		}
@@ -354,7 +354,7 @@ func TestValidateKMSEndpoint(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg.Spec.Encryption.KMS = &v1alpha1.KMSSpec{Endpoint: tc.endpoint}
+			cfg.Spec.Encryption.KMS = &platformv1.KMSSpec{Endpoint: tc.endpoint}
 			err = Validate(cfg)
 			if tc.want == "" {
 				if err != nil {
@@ -374,7 +374,7 @@ func TestToClusterCopiesEncryption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Spec.Encryption.KMS = &v1alpha1.KMSSpec{Endpoint: "unix:///run/kms/kms.sock"}
+	cfg.Spec.Encryption.KMS = &platformv1.KMSSpec{Endpoint: "unix:///run/kms/kms.sock"}
 	cluster := ToCluster(cfg)
 	if !reflect.DeepEqual(cluster.Spec.Encryption, cfg.Spec.Encryption) {
 		t.Fatalf("encryption %+v, want %+v", cluster.Spec.Encryption, cfg.Spec.Encryption)
@@ -385,7 +385,7 @@ func TestToClusterCopiesEncryption(t *testing.T) {
 	}
 }
 
-func loadAdopt(t *testing.T) v1alpha1.ClusterConfig {
+func loadAdopt(t *testing.T) platformv1.ClusterConfig {
 	t.Helper()
 	cfg, err := Load(filepath.Join("testdata", "adopt.yaml"))
 	if err != nil {
@@ -402,13 +402,13 @@ func TestLoadReadsAdopt(t *testing.T) {
 	if adopt.FSID != "2f3b1c1e-8c5e-4a54-9f41-0c2f6d7a9b10" || adopt.KeyFile != "/root/ceph-keys.yaml" {
 		t.Fatalf("adopt %+v", adopt)
 	}
-	if len(adopt.Monitors) != 3 || adopt.Monitors[1] != (v1alpha1.AdoptMonitor{ID: "b", Node: "node-2", Address: "10.0.10.12"}) {
+	if len(adopt.Monitors) != 3 || adopt.Monitors[1] != (platformv1.AdoptMonitor{ID: "b", Node: "node-2", Address: "10.0.10.12"}) {
 		t.Fatalf("monitors %+v", adopt.Monitors)
 	}
 	if len(adopt.Hosts) != 3 || len(adopt.Hosts[0].Devices) != 2 || adopt.Hosts[2].Node != "node-3" {
 		t.Fatalf("hosts %+v", adopt.Hosts)
 	}
-	if adopt.Pools != (v1alpha1.AdoptPools{Block: "storage-block", Filesystem: "filesystem-data", ObjectStore: "objectstore"}) {
+	if adopt.Pools != (platformv1.AdoptPools{Block: "storage-block", Filesystem: "filesystem-data", ObjectStore: "objectstore"}) {
 		t.Fatalf("pools %+v", adopt.Pools)
 	}
 	if adopt.Cephx == nil {
@@ -432,86 +432,86 @@ func TestLoadReadsAdopt(t *testing.T) {
 func TestValidateAdopt(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(*v1alpha1.ClusterConfig)
+		mutate func(*platformv1.ClusterConfig)
 		want   string
 	}{
-		{"valid", func(c *v1alpha1.ClusterConfig) {}, ""},
-		{"one host needs no replica floor", func(c *v1alpha1.ClusterConfig) {
+		{"valid", func(c *platformv1.ClusterConfig) {}, ""},
+		{"one host needs no replica floor", func(c *platformv1.ClusterConfig) {
 			a := c.Spec.Storage.Adopt
 			a.Monitors = a.Monitors[:1]
 			a.Hosts = a.Hosts[:1]
 			c.Spec.Storage.Replicas = 1
 		}, ""},
-		{"no cephx", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Cephx = nil }, ""},
-		{"empty pool names", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Pools = v1alpha1.AdoptPools{} }, ""},
-		{"block pool name with a space", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Pools.Block = "storage block" }, "storage.adopt.pools.block is not a valid Ceph name"},
-		{"filesystem name with a slash", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Pools.Filesystem = "filesystem/data" }, "storage.adopt.pools.filesystem is not a valid Ceph name"},
-		{"object store name with shell text", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Pools.ObjectStore = "$(id)" }, "storage.adopt.pools.objectStore is not a valid Ceph name"},
-		{"fsid not a uuid", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.FSID = "not-a-uuid" }, "storage.adopt.fsid: not a lowercase UUID"},
-		{"fsid empty", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.FSID = "" }, "storage.adopt.fsid: not a lowercase UUID"},
-		{"fsid uppercase", func(c *v1alpha1.ClusterConfig) {
+		{"no cephx", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Cephx = nil }, ""},
+		{"empty pool names", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Pools = platformv1.AdoptPools{} }, ""},
+		{"block pool name with a space", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Pools.Block = "storage block" }, "storage.adopt.pools.block is not a valid Ceph name"},
+		{"filesystem name with a slash", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Pools.Filesystem = "filesystem/data" }, "storage.adopt.pools.filesystem is not a valid Ceph name"},
+		{"object store name with shell text", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Pools.ObjectStore = "$(id)" }, "storage.adopt.pools.objectStore is not a valid Ceph name"},
+		{"fsid not a uuid", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.FSID = "not-a-uuid" }, "storage.adopt.fsid: not a lowercase UUID"},
+		{"fsid empty", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.FSID = "" }, "storage.adopt.fsid: not a lowercase UUID"},
+		{"fsid uppercase", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.FSID = "2F3B1C1E-8C5E-4A54-9F41-0C2F6D7A9B10"
 		}, "storage.adopt.fsid: not a lowercase UUID"},
-		{"key file relative", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.KeyFile = "ceph-keys.yaml" }, "storage.adopt.keyFile: not an absolute path"},
-		{"key file empty", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.KeyFile = "" }, "storage.adopt.keyFile: not an absolute path"},
-		{"no monitors", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors = nil }, "storage.adopt.monitors: need 1, 3 or 5 monitors, got 0"},
-		{"two monitors", func(c *v1alpha1.ClusterConfig) {
+		{"key file relative", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.KeyFile = "ceph-keys.yaml" }, "storage.adopt.keyFile: not an absolute path"},
+		{"key file empty", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.KeyFile = "" }, "storage.adopt.keyFile: not an absolute path"},
+		{"no monitors", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors = nil }, "storage.adopt.monitors: need 1, 3 or 5 monitors, got 0"},
+		{"two monitors", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.Monitors = c.Spec.Storage.Adopt.Monitors[:2]
 		}, "storage.adopt.monitors: need 1, 3 or 5 monitors, got 2"},
-		{"monitor id with a digit", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[0].ID = "a1" }, "storage.adopt.monitors[0].id: not made of lowercase letters"},
-		{"monitor id empty", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[2].ID = "" }, "storage.adopt.monitors[2].id: not made of lowercase letters"},
-		{"monitor id uppercase", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].ID = "B" }, "storage.adopt.monitors[1].id: not made of lowercase letters"},
-		{"monitor address not an address", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "10.0.10" }, "storage.adopt.monitors[1].address: not an IPv4 address"},
-		{"monitor address ipv6", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "fd00::12" }, "storage.adopt.monitors[1].address: not an IPv4 address"},
-		{"monitor address empty", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[0].Address = "" }, "storage.adopt.monitors[0].address: not an IPv4 address"},
-		{"monitor node unknown", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[2].Node = "node-9" }, `storage.adopt.monitors[2].node: "node-9" is not in storage.adopt.hosts`},
-		{"device not by-id", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[0].Devices[1] = "/dev/sdb" }, "storage.adopt.hosts[0].devices[1]: not a clean path under /dev/disk/by-id/"},
-		{"device by-label", func(c *v1alpha1.ClusterConfig) {
+		{"monitor id with a digit", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[0].ID = "a1" }, "storage.adopt.monitors[0].id: not made of lowercase letters"},
+		{"monitor id empty", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[2].ID = "" }, "storage.adopt.monitors[2].id: not made of lowercase letters"},
+		{"monitor id uppercase", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].ID = "B" }, "storage.adopt.monitors[1].id: not made of lowercase letters"},
+		{"monitor address not an address", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "10.0.10" }, "storage.adopt.monitors[1].address: not an IPv4 address"},
+		{"monitor address ipv6", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "fd00::12" }, "storage.adopt.monitors[1].address: not an IPv4 address"},
+		{"monitor address empty", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[0].Address = "" }, "storage.adopt.monitors[0].address: not an IPv4 address"},
+		{"monitor node unknown", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[2].Node = "node-9" }, `storage.adopt.monitors[2].node: "node-9" is not in storage.adopt.hosts`},
+		{"device not by-id", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[0].Devices[1] = "/dev/sdb" }, "storage.adopt.hosts[0].devices[1]: not a clean path under /dev/disk/by-id/"},
+		{"device by-label", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.Hosts[1].Devices[0] = "/dev/disk/by-label/osd"
 		}, "storage.adopt.hosts[1].devices[0]: not a clean path under /dev/disk/by-id/"},
-		{"device escapes by-id", func(c *v1alpha1.ClusterConfig) {
+		{"device escapes by-id", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.Hosts[2].Devices[0] = "/dev/disk/by-id/../../sda"
 		}, "storage.adopt.hosts[2].devices[0]: not a clean path under /dev/disk/by-id/"},
-		{"device is the directory", func(c *v1alpha1.ClusterConfig) {
+		{"device is the directory", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.Hosts[2].Devices[0] = "/dev/disk/by-id/"
 		}, "storage.adopt.hosts[2].devices[0]: not a clean path under /dev/disk/by-id/"},
-		{"monitor id duplicate", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].ID = "a" }, `storage.adopt.monitors[1].id: duplicate "a"`},
-		{"monitor node duplicate", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[2].Node = "node-1" }, `storage.adopt.monitors[2].node: duplicate "node-1"`},
-		{"monitor address duplicate", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[2].Address = "10.0.10.11" }, `storage.adopt.monitors[2].address: duplicate "10.0.10.11"`},
-		{"monitor address unspecified", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "0.0.0.0" }, "storage.adopt.monitors[1].address: unspecified, loopback or multicast address"},
-		{"monitor address loopback", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "127.0.0.1" }, "storage.adopt.monitors[1].address: unspecified, loopback or multicast address"},
-		{"monitor address multicast", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "224.0.0.1" }, "storage.adopt.monitors[1].address: unspecified, loopback or multicast address"},
-		{"monitor node uppercase", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Node = "Node-2" }, "storage.adopt.monitors[1].node: not a DNS-1123 label"},
-		{"monitor node with a dot", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Node = "node-2.lab" }, "storage.adopt.monitors[1].node: not a DNS-1123 label"},
-		{"host node empty", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[2].Node = "" }, "storage.adopt.hosts[2].node: empty"},
-		{"host node and monitor node both empty", func(c *v1alpha1.ClusterConfig) {
+		{"monitor id duplicate", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].ID = "a" }, `storage.adopt.monitors[1].id: duplicate "a"`},
+		{"monitor node duplicate", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[2].Node = "node-1" }, `storage.adopt.monitors[2].node: duplicate "node-1"`},
+		{"monitor address duplicate", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[2].Address = "10.0.10.11" }, `storage.adopt.monitors[2].address: duplicate "10.0.10.11"`},
+		{"monitor address unspecified", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "0.0.0.0" }, "storage.adopt.monitors[1].address: unspecified, loopback or multicast address"},
+		{"monitor address loopback", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "127.0.0.1" }, "storage.adopt.monitors[1].address: unspecified, loopback or multicast address"},
+		{"monitor address multicast", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Address = "224.0.0.1" }, "storage.adopt.monitors[1].address: unspecified, loopback or multicast address"},
+		{"monitor node uppercase", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Node = "Node-2" }, "storage.adopt.monitors[1].node: not a DNS-1123 label"},
+		{"monitor node with a dot", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Monitors[1].Node = "node-2.lab" }, "storage.adopt.monitors[1].node: not a DNS-1123 label"},
+		{"host node empty", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[2].Node = "" }, "storage.adopt.hosts[2].node: empty"},
+		{"host node and monitor node both empty", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.Hosts[2].Node = ""
 			c.Spec.Storage.Adopt.Monitors[2].Node = ""
 		}, "storage.adopt.hosts[2].node: empty"},
-		{"host node duplicate", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[1].Node = "node-1" }, `storage.adopt.hosts[1].node: duplicate "node-1"`},
-		{"host node uppercase", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[1].Node = "Node-2" }, "storage.adopt.hosts[1].node: not a DNS-1123 label"},
-		{"host node with a dot", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[1].Node = "node-2.lab" }, "storage.adopt.hosts[1].node: not a DNS-1123 label"},
-		{"device duplicate in one host", func(c *v1alpha1.ClusterConfig) {
+		{"host node duplicate", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[1].Node = "node-1" }, `storage.adopt.hosts[1].node: duplicate "node-1"`},
+		{"host node uppercase", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[1].Node = "Node-2" }, "storage.adopt.hosts[1].node: not a DNS-1123 label"},
+		{"host node with a dot", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Hosts[1].Node = "node-2.lab" }, "storage.adopt.hosts[1].node: not a DNS-1123 label"},
+		{"device duplicate in one host", func(c *platformv1.ClusterConfig) {
 			hosts := c.Spec.Storage.Adopt.Hosts
 			hosts[0].Devices[1] = hosts[0].Devices[0]
 		}, `storage.adopt.hosts[0].devices[1]: duplicate "/dev/disk/by-id/wwn-0x5002538b10164b70"`},
-		{"device duplicate across hosts", func(c *v1alpha1.ClusterConfig) {
+		{"device duplicate across hosts", func(c *platformv1.ClusterConfig) {
 			hosts := c.Spec.Storage.Adopt.Hosts
 			hosts[1].Devices[0] = hosts[0].Devices[0]
 		}, `storage.adopt.hosts[1].devices[0]: duplicate "/dev/disk/by-id/wwn-0x5002538b10164b70"`},
-		{"storage devices with adopt", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Devices = []string{"/dev/nvme1n1"} }, "storage.devices: must be empty when storage.adopt is set"},
-		{"cephx a string", func(c *v1alpha1.ClusterConfig) {
+		{"storage devices with adopt", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Devices = []string{"/dev/nvme1n1"} }, "storage.devices: must be empty when storage.adopt is set"},
+		{"cephx a string", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(`"foo"`)}
 		}, "storage.adopt.cephx: not a JSON object"},
-		{"cephx an array", func(c *v1alpha1.ClusterConfig) {
+		{"cephx an array", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(`[1,2]`)}
 		}, "storage.adopt.cephx: not a JSON object"},
-		{"cephx null", func(c *v1alpha1.ClusterConfig) {
+		{"cephx null", func(c *platformv1.ClusterConfig) {
 			c.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(`null`)}
 		}, "storage.adopt.cephx: not a JSON object"},
-		{"cephx empty", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{} }, "storage.adopt.cephx: not a JSON object"},
-		{"replicas 1 with 3 hosts", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Replicas = 1 }, "storage.replicas must be at least 3 to adopt"},
-		{"replicas 2 with 3 hosts", func(c *v1alpha1.ClusterConfig) { c.Spec.Storage.Replicas = 2 }, "storage.replicas must be at least 3 to adopt"},
+		{"cephx empty", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{} }, "storage.adopt.cephx: not a JSON object"},
+		{"replicas 1 with 3 hosts", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Replicas = 1 }, "storage.replicas must be at least 3 to adopt"},
+		{"replicas 2 with 3 hosts", func(c *platformv1.ClusterConfig) { c.Spec.Storage.Replicas = 2 }, "storage.replicas must be at least 3 to adopt"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -611,23 +611,23 @@ func TestToHostTakesTheDevicesOfItsAdoptNode(t *testing.T) {
 	}
 }
 
-func adoptConfigWithCephx(cephxJSON string) v1alpha1.ClusterConfig {
-	cfg := v1alpha1.ClusterConfig{}
-	cfg.Spec.Storage.Adopt = &v1alpha1.AdoptSpec{}
+func adoptConfigWithCephx(cephxJSON string) platformv1.ClusterConfig {
+	cfg := platformv1.ClusterConfig{}
+	cfg.Spec.Storage.Adopt = &platformv1.AdoptSpec{}
 	if cephxJSON != "" {
 		cfg.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(cephxJSON)}
 	}
 	return cfg
 }
 
-func configWithClusterServices(t *testing.T) v1alpha1.ClusterConfig {
+func configWithClusterServices(t *testing.T) platformv1.ClusterConfig {
 	t.Helper()
 	cfg, err := Load(filepath.Join("testdata", "single-node.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.Spec.DNS.Upstreams = []string{"217.218.127.127", "217.218.155.155"}
-	cfg.Spec.Egress = v1alpha1.EgressSpec{
+	cfg.Spec.Egress = platformv1.EgressSpec{
 		HTTPProxy:        "http://proxy.kube-system:10808",
 		NoProxy:          []string{"10.0.0.0/8", ".svc"},
 		DNS01Nameservers: []string{"https://one.one.one.one/dns-query"},
@@ -638,7 +638,7 @@ func configWithClusterServices(t *testing.T) v1alpha1.ClusterConfig {
 func TestWithCephxCipherPicksByKernelOnAFreshCluster(t *testing.T) {
 	cases := map[string]string{"7.0.1": "aes256k", "6.8.0-45-generic": "aes", "": "aes"}
 	for kernel, want := range cases {
-		if got := WithCephxCipher(v1alpha1.ClusterConfig{}, kernel).Spec.Storage.CephxCipher; got != want {
+		if got := WithCephxCipher(platformv1.ClusterConfig{}, kernel).Spec.Storage.CephxCipher; got != want {
 			t.Errorf("kernel %q: got %q, want %q", kernel, got, want)
 		}
 	}
@@ -660,7 +660,7 @@ func TestSettingValuesCarryDNSAndEgress(t *testing.T) {
 }
 
 func TestWithCephxCipherKeepsTheExplicitChoice(t *testing.T) {
-	cfg := v1alpha1.ClusterConfig{}
+	cfg := platformv1.ClusterConfig{}
 	cfg.Spec.Storage.CephxCipher = "aes"
 	if got := WithCephxCipher(cfg, "7.0.1").Spec.Storage.CephxCipher; got != "aes" {
 		t.Fatalf("got %q", got)
@@ -689,13 +689,13 @@ func TestWithCephxCipherReadsAllowedCiphers(t *testing.T) {
 
 func TestToSettingsCarriesTheCephxCipher(t *testing.T) {
 	values := map[string]string{}
-	for _, s := range ToSettings(WithCephxCipher(v1alpha1.ClusterConfig{}, "7.0.1")) {
+	for _, s := range ToSettings(WithCephxCipher(platformv1.ClusterConfig{}, "7.0.1")) {
 		values[s.Name] = s.Spec.Value
 	}
 	if values["storage.cephx-cipher"] != "aes256k" {
 		t.Fatalf("settings %v", values)
 	}
-	for _, s := range ToSettings(v1alpha1.ClusterConfig{}) {
+	for _, s := range ToSettings(platformv1.ClusterConfig{}) {
 		if s.Name == "storage.cephx-cipher" && s.Spec.Value != "aes" {
 			t.Fatalf("default %q", s.Spec.Value)
 		}
@@ -720,9 +720,9 @@ func TestValidateAdoptCephxNeedsTheGenerationsOfTheOldCluster(t *testing.T) {
 }
 
 func TestToClusterCarriesManagementCIDRAndTenantLegs(t *testing.T) {
-	cfg := v1alpha1.ClusterConfig{}
+	cfg := platformv1.ClusterConfig{}
 	cfg.Spec.Network.ManagementCIDR = "10.0.10.0/24"
-	cfg.Spec.Network.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}
+	cfg.Spec.Network.TenantLegs = []platformv1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}
 	spec := ToCluster(cfg).Spec
 	if spec.ManagementCIDR != "10.0.10.0/24" || len(spec.TenantLegs) != 1 || spec.TenantLegs[0].AllowSources[0] != "100.65.0.1/32" {
 		t.Fatalf("spec %+v", spec)
@@ -738,26 +738,26 @@ func TestValidateRejectsBadManagementCIDRAndLegs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, mutate := range map[string]func(*v1alpha1.ClusterConfig){
-		"management cidr": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.ManagementCIDR = "10.0.10.1" },
-		"leg interface": func(c *v1alpha1.ClusterConfig) {
-			c.Spec.Network.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "a b"}}
+	for name, mutate := range map[string]func(*platformv1.ClusterConfig){
+		"management cidr": func(c *platformv1.ClusterConfig) { c.Spec.Network.ManagementCIDR = "10.0.10.1" },
+		"leg interface": func(c *platformv1.ClusterConfig) {
+			c.Spec.Network.TenantLegs = []platformv1.TenantLegSpec{{Interface: "a b"}}
 		},
-		"leg source": func(c *v1alpha1.ClusterConfig) {
-			c.Spec.Network.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "leg0", AllowSources: []string{"nope"}}}
+		"leg source": func(c *platformv1.ClusterConfig) {
+			c.Spec.Network.TenantLegs = []platformv1.TenantLegSpec{{Interface: "leg0", AllowSources: []string{"nope"}}}
 		},
-		"any source": func(c *v1alpha1.ClusterConfig) {
-			c.Spec.Network.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "leg0", AllowSources: []string{"::/0"}}}
+		"any source": func(c *platformv1.ClusterConfig) {
+			c.Spec.Network.TenantLegs = []platformv1.TenantLegSpec{{Interface: "leg0", AllowSources: []string{"::/0"}}}
 		},
-		"leg is the management interface": func(c *v1alpha1.ClusterConfig) {
-			c.Spec.Network.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: c.Spec.Network.ManagementInterface}}
+		"leg is the management interface": func(c *platformv1.ClusterConfig) {
+			c.Spec.Network.TenantLegs = []platformv1.TenantLegSpec{{Interface: c.Spec.Network.ManagementInterface}}
 		},
-		"leg is the vlan parent of the management interface": func(c *v1alpha1.ClusterConfig) {
+		"leg is the vlan parent of the management interface": func(c *platformv1.ClusterConfig) {
 			c.Spec.Network.ManagementInterface = "bond0.10"
-			c.Spec.Network.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "bond0"}}
+			c.Spec.Network.TenantLegs = []platformv1.TenantLegSpec{{Interface: "bond0"}}
 		},
-		"duplicate leg": func(c *v1alpha1.ClusterConfig) {
-			c.Spec.Network.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "leg0"}, {Interface: "leg0"}}
+		"duplicate leg": func(c *platformv1.ClusterConfig) {
+			c.Spec.Network.TenantLegs = []platformv1.TenantLegSpec{{Interface: "leg0"}, {Interface: "leg0"}}
 		},
 	} {
 		cfg := *base.DeepCopy()
@@ -768,7 +768,7 @@ func TestValidateRejectsBadManagementCIDRAndLegs(t *testing.T) {
 	}
 	cfg := *base.DeepCopy()
 	cfg.Spec.Network.ManagementCIDR = "10.0.10.0/24"
-	cfg.Spec.Network.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}
+	cfg.Spec.Network.TenantLegs = []platformv1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}
 	if err := Validate(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -798,11 +798,11 @@ func TestToSettingsCarriesDNSAndEgress(t *testing.T) {
 }
 
 func TestValidateRejectsAnInvalidDNSOrEgressValue(t *testing.T) {
-	cases := map[string]func(*v1alpha1.ClusterConfig){
-		"spec.dns.upstreams":           func(c *v1alpha1.ClusterConfig) { c.Spec.DNS.Upstreams = []string{"dns.example.com"} },
-		"spec.egress.httpProxy":        func(c *v1alpha1.ClusterConfig) { c.Spec.Egress.HTTPProxy = "proxy:3128" },
-		"spec.egress.noProxy":          func(c *v1alpha1.ClusterConfig) { c.Spec.Egress.NoProxy = []string{"a b"} },
-		"spec.egress.dns01Nameservers": func(c *v1alpha1.ClusterConfig) { c.Spec.Egress.DNS01Nameservers = []string{"1.1.1.1"} },
+	cases := map[string]func(*platformv1.ClusterConfig){
+		"spec.dns.upstreams":           func(c *platformv1.ClusterConfig) { c.Spec.DNS.Upstreams = []string{"dns.example.com"} },
+		"spec.egress.httpProxy":        func(c *platformv1.ClusterConfig) { c.Spec.Egress.HTTPProxy = "proxy:3128" },
+		"spec.egress.noProxy":          func(c *platformv1.ClusterConfig) { c.Spec.Egress.NoProxy = []string{"a b"} },
+		"spec.egress.dns01Nameservers": func(c *platformv1.ClusterConfig) { c.Spec.Egress.DNS01Nameservers = []string{"1.1.1.1"} },
 	}
 	for field, mutate := range cases {
 		cfg := configWithClusterServices(t)
@@ -937,7 +937,7 @@ func TestNetworksValidate(t *testing.T) {
 }
 
 func TestNetworksChangedFrom(t *testing.T) {
-	if err := DefaultNetworks().ChangedFrom(ClusterNetworksOf(v1alpha1.ClusterSpec{})); err != nil {
+	if err := DefaultNetworks().ChangedFrom(ClusterNetworksOf(platformv1.ClusterSpec{})); err != nil {
 		t.Fatalf("a Cluster without recorded networks has the defaults: %v", err)
 	}
 	custom := Networks{Pod: "172.20.0.0/16", Service: "10.96.0.0/12", Join: "100.64.0.0/16"}
@@ -953,12 +953,12 @@ func TestValidateRefusesAManagementInterfaceOnAProviderInterface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := func(iface string, vlan int32, kept ...string) v1alpha1.ProviderNetworkSpec {
-		return v1alpha1.ProviderNetworkSpec{Name: "public", Interface: iface, Vlan: vlan, CIDR: "91.246.31.0/24", Gateway: "91.246.31.1", VlanInterfaces: kept}
+	pool := func(iface string, vlan int32, kept ...string) platformv1.ProviderNetworkSpec {
+		return platformv1.ProviderNetworkSpec{Name: "public", Interface: iface, Vlan: vlan, CIDR: "91.246.31.0/24", Gateway: "91.246.31.1", VlanInterfaces: kept}
 	}
 	for name, tc := range map[string]struct {
 		management string
-		pool       v1alpha1.ProviderNetworkSpec
+		pool       platformv1.ProviderNetworkSpec
 		want       string
 	}{
 		"same interface":               {"bond0", pool("bond0", 100), "is the interface of provider network public"},
@@ -969,7 +969,7 @@ func TestValidateRefusesAManagementInterfaceOnAProviderInterface(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cfg := *base.DeepCopy()
 			cfg.Spec.Network.ManagementInterface = tc.management
-			cfg.Spec.Network.Fabric.ProviderNetworks = []v1alpha1.ProviderNetworkSpec{tc.pool}
+			cfg.Spec.Network.Fabric.ProviderNetworks = []platformv1.ProviderNetworkSpec{tc.pool}
 			err := Validate(cfg)
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "docs/network-reference.md") {
 				t.Fatalf("err %v, want %q", err, tc.want)
@@ -978,17 +978,17 @@ func TestValidateRefusesAManagementInterfaceOnAProviderInterface(t *testing.T) {
 	}
 	for name, tc := range map[string]struct {
 		management string
-		pool       v1alpha1.ProviderNetworkSpec
+		pool       platformv1.ProviderNetworkSpec
 	}{
 		"two bonds":                  {"bond0", pool("bond1", 100)},
 		"one bond with kept vlan":    {"bond0.10", pool("bond0", 100, "bond0.10")},
 		"vlan of another bond":       {"bond0.10", pool("bond1", 100)},
-		"no provider network at all": {"bond0", v1alpha1.ProviderNetworkSpec{}},
+		"no provider network at all": {"bond0", platformv1.ProviderNetworkSpec{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := *base.DeepCopy()
 			cfg.Spec.Network.ManagementInterface = tc.management
-			cfg.Spec.Network.Fabric.ProviderNetworks = []v1alpha1.ProviderNetworkSpec{tc.pool}
+			cfg.Spec.Network.Fabric.ProviderNetworks = []platformv1.ProviderNetworkSpec{tc.pool}
 			if tc.pool.Name == "" {
 				cfg.Spec.Network.Fabric.ProviderNetworks = nil
 			}
@@ -1000,7 +1000,7 @@ func TestValidateRefusesAManagementInterfaceOnAProviderInterface(t *testing.T) {
 }
 
 func TestManagementProviderConflictSeesTheBondMembersOfTheHost(t *testing.T) {
-	pools := []v1alpha1.ProviderNetworkSpec{{Name: "public", Interface: "bond1"}}
+	pools := []platformv1.ProviderNetworkSpec{{Name: "public", Interface: "bond1"}}
 	lowers := map[string][]string{"bond1": {"eno1", "eno2"}, "mgmt10": {"bond1"}}
 	if err := ManagementProviderConflict("eno1", pools, lowers); err == nil || !strings.Contains(err.Error(), "is under bond1") {
 		t.Fatalf("a member of the provider bond: %v", err)

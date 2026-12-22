@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 )
 
@@ -21,15 +21,15 @@ const (
 	localAPIServer      = "https://127.0.0.1:6443"
 )
 
-func syncEncryptionStatus(deps Deps, current v1alpha1.Host) *v1alpha1.EncryptionFileStatus {
-	if !v1alpha1.HostHasRole(current, v1alpha1.RoleControlPlane) {
+func syncEncryptionStatus(deps Deps, current platformv1.Host) *platformv1.EncryptionFileStatus {
+	if !platformv1.HostHasRole(current, platformv1.RoleControlPlane) {
 		return nil
 	}
 	content, err := os.ReadFile(filepath.Join(deps.Root, encryption.File))
 	if err != nil {
 		return nil
 	}
-	return &v1alpha1.EncryptionFileStatus{
+	return &platformv1.EncryptionFileStatus{
 		Hash:           encryption.Hash(content),
 		RestartPending: encryptionRestartKnown(deps.Root, current.Status.Encryption),
 		FailedHash:     readEncryptionFailure(deps.Root),
@@ -37,7 +37,7 @@ func syncEncryptionStatus(deps Deps, current v1alpha1.Host) *v1alpha1.Encryption
 	}
 }
 
-func encryptionRestartKnown(root string, previous *v1alpha1.EncryptionFileStatus) bool {
+func encryptionRestartKnown(root string, previous *platformv1.EncryptionFileStatus) bool {
 	start, ok := apiserverStartTime(root)
 	if !ok {
 		return previous != nil && previous.RestartPending

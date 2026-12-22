@@ -2,6 +2,7 @@ package tenancy
 
 import (
 	"context"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"strings"
 	"testing"
 
@@ -10,14 +11,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func writerWorld(t *testing.T, resources []string, policyFile string, probe client.Object) (admin, alice, root client.Client) {
 	t.Helper()
 	admin, cfg := startEnv(t)
+	var rules []rbacv1.PolicyRule
+	for _, resource := range resources {
+		rules = append(rules, rbacv1.PolicyRule{APIGroups: []string{bedrockapi.GroupVersionOfResource(resource).Group}, Resources: []string{resource}, Verbs: []string{"create", "update", "delete", "get"}})
+	}
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: resources, Verbs: []string{"create", "update", "delete", "get"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "writer"}, Rules: rules},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "writer"},
@@ -36,13 +41,13 @@ func writerWorld(t *testing.T, resources []string, policyFile string, probe clie
 	return admin, alice, root
 }
 
-func networkWithRoutes(name string, routes ...v1alpha1.NetworkStaticRoute) *v1alpha1.Network {
+func networkWithRoutes(name string, routes ...networkv1.NetworkStaticRoute) *networkv1.Network {
 	network := networkFor(name, "acme")
 	network.Spec.StaticRoutes = routes
 	return network
 }
 
-var someRoute = v1alpha1.NetworkStaticRoute{CIDR: "10.50.0.0/16", NextHop: "10.200.0.9"}
+var someRoute = networkv1.NetworkStaticRoute{CIDR: "10.50.0.0/16", NextHop: "10.200.0.9"}
 
 func routesWorld(t *testing.T) (admin, alice, root client.Client) {
 	t.Helper()
@@ -67,7 +72,7 @@ func TestAdminCanSetStaticRoutes(t *testing.T) {
 	mustCreate(t, root, networkWithRoutes("acme-routed", someRoute))
 	later := networkFor("acme-later", "acme")
 	mustCreate(t, root, later)
-	later.Spec.StaticRoutes = []v1alpha1.NetworkStaticRoute{someRoute}
+	later.Spec.StaticRoutes = []networkv1.NetworkStaticRoute{someRoute}
 	if err := root.Update(context.Background(), later); err != nil {
 		t.Fatalf("update err = %v", err)
 	}
@@ -80,7 +85,7 @@ func TestNonAdminCannotChangeStaticRoutesButCanEditOtherFields(t *testing.T) {
 	mustCreate(t, admin, routed)
 
 	changed := routed.DeepCopy()
-	changed.Spec.StaticRoutes = []v1alpha1.NetworkStaticRoute{{CIDR: "10.51.0.0/16", NextHop: "10.200.0.9"}}
+	changed.Spec.StaticRoutes = []networkv1.NetworkStaticRoute{{CIDR: "10.51.0.0/16", NextHop: "10.200.0.9"}}
 	if err := alice.Update(ctx, changed); !apierrors.IsForbidden(err) {
 		t.Fatalf("a tenant user must not change the routes: %v", err)
 	}
@@ -99,8 +104,8 @@ func TestNonAdminCannotChangeStaticRoutesButCanEditOtherFields(t *testing.T) {
 	}
 }
 
-func peeringNamed(name string) *v1alpha1.NetworkPeering {
-	return &v1alpha1.NetworkPeering{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.NetworkPeeringSpec{NetworkRefs: []string{"a", "b"}}}
+func peeringNamed(name string) *networkv1.NetworkPeering {
+	return &networkv1.NetworkPeering{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: networkv1.NetworkPeeringSpec{NetworkRefs: []string{"a", "b"}}}
 }
 
 func peeringWorld(t *testing.T) (admin, alice, root client.Client) {

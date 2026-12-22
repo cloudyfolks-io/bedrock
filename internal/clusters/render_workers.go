@@ -7,12 +7,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 type WorkerInput struct {
-	Cluster v1alpha1.KubernetesCluster
-	Worker  v1alpha1.KubernetesWorker
+	Cluster computev1.KubernetesCluster
+	Worker  computev1.KubernetesWorker
 	Labels  map[string]string
 }
 
@@ -42,7 +43,7 @@ func RenderWorker(in WorkerInput) (*unstructured.Unstructured, error) {
 	}
 	spec["scheduling"] = map[string]any{"affinity": workerAffinity(in.Cluster)}
 	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": v1alpha1.GroupVersion.String(),
+		"apiVersion": computev1.GroupVersion.String(),
 		"kind":       "VirtualMachine",
 		"metadata": map[string]any{
 			"name":            WorkerName(in.Cluster.Name, worker.Name),
@@ -61,15 +62,15 @@ const HostTopologyKey = "kubernetes.io/hostname"
 // as a preference by default, as a rule with workerSpread Required. The
 // selector is the cluster label of the VM pods, so adding or removing a
 // worker does not change the other workers.
-func workerAffinity(cluster v1alpha1.KubernetesCluster) map[string]any {
+func workerAffinity(cluster computev1.KubernetesCluster) map[string]any {
 	term := map[string]any{
 		"labelSelector": map[string]any{"matchLabels": map[string]any{
-			v1alpha1.LabelKind:              "VirtualMachine",
-			v1alpha1.LabelKubernetesCluster: cluster.Name,
+			commonv1.LabelKind:               "VirtualMachine",
+			computev1.LabelKubernetesCluster: cluster.Name,
 		}},
 		"topologyKey": HostTopologyKey,
 	}
-	if cluster.Spec.WorkerSpread == v1alpha1.WorkerSpreadRequired {
+	if cluster.Spec.WorkerSpread == computev1.WorkerSpreadRequired {
 		return map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{term}}}
 	}
 	return map[string]any{"podAntiAffinity": map[string]any{"preferredDuringSchedulingIgnoredDuringExecution": []any{
@@ -77,7 +78,7 @@ func workerAffinity(cluster v1alpha1.KubernetesCluster) map[string]any {
 	}}}
 }
 
-func imageScope(image v1alpha1.ImageRef) string {
+func imageScope(image commonv1.ImageRef) string {
 	if image.Scope == "" {
 		return "cluster"
 	}

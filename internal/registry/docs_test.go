@@ -20,7 +20,7 @@ func TestRegistryDocNamesTheContract(t *testing.T) {
 		reasonNameInvalid, reasonNameReserved, reasonQuotaInvalid, reasonWebhookURL, reasonRegistryMissing, reasonRegistryNotReady,
 		AnnotationAdopt, AnnotationReservedNameApproved, AnnotationResetSecret,
 		"registry.default-quota-gb", "registry.max-quota-gb", "registry.reserved-names", "registry.reserved-prefixes", "registry.robot-prefix", "registry.proxy-caches",
-		"count/registries.bedrock.cloudyfolks.io", "kubernetes.io/dockerconfigjson", "<name>-docker", "bedrock-registry", "harbor-admin",
+		"count/registries.registry.cloudyfolks.io", "kubernetes.io/dockerconfigjson", "<name>-docker", "bedrock-registry", "harbor-admin",
 		"BucketNotOwned", "ProxyCacheTypeMismatch", "forceDestroy", "keepLastN", "retainDays", "tagPattern", "retainUntagged", "schedule", "quotaGB",
 		"pull", "pushPull", "manage", "platform-events", "robotName", reasonRobotClaimed, "retentionApplied", "registry.gc-cron",
 	} {

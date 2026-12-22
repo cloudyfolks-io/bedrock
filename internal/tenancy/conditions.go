@@ -5,7 +5,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 const (
@@ -48,7 +48,7 @@ const (
 
 func withCondition(conditions []metav1.Condition, next metav1.Condition) []metav1.Condition {
 	cloned := slices.Clone(conditions)
-	v1alpha1.SetCondition(&cloned, next)
+	commonv1.SetCondition(&cloned, next)
 	return cloned
 }
 
@@ -74,10 +74,10 @@ func withConditions(base []metav1.Condition, next ...metav1.Condition) []metav1.
 func firstNotTrue(generation int64, dependencies ...metav1.Condition) metav1.Condition {
 	for _, dependency := range dependencies {
 		if dependency.Status != metav1.ConditionTrue {
-			return conditionOn(generation, v1alpha1.ConditionReady, metav1.ConditionFalse, dependency.Reason, dependency.Message)
+			return conditionOn(generation, commonv1.ConditionReady, metav1.ConditionFalse, dependency.Reason, dependency.Message)
 		}
 	}
-	return conditionOn(generation, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady, "")
+	return conditionOn(generation, commonv1.ConditionReady, metav1.ConditionTrue, ReasonReady, "")
 }
 
 func flagged(generation int64, conditionType, idleReason string, conditions []metav1.Condition, reasons ...string) metav1.Condition {

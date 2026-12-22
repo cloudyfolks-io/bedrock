@@ -15,7 +15,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
@@ -24,17 +24,17 @@ const staleFSID = "5a6b7c8d-1234-4321-8765-0f1e2d3c4b5a"
 
 // withProbe sets the probe of one device of the host, as its agent reports
 // it.
-func withProbe(h v1alpha1.Host, probe v1alpha1.DeviceProbe) v1alpha1.Host {
+func withProbe(h platformv1.Host, probe platformv1.DeviceProbe) platformv1.Host {
 	if h.Status.Storage == nil {
-		h.Status.Storage = &v1alpha1.HostStorageStatus{}
+		h.Status.Storage = &platformv1.HostStorageStatus{}
 	}
-	devices := slices.DeleteFunc(slices.Clone(h.Status.Storage.Devices), func(p v1alpha1.DeviceProbe) bool { return p.Path == probe.Path })
+	devices := slices.DeleteFunc(slices.Clone(h.Status.Storage.Devices), func(p platformv1.DeviceProbe) bool { return p.Path == probe.Path })
 	h.Status.Storage.Devices = append(devices, probe)
 	return h
 }
 
-func withoutProbe(h v1alpha1.Host, path string) v1alpha1.Host {
-	h.Status.Storage.Devices = slices.DeleteFunc(slices.Clone(h.Status.Storage.Devices), func(p v1alpha1.DeviceProbe) bool { return p.Path == path })
+func withoutProbe(h platformv1.Host, path string) platformv1.Host {
+	h.Status.Storage.Devices = slices.DeleteFunc(slices.Clone(h.Status.Storage.Devices), func(p platformv1.DeviceProbe) bool { return p.Path == path })
 	return h
 }
 
@@ -53,11 +53,11 @@ func cephNodes(t *testing.T, out Rendered) map[string][]string {
 // device out and says why, with the words of the preflight.
 func TestRenderStorageLeavesOutADeviceWithAnOldSignature(t *testing.T) {
 	joined := osdHost("b", "/dev/sdb", "/dev/sdc", "/dev/sdd", "/dev/sde", "/dev/sdf")
-	joined = withProbe(joined, v1alpha1.DeviceProbe{Path: "/dev/sdc", Block: true, Signature: host.SignatureBlueStore, CephFSID: staleFSID})
-	joined = withProbe(joined, v1alpha1.DeviceProbe{Path: "/dev/sdd", Block: true, Signature: host.SignatureLVM})
-	joined = withProbe(joined, v1alpha1.DeviceProbe{Path: "/dev/sde", Block: true, BlueStoreCopyAt: "10 GiB"})
+	joined = withProbe(joined, platformv1.DeviceProbe{Path: "/dev/sdc", Block: true, Signature: host.SignatureBlueStore, CephFSID: staleFSID})
+	joined = withProbe(joined, platformv1.DeviceProbe{Path: "/dev/sdd", Block: true, Signature: host.SignatureLVM})
+	joined = withProbe(joined, platformv1.DeviceProbe{Path: "/dev/sde", Block: true, BlueStoreCopyAt: "10 GiB"})
 	joined = withoutProbe(joined, "/dev/sdf")
-	out, err := RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb"), joined}, "3"))
+	out, err := RenderStorage(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb"), joined}, "3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,14 +86,14 @@ func TestRenderStorageLeavesOutADeviceWithAnOldSignature(t *testing.T) {
 func TestRenderStorageWaitsForTheProbeOfTheAgent(t *testing.T) {
 	first := osdHost("a", "/dev/sdb")
 	first.Status.Storage = nil
-	out, err := RenderStorage(storageInput([]v1alpha1.Host{first}, "1"))
+	out, err := RenderStorage(storageInput([]platformv1.Host{first}, "1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if out.SkipReason != reasonDevicesNotAccepted || len(out.Objects) != 0 || !strings.Contains(out.SkipMessage, "a /dev/sdb: the agent of the host has not probed it yet") {
 		t.Fatalf("rendered %+v, want a skip until the agent probed the device", out)
 	}
-	out, err = RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"))
+	out, err = RenderStorage(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,11 +110,11 @@ func TestRenderStorageWaitsForTheProbeOfTheAgent(t *testing.T) {
 // keeps every OSD of a cluster upgraded from a release whose agent does not
 // probe the devices.
 func TestRenderStorageKeepsTheDevicesOfTheCephCluster(t *testing.T) {
-	osd := withProbe(osdHost("a", "/dev/sdb", "/dev/sdc"), v1alpha1.DeviceProbe{Path: "/dev/sdb", Block: true, Signature: host.SignatureBlueStore, CephFSID: staleFSID})
+	osd := withProbe(osdHost("a", "/dev/sdb", "/dev/sdc"), platformv1.DeviceProbe{Path: "/dev/sdb", Block: true, Signature: host.SignatureBlueStore, CephFSID: staleFSID})
 	osd = withoutProbe(osd, "/dev/sdc")
 	upgraded := osdHost("b", "/dev/sdb")
 	upgraded.Status.Storage = nil
-	in := storageInput([]v1alpha1.Host{osd, upgraded}, "3")
+	in := storageInput([]platformv1.Host{osd, upgraded}, "3")
 	in.CephDevices = map[string][]string{"a": {"/dev/sdb", "/dev/sdc"}, "b": {"/dev/sdb"}}
 	out, err := RenderStorage(in)
 	if err != nil {
@@ -131,10 +131,10 @@ func TestRenderStorageKeepsTheDevicesOfTheCephCluster(t *testing.T) {
 // bedrock init takes a device with a Ceph label of storage.adopt.fsid: the
 // OSDs of the adopted cluster are on it.
 func TestRenderAdoptedTakesTheDevicesOfTheAdoptedCluster(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonAdopted)
-	in.Hosts[0] = withProbe(in.Hosts[0], v1alpha1.DeviceProbe{Path: "/dev/disk/by-id/wwn-0x4", Block: true, Signature: host.SignatureBlueStore, CephFSID: adoptFSID})
-	in.Hosts[1] = withProbe(in.Hosts[1], v1alpha1.DeviceProbe{Path: "/dev/disk/by-id/wwn-0x1", Block: true, Signature: host.SignatureLVM, CephFSID: adoptFSID})
-	in.Hosts[1] = withProbe(in.Hosts[1], v1alpha1.DeviceProbe{Path: "/dev/disk/by-id/wwn-0x2", Block: true, Signature: host.SignatureBlueStore, CephFSID: otherAdoptFSID})
+	in := adoptInput(platformv1.ReasonAdopted)
+	in.Hosts[0] = withProbe(in.Hosts[0], platformv1.DeviceProbe{Path: "/dev/disk/by-id/wwn-0x4", Block: true, Signature: host.SignatureBlueStore, CephFSID: adoptFSID})
+	in.Hosts[1] = withProbe(in.Hosts[1], platformv1.DeviceProbe{Path: "/dev/disk/by-id/wwn-0x1", Block: true, Signature: host.SignatureLVM, CephFSID: adoptFSID})
+	in.Hosts[1] = withProbe(in.Hosts[1], platformv1.DeviceProbe{Path: "/dev/disk/by-id/wwn-0x2", Block: true, Signature: host.SignatureBlueStore, CephFSID: otherAdoptFSID})
 	out, err := RenderStorage(in)
 	if err != nil {
 		t.Fatal(err)
@@ -150,27 +150,27 @@ func TestRenderAdoptedTakesTheDevicesOfTheAdoptedCluster(t *testing.T) {
 }
 
 func TestStorageDevicesCondition(t *testing.T) {
-	dirty := withProbe(osdHost("a", "/dev/sdb", "/dev/sdc"), v1alpha1.DeviceProbe{Path: "/dev/sdc", Block: true, Signature: host.SignatureLVM})
-	failed := withProbe(osdHost("a", "/dev/sdb"), v1alpha1.DeviceProbe{Path: "/dev/sdb", Error: "blkid: timed out"})
+	dirty := withProbe(osdHost("a", "/dev/sdb", "/dev/sdc"), platformv1.DeviceProbe{Path: "/dev/sdc", Block: true, Signature: host.SignatureLVM})
+	failed := withProbe(osdHost("a", "/dev/sdb"), platformv1.DeviceProbe{Path: "/dev/sdb", Error: "blkid: timed out"})
 	waiting := withoutProbe(osdHost("a", "/dev/sdb"), "/dev/sdb")
 	worker := osdHost("w", "/dev/sdb")
-	worker.Spec.Roles = []string{v1alpha1.RoleWorkload}
+	worker.Spec.Roles = []string{platformv1.RoleWorkload}
 	cases := map[string]struct {
-		host    v1alpha1.Host
+		host    platformv1.Host
 		live    []string
 		status  metav1.ConditionStatus
 		reason  string
 		message string
 	}{
-		"clean":        {osdHost("a", "/dev/sdb"), nil, metav1.ConditionTrue, v1alpha1.ReasonDevicesAccepted, ""},
-		"dirty":        {dirty, nil, metav1.ConditionFalse, v1alpha1.ReasonDeviceNotClean, "left out of the CephCluster: /dev/sdc: has a LVM2_member signature, wipe it first"},
-		"in the Ceph":  {dirty, []string{"/dev/sdc"}, metav1.ConditionTrue, v1alpha1.ReasonDevicesAccepted, ""},
-		"probe failed": {failed, nil, metav1.ConditionFalse, v1alpha1.ReasonDeviceProbeFailed, "/dev/sdb: the agent of the host cannot probe it: blkid: timed out"},
-		"not probed":   {waiting, nil, metav1.ConditionFalse, v1alpha1.ReasonDeviceNotProbed, "/dev/sdb: the agent of the host has not probed it yet"},
+		"clean":        {osdHost("a", "/dev/sdb"), nil, metav1.ConditionTrue, platformv1.ReasonDevicesAccepted, ""},
+		"dirty":        {dirty, nil, metav1.ConditionFalse, platformv1.ReasonDeviceNotClean, "left out of the CephCluster: /dev/sdc: has a LVM2_member signature, wipe it first"},
+		"in the Ceph":  {dirty, []string{"/dev/sdc"}, metav1.ConditionTrue, platformv1.ReasonDevicesAccepted, ""},
+		"probe failed": {failed, nil, metav1.ConditionFalse, platformv1.ReasonDeviceProbeFailed, "/dev/sdb: the agent of the host cannot probe it: blkid: timed out"},
+		"not probed":   {waiting, nil, metav1.ConditionFalse, platformv1.ReasonDeviceNotProbed, "/dev/sdb: the agent of the host has not probed it yet"},
 	}
 	for name, tc := range cases {
 		got := storageDevicesCondition(tc.host, tc.live, "")
-		if got == nil || got.Type != v1alpha1.ConditionStorageDevicesAccepted || got.Status != tc.status || got.Reason != tc.reason || !strings.Contains(got.Message, tc.message) {
+		if got == nil || got.Type != platformv1.ConditionStorageDevicesAccepted || got.Status != tc.status || got.Reason != tc.reason || !strings.Contains(got.Message, tc.message) {
 			t.Fatalf("%s: condition %+v", name, got)
 		}
 	}
@@ -187,7 +187,7 @@ func TestHostReconcileSaysWhichDevicesAreLeftOut(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: storageNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10", VIPMode: "arp"}}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10", VIPMode: "arp"}}}
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -197,14 +197,14 @@ func TestHostReconcileSaysWhichDevicesAreLeftOut(t *testing.T) {
 	if err := c.Create(ctx, live); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "disk-node", Labels: roles.Labels([]string{v1alpha1.RoleCephOSD})}}); err != nil {
+	if err := c.Create(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "disk-node", Labels: roles.Labels([]string{platformv1.RoleCephOSD})}}); err != nil {
 		t.Fatal(err)
 	}
-	h := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "disk-node"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}, Storage: v1alpha1.HostStorageSpec{Devices: []string{"/dev/sdb", "/dev/sdc", "/dev/sdd"}}}}
+	h := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "disk-node"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleCephOSD}, Storage: platformv1.HostStorageSpec{Devices: []string{"/dev/sdb", "/dev/sdc", "/dev/sdd"}}}}
 	if err := c.Create(ctx, h); err != nil {
 		t.Fatal(err)
 	}
-	h.Status.Storage = &v1alpha1.HostStorageStatus{Devices: []v1alpha1.DeviceProbe{
+	h.Status.Storage = &platformv1.HostStorageStatus{Devices: []platformv1.DeviceProbe{
 		{Path: "/dev/sdb", Block: true, Signature: host.SignatureBlueStore, ProbedAt: metav1.Now()},
 		{Path: "/dev/sdc", Block: true, ProbedAt: metav1.Now()},
 		{Path: "/dev/sdd", Block: true, Signature: host.SignatureLVM, ProbedAt: metav1.Now()},
@@ -218,25 +218,25 @@ func TestHostReconcileSaysWhichDevicesAreLeftOut(t *testing.T) {
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "disk-node"}}); err != nil {
 			t.Fatal(err)
 		}
-		var got v1alpha1.Host
+		var got platformv1.Host
 		if err := c.Get(ctx, client.ObjectKey{Name: "disk-node"}, &got); err != nil {
 			t.Fatal(err)
 		}
-		return meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionStorageDevicesAccepted)
+		return meta.FindStatusCondition(got.Status.Conditions, platformv1.ConditionStorageDevicesAccepted)
 	}
 	got := reconcileDisks()
-	if got == nil || got.Status != metav1.ConditionFalse || got.Reason != v1alpha1.ReasonDeviceNotClean || got.Message != "left out of the CephCluster: /dev/sdd: has a LVM2_member signature, wipe it first" {
+	if got == nil || got.Status != metav1.ConditionFalse || got.Reason != platformv1.ReasonDeviceNotClean || got.Message != "left out of the CephCluster: /dev/sdd: has a LVM2_member signature, wipe it first" {
 		t.Fatalf("condition %+v", got)
 	}
 
 	if err := c.Get(ctx, client.ObjectKey{Name: "disk-node"}, h); err != nil {
 		t.Fatal(err)
 	}
-	h.Status.Storage.Devices[2] = v1alpha1.DeviceProbe{Path: "/dev/sdd", Block: true, ProbedAt: metav1.Now()}
+	h.Status.Storage.Devices[2] = platformv1.DeviceProbe{Path: "/dev/sdd", Block: true, ProbedAt: metav1.Now()}
 	if err := c.Status().Update(ctx, h); err != nil {
 		t.Fatal(err)
 	}
-	if got := reconcileDisks(); got == nil || got.Status != metav1.ConditionTrue || got.Reason != v1alpha1.ReasonDevicesAccepted {
+	if got := reconcileDisks(); got == nil || got.Status != metav1.ConditionTrue || got.Reason != platformv1.ReasonDevicesAccepted {
 		t.Fatalf("condition %+v after the wipe", got)
 	}
 }

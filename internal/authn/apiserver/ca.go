@@ -13,7 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 const (
@@ -67,7 +67,7 @@ func CASecret(certPEM, keyPEM []byte) *corev1.Secret {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: CASecretNamespace,
 			Name:      CASecretName,
-			Labels:    map[string]string{v1alpha1.LabelKind: "PlatformCA", v1alpha1.LabelName: CASecretName},
+			Labels:    map[string]string{commonv1.LabelKind: "PlatformCA", commonv1.LabelName: CASecretName},
 		},
 		Type: corev1.SecretTypeTLS,
 		Data: map[string][]byte{corev1.TLSCertKey: certPEM, corev1.TLSPrivateKeyKey: keyPEM, "ca.crt": certPEM},

@@ -7,7 +7,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -21,11 +23,11 @@ type Subject struct {
 	Namespace string
 	Labels    map[string]string
 	Owner     metav1.OwnerReference
-	Spec      v1alpha1.ImageSpec
+	Spec      computev1.ImageSpec
 	ExtraCA   bool
 }
 
-func SubjectOfImage(img v1alpha1.Image, tenant, project string) Subject {
+func SubjectOfImage(img computev1.Image, tenant, project string) Subject {
 	return Subject{
 		Kind:      KindImage,
 		Name:      img.Name,
@@ -36,14 +38,14 @@ func SubjectOfImage(img v1alpha1.Image, tenant, project string) Subject {
 	}
 }
 
-func SubjectOfClusterImage(img v1alpha1.ClusterImage) Subject {
+func SubjectOfClusterImage(img computev1.ClusterImage) Subject {
 	return Subject{
 		Kind:      KindClusterImage,
 		Name:      img.Name,
 		Namespace: CatalogNamespace,
 		Labels: map[string]string{
-			v1alpha1.LabelKind: KindClusterImage,
-			v1alpha1.LabelName: v1alpha1.LabelValue(img.Name),
+			commonv1.LabelKind: KindClusterImage,
+			commonv1.LabelName: commonv1.LabelValue(img.Name),
 		},
 		Owner: controllerReference(KindClusterImage, img.Name, img.UID),
 		Spec:  img.Spec,
@@ -51,16 +53,16 @@ func SubjectOfClusterImage(img v1alpha1.ClusterImage) Subject {
 }
 
 func imageLabels(name, tenant, project string) map[string]string {
-	labels := v1alpha1.TenantLabels(KindImage, v1alpha1.LabelValue(name), tenant, project)
+	labels := commonv1.TenantLabels(KindImage, commonv1.LabelValue(name), tenant, project)
 	if tenant == "" {
-		delete(labels, v1alpha1.LabelTenant)
+		delete(labels, commonv1.LabelTenant)
 	}
 	return maps.Clone(labels)
 }
 
 func controllerReference(kind, name string, uid types.UID) metav1.OwnerReference {
 	return metav1.OwnerReference{
-		APIVersion:         v1alpha1.GroupVersion.String(),
+		APIVersion:         bedrockapi.GroupVersionOf(kind).String(),
 		Kind:               kind,
 		Name:               name,
 		UID:                uid,

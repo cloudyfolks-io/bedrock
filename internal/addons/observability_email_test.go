@@ -11,7 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestAlertmanagerMailsCriticalAndWarningAlertsAndKeepsTheWebhooks(t *testing.T) {
@@ -97,7 +97,7 @@ func TestObservabilityMailsWithTheSMTPLoginFromTheSecret(t *testing.T) {
 
 func assertEmailCondition(t *testing.T, c client.Client, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "alertmanager.email-to"}, &setting); err != nil {
 		t.Fatal(err)
 	}

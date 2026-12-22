@@ -9,7 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -31,15 +32,15 @@ type tokenView struct {
 	LastUsed    *metav1.Time `json:"lastUsed"`
 }
 
-func NewToken(user string, description string, scopes []string, expiresAt *metav1.Time, token string) v1alpha1.APIToken {
+func NewToken(user string, description string, scopes []string, expiresAt *metav1.Time, token string) iamv1.APIToken {
 	name := secret.SHA256Hex(token)
-	return v1alpha1.APIToken{
+	return iamv1.APIToken{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: release.SystemNamespace,
-			Labels:    map[string]string{v1alpha1.LabelKind: "APIToken", v1alpha1.LabelName: name[:63]},
+			Labels:    map[string]string{commonv1.LabelKind: "APIToken", commonv1.LabelName: name[:63]},
 		},
-		Spec: v1alpha1.APITokenSpec{
+		Spec: iamv1.APITokenSpec{
 			UserRef:     user,
 			Scopes:      slices.Clone(scopes),
 			ExpiresAt:   copyTime(expiresAt),
@@ -69,7 +70,7 @@ func createToken(w http.ResponseWriter, r *http.Request, deps Deps, who caller) 
 		return
 	}
 	object := NewToken(who.user.Name, body.Description, body.Scopes, body.ExpiresAt, token)
-	if err := deps.Client.Create(r.Context(), &object, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+	if err := deps.Client.Create(r.Context(), &object, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 		internal(w, r, err)
 		return
 	}
@@ -77,7 +78,7 @@ func createToken(w http.ResponseWriter, r *http.Request, deps Deps, who caller) 
 }
 
 func listTokens(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
-	var tokens v1alpha1.APITokenList
+	var tokens iamv1.APITokenList
 	if err := deps.Client.List(r.Context(), &tokens, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": who.user.Name}); err != nil {
 		internal(w, r, err)
 		return
@@ -91,7 +92,7 @@ func revokeToken(w http.ResponseWriter, r *http.Request, deps Deps, who caller) 
 		httpjson.WriteError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	var token v1alpha1.APIToken
+	var token iamv1.APIToken
 	err := deps.Client.Get(r.Context(), clientKey(id), &token)
 	switch {
 	case apierrors.IsNotFound(err), err == nil && token.Spec.UserRef != who.user.Name:
@@ -108,7 +109,7 @@ func revokeToken(w http.ResponseWriter, r *http.Request, deps Deps, who caller) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func viewTokens(tokens []v1alpha1.APIToken) []tokenView {
+func viewTokens(tokens []iamv1.APIToken) []tokenView {
 	views := make([]tokenView, 0, len(tokens))
 	for _, token := range tokens {
 		views = append(views, tokenView{

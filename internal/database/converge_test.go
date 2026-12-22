@@ -16,7 +16,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func TestADatabaseComesUpAndIsReady(t *testing.T) {
@@ -27,12 +29,12 @@ func TestADatabaseComesUpAndIsReady(t *testing.T) {
 	if w.phase() != "Ready" || w.reason() != ReasonReady {
 		t.Fatalf("phase %s reason %s conditions %+v", w.phase(), w.reason(), w.db.Status.Conditions)
 	}
-	for _, name := range []string{v1alpha1.ConditionReady, ConditionEngineReady, ConditionGateReady, ConditionEndpointReady, ConditionBackupHealthy} {
+	for _, name := range []string{commonv1.ConditionReady, ConditionEngineReady, ConditionGateReady, ConditionEndpointReady, ConditionBackupHealthy} {
 		if meta.FindStatusCondition(w.db.Status.Conditions, name) == nil {
 			t.Errorf("condition %s is missing", name)
 		}
 	}
-	for _, name := range []string{v1alpha1.ConditionReady, ConditionEngineReady, ConditionGateReady, ConditionEndpointReady} {
+	for _, name := range []string{commonv1.ConditionReady, ConditionEngineReady, ConditionGateReady, ConditionEndpointReady} {
 		if !meta.IsStatusConditionTrue(w.db.Status.Conditions, name) {
 			t.Errorf("condition %s is not true", name)
 		}
@@ -93,7 +95,7 @@ func TestEveryEngineObjectCarriesTheLabelsAndNoOwnerReference(t *testing.T) {
 			continue
 		}
 		labels := obj.GetLabels()
-		if labels[v1alpha1.LabelKind] != Kind || labels[v1alpha1.LabelName] != "orders" || labels[v1alpha1.LabelTenant] != "acme" || labels[v1alpha1.LabelProject] != "web" || len(obj.GetOwnerReferences()) != 0 {
+		if labels[commonv1.LabelKind] != Kind || labels[commonv1.LabelName] != "orders" || labels[commonv1.LabelTenant] != "acme" || labels[commonv1.LabelProject] != "web" || len(obj.GetOwnerReferences()) != 0 {
 			t.Errorf("%s %s: labels %v owners %v", obj.GetKind(), obj.GetName(), labels, obj.GetOwnerReferences())
 		}
 		if !strings.HasPrefix(obj.GetName(), Name(w.db.UID)) {
@@ -108,7 +110,7 @@ func TestEveryEngineObjectCarriesTheLabelsAndNoOwnerReference(t *testing.T) {
 }
 
 func TestTheClusterRendersFromTheClassVersionAndSettings(t *testing.T) {
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) { spec.StorageGi = 20 })
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) { spec.StorageGi = 20 })
 	w.reconcile()
 	spec := w.cluster().Object["spec"].(map[string]any)
 	if spec["imageName"] != worldPostgresImage || spec["instances"] != int64(1) {
@@ -131,7 +133,7 @@ func TestTheClusterRendersFromTheClassVersionAndSettings(t *testing.T) {
 func TestAHighAvailabilityClassMakesThreeInstances(t *testing.T) {
 	w := newWorld(t, nil)
 	ctx := context.Background()
-	var class v1alpha1.DatabaseClass
+	var class databasev1.DatabaseClass
 	must(t, w.c.Get(ctx, client.ObjectKey{Name: w.class}, &class))
 	class.Spec.HighAvailability = true
 	must(t, w.c.Update(ctx, &class))
@@ -142,7 +144,7 @@ func TestAHighAvailabilityClassMakesThreeInstances(t *testing.T) {
 }
 
 func TestADatabaseWithoutBackupMakesNoBackupObjects(t *testing.T) {
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) { spec.Backup.Enabled = false })
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) { spec.Backup.Enabled = false })
 	w.bringUp()
 	for _, gvk := range []schemaKind{{ObjectStoreGVK.Group, "ObjectStore"}, {ScheduledBackupGVK.Group, "ScheduledBackup"}} {
 		list := &unstructured.UnstructuredList{}
@@ -183,7 +185,7 @@ func TestTheProxyAndTheGateAreWiredToTheVIP(t *testing.T) {
 	if !strings.Contains(gate.Data[ConfigFile], string(w.db.UID)) || !strings.Contains(gate.Data[ConfigFile], BackendHost(w.db.UID)) {
 		t.Fatalf("gate config %s", gate.Data[ConfigFile])
 	}
-	var group v1alpha1.SecurityGroup
+	var group networkv1.SecurityGroup
 	must(t, w.c.Get(ctx, client.ObjectKey{Namespace: w.namespace, Name: SecurityGroupName(w.db.UID)}, &group))
 	if len(group.Spec.Ingress) != 2 || group.Spec.Ingress[1].CIDR != address+"/32" {
 		t.Fatalf("security group %+v", group.Spec.Ingress)
@@ -271,8 +273,8 @@ func TestANewDatabaseThatStaysNotReadyFailsAfterTheProvisionTimeout(t *testing.T
 	}
 	w.clock = w.clock.Add(31 * time.Minute)
 	w.reconcile()
-	if w.phase() != "Failed" || !strings.Contains(meta.FindStatusCondition(w.db.Status.Conditions, v1alpha1.ConditionReady).Message, "30m0s") {
-		t.Fatalf("phase %s %+v", w.phase(), meta.FindStatusCondition(w.db.Status.Conditions, v1alpha1.ConditionReady))
+	if w.phase() != "Failed" || !strings.Contains(meta.FindStatusCondition(w.db.Status.Conditions, commonv1.ConditionReady).Message, "30m0s") {
+		t.Fatalf("phase %s %+v", w.phase(), meta.FindStatusCondition(w.db.Status.Conditions, commonv1.ConditionReady))
 	}
 	select {
 	case event := <-w.events.Events:
@@ -295,11 +297,11 @@ func TestANewDatabaseThatStaysNotReadyFailsAfterTheProvisionTimeout(t *testing.T
 
 func TestARestoredDatabaseShowsRestoringAndResetsTheAdminPassword(t *testing.T) {
 	sourceUID := string(uuid.NewUUID())
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) {
-		spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: sourceUID}
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) {
+		spec.Restore = &databasev1.DatabaseRestore{SourceUID: sourceUID}
 	})
 	w.s3.put(sourceUID+"/base/1", 10)
-	source := v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "imported", Namespace: w.namespace, UID: types.UID(sourceUID)}}
+	source := databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "imported", Namespace: w.namespace, UID: types.UID(sourceUID)}}
 	must(t, EnsureTombstone(context.Background(), w.c, source, testProject("x"), time.Hour, w.clock))
 	w.reconcile()
 	if w.phase() != "Restoring" {
@@ -323,7 +325,7 @@ func TestAdminResetFollowsTheDatabaseAnnotation(t *testing.T) {
 	w := newWorld(t, nil)
 	w.bringUp()
 	before := string(getSecret(t, w.c, w.namespace, "orders-admin").Data["password"])
-	w.db.Annotations[v1alpha1.AnnotationResetPassword] = "now"
+	w.db.Annotations[databasev1.AnnotationResetPassword] = "now"
 	must(t, w.c.Update(context.Background(), w.db))
 	w.reconcile()
 	after := string(getSecret(t, w.c, w.namespace, "orders-admin").Data["password"])
@@ -399,7 +401,7 @@ func TestAVersionChangeThatIsNoUpgradeTargetIsRefusedAndNothingIsRendered(t *tes
 	if w.db.Annotations[annotationAppliedVersion] != "17" || w.db.Status.Applied == nil || w.db.Status.Applied.Version != "17" {
 		t.Fatalf("annotations %v applied %+v", w.db.Annotations, w.db.Status.Applied)
 	}
-	w.addVersion(v1alpha1.DatabaseVersionSpec{Engine: "postgresql", Major: "16", Image: strings.Replace(worldPostgresImage, "17.9", "16.15", 1), Port: 5432, Enabled: true})
+	w.addVersion(databasev1.DatabaseVersionSpec{Engine: "postgresql", Major: "16", Image: strings.Replace(worldPostgresImage, "17.9", "16.15", 1), Port: 5432, Enabled: true})
 	w.db.Spec.Version = "16"
 	must(t, w.c.Update(ctx, w.db))
 	image, _, _ := unstructured.NestedString(w.cluster().Object, "spec", "imageName")
@@ -416,7 +418,7 @@ func TestAClassChangeThatFlipsHighAvailabilityIsRefused(t *testing.T) {
 	w := newWorld(t, nil)
 	ctx := context.Background()
 	w.bringUp()
-	ha := &v1alpha1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: w.class + "-ha"}, Spec: v1alpha1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"), MinStorageGi: 5, MaxStorageGi: 100, HighAvailability: true, Enabled: true}}
+	ha := &databasev1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: w.class + "-ha"}, Spec: databasev1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"), MinStorageGi: 5, MaxStorageGi: 100, HighAvailability: true, Enabled: true}}
 	create(t, w.c, ha)
 	w.db.Spec.Class = ha.Name
 	must(t, w.c.Update(ctx, w.db))
@@ -427,7 +429,7 @@ func TestAClassChangeThatFlipsHighAvailabilityIsRefused(t *testing.T) {
 	if instances, _, _ := unstructured.NestedInt64(w.cluster().Object, "spec", "instances"); instances != 1 {
 		t.Fatalf("instances %d", instances)
 	}
-	same := &v1alpha1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: w.class + "-big"}, Spec: v1alpha1.DatabaseClassSpec{CPU: resource.MustParse("1"), Memory: resource.MustParse("2Gi"), MinStorageGi: 5, MaxStorageGi: 100, Enabled: true}}
+	same := &databasev1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: w.class + "-big"}, Spec: databasev1.DatabaseClassSpec{CPU: resource.MustParse("1"), Memory: resource.MustParse("2Gi"), MinStorageGi: 5, MaxStorageGi: 100, Enabled: true}}
 	create(t, w.c, same)
 	w.db.Spec.Class = same.Name
 	must(t, w.c.Update(ctx, w.db))
@@ -463,14 +465,14 @@ func TestAForeignSecurityGroupOfTheDatabaseNameIsLeftAlone(t *testing.T) {
 	w := newWorld(t, nil)
 	ctx := context.Background()
 	w.reconcile()
-	must(t, w.c.Delete(ctx, &v1alpha1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: SecurityGroupName(w.db.UID), Namespace: w.namespace}}))
-	foreign := &v1alpha1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: SecurityGroupName(w.db.UID), Namespace: w.namespace}, Spec: v1alpha1.SecurityGroupSpec{Egress: []v1alpha1.SecurityGroupRule{{Protocol: "all", CIDR: "10.9.0.0/16"}}}}
+	must(t, w.c.Delete(ctx, &networkv1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: SecurityGroupName(w.db.UID), Namespace: w.namespace}}))
+	foreign := &networkv1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: SecurityGroupName(w.db.UID), Namespace: w.namespace}, Spec: networkv1.SecurityGroupSpec{Egress: []networkv1.SecurityGroupRule{{Protocol: "all", CIDR: "10.9.0.0/16"}}}}
 	create(t, w.c, foreign)
 	w.reconcile()
 	if w.reason() != ReasonNameTaken {
 		t.Fatalf("reason %s", w.reason())
 	}
-	var stored v1alpha1.SecurityGroup
+	var stored networkv1.SecurityGroup
 	must(t, w.c.Get(ctx, client.ObjectKeyFromObject(foreign), &stored))
 	if len(stored.Spec.Ingress) != 0 || stored.Spec.Egress[0].CIDR != "10.9.0.0/16" || len(stored.OwnerReferences) != 0 {
 		t.Fatalf("the foreign group was changed: %+v", stored.Spec)

@@ -14,7 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -33,7 +35,7 @@ type outcome struct {
 }
 
 func (r *ElasticIPReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	var eip v1alpha1.ElasticIP
+	var eip networkv1.ElasticIP
 	if err := r.Client.Get(ctx, req.NamespacedName, &eip); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
@@ -50,9 +52,9 @@ func (r *ElasticIPReconciler) Reconcile(ctx context.Context, req reconcile.Reque
 	return r.publish(ctx, eip, result), nil
 }
 
-func (r *ElasticIPReconciler) publish(ctx context.Context, eip v1alpha1.ElasticIP, o outcome) reconcile.Result {
-	body := statusBody(eip, v1alpha1.ElasticIPStatus{
-		CommonStatus:    v1alpha1.CommonStatus{ObservedGeneration: eip.Generation, Conditions: withCondition(eip.Status.Conditions, o.condition)},
+func (r *ElasticIPReconciler) publish(ctx context.Context, eip networkv1.ElasticIP, o outcome) reconcile.Result {
+	body := statusBody(eip, networkv1.ElasticIPStatus{
+		CommonStatus:    commonv1.CommonStatus{ObservedGeneration: eip.Generation, Conditions: withCondition(eip.Status.Conditions, o.condition)},
 		Address:         o.address,
 		ProviderNetwork: cmp.Or(o.pool, eip.Status.ProviderNetwork),
 	})
@@ -62,16 +64,16 @@ func (r *ElasticIPReconciler) publish(ctx context.Context, eip v1alpha1.ElasticI
 	return reconcile.Result{RequeueAfter: o.requeue}
 }
 
-func statusBody(eip v1alpha1.ElasticIP, status v1alpha1.ElasticIPStatus) *v1alpha1.ElasticIP {
-	return &v1alpha1.ElasticIP{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "ElasticIP"},
+func statusBody(eip networkv1.ElasticIP, status networkv1.ElasticIPStatus) *networkv1.ElasticIP {
+	return &networkv1.ElasticIP{
+		TypeMeta:   metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "ElasticIP"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: eip.Namespace, Name: eip.Name},
 		Status:     status,
 	}
 }
 
-func stopped(eip v1alpha1.ElasticIP, address string, v *Violation) outcome {
-	return outcome{condition: violationCondition(v1alpha1.ConditionReady, eip.Generation, v), address: address, requeue: requeueFor(v)}
+func stopped(eip networkv1.ElasticIP, address string, v *Violation) outcome {
+	return outcome{condition: violationCondition(commonv1.ConditionReady, eip.Generation, v), address: address, requeue: requeueFor(v)}
 }
 
 func requeueFor(v *Violation) time.Duration {
@@ -82,13 +84,13 @@ func requeueFor(v *Violation) time.Duration {
 	return 0
 }
 
-func (r *ElasticIPReconciler) decide(ctx context.Context, eip v1alpha1.ElasticIP) (outcome, error) {
+func (r *ElasticIPReconciler) decide(ctx context.Context, eip networkv1.ElasticIP) (outcome, error) {
 	known := eip.Status.Address
 	var namespace corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: eip.Namespace}, &namespace); err != nil {
 		return outcome{}, err
 	}
-	tenant, project := namespace.Labels[v1alpha1.LabelTenant], namespace.Labels[v1alpha1.LabelProject]
+	tenant, project := namespace.Labels[commonv1.LabelTenant], namespace.Labels[commonv1.LabelProject]
 	if tenant == "" || project == "" {
 		return stopped(eip, known, &Violation{Reason: ReasonNamespaceNotLabeled, Message: "the namespace has no tenant and project labels; only project namespaces hold elastic IPs"}), nil
 	}
@@ -114,7 +116,7 @@ func (r *ElasticIPReconciler) decide(ctx context.Context, eip v1alpha1.ElasticIP
 	return result, err
 }
 
-func (r *ElasticIPReconciler) withPool(ctx context.Context, eip v1alpha1.ElasticIP, cfg Config) (v1alpha1.ElasticIP, *Violation, error) {
+func (r *ElasticIPReconciler) withPool(ctx context.Context, eip networkv1.ElasticIP, cfg Config) (networkv1.ElasticIP, *Violation, error) {
 	if PoolOf(eip) != "" {
 		return eip, nil, nil
 	}
@@ -145,7 +147,7 @@ func (r *ElasticIPReconciler) tenantPoolUsage(ctx context.Context, cfg Config) (
 	return usage, nil
 }
 
-func (r *ElasticIPReconciler) reserveIn(ctx context.Context, eip v1alpha1.ElasticIP, cfg Config, tenant, project string) (outcome, error) {
+func (r *ElasticIPReconciler) reserveIn(ctx context.Context, eip networkv1.ElasticIP, cfg Config, tenant, project string) (outcome, error) {
 	known := eip.Status.Address
 	provider, found := ProviderOf(cfg, PoolOf(eip))
 	if !found {
@@ -163,11 +165,11 @@ func (r *ElasticIPReconciler) reserveIn(ctx context.Context, eip v1alpha1.Elasti
 	return r.reserve(ctx, eip, cfg, tenant, project)
 }
 
-func (r *ElasticIPReconciler) addressTaken(ctx context.Context, eip v1alpha1.ElasticIP) (*Violation, error) {
+func (r *ElasticIPReconciler) addressTaken(ctx context.Context, eip networkv1.ElasticIP) (*Violation, error) {
 	if eip.Spec.Address == "" {
 		return nil, nil
 	}
-	var all v1alpha1.ElasticIPList
+	var all networkv1.ElasticIPList
 	if err := r.Client.List(ctx, &all); err != nil {
 		return nil, err
 	}
@@ -180,7 +182,7 @@ func (r *ElasticIPReconciler) addressTaken(ctx context.Context, eip v1alpha1.Ela
 	return nil, nil
 }
 
-func (r *ElasticIPReconciler) reserve(ctx context.Context, eip v1alpha1.ElasticIP, cfg Config, tenant, project string) (outcome, error) {
+func (r *ElasticIPReconciler) reserve(ctx context.Context, eip networkv1.ElasticIP, cfg Config, tenant, project string) (outcome, error) {
 	name := FabricName(eip.Namespace, eip.Name)
 	existing, err := getObject(ctx, r.Client, fabric.OvnEipGVK, name)
 	if err == nil && !ownedBy(existing, &eip) {
@@ -190,7 +192,7 @@ func (r *ElasticIPReconciler) reserve(ctx context.Context, eip v1alpha1.ElasticI
 		return outcome{}, err
 	}
 	meta := fabric.Meta{Name: name, Labels: ObjectLabels("ElasticIP", eip.Name, tenant, project), Annotations: OwnerAnnotations(&eip)}
-	if err := ssa.Apply(ctx, r.Client, fabric.OvnEip(meta, ExternalSubnetName(PoolOf(eip)), eip.Spec.Address), v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, fabric.OvnEip(meta, ExternalSubnetName(PoolOf(eip)), eip.Spec.Address), networkv1.NetworkFieldManager); err != nil {
 		return outcome{}, err
 	}
 	observed, err := getObject(ctx, r.Client, fabric.OvnEipGVK, name)
@@ -207,26 +209,26 @@ func (r *ElasticIPReconciler) reserve(ctx context.Context, eip v1alpha1.ElasticI
 	return r.attach(ctx, eip, cfg, meta, address)
 }
 
-func (r *ElasticIPReconciler) attach(ctx context.Context, eip v1alpha1.ElasticIP, cfg Config, meta fabric.Meta, address string) (outcome, error) {
+func (r *ElasticIPReconciler) attach(ctx context.Context, eip networkv1.ElasticIP, cfg Config, meta fabric.Meta, address string) (outcome, error) {
 	switch {
 	case eip.Spec.Target == nil:
 		return r.detached(ctx, eip, address, ReasonReserved)
-	case eip.Spec.Target.Kind == v1alpha1.ElasticIPTargetLoadBalancer:
+	case eip.Spec.Target.Kind == networkv1.ElasticIPTargetLoadBalancer:
 		return r.attachLoadBalancer(ctx, eip, address)
-	case eip.Spec.Target.Kind == v1alpha1.ElasticIPTargetInternetGateway:
+	case eip.Spec.Target.Kind == networkv1.ElasticIPTargetInternetGateway:
 		return r.attachInternetGateway(ctx, eip, address)
 	}
 	return r.attachVM(ctx, eip, cfg, meta, address)
 }
 
-func (r *ElasticIPReconciler) detached(ctx context.Context, eip v1alpha1.ElasticIP, address, reason string) (outcome, error) {
+func (r *ElasticIPReconciler) detached(ctx context.Context, eip networkv1.ElasticIP, address, reason string) (outcome, error) {
 	if err := r.removeFip(ctx, eip); err != nil {
 		return outcome{}, err
 	}
-	return outcome{condition: trueCondition(v1alpha1.ConditionReady, eip.Generation, reason), address: address}, nil
+	return outcome{condition: trueCondition(commonv1.ConditionReady, eip.Generation, reason), address: address}, nil
 }
 
-func (r *ElasticIPReconciler) removeFip(ctx context.Context, eip v1alpha1.ElasticIP) error {
+func (r *ElasticIPReconciler) removeFip(ctx context.Context, eip networkv1.ElasticIP) error {
 	fip, err := getObject(ctx, r.Client, fabric.OvnFipGVK, FabricName(eip.Namespace, eip.Name))
 	if err != nil {
 		return client.IgnoreNotFound(err)
@@ -237,8 +239,8 @@ func (r *ElasticIPReconciler) removeFip(ctx context.Context, eip v1alpha1.Elasti
 	return client.IgnoreNotFound(r.Client.Delete(ctx, fip))
 }
 
-func (r *ElasticIPReconciler) attachLoadBalancer(ctx context.Context, eip v1alpha1.ElasticIP, address string) (outcome, error) {
-	var lb v1alpha1.LoadBalancer
+func (r *ElasticIPReconciler) attachLoadBalancer(ctx context.Context, eip networkv1.ElasticIP, address string) (outcome, error) {
+	var lb networkv1.LoadBalancer
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: eip.Namespace, Name: eip.Spec.Target.Name}, &lb)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return outcome{}, err
@@ -252,8 +254,8 @@ func (r *ElasticIPReconciler) attachLoadBalancer(ctx context.Context, eip v1alph
 	return r.detached(ctx, eip, address, ReasonAttached)
 }
 
-func (r *ElasticIPReconciler) attachInternetGateway(ctx context.Context, eip v1alpha1.ElasticIP, address string) (outcome, error) {
-	var gateway v1alpha1.InternetGateway
+func (r *ElasticIPReconciler) attachInternetGateway(ctx context.Context, eip networkv1.ElasticIP, address string) (outcome, error) {
+	var gateway networkv1.InternetGateway
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: eip.Namespace, Name: eip.Spec.Target.Name}, &gateway)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return outcome{}, err
@@ -267,24 +269,24 @@ func (r *ElasticIPReconciler) attachInternetGateway(ctx context.Context, eip v1a
 	return r.detached(ctx, eip, address, ReasonAttached)
 }
 
-func (r *ElasticIPReconciler) refuse(ctx context.Context, eip v1alpha1.ElasticIP, address, reason, message string) (outcome, error) {
+func (r *ElasticIPReconciler) refuse(ctx context.Context, eip networkv1.ElasticIP, address, reason, message string) (outcome, error) {
 	if err := r.removeFip(ctx, eip); err != nil {
 		return outcome{}, err
 	}
 	return stopped(eip, address, &Violation{Reason: reason, Message: message}), nil
 }
 
-func pickInterface(vm v1alpha1.VirtualMachine, target v1alpha1.ElasticIPTarget) (v1alpha1.VMNetwork, bool) {
+func pickInterface(vm computev1.VirtualMachine, target networkv1.ElasticIPTarget) (computev1.VMNetwork, bool) {
 	for _, n := range vm.Spec.Networks {
 		if target.SubnetRef == "" || n.SubnetRef == target.SubnetRef {
 			return n, true
 		}
 	}
-	return v1alpha1.VMNetwork{}, false
+	return computev1.VMNetwork{}, false
 }
 
-func (r *ElasticIPReconciler) attachVM(ctx context.Context, eip v1alpha1.ElasticIP, cfg Config, meta fabric.Meta, address string) (outcome, error) {
-	var vm v1alpha1.VirtualMachine
+func (r *ElasticIPReconciler) attachVM(ctx context.Context, eip networkv1.ElasticIP, cfg Config, meta fabric.Meta, address string) (outcome, error) {
+	var vm computev1.VirtualMachine
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: eip.Namespace, Name: eip.Spec.Target.Name}, &vm)
 	if apierrors.IsNotFound(err) {
 		return r.refuse(ctx, eip, address, ReasonTargetNotFound, fmt.Sprintf("the VirtualMachine %q does not exist", eip.Spec.Target.Name))
@@ -315,14 +317,14 @@ func (r *ElasticIPReconciler) attachVM(ctx context.Context, eip v1alpha1.Elastic
 	return r.attachAddress(ctx, eip, meta, address, vm, nic)
 }
 
-func (r *ElasticIPReconciler) interfaceTaken(ctx context.Context, eip v1alpha1.ElasticIP, vm v1alpha1.VirtualMachine, nic v1alpha1.VMNetwork) (bool, error) {
-	var all v1alpha1.ElasticIPList
+func (r *ElasticIPReconciler) interfaceTaken(ctx context.Context, eip networkv1.ElasticIP, vm computev1.VirtualMachine, nic computev1.VMNetwork) (bool, error) {
+	var all networkv1.ElasticIPList
 	if err := r.Client.List(ctx, &all, client.InNamespace(eip.Namespace)); err != nil {
 		return false, err
 	}
 	for _, other := range all.Items {
 		target := other.Spec.Target
-		if other.UID == eip.UID || target == nil || target.Kind != v1alpha1.ElasticIPTargetVirtualMachine || target.Name != vm.Name || !Older(&other, &eip) {
+		if other.UID == eip.UID || target == nil || target.Kind != networkv1.ElasticIPTargetVirtualMachine || target.Name != vm.Name || !Older(&other, &eip) {
 			continue
 		}
 		if otherNic, found := pickInterface(vm, *target); found && otherNic.SubnetRef == nic.SubnetRef {
@@ -332,8 +334,8 @@ func (r *ElasticIPReconciler) interfaceTaken(ctx context.Context, eip v1alpha1.E
 	return false, nil
 }
 
-func (r *ElasticIPReconciler) externalPath(ctx context.Context, eip v1alpha1.ElasticIP, cfg Config, nic v1alpha1.VMNetwork) (*Violation, error) {
-	var subnet v1alpha1.Subnet
+func (r *ElasticIPReconciler) externalPath(ctx context.Context, eip networkv1.ElasticIP, cfg Config, nic computev1.VMNetwork) (*Violation, error) {
+	var subnet networkv1.Subnet
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: eip.Namespace, Name: nic.SubnetRef}, &subnet)
 	if apierrors.IsNotFound(err) {
 		return &Violation{Reason: ReasonTargetNotFound, Message: fmt.Sprintf("the Subnet %q does not exist", nic.SubnetRef)}, nil
@@ -341,7 +343,7 @@ func (r *ElasticIPReconciler) externalPath(ctx context.Context, eip v1alpha1.Ela
 	if err != nil {
 		return nil, err
 	}
-	var network v1alpha1.Network
+	var network networkv1.Network
 	err = r.Client.Get(ctx, client.ObjectKey{Name: subnet.Spec.NetworkRef}, &network)
 	if apierrors.IsNotFound(err) {
 		return notConnected(fmt.Sprintf("the Network %q is not ready", subnet.Spec.NetworkRef)), nil
@@ -352,8 +354,8 @@ func (r *ElasticIPReconciler) externalPath(ctx context.Context, eip v1alpha1.Ela
 	return networkExternalPath(ctx, r.Client, eip, cfg, network)
 }
 
-func networkExternalPath(ctx context.Context, c client.Reader, eip v1alpha1.ElasticIP, cfg Config, network v1alpha1.Network) (*Violation, error) {
-	if !v1alpha1.IsConditionTrue(network.Status.Conditions, v1alpha1.ConditionReady) {
+func networkExternalPath(ctx context.Context, c client.Reader, eip networkv1.ElasticIP, cfg Config, network networkv1.Network) (*Violation, error) {
+	if !commonv1.IsConditionTrue(network.Status.Conditions, commonv1.ConditionReady) {
 		return notConnected(fmt.Sprintf("the Network %q is not ready", network.Name)), nil
 	}
 	in, err := pathInput(ctx, c, eip, cfg, network)
@@ -366,7 +368,7 @@ func networkExternalPath(ctx context.Context, c client.Reader, eip v1alpha1.Elas
 	return frrAgentGap(ctx, c, cfg)
 }
 
-func pathInput(ctx context.Context, c client.Reader, eip v1alpha1.ElasticIP, cfg Config, network v1alpha1.Network) (ExternalPathInput, error) {
+func pathInput(ctx context.Context, c client.Reader, eip networkv1.ElasticIP, cfg Config, network networkv1.Network) (ExternalPathInput, error) {
 	in := ExternalPathInput{Mode: cfg.EIPMode, NetworkExternal: network.Spec.EnableExternal, ProviderNetwork: PoolOf(eip), Transit: cfg.BGP.Transit}
 	vpc, err := getObject(ctx, c, fabric.VpcGVK, VpcName(network.Name))
 	if apierrors.IsNotFound(err) {
@@ -384,7 +386,7 @@ func pathInput(ctx context.Context, c client.Reader, eip v1alpha1.ElasticIP, cfg
 	return in, client.IgnoreNotFound(err)
 }
 
-func (r *ElasticIPReconciler) attachAddress(ctx context.Context, eip v1alpha1.ElasticIP, meta fabric.Meta, address string, vm v1alpha1.VirtualMachine, nic v1alpha1.VMNetwork) (outcome, error) {
+func (r *ElasticIPReconciler) attachAddress(ctx context.Context, eip networkv1.ElasticIP, meta fabric.Meta, address string, vm computev1.VirtualMachine, nic computev1.VMNetwork) (outcome, error) {
 	ips, err := listObjects(ctx, r.Client, fabric.IPGVK)
 	if err != nil {
 		return outcome{}, err
@@ -398,12 +400,12 @@ func (r *ElasticIPReconciler) attachAddress(ctx context.Context, eip v1alpha1.El
 		if err := client.IgnoreNotFound(r.Client.Delete(ctx, existing)); err != nil {
 			return outcome{}, err
 		}
-		return outcome{condition: falseCondition(v1alpha1.ConditionReady, eip.Generation, ReasonFabricNotReady, "moving the OvnFip to the new target"), address: address, requeue: moveRequeue}, nil
+		return outcome{condition: falseCondition(commonv1.ConditionReady, eip.Generation, ReasonFabricNotReady, "moving the OvnFip to the new target"), address: address, requeue: moveRequeue}, nil
 	}
 	if err != nil && !apierrors.IsNotFound(err) {
 		return outcome{}, err
 	}
-	if err := ssa.Apply(ctx, r.Client, fabric.OvnFip(meta, meta.Name, ipName), v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, fabric.OvnFip(meta, meta.Name, ipName), networkv1.NetworkFieldManager); err != nil {
 		return outcome{}, err
 	}
 	fip, err := getObject(ctx, r.Client, fabric.OvnFipGVK, meta.Name)
@@ -411,12 +413,12 @@ func (r *ElasticIPReconciler) attachAddress(ctx context.Context, eip v1alpha1.El
 		return outcome{}, err
 	}
 	if !fabric.FipReady(fip) {
-		return outcome{condition: falseCondition(v1alpha1.ConditionReady, eip.Generation, ReasonFabricNotReady, "waiting for Fabric to program the OvnFip"), address: address, requeue: waitRequeue}, nil
+		return outcome{condition: falseCondition(commonv1.ConditionReady, eip.Generation, ReasonFabricNotReady, "waiting for Fabric to program the OvnFip"), address: address, requeue: waitRequeue}, nil
 	}
-	return outcome{condition: trueCondition(v1alpha1.ConditionReady, eip.Generation, ReasonAttached), address: address}, nil
+	return outcome{condition: trueCondition(commonv1.ConditionReady, eip.Generation, ReasonAttached), address: address}, nil
 }
 
-func (r *ElasticIPReconciler) finalize(ctx context.Context, eip *v1alpha1.ElasticIP) (reconcile.Result, error) {
+func (r *ElasticIPReconciler) finalize(ctx context.Context, eip *networkv1.ElasticIP) (reconcile.Result, error) {
 	name := FabricName(eip.Namespace, eip.Name)
 	for _, gvk := range []schema.GroupVersionKind{fabric.OvnFipGVK, fabric.OvnEipGVK} {
 		object, err := getObject(ctx, r.Client, gvk, name)

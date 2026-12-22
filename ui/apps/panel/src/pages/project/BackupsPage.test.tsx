@@ -13,11 +13,10 @@ import BackupsPage from "./BackupsPage";
 import { restoreBody } from "./restoreBody";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web";
 const backupList = backups as unknown as KubeList;
 const backup = backupList.items[0] as NonNullable<KubeList["items"][0]>;
-const vmPath = `${base}/virtualmachines/web-1`;
-const restorePath = `${base}/virtualmachinerestores`;
+const vmPath = `/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1`;
+const restorePath = `/apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachinerestores`;
 const existing: FakeReply = { body: { metadata: { name: "web-1", namespace: "acme-web", uid: "vm-uid-1" } } };
 const missing: FakeReply = { status: 404, body: { kind: "Status", reason: "NotFound" } };
 const archive = {
@@ -46,8 +45,8 @@ function render(target: FakeRoute = existing, source: FakeRoute = { body: backup
       api: {
         ...openApiRoutes(),
         "GET /proxy/v1/projects": { body: projects },
-        [`GET ${base}/virtualmachinebackups`]: { body: { ...backupList, items: [...backupList.items, archive] } },
-        [`GET ${base}/virtualmachinebackups/${backup.metadata.name}`]: source,
+        [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachinebackups`]: { body: { ...backupList, items: [...backupList.items, archive] } },
+        [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachinebackups/${backup.metadata.name}`]: source,
         [`GET ${restorePath}`]: { body: { ...restores, items: [...restores.items, pending, failed] } },
         [`GET ${vmPath}`]: target,
         [`POST ${restorePath}`]: { status: 201, body: {} },
@@ -129,7 +128,7 @@ describe("restoreBody", () => {
     [false, { targetName: "web-1" }],
   ])("sends exactly one CRD restore mode (replace=%s)", (replace, mode) => {
     expect(restoreBody(backup, { backupID: "bk-001", replace, suffix: "x1" })).toEqual({
-      apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+      apiVersion: "storage.cloudyfolks.io/v1alpha1",
       kind: "VirtualMachineRestore",
       metadata: { name: "web-1-nightly-x1", namespace: "acme-web" },
       spec: { backupRef: "web-1-nightly", backupID: "bk-001", ...mode },

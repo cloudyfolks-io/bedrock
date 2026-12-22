@@ -1,7 +1,6 @@
 import type { KubeObject } from "../api/types";
 
 export const streamSubprotocol = "bedrock.stream.v1";
-export const bedrockGroup = "bedrock.cloudyfolks.io";
 
 export interface Subscription {
   group: string;

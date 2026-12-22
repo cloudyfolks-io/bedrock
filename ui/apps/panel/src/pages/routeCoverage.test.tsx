@@ -7,14 +7,13 @@ import { panelRoutes } from "../shell/routes";
 import { storedKeys } from "../storage";
 import type { FakeReply, FakeRoute } from "../test/fakeApi";
 import { renderPanel } from "../test/renderPanel";
+import { apiRoot } from "../api/groups";
 
 const fixtures = import.meta.glob("../fixtures/*.json", { eager: true, import: "default" }) as Record<string, KubeList>;
 const project = { name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" };
 const projectApi = "/proxy/v1/projects";
 const projectBase = `/p/${project.name}`;
 const networksApi = `${projectApi}/${project.name}/networks`;
-const root = "/apis/bedrock.cloudyfolks.io/v1alpha1";
-const scoped = `${root}/namespaces/${project.namespace}`;
 const empty = { metadata: {}, items: [] };
 const unavailable = { status: 503, body: { kind: "Status", reason: "ServiceUnavailable" } };
 const missing = { status: 404, body: { kind: "Status", reason: "NotFound" } };
@@ -31,8 +30,13 @@ function fixture(plural: string): KubeList {
   return list;
 }
 
+function scoped(path: string) {
+  const plural = path.split("/")[0] as string;
+  return `${apiRoot(plural)}/namespaces/${project.namespace}/${path}`;
+}
+
 function collection(def: ResourceDef, namespace = true) {
-  return `${def.scope === "Namespaced" && namespace ? scoped : root}/${def.plural}`;
+  return def.scope === "Namespaced" && namespace ? scoped(def.plural) : `${apiRoot(def.plural)}/${def.plural}`;
 }
 
 function sample(def: ResourceDef): KubeObject {
@@ -154,7 +158,7 @@ describe("panel landing routes and drilldowns", () => {
   it.each(["/", "/p", projectBase, "/admin/inventory"])("lands on project VMs from %s as a project member", async (route) => {
     const { api } = show(route, "project");
     expect((await main().findByRole("link", { name: "web-1" }, ready)).getAttribute("href")).toBe(`${projectBase}/vms/web-1`);
-    expect(api.calls.some((call) => call.path === `${root}/virtualmachines`)).toBe(false);
+    expect(api.calls.some((call) => call.path === `/apis/compute.cloudyfolks.io/v1alpha1/virtualmachines`)).toBe(false);
   });
 
   it("follows the inventory VM link into the project namespace as admin", async () => {
@@ -162,10 +166,10 @@ describe("panel landing routes and drilldowns", () => {
     const { api } = show("/admin/inventory", "admin");
     await heading("Resource inventory");
     const table = await main().findByRole("table", { name: "Virtual machines" }, ready);
-    expect(api.calls.find((call) => call.path === `${root}/virtualmachines`)?.query.get("limit")).toBe("50");
+    expect(api.calls.find((call) => call.path === `/apis/compute.cloudyfolks.io/v1alpha1/virtualmachines`)?.query.get("limit")).toBe("50");
     await user.click(within(table).getByRole("link", { name: "web-1" }));
     expect(await main().findByText("u1.medium", {}, ready)).toBeTruthy();
-    expect(api.calls.some((call) => call.path === `${scoped}/virtualmachines/web-1`)).toBe(true);
+    expect(api.calls.some((call) => call.path === `${scoped("virtualmachines/web-1")}`)).toBe(true);
   });
 
   const inventoryKey: Record<string, string> = { virtualmachinerestores: "restores", buildconfigs: "build-configs" };
@@ -223,7 +227,7 @@ describe("routed tabs and wizard steps", () => {
     const images = fixture("images");
     const installer = images.items.find(({ metadata }) => metadata.name === "installer")!;
     show(`${projectBase}/vms/${path}`, "project", {
-      [`GET ${scoped}/images`]: { body: { ...images, items: [...images.items, {
+      [`GET ${scoped("images")}`]: { body: { ...images, items: [...images.items, {
         ...installer,
         metadata: { ...installer.metadata, name: "ready-iso", uid: "uid-image-ready-iso" },
         status: { phase: "Ready" },
@@ -274,7 +278,7 @@ describe("routed loading, missing and error states", () => {
   it("renders collection loading until the API resolves an empty list", async () => {
     let resolve!: (reply: FakeReply) => void;
     const pending = new Promise<FakeReply>((done) => { resolve = done; });
-    show(`${projectBase}/containers`, "project", { [`GET ${scoped}/containers`]: () => pending });
+    show(`${projectBase}/containers`, "project", { [`GET ${scoped("containers")}`]: () => pending });
     await heading("Containers");
     expect(main().getByText("Loading")).toBeTruthy();
     resolve({ body: empty });
@@ -286,7 +290,7 @@ describe("routed loading, missing and error states", () => {
     const user = userEvent.setup();
     let fail = true;
     show(`${projectBase}/databases`, "project", {
-      [`GET ${scoped}/databases`]: () => fail ? unavailable : { body: fixture("databases") },
+      [`GET ${scoped("databases")}`]: () => fail ? unavailable : { body: fixture("databases") },
     });
     expect(await main().findByRole("heading", { name: "The list did not load" }, ready)).toBeTruthy();
     fail = false;
@@ -295,7 +299,7 @@ describe("routed loading, missing and error states", () => {
   });
 
   it("shows a retryable error for an unavailable admin detail", async () => {
-    show("/admin/hosts/host-01", "admin", { [`GET ${root}/hosts/host-01`]: unavailable });
+    show("/admin/hosts/host-01", "admin", { [`GET /apis/platform.cloudyfolks.io/v1alpha1/hosts/host-01`]: unavailable });
     expect(await main().findByText("The panel could not load this data.", {}, ready)).toBeTruthy();
     expect(main().getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(main().queryByText("This object was deleted")).toBeNull();
@@ -306,7 +310,7 @@ describe("routed loading, missing and error states", () => {
     ["security-groups/web", "securitygroups/web"],
     ["containers/web", "containers/web"],
   ])("shows the deletion state for /p/web/%s when the API returns 404", async (route, endpoint) => {
-    show(`${projectBase}/${route}`, "project", { [`GET ${scoped}/${endpoint}`]: missing });
+    show(`${projectBase}/${route}`, "project", { [`GET ${scoped(endpoint)}`]: missing });
     expect(await main().findByText("This object was deleted", {}, ready)).toBeTruthy();
     expect(main().queryByRole("button", { name: "Retry" })).toBeNull();
   });
@@ -316,7 +320,7 @@ describe("routed loading, missing and error states", () => {
     ["security-groups/web", "securitygroups/web"],
   ])("API errors at /p/web/%s", (route, endpoint) => {
     it.each([forbidden, unavailable])("does not label HTTP $status as a deletion", async (reply) => {
-      show(`${projectBase}/${route}`, "project", { [`GET ${scoped}/${endpoint}`]: reply });
+      show(`${projectBase}/${route}`, "project", { [`GET ${scoped(endpoint)}`]: reply });
       const denied = reply.status === 403;
       expect(await main().findByText(denied ? "You cannot view this" : "The panel could not load this data.", {}, ready)).toBeTruthy();
       expect(main().queryByText("This object was deleted")).toBeNull();
@@ -337,12 +341,12 @@ describe("routed loading, missing and error states", () => {
       [`GET ${projectApi}`]: { body: { projects: [{ ...project, namespace: "" }] } },
     });
     expect(await main().findByText("The project namespace is not ready", {}, ready)).toBeTruthy();
-    expect(api.calls.some((call) => call.path.startsWith(root))).toBe(false);
+    expect(api.calls.some((call) => call.path.startsWith("/apis/"))).toBe(false);
   });
 
   it.each(["/p/missing/vms", "/missing"])("keeps unknown routes out of resource APIs: %s", async (route) => {
     const { api } = show(route, "project");
     expect(await main().findByText("Page not found", {}, ready)).toBeTruthy();
-    expect(api.calls.some((call) => call.path.startsWith(root))).toBe(false);
+    expect(api.calls.some((call) => call.path.startsWith("/apis/"))).toBe(false);
   });
 });

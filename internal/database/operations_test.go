@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 var operationsNow = time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
@@ -15,16 +15,16 @@ func timeAgo(age time.Duration) *time.Time {
 	return &at
 }
 
-func classSpec(minGi, maxGi int32, highAvailability bool) v1alpha1.DatabaseClassSpec {
-	return v1alpha1.DatabaseClassSpec{MinStorageGi: minGi, MaxStorageGi: maxGi, HighAvailability: highAvailability, Enabled: true}
+func classSpec(minGi, maxGi int32, highAvailability bool) databasev1.DatabaseClassSpec {
+	return databasev1.DatabaseClassSpec{MinStorageGi: minGi, MaxStorageGi: maxGi, HighAvailability: highAvailability, Enabled: true}
 }
 
-func appliedState() v1alpha1.DatabaseApplied {
-	return v1alpha1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20}
+func appliedState() databasev1.DatabaseApplied {
+	return databasev1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20}
 }
 
-func desiredSpec(edit func(*v1alpha1.DatabaseSpec)) v1alpha1.DatabaseSpec {
-	spec := v1alpha1.DatabaseSpec{Engine: v1alpha1.DatabaseEnginePostgreSQL, Version: "16", Class: "small", StorageGi: 20, Backup: v1alpha1.DatabaseBackupSpec{Enabled: true}}
+func desiredSpec(edit func(*databasev1.DatabaseSpec)) databasev1.DatabaseSpec {
+	spec := databasev1.DatabaseSpec{Engine: databasev1.DatabaseEnginePostgreSQL, Version: "16", Class: "small", StorageGi: 20, Backup: databasev1.DatabaseBackupSpec{Enabled: true}}
 	if edit != nil {
 		edit(&spec)
 	}
@@ -42,8 +42,8 @@ func baseFacts() OperationFacts {
 func TestPlanStepsAndRefusals(t *testing.T) {
 	cases := []struct {
 		name        string
-		applied     v1alpha1.DatabaseApplied
-		spec        v1alpha1.DatabaseSpec
+		applied     databasev1.DatabaseApplied
+		spec        databasev1.DatabaseSpec
 		facts       func(*OperationFacts)
 		annotations map[string]string
 		steps       []Step
@@ -52,54 +52,54 @@ func TestPlanStepsAndRefusals(t *testing.T) {
 		backup      bool
 	}{
 		{name: "nothing changed", spec: desiredSpec(nil)},
-		{name: "class change", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Class = "medium" }), steps: []Step{StepResize}},
-		{name: "version upgrade with backups disabled", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17"; s.Backup.Enabled = false }), refusal: ReasonBackupsDisabled},
-		{name: "version upgrade of valkey with backups disabled needs none", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Engine = v1alpha1.DatabaseEngineValkey; s.Version = "9.1" }),
-			applied: v1alpha1.DatabaseApplied{Class: "small", Version: "9.0", StorageGi: 20},
+		{name: "class change", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Class = "medium" }), steps: []Step{StepResize}},
+		{name: "version upgrade with backups disabled", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17"; s.Backup.Enabled = false }), refusal: ReasonBackupsDisabled},
+		{name: "version upgrade of valkey with backups disabled needs none", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Engine = databasev1.DatabaseEngineValkey; s.Version = "9.1" }),
+			applied: databasev1.DatabaseApplied{Class: "small", Version: "9.0", StorageGi: 20},
 			facts:   func(f *OperationFacts) { f.Upgrade.Targets = []string{"9.1"} }, steps: []Step{StepUpgrade}},
-		{name: "version upgrade after a failed backup waits", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }),
+		{name: "version upgrade after a failed backup waits", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }),
 			facts: func(f *OperationFacts) { f.Upgrade.PreFailedAt = timeAgo(10 * time.Minute) }, hold: ReasonUpgradeBackupFailed},
-		{name: "version upgrade after an old failed backup tries again", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }),
+		{name: "version upgrade after an old failed backup tries again", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }),
 			facts: func(f *OperationFacts) { f.Upgrade.PreFailedAt = timeAgo(2 * time.Hour) }, hold: ReasonBackupRequired, backup: true},
-		{name: "storage growth", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.StorageGi = 40 }), steps: []Step{StepGrowStorage}},
-		{name: "class and storage together", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Class = "medium"; s.StorageGi = 40 }), steps: []Step{StepResize, StepGrowStorage}},
-		{name: "storage above the class limit", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.StorageGi = 501 }), refusal: ReasonStorageOutOfRange},
-		{name: "storage below the class minimum after a class change", applied: v1alpha1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20},
-			spec:  desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Class = "big"; s.StorageGi = 20 }),
+		{name: "storage growth", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.StorageGi = 40 }), steps: []Step{StepGrowStorage}},
+		{name: "class and storage together", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Class = "medium"; s.StorageGi = 40 }), steps: []Step{StepResize, StepGrowStorage}},
+		{name: "storage above the class limit", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.StorageGi = 501 }), refusal: ReasonStorageOutOfRange},
+		{name: "storage below the class minimum after a class change", applied: databasev1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20},
+			spec:  desiredSpec(func(s *databasev1.DatabaseSpec) { s.Class = "big"; s.StorageGi = 20 }),
 			facts: func(f *OperationFacts) { f.Class = classSpec(100, 500, false) }, refusal: ReasonStorageOutOfRange},
-		{name: "storage class cannot expand", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.StorageGi = 40 }),
+		{name: "storage class cannot expand", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.StorageGi = 40 }),
 			facts: func(f *OperationFacts) { f.ExpansionAllowed = false }, refusal: ReasonExpansionNotSupported},
 		{name: "same storage on a class that cannot expand", spec: desiredSpec(nil), facts: func(f *OperationFacts) { f.ExpansionAllowed = false }},
-		{name: "version upgrade with a fresh backup", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }),
+		{name: "version upgrade with a fresh backup", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }),
 			facts: func(f *OperationFacts) { f.Upgrade.LatestBackup = timeAgo(time.Hour) }, steps: []Step{StepUpgrade}},
-		{name: "version upgrade with a backup at the limit", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }),
+		{name: "version upgrade with a backup at the limit", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }),
 			facts: func(f *OperationFacts) { f.Upgrade.LatestBackup = timeAgo(26 * time.Hour) }, steps: []Step{StepUpgrade}},
-		{name: "version upgrade with an old backup", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }),
+		{name: "version upgrade with an old backup", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }),
 			facts: func(f *OperationFacts) { f.Upgrade.LatestBackup = timeAgo(27 * time.Hour) }, hold: ReasonBackupRequired, backup: true},
-		{name: "version upgrade without a backup", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }), hold: ReasonBackupRequired, backup: true},
-		{name: "version upgrade with a backup already requested", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }),
+		{name: "version upgrade without a backup", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }), hold: ReasonBackupRequired, backup: true},
+		{name: "version upgrade with a backup already requested", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }),
 			facts: func(f *OperationFacts) { f.Upgrade.PreRequested = true }, hold: ReasonBackupRequired},
-		{name: "version upgrade of valkey needs no backup", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Engine = v1alpha1.DatabaseEngineValkey; s.Version = "9.1" }),
-			applied: v1alpha1.DatabaseApplied{Class: "small", Version: "9.0", StorageGi: 20},
+		{name: "version upgrade of valkey needs no backup", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Engine = databasev1.DatabaseEngineValkey; s.Version = "9.1" }),
+			applied: databasev1.DatabaseApplied{Class: "small", Version: "9.0", StorageGi: 20},
 			facts:   func(f *OperationFacts) { f.Upgrade.Targets = []string{"9.1"} }, steps: []Step{StepUpgrade}},
-		{name: "version not in the target list", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "15" }), refusal: ReasonVersionNotAllowed},
-		{name: "downgrade", applied: v1alpha1.DatabaseApplied{Class: "small", Version: "17", StorageGi: 20},
-			spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "16" }), refusal: ReasonVersionNotAllowed},
-		{name: "restart token", spec: desiredSpec(nil), annotations: map[string]string{v1alpha1.AnnotationRestart: "t1"}, steps: []Step{StepRestart}},
-		{name: "restart token already applied", applied: v1alpha1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20, RestartToken: "t1"},
-			spec: desiredSpec(nil), annotations: map[string]string{v1alpha1.AnnotationRestart: "t1"}},
-		{name: "empty restart token", spec: desiredSpec(nil), annotations: map[string]string{v1alpha1.AnnotationRestart: ""}},
-		{name: "refresh annotation without a new token", applied: v1alpha1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20, RestartToken: "t1"},
-			spec: desiredSpec(nil), annotations: map[string]string{v1alpha1.AnnotationRestart: "t1", v1alpha1.AnnotationRefreshImage: "true"}},
+		{name: "version not in the target list", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "15" }), refusal: ReasonVersionNotAllowed},
+		{name: "downgrade", applied: databasev1.DatabaseApplied{Class: "small", Version: "17", StorageGi: 20},
+			spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "16" }), refusal: ReasonVersionNotAllowed},
+		{name: "restart token", spec: desiredSpec(nil), annotations: map[string]string{databasev1.AnnotationRestart: "t1"}, steps: []Step{StepRestart}},
+		{name: "restart token already applied", applied: databasev1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20, RestartToken: "t1"},
+			spec: desiredSpec(nil), annotations: map[string]string{databasev1.AnnotationRestart: "t1"}},
+		{name: "empty restart token", spec: desiredSpec(nil), annotations: map[string]string{databasev1.AnnotationRestart: ""}},
+		{name: "refresh annotation without a new token", applied: databasev1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20, RestartToken: "t1"},
+			spec: desiredSpec(nil), annotations: map[string]string{databasev1.AnnotationRestart: "t1", databasev1.AnnotationRefreshImage: "true"}},
 		{name: "refresh annotation with a new token", spec: desiredSpec(nil),
-			annotations: map[string]string{v1alpha1.AnnotationRestart: "t2", v1alpha1.AnnotationRefreshImage: "true"}, steps: []Step{StepRefreshImage, StepRestart}},
+			annotations: map[string]string{databasev1.AnnotationRestart: "t2", databasev1.AnnotationRefreshImage: "true"}, steps: []Step{StepRefreshImage, StepRestart}},
 		{name: "refresh annotation set to false", spec: desiredSpec(nil),
-			annotations: map[string]string{v1alpha1.AnnotationRestart: "t2", v1alpha1.AnnotationRefreshImage: "false"}, steps: []Step{StepRestart}},
-		{name: "suspend", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Suspended = true }), steps: []Step{StepSuspend}},
-		{name: "resume", applied: v1alpha1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20, Suspended: true},
+			annotations: map[string]string{databasev1.AnnotationRestart: "t2", databasev1.AnnotationRefreshImage: "false"}, steps: []Step{StepRestart}},
+		{name: "suspend", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Suspended = true }), steps: []Step{StepSuspend}},
+		{name: "resume", applied: databasev1.DatabaseApplied{Class: "small", Version: "16", StorageGi: 20, Suspended: true},
 			spec: desiredSpec(nil), steps: []Step{StepResume}},
-		{name: "a refusal blocks the other steps", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "15"; s.StorageGi = 40 }), refusal: ReasonVersionNotAllowed},
-		{name: "a hold keeps the other steps", spec: desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17"; s.StorageGi = 40 }),
+		{name: "a refusal blocks the other steps", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "15"; s.StorageGi = 40 }), refusal: ReasonVersionNotAllowed},
+		{name: "a hold keeps the other steps", spec: desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17"; s.StorageGi = 40 }),
 			hold: ReasonBackupRequired, backup: true, steps: []Step{StepGrowStorage}},
 	}
 	for _, c := range cases {
@@ -169,17 +169,17 @@ func TestPreUpgradeBackupName(t *testing.T) {
 
 func TestSecondReconcileDoesNotRequestASecondBackup(t *testing.T) {
 	facts := baseFacts()
-	first := Plan(appliedState(), desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }), facts, nil)
+	first := Plan(appliedState(), desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }), facts, nil)
 	if !first.RequestBackup {
 		t.Fatal("the first plan did not request a backup")
 	}
 	facts.Upgrade.PreRequested = true
-	second := Plan(appliedState(), desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }), facts, nil)
+	second := Plan(appliedState(), desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }), facts, nil)
 	if second.RequestBackup || second.Hold == nil {
 		t.Fatalf("second plan %+v", second)
 	}
 	facts.Upgrade.LatestBackup = timeAgo(time.Minute)
-	third := Plan(appliedState(), desiredSpec(func(s *v1alpha1.DatabaseSpec) { s.Version = "17" }), facts, nil)
+	third := Plan(appliedState(), desiredSpec(func(s *databasev1.DatabaseSpec) { s.Version = "17" }), facts, nil)
 	if !slices.Equal(third.Steps, []Step{StepUpgrade}) || third.Hold != nil || third.RequestBackup {
 		t.Fatalf("third plan %+v", third)
 	}

@@ -8,15 +8,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
-func HoldsAddress(eip v1alpha1.ElasticIP) bool {
+func HoldsAddress(eip networkv1.ElasticIP) bool {
 	return eip.Status.Address != "" || eip.Status.ProviderNetwork != ""
 }
 
-func QuotaAllows(limit *int32, all []v1alpha1.ElasticIP, eip v1alpha1.ElasticIP) bool {
+func QuotaAllows(limit *int32, all []networkv1.ElasticIP, eip networkv1.ElasticIP) bool {
 	if limit == nil || HoldsAddress(eip) {
 		return true
 	}
@@ -29,14 +31,14 @@ func QuotaAllows(limit *int32, all []v1alpha1.ElasticIP, eip v1alpha1.ElasticIP)
 	return ahead < *limit
 }
 
-func tenantElasticIPs(ctx context.Context, c client.Reader, tenant string) ([]v1alpha1.ElasticIP, error) {
+func tenantElasticIPs(ctx context.Context, c client.Reader, tenant string) ([]networkv1.ElasticIP, error) {
 	var namespaces corev1.NamespaceList
-	if err := c.List(ctx, &namespaces, client.MatchingLabels{v1alpha1.LabelTenant: tenant}); err != nil {
+	if err := c.List(ctx, &namespaces, client.MatchingLabels{commonv1.LabelTenant: tenant}); err != nil {
 		return nil, err
 	}
-	var all []v1alpha1.ElasticIP
+	var all []networkv1.ElasticIP
 	for _, namespace := range namespaces.Items {
-		var list v1alpha1.ElasticIPList
+		var list networkv1.ElasticIPList
 		if err := c.List(ctx, &list, client.InNamespace(namespace.Name)); err != nil {
 			return nil, err
 		}
@@ -59,11 +61,11 @@ func QuotaWaiters(ctx context.Context, c client.Reader, tenant string) []reconci
 	return requests
 }
 
-func quotaViolation(ctx context.Context, c client.Reader, eip v1alpha1.ElasticIP, tenant string) (*Violation, error) {
+func quotaViolation(ctx context.Context, c client.Reader, eip networkv1.ElasticIP, tenant string) (*Violation, error) {
 	if HoldsAddress(eip) {
 		return nil, nil
 	}
-	var owner v1alpha1.Tenant
+	var owner iamv1.Tenant
 	if err := c.Get(ctx, client.ObjectKey{Name: tenant}, &owner); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}

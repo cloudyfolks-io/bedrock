@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func VrfReserved(id uint32, redistributedTables []uint32) *Violation {
@@ -16,7 +16,7 @@ func VrfReserved(id uint32, redistributedTables []uint32) *Violation {
 	return &Violation{Reason: ReasonVRFReserved, Message: fmt.Sprintf("the VRF id %d is a redistributed host table; remove it from network.bgp.redistribute-tables or pin another id", id)}
 }
 
-func HeldVrfID(network v1alpha1.Network) (uint32, bool) {
+func HeldVrfID(network networkv1.Network) (uint32, bool) {
 	if network.Spec.VrfID != nil {
 		return uint32(*network.Spec.VrfID), true
 	}
@@ -24,7 +24,7 @@ func HeldVrfID(network v1alpha1.Network) (uint32, bool) {
 	return uint32(id), err == nil
 }
 
-func VrfInUse(network v1alpha1.Network, networks []v1alpha1.Network, foreignVpcIDs []uint32) *Violation {
+func VrfInUse(network networkv1.Network, networks []networkv1.Network, foreignVpcIDs []uint32) *Violation {
 	id := uint32(*network.Spec.VrfID)
 	for _, other := range networks {
 		held, ok := HeldVrfID(other)

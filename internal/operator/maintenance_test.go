@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 // maintWorld is a 3-host cluster n1, n2, n3: each host a controller with
@@ -51,7 +51,7 @@ func newMaintWorld(t *testing.T) *maintWorld {
 	objects := []client.Object{removalPod("rook-ceph-operator-1", storageNamespace, rookOperatorContainer, "n3"), removalPod("rook-ceph-operator-2", storageNamespace, rookOperatorContainer, "n1")}
 	for i, mon := range []string{"a", "b", "c"} {
 		name := fmt.Sprintf("n%d", i+1)
-		host := removalHost(name, true, v1alpha1.RoleControlPlane, v1alpha1.RoleCephOSD)
+		host := removalHost(name, true, platformv1.RoleControlPlane, platformv1.RoleCephOSD)
 		host.Status.ReportedAt = &metav1.Time{Time: w.now}
 		node := removalNode(name, fmt.Sprintf("10.0.0.%d", i+1), true)
 		deployment := removalDeployment("rook-ceph-mon-"+mon, rookMonApp, name)
@@ -59,7 +59,7 @@ func newMaintWorld(t *testing.T) *maintWorld {
 		deployment.Labels["ceph_daemon_id"] = mon
 		objects = append(objects, &host, &node, deployment)
 	}
-	w.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.Host{}).Build()
+	w.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&platformv1.Host{}).Build()
 	cephCluster := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "ceph.rook.io/v1", "kind": "CephCluster", "metadata": map[string]any{"name": storageNamespace, "namespace": storageNamespace}}}
 	must(t, w.c.Create(w.ctx, cephCluster))
 	w.r = w.reconciler()
@@ -166,9 +166,9 @@ func (w *maintWorld) reconcile(name string) ctrl.Result {
 	return result
 }
 
-func (w *maintWorld) host(name string) v1alpha1.Host {
+func (w *maintWorld) host(name string) platformv1.Host {
 	w.t.Helper()
-	var host v1alpha1.Host
+	var host platformv1.Host
 	must(w.t, w.c.Get(w.ctx, client.ObjectKey{Name: name}, &host))
 	return host
 }
@@ -189,7 +189,7 @@ func (w *maintWorld) setMaintenance(name string, on bool) {
 
 func (w *maintWorld) condition(name string) metav1.Condition {
 	w.t.Helper()
-	condition := meta.FindStatusCondition(w.host(name).Status.Conditions, v1alpha1.ConditionMaintenanceMode)
+	condition := meta.FindStatusCondition(w.host(name).Status.Conditions, platformv1.ConditionMaintenanceMode)
 	if condition == nil {
 		w.t.Fatalf("%s has no MaintenanceMode condition", name)
 	}
@@ -271,17 +271,17 @@ func TestMaintenanceEntersAndLeavesAHost(t *testing.T) {
 	w.create(maintVMI("web", "n3", true), maintVM("web", nil), maintVMI("db", "n1", false), tenantPod("api-1", "n3"), tenantPod("api-2", "n2"), daemon, launcher)
 
 	w.reconcile("n3")
-	if meta.FindStatusCondition(w.host("n3").Status.Conditions, v1alpha1.ConditionMaintenanceMode) != nil {
+	if meta.FindStatusCondition(w.host("n3").Status.Conditions, platformv1.ConditionMaintenanceMode) != nil {
 		t.Fatal("a host that never asked for maintenance gets no condition")
 	}
 
 	w.setMaintenance("n3", true)
 	w.reconcile("n3")
 	host := w.host("n3")
-	if host.Status.Maintenance == nil || host.Status.Maintenance.Phase != v1alpha1.MaintenancePhaseEntering || !host.Status.Maintenance.StartedAt.Time.Equal(w.now) {
+	if host.Status.Maintenance == nil || host.Status.Maintenance.Phase != platformv1.MaintenancePhaseEntering || !host.Status.Maintenance.StartedAt.Time.Equal(w.now) {
 		t.Fatalf("status after the checks %+v", host.Status.Maintenance)
 	}
-	if c := w.condition("n3"); c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonEnteringMaintenance {
+	if c := w.condition("n3"); c.Status != metav1.ConditionFalse || c.Reason != platformv1.ReasonEnteringMaintenance {
 		t.Fatalf("condition %+v", c)
 	}
 	if w.node("n3").Spec.Unschedulable || w.ran("osd add-noout") != 0 {
@@ -342,14 +342,14 @@ func TestMaintenanceEntersAndLeavesAHost(t *testing.T) {
 	w.now = w.now.Add(10 * time.Second)
 	w.reconcile("n3")
 	host = w.host("n3")
-	if host.Status.Maintenance.Phase != v1alpha1.MaintenancePhaseInMaintenance || host.Status.Maintenance.Migrated != 1 || host.Status.Maintenance.EnteredAt == nil {
+	if host.Status.Maintenance.Phase != platformv1.MaintenancePhaseInMaintenance || host.Status.Maintenance.Migrated != 1 || host.Status.Maintenance.EnteredAt == nil {
 		t.Fatalf("status %+v", host.Status.Maintenance)
 	}
 	c := w.condition("n3")
-	if c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonInMaintenance || !strings.Contains(c.Message, "1 VM live-migrated") || !strings.Contains(c.Message, "entered in 20s") {
+	if c.Status != metav1.ConditionTrue || c.Reason != platformv1.ReasonInMaintenance || !strings.Contains(c.Message, "1 VM live-migrated") || !strings.Contains(c.Message, "entered in 20s") {
 		t.Fatalf("condition %+v", c)
 	}
-	if !v1alpha1.InMaintenance(host) {
+	if !platformv1.InMaintenance(host) {
 		t.Fatal("InMaintenance")
 	}
 
@@ -375,7 +375,7 @@ func TestMaintenanceEntersAndLeavesAHost(t *testing.T) {
 	w.r = w.reconciler()
 	w.reconcile("n3")
 	host = w.host("n3")
-	if host.Status.Maintenance.Phase != v1alpha1.MaintenancePhaseLeaving || w.node("n3").Spec.Unschedulable {
+	if host.Status.Maintenance.Phase != platformv1.MaintenancePhaseLeaving || w.node("n3").Spec.Unschedulable {
 		t.Fatalf("leaving: status %+v, Node cordoned %v", host.Status.Maintenance, w.node("n3").Spec.Unschedulable)
 	}
 	if len(w.migrations()) != 0 {
@@ -384,7 +384,7 @@ func TestMaintenanceEntersAndLeavesAHost(t *testing.T) {
 	if !w.noout[2] || !strings.Contains(w.condition("n3").Message, "waiting for osd.2 of the host to be up before noout is cleared") {
 		t.Fatalf("noout %v, message %q", w.noout, w.condition("n3").Message)
 	}
-	if c := w.condition("n3"); c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonLeavingMaintenance {
+	if c := w.condition("n3"); c.Status != metav1.ConditionTrue || c.Reason != platformv1.ReasonLeavingMaintenance {
 		t.Fatalf("condition %+v", c)
 	}
 	w.down[2] = false
@@ -404,7 +404,7 @@ func TestMaintenanceEntersAndLeavesAHost(t *testing.T) {
 	if host.Status.Maintenance != nil {
 		t.Fatalf("status %+v", host.Status.Maintenance)
 	}
-	if c := w.condition("n3"); c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonNotInMaintenance || !strings.Contains(c.Message, "left maintenance in 1m30s after 1h0m0s in maintenance") {
+	if c := w.condition("n3"); c.Status != metav1.ConditionFalse || c.Reason != platformv1.ReasonNotInMaintenance || !strings.Contains(c.Message, "left maintenance in 1m30s after 1h0m0s in maintenance") {
 		t.Fatalf("condition %+v", c)
 	}
 	before := len(w.commands)
@@ -424,7 +424,7 @@ func TestMaintenanceDrainsAgainWhatStartsOnTheHostWhileItWasUncordoned(t *testin
 	for range 4 {
 		w.reconcile("n3")
 	}
-	if !v1alpha1.InMaintenance(w.host("n3")) {
+	if !platformv1.InMaintenance(w.host("n3")) {
 		t.Fatalf("not in maintenance: %+v", w.host("n3").Status.Maintenance)
 	}
 	node := w.node("n3")
@@ -441,7 +441,7 @@ func TestMaintenanceDrainsAgainWhatStartsOnTheHostWhileItWasUncordoned(t *testin
 	if w.podExists("rook-ceph", "rook-ceph-osd-2-abcde") {
 		t.Fatal("the OSD pod that started while the host was uncordoned must be drained again")
 	}
-	if c := w.condition("n3"); c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonInMaintenance || !strings.Contains(c.Message, "draining them again (left 1): rook-ceph/rook-ceph-osd-2-abcde") {
+	if c := w.condition("n3"); c.Status != metav1.ConditionTrue || c.Reason != platformv1.ReasonInMaintenance || !strings.Contains(c.Message, "draining them again (left 1): rook-ceph/rook-ceph-osd-2-abcde") {
 		t.Fatalf("condition %+v", c)
 	}
 	if result.RequeueAfter != maintenanceStepInterval {
@@ -464,7 +464,7 @@ func TestMaintenanceLeavesOnlyWhenRookRunsNoMonitorFailover(t *testing.T) {
 	for range 4 {
 		w.reconcile("n3")
 	}
-	if !v1alpha1.InMaintenance(w.host("n3")) {
+	if !platformv1.InMaintenance(w.host("n3")) {
 		t.Fatalf("not in maintenance: %+v", w.host("n3").Status.Maintenance)
 	}
 	canary := removalDeployment("rook-ceph-mon-d-canary", rookMonApp, "")
@@ -476,7 +476,7 @@ func TestMaintenanceLeavesOnlyWhenRookRunsNoMonitorFailover(t *testing.T) {
 	if !w.node("n3").Spec.Unschedulable {
 		t.Fatal("the host must stay cordoned while Rook places a monitor canary")
 	}
-	if c := w.condition("n3"); c.Reason != v1alpha1.ReasonLeavingMaintenance || !strings.Contains(c.Message, "waiting for Rook to end its failover of a monitor (rook-ceph-mon-d-canary)") {
+	if c := w.condition("n3"); c.Reason != platformv1.ReasonLeavingMaintenance || !strings.Contains(c.Message, "waiting for Rook to end its failover of a monitor (rook-ceph-mon-d-canary)") {
 		t.Fatalf("condition %+v", c)
 	}
 
@@ -519,10 +519,10 @@ func TestMaintenanceProblems(t *testing.T) {
 			f.Ceph.Checks = []string{"RECENT_CRASH"}
 		}, nil},
 		"another host in maintenance": {func(f *maintenanceFacts) {
-			f.Hosts[0].Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance}
+			f.Hosts[0].Status.Maintenance = &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseInMaintenance}
 		}, []string{"the host n1 is in maintenance (InMaintenance): one host at a time", "etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
 		"another host leaving maintenance": {func(f *maintenanceFacts) {
-			f.Hosts[0].Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving}
+			f.Hosts[0].Status.Maintenance = &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseLeaving}
 		}, []string{"the host n1 is in maintenance (Leaving): one host at a time", "etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
 		"another host not ready": {func(f *maintenanceFacts) {
 			f.Nodes[1].Status.Conditions[0].Status = corev1.ConditionUnknown
@@ -530,14 +530,14 @@ func TestMaintenanceProblems(t *testing.T) {
 		}, []string{"the Node n2 is not Ready", "etcd: without the host only 1 of 3 controllers is healthy (n1), etcd needs 2 for its quorum"}},
 		"another node cordoned": {func(f *maintenanceFacts) { f.Nodes[0].Spec.Unschedulable = true }, []string{"the Node n1 is cordoned"}},
 		"another host fenced": {func(f *maintenanceFacts) {
-			f.Hosts[0].Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseFenced}
+			f.Hosts[0].Status.Fencing = &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseFenced}
 		}, []string{"the host n1 is Fenced"}},
 		"another host removed": {func(f *maintenanceFacts) {
 			f.Hosts[0].Annotations = map[string]string{HostRemovingAnnotation: "true"}
 		}, []string{"bedrock node remove takes the host n1 out of the cluster"}},
 		"the host itself not ready": {func(f *maintenanceFacts) { f.Node.Status.Conditions[0].Status = corev1.ConditionFalse }, []string{"the Node of the host is not Ready: its VMs cannot live-migrate and its pods cannot be drained (spec.maintenance still holds automatic fencing; fence the host or bring it back first)"}},
 		"the host itself fenced": {func(f *maintenanceFacts) {
-			f.Host.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected}
+			f.Host.Status.Fencing = &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseSuspected}
 		}, []string{"the host itself is Suspected"}},
 		"etcd would lose its quorum": {func(f *maintenanceFacts) {
 			f.Hosts[0].Status.Checks.EtcdHealthy = false
@@ -546,7 +546,7 @@ func TestMaintenanceProblems(t *testing.T) {
 			f.Hosts[0].Status.ReportedAt = &metav1.Time{Time: f.Now.Add(-time.Hour)}
 		}, []string{"etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
 		"single controller": {func(f *maintenanceFacts) {
-			f.Hosts = []v1alpha1.Host{f.Host}
+			f.Hosts = []platformv1.Host{f.Host}
 			f.Nodes = []corev1.Node{*f.Node}
 			f.Ceph = nil
 		}, []string{"no other Ready and schedulable Node can take the VMs and pods of the host", "etcd: the host is the only controller; the cluster cannot run without it"}},
@@ -615,7 +615,7 @@ func TestMaintenanceRefusesWhileCephIsNotHealthyAndChecksAgain(t *testing.T) {
 	}
 	c := w.condition("n2")
 	want := "refused, checked again every 30 s (set spec.maintenance to false to cancel): ceph: health is HEALTH_WARN (PG_DEGRADED); ceph: 3 of 64 PGs are not active+clean"
-	if c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonMaintenanceRefused || c.Message != want {
+	if c.Status != metav1.ConditionFalse || c.Reason != platformv1.ReasonMaintenanceRefused || c.Message != want {
 		t.Fatalf("condition %+v", c)
 	}
 	if w.host("n2").Status.Maintenance != nil || w.node("n2").Spec.Unschedulable || w.ran("osd add-noout") != 0 {
@@ -624,7 +624,7 @@ func TestMaintenanceRefusesWhileCephIsNotHealthyAndChecksAgain(t *testing.T) {
 
 	w.setMaintenance("n2", false)
 	w.reconcile("n2")
-	if c := w.condition("n2"); c.Reason != v1alpha1.ReasonNotInMaintenance || c.Status != metav1.ConditionFalse {
+	if c := w.condition("n2"); c.Reason != platformv1.ReasonNotInMaintenance || c.Status != metav1.ConditionFalse {
 		t.Fatalf("a cancelled refusal: %+v", c)
 	}
 
@@ -633,7 +633,7 @@ func TestMaintenanceRefusesWhileCephIsNotHealthyAndChecksAgain(t *testing.T) {
 	w.health, w.checks, w.unclean = "HEALTH_OK", nil, 0
 	w.r = w.reconciler()
 	w.reconcile("n2")
-	if status := w.host("n2").Status.Maintenance; status == nil || status.Phase != v1alpha1.MaintenancePhaseEntering {
+	if status := w.host("n2").Status.Maintenance; status == nil || status.Phase != platformv1.MaintenancePhaseEntering {
 		t.Fatalf("the maintenance must start once Ceph is healthy: %+v", status)
 	}
 }
@@ -650,7 +650,7 @@ func TestMaintenanceTakesOneHostAtATime(t *testing.T) {
 		t.Fatal("n3 enters")
 	}
 	c := w.condition("n2")
-	if c.Reason != v1alpha1.ReasonMaintenanceRefused || !strings.Contains(c.Message, "the host n3 is in maintenance (Entering): one host at a time") {
+	if c.Reason != platformv1.ReasonMaintenanceRefused || !strings.Contains(c.Message, "the host n3 is in maintenance (Entering): one host at a time") {
 		t.Fatalf("n2: %+v", c)
 	}
 	w.reconcile("n3")
@@ -679,7 +679,7 @@ func TestMaintenanceEtcdCountsAControllerInMaintenanceAsGone(t *testing.T) {
 	for i := range hosts {
 		hosts[i].Status.ReportedAt = &metav1.Time{Time: now}
 	}
-	hosts[2].Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance}
+	hosts[2].Status.Maintenance = &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseInMaintenance}
 	f := maintenanceFacts{Host: hosts[1], Hosts: hosts, Nodes: nodes, Node: &nodes[1], Now: now}
 	if got := maintenanceEtcdProblems(f); len(got) != 1 || !strings.Contains(got[0], "only 1 of 3") {
 		t.Fatalf("problems %q", got)
@@ -702,7 +702,7 @@ func TestMaintenanceCancelledWhileEntering(t *testing.T) {
 	if len(w.migrations()) != 0 || w.node("n3").Spec.Unschedulable || w.noout[2] {
 		t.Fatalf("cancel: migrations %d, cordoned %v, noout %v", len(w.migrations()), w.node("n3").Spec.Unschedulable, w.noout)
 	}
-	if w.host("n3").Status.Maintenance != nil || w.condition("n3").Reason != v1alpha1.ReasonNotInMaintenance {
+	if w.host("n3").Status.Maintenance != nil || w.condition("n3").Reason != platformv1.ReasonNotInMaintenance {
 		t.Fatalf("status %+v condition %+v", w.host("n3").Status.Maintenance, w.condition("n3"))
 	}
 }
@@ -716,21 +716,21 @@ func TestMaintenanceAskedAgainWhileLeaving(t *testing.T) {
 	for range 3 {
 		w.reconcile("n3")
 	}
-	if !v1alpha1.InMaintenance(w.host("n3")) {
+	if !platformv1.InMaintenance(w.host("n3")) {
 		t.Fatal("in maintenance")
 	}
 	w.down[2] = true
 	w.health, w.checks = "HEALTH_WARN", []string{"OSD_DOWN"}
 	w.setMaintenance("n3", false)
 	w.reconcile("n3")
-	if w.host("n3").Status.Maintenance.Phase != v1alpha1.MaintenancePhaseLeaving || !w.noout[2] {
+	if w.host("n3").Status.Maintenance.Phase != platformv1.MaintenancePhaseLeaving || !w.noout[2] {
 		t.Fatal("leaving, waiting for osd.2")
 	}
 	w.setMaintenance("n3", true)
 	w.reconcile("n3")
 	w.reconcile("n3")
 	host := w.host("n3")
-	if host.Status.Maintenance.Phase != v1alpha1.MaintenancePhaseInMaintenance || !w.node("n3").Spec.Unschedulable || !w.noout[2] {
+	if host.Status.Maintenance.Phase != platformv1.MaintenancePhaseInMaintenance || !w.node("n3").Spec.Unschedulable || !w.noout[2] {
 		t.Fatalf("back in maintenance: %+v", host.Status.Maintenance)
 	}
 }
@@ -746,7 +746,7 @@ func TestMaintenanceStopsOnlyAVMThatAllowsIt(t *testing.T) {
 	w.create(maintVMI("db", "n3", false), machine, launcher)
 	w.setMaintenance("n3", true)
 	w.reconcile("n3")
-	if c := w.condition("n3"); c.Reason != v1alpha1.ReasonMaintenanceRefused || !strings.Contains(c.Message, "vms: tenant-a/db cannot live-migrate") {
+	if c := w.condition("n3"); c.Reason != platformv1.ReasonMaintenanceRefused || !strings.Contains(c.Message, "vms: tenant-a/db cannot live-migrate") {
 		t.Fatalf("condition %+v", c)
 	}
 	machine.SetAnnotations(map[string]string{allowShutdownAnnotation: "true"})
@@ -788,7 +788,7 @@ func TestMaintenanceRetriesAFailedMigrationThreeTimes(t *testing.T) {
 		t.Fatal("no fourth migration")
 	}
 	c := w.condition("n3")
-	if c.Reason != v1alpha1.ReasonEnteringMaintenance || !strings.Contains(c.Message, "tenant-a/web: 3 migrations failed") || !strings.Contains(c.Message, "delete the failed ones to try again") {
+	if c.Reason != platformv1.ReasonEnteringMaintenance || !strings.Contains(c.Message, "tenant-a/web: 3 migrations failed") || !strings.Contains(c.Message, "delete the failed ones to try again") {
 		t.Fatalf("condition %+v", c)
 	}
 }
@@ -806,7 +806,7 @@ func TestMaintenanceReportsThePodsThatAreLeft(t *testing.T) {
 		w.reconcile("n3")
 	}
 	c := w.condition("n3")
-	if c.Reason != v1alpha1.ReasonEnteringMaintenance || !strings.HasSuffix(c.Message, "VMs left 0; pods left 1 (evictions wait for PodDisruptionBudgets): tenant-a/slow") {
+	if c.Reason != platformv1.ReasonEnteringMaintenance || !strings.HasSuffix(c.Message, "VMs left 0; pods left 1 (evictions wait for PodDisruptionBudgets): tenant-a/slow") {
 		t.Fatalf("condition %+v", c)
 	}
 }
@@ -829,7 +829,7 @@ func TestMaintenanceLeavesThePodsThatTolerateTheCordon(t *testing.T) {
 	for range 4 {
 		w.reconcile("n3")
 	}
-	if !v1alpha1.InMaintenance(w.host("n3")) {
+	if !platformv1.InMaintenance(w.host("n3")) {
 		t.Fatalf("condition %+v", w.condition("n3"))
 	}
 	for name, kept := range map[string]bool{"everywhere": true, "cordon": true, "other": false} {
@@ -855,7 +855,7 @@ func TestMaintenanceLeavesAHostThatIsRemovedAlone(t *testing.T) {
 	must(t, w.c.Update(w.ctx, &host))
 	before := len(w.commands)
 	w.reconcile("n3")
-	if !w.node("n3").Spec.Unschedulable || len(w.commands) != before || w.host("n3").Status.Maintenance.Phase != v1alpha1.MaintenancePhaseInMaintenance {
+	if !w.node("n3").Spec.Unschedulable || len(w.commands) != before || w.host("n3").Status.Maintenance.Phase != platformv1.MaintenancePhaseInMaintenance {
 		t.Fatal("a removed host is left alone")
 	}
 }
@@ -870,8 +870,8 @@ func TestMaintenanceWithoutCeph(t *testing.T) {
 	for range 3 {
 		w.reconcile("n3")
 	}
-	if !v1alpha1.InMaintenance(w.host("n3")) || len(w.commands) != 0 {
-		t.Fatalf("in maintenance %v, ceph commands %v", v1alpha1.InMaintenance(w.host("n3")), w.commands)
+	if !platformv1.InMaintenance(w.host("n3")) || len(w.commands) != 0 {
+		t.Fatalf("in maintenance %v, ceph commands %v", platformv1.InMaintenance(w.host("n3")), w.commands)
 	}
 	w.setMaintenance("n3", false)
 	w.reconcile("n3")
@@ -911,10 +911,10 @@ func TestMaintenanceStatusSurvivesOtherWriters(t *testing.T) {
 	other := w.host("n3")
 	other.Status.AgentVersion = "v2"
 	must(t, w.c.Status().Update(w.ctx, &other))
-	entering := &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseEntering, StartedAt: metav1.NewTime(w.now)}
-	must(t, w.r.setStatus(w.ctx, &stale, entering, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "the checks passed"))
+	entering := &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseEntering, StartedAt: metav1.NewTime(w.now)}
+	must(t, w.r.setStatus(w.ctx, &stale, entering, metav1.ConditionFalse, platformv1.ReasonEnteringMaintenance, "the checks passed"))
 	got := w.host("n3")
-	if got.Status.AgentVersion != "v2" || got.Status.Maintenance == nil || w.condition("n3").Reason != v1alpha1.ReasonEnteringMaintenance {
+	if got.Status.AgentVersion != "v2" || got.Status.Maintenance == nil || w.condition("n3").Reason != platformv1.ReasonEnteringMaintenance {
 		t.Fatalf("status %+v", got.Status)
 	}
 
@@ -922,7 +922,7 @@ func TestMaintenanceStatusSurvivesOtherWriters(t *testing.T) {
 	moved := w.host("n3")
 	moved.Status.Maintenance = nil
 	must(t, w.c.Status().Update(w.ctx, &moved))
-	err := w.r.setStatus(w.ctx, &decided, &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance, StartedAt: metav1.NewTime(w.now)}, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, "done")
+	err := w.r.setStatus(w.ctx, &decided, &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseInMaintenance, StartedAt: metav1.NewTime(w.now)}, metav1.ConditionTrue, platformv1.ReasonInMaintenance, "done")
 	if err == nil || !strings.Contains(err.Error(), "changed while the maintenance stepped") {
 		t.Fatalf("a stale step must not be written: %v", err)
 	}

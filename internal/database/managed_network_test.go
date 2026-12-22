@@ -9,15 +9,15 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
 func TestResolveAndRenderManagedProxyPreserveTheTenantEndpoint(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
-		&v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}},
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.tenant-management.enabled"}, Spec: v1alpha1.SettingSpec{Value: "true"}},
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.dns-servers"}, Spec: v1alpha1.SettingSpec{Value: "100.66.0.53"}},
+		&platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.tenant-management.enabled"}, Spec: platformv1.SettingSpec{Value: "true"}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.dns-servers"}, Spec: platformv1.SettingSpec{Value: "100.66.0.53"}},
 		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata"}, Handler: "kata"},
 	).Build()
 	pods, refused, err := resolvePods(context.Background(), c, []string{haproxy}, goldenSubnet())
@@ -46,11 +46,11 @@ func TestResolveAndRenderManagedProxyPreserveTheTenantEndpoint(t *testing.T) {
 
 func TestDatabaseWatchesNetworkAndRuntimeSettings(t *testing.T) {
 	for _, name := range []string{"database.enabled", "network.tenant-management.enabled", "network.tenant-management.managed-cidr", "container.runtime-class"} {
-		if !databaseSetting(&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}}) {
+		if !databaseSetting(&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}}) {
 			t.Fatalf("the database ignores %s", name)
 		}
 	}
-	if databaseSetting(&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "registry.host"}}) {
+	if databaseSetting(&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "registry.host"}}) {
 		t.Fatal("an unrelated setting selects databases")
 	}
 }

@@ -25,8 +25,8 @@ panel_served() {
   expect_equal 401 "$(panel_curl -o /dev/null -w '%{http_code}' "https://console.$HOST/apis/x")" "anonymous API call"
   expect_equal 404 "$(panel_curl -o /dev/null -w '%{http_code}' "https://console.$HOST/healthz")" "health path stays off the public route"
   expect_contains "$(panel_curl -D - -o /dev/null "https://console.$HOST/")" "connect-src 'self' wss://console.$HOST https://upload.$HOST" "content security policy"
-  expect_equal 200 "$(panel_curl -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(cat "$TOKEN_DIR/admin")" "https://api.$HOST/apis/bedrock.cloudyfolks.io/v1alpha1/hosts")" "api pass-through"
-  expect_equal 401 "$(panel_curl -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer junk' "https://api.$HOST/apis/bedrock.cloudyfolks.io/v1alpha1/hosts")" "api with a bad token"
+  expect_equal 200 "$(panel_curl -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(cat "$TOKEN_DIR/admin")" "https://api.$HOST/apis/platform.cloudyfolks.io/v1alpha1/hosts")" "api pass-through"
+  expect_equal 401 "$(panel_curl -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer junk' "https://api.$HOST/apis/platform.cloudyfolks.io/v1alpha1/hosts")" "api with a bad token"
   expect_contains "$(panel_curl "https://api.$HOST/kubeconfig")" "server: https://api.$HOST:6443" "kubeconfig"
   expect_contains "$(panel_curl "https://api.$HOST/ca.crt")" "BEGIN CERTIFICATE" "platform CA download"
 }

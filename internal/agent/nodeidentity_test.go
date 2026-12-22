@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -114,25 +114,25 @@ func TestAgentCallsStayWithinTheRightsOfTheNodeIdentity(t *testing.T) {
 	t.Cleanup(func() { _ = k8sClient.Delete(ctx, node) })
 	nodeClient := nodeIdentityRESTClient(t)
 
-	createControlPlaneHost(t, identityNode, v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, identityNode, platformv1.RoleControlPlane)
 	own := getHost(t, identityNode)
 	own.Spec.Management.Enabled = true
 	if err := k8sClient.Update(ctx, &own); err != nil {
 		t.Fatal(err)
 	}
-	createCluster(t, v1alpha1.ClusterSpec{})
+	createCluster(t, platformv1.ClusterSpec{})
 
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Node = identityNode
 	deps.Root = t.TempDir()
-	deps.Apply = func(context.Context, hostruntime.Deps, hostruntime.Config) []v1alpha1.StepResult { return nil }
+	deps.Apply = func(context.Context, hostruntime.Deps, hostruntime.Config) []platformv1.StepResult { return nil }
 	deps.Guard = func(context.Context, hostruntime.Deps, hostruntime.Config) error { return nil }
 
 	t.Run("Tick reads own Host and the Cluster and writes the Host status", func(t *testing.T) {
 		if err := Tick(ctx, nodeClient, deps); err != nil {
 			t.Fatal(err)
 		}
-		if cond := requireCondition(t, identityNode, v1alpha1.ConditionManagementApplied); cond.Status != metav1.ConditionTrue {
+		if cond := requireCondition(t, identityNode, platformv1.ConditionManagementApplied); cond.Status != metav1.ConditionTrue {
 			t.Fatalf("condition %+v", cond)
 		}
 	})

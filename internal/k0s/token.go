@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type Token struct {
@@ -34,7 +34,7 @@ type Token struct {
 	JoinCIDR    string `json:"joinCIDR,omitempty"`
 	// TenantLegs are the tenant legs of the cluster. The join preflight
 	// refuses a host that cannot guard them.
-	TenantLegs []v1alpha1.TenantLegSpec `json:"tenantLegs,omitempty"`
+	TenantLegs []platformv1.TenantLegSpec `json:"tenantLegs,omitempty"`
 }
 
 func EncodeToken(t Token) (string, error) {

@@ -3,6 +3,8 @@ package tenancy
 import (
 	"testing"
 
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+
 	authorizationv1 "k8s.io/api/authorization/v1"
 )
 
@@ -36,11 +38,11 @@ func TestProjectRolesCannotReachTheRegistryNamespace(t *testing.T) {
 
 func TestProjectRolesCoverBothRegistryKinds(t *testing.T) {
 	c := projectRoleEnv(t)
-	const bedrock = "bedrock.cloudyfolks.io"
+
 	for _, resource := range []string{"registries", "registrycredentials"} {
-		read := authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: "get", Namespace: "acme-shop"}
-		write := authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: "create", Namespace: "acme-shop"}
-		status := authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Subresource: "status", Verb: "update", Namespace: "acme-shop"}
+		read := authorizationv1.ResourceAttributes{Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Verb: "get", Namespace: "acme-shop"}
+		write := authorizationv1.ResourceAttributes{Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Verb: "create", Namespace: "acme-shop"}
+		status := authorizationv1.ResourceAttributes{Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Subresource: "status", Verb: "update", Namespace: "acme-shop"}
 		for user, want := range map[string][2]bool{"bedrock:vera": {true, false}, "bedrock:eddie": {true, true}, "bedrock:olga": {true, true}} {
 			if allowed(t, c, user, read) != want[0] || allowed(t, c, user, write) != want[1] {
 				t.Errorf("%s on %s: want read %v write %v", user, resource, want[0], want[1])

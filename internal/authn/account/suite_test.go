@@ -20,7 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
@@ -44,7 +45,7 @@ func startTestEnv(t *testing.T) client.Client {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
@@ -105,11 +106,11 @@ func create(t *testing.T, c client.Client, objects ...client.Object) {
 	}
 }
 
-func createUser(t *testing.T, h harness, username, source string) *v1alpha1.User {
+func createUser(t *testing.T, h harness, username, source string) *iamv1.User {
 	t.Helper()
-	user := &v1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.UserObjectName(username), Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.UserSpec{Username: username, DisplayName: "User " + username, Email: username + "@example.test", Source: source, Methods: []string{v1alpha1.MethodPassword}},
+	user := &iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: iamv1.UserObjectName(username), Namespace: release.SystemNamespace},
+		Spec:       iamv1.UserSpec{Username: username, DisplayName: "User " + username, Email: username + "@example.test", Source: source, Methods: []string{iamv1.MethodPassword}},
 	}
 	create(t, h.client, user)
 	if err := methods.SetPassword(context.Background(), h.client, rand.Reader, *user, testPassword); err != nil {
@@ -118,7 +119,7 @@ func createUser(t *testing.T, h harness, username, source string) *v1alpha1.User
 	return user
 }
 
-func loginAs(t *testing.T, h harness, user *v1alpha1.User) string {
+func loginAs(t *testing.T, h harness, user *iamv1.User) string {
 	t.Helper()
 	cookie, err := h.store.CreateSession(context.Background(), methods.Subject{User: *user, AMR: []string{"pwd"}}, "test-agent", "203.0.113.1")
 	if err != nil {

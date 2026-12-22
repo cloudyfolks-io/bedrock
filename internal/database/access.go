@@ -12,7 +12,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
 	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
@@ -34,10 +35,10 @@ type Engine struct {
 	Timeout time.Duration
 }
 
-type EngineFactory func(ctx context.Context, db v1alpha1.Database) (Engine, error)
+type EngineFactory func(ctx context.Context, db databasev1.Database) (Engine, error)
 
 func NewEngineFactory(reader client.Reader, base exec.Runner) EngineFactory {
-	return func(ctx context.Context, db v1alpha1.Database) (Engine, error) {
+	return func(ctx context.Context, db databasev1.Database) (Engine, error) {
 		cfg, err := LoadConfig(ctx, reader)
 		if err != nil {
 			return Engine{}, err
@@ -67,8 +68,8 @@ func readyOutcome() accessOutcome {
 	return accessOutcome{reason: ReasonReady, message: "the engine matches the object", requeue: readyRequeue}
 }
 
-func resolveDatabase(ctx context.Context, c client.Reader, namespace, name string) (v1alpha1.Database, *accessOutcome, error) {
-	var db v1alpha1.Database
+func resolveDatabase(ctx context.Context, c client.Reader, namespace, name string) (databasev1.Database, *accessOutcome, error) {
+	var db databasev1.Database
 	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &db)
 	switch {
 	case apierrors.IsNotFound(err):
@@ -113,7 +114,7 @@ func updateStatus[T client.Object](ctx context.Context, c client.Client, key cli
 		if statusEqual(current, desired) {
 			return nil
 		}
-		return c.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Status().Update(ctx, desired, client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }
 
@@ -122,7 +123,7 @@ func readyCondition(outcome accessOutcome, generation int64) metav1.Condition {
 	if outcome.ready() {
 		status = metav1.ConditionTrue
 	}
-	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: status, Reason: outcome.reason, Message: outcome.message, ObservedGeneration: generation}
+	return metav1.Condition{Type: commonv1.ConditionReady, Status: status, Reason: outcome.reason, Message: outcome.message, ObservedGeneration: generation}
 }
 
 func result(outcome accessOutcome) ctrl.Result {

@@ -10,14 +10,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
 func healthCheckClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
@@ -25,7 +26,7 @@ func healthCheckClient(t *testing.T, objects ...client.Object) client.Client {
 
 func healthCheckSetting(t *testing.T, c client.Client) (string, bool) {
 	t.Helper()
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := c.Get(context.Background(), client.ObjectKey{Name: network.SettingDefaultHealthCheck}, &setting)
 	if apierrors.IsNotFound(err) {
 		return "", false
@@ -51,7 +52,7 @@ func TestFreshInstallChecksOmittedTCPListeners(t *testing.T) {
 }
 
 func TestInitOnAnInstalledClusterKeepsTheHealthCheckDefault(t *testing.T) {
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}}
 	c := healthCheckClient(t, cluster)
 	if err := recordFreshInstallHealthCheck(context.Background(), c); err != nil {
 		t.Fatal(err)
@@ -66,7 +67,7 @@ func TestInitOnAnInstalledClusterKeepsTheHealthCheckDefault(t *testing.T) {
 }
 
 func TestFreshInstallKeepsAnExplicitHealthCheckDefault(t *testing.T) {
-	explicit := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: network.SettingDefaultHealthCheck}, Spec: v1alpha1.SettingSpec{Value: "false"}}
+	explicit := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: network.SettingDefaultHealthCheck}, Spec: platformv1.SettingSpec{Value: "false"}}
 	c := healthCheckClient(t, explicit)
 	if err := recordFreshInstallHealthCheck(context.Background(), c); err != nil {
 		t.Fatal(err)

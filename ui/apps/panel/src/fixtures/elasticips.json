@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "network.cloudyfolks.io/v1alpha1",
   "kind": "ElasticIPList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "network.cloudyfolks.io/v1alpha1",
       "kind": "ElasticIP",
       "metadata": {
         "name": "web-ip",

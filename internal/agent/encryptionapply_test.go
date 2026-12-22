@@ -14,7 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
@@ -47,9 +47,9 @@ func encryptionSecretJSON(t *testing.T, content []byte) string {
 
 func newApplyFixture(t *testing.T, node string, current, target []byte, grant string) applyFixture {
 	t.Helper()
-	h := hostWithRole(node, v1alpha1.RoleControlPlane)
+	h := hostWithRole(node, platformv1.RoleControlPlane)
 	if grant != "" {
-		h.Annotations = map[string]string{v1alpha1.AnnotationEncryptionApply: grant}
+		h.Annotations = map[string]string{platformv1.AnnotationEncryptionApply: grant}
 	}
 	if err := k8sClient.Create(context.Background(), &h); err != nil {
 		t.Fatal(err)
@@ -146,7 +146,7 @@ func TestApplyEncryptionWritesTheFileAndRestartsOnce(t *testing.T) {
 	if err := ApplyEncryption(context.Background(), k8sClient, f.deps, noReport); err != nil || *f.restart != 1 {
 		t.Fatalf("a converged host must not restart again: %v restarts %d", err, *f.restart)
 	}
-	if got := syncEncryptionStatus(f.deps, hostWithRole(f.node, v1alpha1.RoleControlPlane)); got.RestartPending || got.Hash != encryption.Hash(cfg.added) {
+	if got := syncEncryptionStatus(f.deps, hostWithRole(f.node, platformv1.RoleControlPlane)); got.RestartPending || got.Hash != encryption.Hash(cfg.added) {
 		t.Fatalf("status %+v", got)
 	}
 }
@@ -219,8 +219,8 @@ func TestApplyEncryptionFinishesTheRestartOfAWrittenFile(t *testing.T) {
 
 func TestApplyEncryptionIgnoresWorkers(t *testing.T) {
 	cfg := newApplyConfigs(t)
-	h := hostWithRole("worker-enc", v1alpha1.RoleWorkload)
-	h.Annotations = map[string]string{v1alpha1.AnnotationEncryptionApply: encryption.Hash(cfg.added)}
+	h := hostWithRole("worker-enc", platformv1.RoleWorkload)
+	h.Annotations = map[string]string{platformv1.AnnotationEncryptionApply: encryption.Hash(cfg.added)}
 	if err := k8sClient.Create(context.Background(), &h); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestApplyEncryptionDoesNotTrustAnotherNodeToAnswerReadyz(t *testing.T) {
 
 func handledGrant(t *testing.T, f applyFixture) string {
 	t.Helper()
-	return syncEncryptionStatus(f.deps, hostWithRole(f.node, v1alpha1.RoleControlPlane)).HandledGrant
+	return syncEncryptionStatus(f.deps, hostWithRole(f.node, platformv1.RoleControlPlane)).HandledGrant
 }
 
 func TestApplyEncryptionReportsTheGrantItHandled(t *testing.T) {
@@ -268,7 +268,7 @@ func TestApplyEncryptionReportsTheGrantItHandled(t *testing.T) {
 	if err := ApplyEncryption(context.Background(), k8sClient, failed.deps, noReport); err == nil || handledGrant(t, failed) != "" {
 		t.Fatalf("a failure is reported by the failed hash only: %v handled %q", err, handledGrant(t, failed))
 	}
-	if got := syncEncryptionStatus(failed.deps, hostWithRole(failed.node, v1alpha1.RoleControlPlane)); got.FailedHash != encryption.Hash(cfg.removed) {
+	if got := syncEncryptionStatus(failed.deps, hostWithRole(failed.node, platformv1.RoleControlPlane)); got.FailedHash != encryption.Hash(cfg.removed) {
 		t.Fatalf("status %+v", got)
 	}
 }

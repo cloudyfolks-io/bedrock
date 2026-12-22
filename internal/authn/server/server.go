@@ -25,7 +25,9 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/account"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
@@ -222,7 +224,7 @@ func sessionBound(reader client.Reader, allowSAxess bool, next http.Handler) htt
 			httpjson.WriteError(w, http.StatusBadRequest, "invalid_request")
 			return
 		}
-		var request v1alpha1.AuthRequest
+		var request iamv1.AuthRequest
 		err = reader.Get(r.Context(), client.ObjectKey{Namespace: release.SystemNamespace, Name: id}, &request)
 		switch {
 		case apierrors.IsNotFound(err):
@@ -298,7 +300,7 @@ func uncachedClient(cfg *rest.Config) (client.Client, error) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
 	return client.New(cfg, client.Options{Scheme: scheme})
@@ -309,7 +311,7 @@ func cookieKey(ctx context.Context, c client.Client, random io.Reader) ([cookieK
 	if _, err := io.ReadFull(random, fresh); err != nil {
 		return [cookieKeyLength]byte{}, err
 	}
-	if err := c.Create(ctx, cookieKeyObject(fresh), client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil && !apierrors.IsAlreadyExists(err) {
+	if err := c.Create(ctx, cookieKeyObject(fresh), client.FieldOwner(iamv1.AuthnFieldManager)); err != nil && !apierrors.IsAlreadyExists(err) {
 		return [cookieKeyLength]byte{}, err
 	}
 	var stored corev1.Secret
@@ -329,9 +331,9 @@ func cookieKeyObject(value []byte) *corev1.Secret {
 			Name:      cookieKeySecret,
 			Namespace: release.SystemNamespace,
 			Labels: map[string]string{
-				v1alpha1.LabelAuthn: "true",
-				v1alpha1.LabelKind:  "CookieKey",
-				v1alpha1.LabelName:  cookieKeySecret,
+				commonv1.LabelAuthn: "true",
+				commonv1.LabelKind:  "CookieKey",
+				commonv1.LabelName:  cookieKeySecret,
 			},
 		},
 		Type: corev1.SecretTypeOpaque,
@@ -378,8 +380,8 @@ func rootsWith(caBundle []byte) *x509.CertPool {
 	return roots
 }
 
-func providerSecret(reader client.Reader) func(context.Context, v1alpha1.IdentityProvider) (string, error) {
-	return func(ctx context.Context, provider v1alpha1.IdentityProvider) (string, error) {
+func providerSecret(reader client.Reader) func(context.Context, iamv1.IdentityProvider) (string, error) {
+	return func(ctx context.Context, provider iamv1.IdentityProvider) (string, error) {
 		var stored corev1.Secret
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: provider.Spec.SecretRef}, &stored); err != nil {
 			return "", err

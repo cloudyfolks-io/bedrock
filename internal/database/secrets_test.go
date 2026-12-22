@@ -11,7 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
@@ -19,11 +20,11 @@ func testProject(namespace string) Project {
 	return Project{Namespace: namespace, Tenant: "acme", Name: "web"}
 }
 
-func storedDatabase(t *testing.T, c client.Client, edit func(*v1alpha1.Database)) (*v1alpha1.Database, Project) {
+func storedDatabase(t *testing.T, c client.Client, edit func(*databasev1.Database)) (*databasev1.Database, Project) {
 	t.Helper()
 	ensurePlatformNamespace(t, c)
 	namespace := projectNamespace(t, c)
-	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders-" + nextSequence(), Namespace: namespace}, Spec: newSpec()}
+	db := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders-" + nextSequence(), Namespace: namespace}, Spec: newSpec()}
 	if edit != nil {
 		edit(db)
 	}
@@ -58,7 +59,7 @@ func TestEnsureEngineSecretsIsIdempotentAndKeepsThePasswords(t *testing.T) {
 	if string(again.Data["password"]) != string(app.Data["password"]) {
 		t.Fatal("a second ensure changed the password")
 	}
-	if app.Labels[v1alpha1.LabelKind] != Kind || app.Labels[LabelInstance] != Name(db.UID) || app.Annotations[platform.AnnotationOwnerUID] != string(db.UID) {
+	if app.Labels[commonv1.LabelKind] != Kind || app.Labels[LabelInstance] != Name(db.UID) || app.Annotations[platform.AnnotationOwnerUID] != string(db.UID) {
 		t.Fatalf("labels %v annotations %v", app.Labels, app.Annotations)
 	}
 	if len(app.OwnerReferences) != 0 {
@@ -71,7 +72,7 @@ func TestEnsureEngineSecretsIsIdempotentAndKeepsThePasswords(t *testing.T) {
 
 func TestEnsureEngineSecretsOfARestoreStartUnsynced(t *testing.T) {
 	c := startEnv(t)
-	db, project := storedDatabase(t, c, func(db *v1alpha1.Database) { db.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "old"} })
+	db, project := storedDatabase(t, c, func(db *databasev1.Database) { db.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "old"} })
 	must(t, EnsureEngineSecrets(context.Background(), c, *db, project))
 	state, err := ReadAdmin(context.Background(), c, *db)
 	must(t, err)
@@ -124,7 +125,7 @@ func TestAdminCopyHasTheConnectionFieldsAndOverwritesDrift(t *testing.T) {
 		parsed.Scheme != "postgresql" || parsed.User.Username() != "dbadmin" || password != state.Password || parsed.Host != "10.100.0.7:5432" || parsed.Path != "/app" {
 		t.Fatalf("copy %v", data)
 	}
-	if len(copySecret.OwnerReferences) != 1 || copySecret.OwnerReferences[0].UID != db.UID || copySecret.Labels[v1alpha1.LabelProject] != "web" {
+	if len(copySecret.OwnerReferences) != 1 || copySecret.OwnerReferences[0].UID != db.UID || copySecret.Labels[commonv1.LabelProject] != "web" {
 		t.Fatalf("owner %v labels %v", copySecret.OwnerReferences, copySecret.Labels)
 	}
 
@@ -161,9 +162,9 @@ func TestARestoredMySQLDatabaseTakesTheSystemPasswordsOfItsSource(t *testing.T) 
 	users := map[string][]byte{"root": []byte("source-root"), "operator": []byte("source-operator")}
 	for name, kept := range map[string]string{"live": Suffixed("live-uid", SecretSuperuser), "deleted": TombstoneName("deleted-uid")} {
 		create(t, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: kept, Namespace: PlatformNamespace}, Data: users})
-		db, project := storedDatabase(t, c, func(db *v1alpha1.Database) {
-			db.Spec.Engine = v1alpha1.DatabaseEngineMySQL
-			db.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: name + "-uid"}
+		db, project := storedDatabase(t, c, func(db *databasev1.Database) {
+			db.Spec.Engine = databasev1.DatabaseEngineMySQL
+			db.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: name + "-uid"}
 		})
 		must(t, EnsureEngineSecrets(ctx, c, *db, project))
 		got := getSecret(t, c, PlatformNamespace, Suffixed(db.UID, SecretSuperuser))
@@ -171,9 +172,9 @@ func TestARestoredMySQLDatabaseTakesTheSystemPasswordsOfItsSource(t *testing.T) 
 			t.Errorf("%s source: superuser %v", name, got.Data)
 		}
 	}
-	gone, project := storedDatabase(t, c, func(db *v1alpha1.Database) {
-		db.Spec.Engine = v1alpha1.DatabaseEngineMySQL
-		db.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "gone-uid"}
+	gone, project := storedDatabase(t, c, func(db *databasev1.Database) {
+		db.Spec.Engine = databasev1.DatabaseEngineMySQL
+		db.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "gone-uid"}
 	})
 	if err := EnsureEngineSecrets(ctx, c, *gone, project); !errors.Is(err, ErrSourceUsersGone) {
 		t.Fatalf("err %v", err)

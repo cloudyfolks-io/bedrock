@@ -53,7 +53,7 @@ token_actions() {
 registry_credential() {
   local name=$1 permission=$2
   kubectl -n "$NS" apply -f - <<CREDENTIAL
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: RegistryCredential
 metadata:
   name: $name
@@ -112,7 +112,7 @@ registry_enable() {
 
 registry_project_and_names() {
   kubectl -n "$NS" apply -f - <<REGISTRY
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
 metadata:
   name: images
@@ -128,21 +128,21 @@ REGISTRY
   expect_equal no "$(as_user dana -n bedrock-registry auth can-i get secrets)" "owner reads registry secrets"
   expect_equal no "$(as_user dana -n bedrock-registry auth can-i get pods)" "owner reads registry pods"
   expect_refused "only an administrator may use a reserved registry name" as_user alice -n acme-data apply -f - <<RESERVED
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
 metadata:
   name: library
 spec: {}
 RESERVED
   expect_refused "only an administrator may use a reserved registry name" as_user alice -n acme-data apply -f - <<MIRROR
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
 metadata:
   name: mirror-docker
 spec: {}
 MIRROR
   expect_refused "only an administrator may use the name prefix platform-" as_user alice -n acme-data apply -f - <<PLATFORM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: RegistryCredential
 metadata:
   name: platform-builder
@@ -152,7 +152,7 @@ spec:
   permission: pull
 PLATFORM
   kubectl -n "$NS" apply -f - <<TAKEN
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
 metadata:
   name: duplicate

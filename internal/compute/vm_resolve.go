@@ -12,13 +12,16 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
 	"github.com/cloudyfolks-io/bedrock/internal/images"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
-type resolveStep func(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error)
+type resolveStep func(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error)
 
 func gateOf(reason, format string, args ...any) *Gate {
 	return &Gate{Reason: reason, Message: fmt.Sprintf(format, args...)}
@@ -28,14 +31,14 @@ func notFound(err error) bool {
 	return apierrors.IsNotFound(err) || meta.IsNoMatchError(err)
 }
 
-func EffectiveNetworks(vm v1alpha1.VirtualMachine) []v1alpha1.VMNetwork {
+func EffectiveNetworks(vm computev1.VirtualMachine) []computev1.VMNetwork {
 	if len(vm.Spec.Networks) == 0 {
-		return []v1alpha1.VMNetwork{{SubnetRef: DefaultSubnetName}}
+		return []computev1.VMNetwork{{SubnetRef: DefaultSubnetName}}
 	}
 	return vm.Spec.Networks
 }
 
-func VolumeOwner(vms []v1alpha1.VirtualMachine, volume string) string {
+func VolumeOwner(vms []computev1.VirtualMachine, volume string) string {
 	holder, held := container.VolumeHolder(volume, vms, nil)
 	if !held {
 		return ""
@@ -43,7 +46,7 @@ func VolumeOwner(vms []v1alpha1.VirtualMachine, volume string) string {
 	return holder.Name
 }
 
-func VolumeConsumer(vms []v1alpha1.VirtualMachine, containers []v1alpha1.Container, volume string) string {
+func VolumeConsumer(vms []computev1.VirtualMachine, containers []computev1.Container, volume string) string {
 	holder, held := container.VolumeHolder(volume, vms, containers)
 	switch {
 	case !held:
@@ -54,11 +57,11 @@ func VolumeConsumer(vms []v1alpha1.VirtualMachine, containers []v1alpha1.Contain
 	return holder.Name
 }
 
-func (r *VirtualMachineReconciler) resolve(ctx context.Context, vm v1alpha1.VirtualMachine, labels map[string]string) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) resolve(ctx context.Context, vm computev1.VirtualMachine, labels map[string]string) (RenderInput, *Gate, error) {
 	in := RenderInput{VirtualMachine: vm, Labels: labels}
 	holders := &holderCache{reader: r.Client, namespace: vm.Namespace}
-	withHolders := func(step func(context.Context, v1alpha1.VirtualMachine, RenderInput, *holderCache) (RenderInput, *Gate, error)) resolveStep {
-		return func(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+	withHolders := func(step func(context.Context, computev1.VirtualMachine, RenderInput, *holderCache) (RenderInput, *Gate, error)) resolveStep {
+		return func(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 			return step(ctx, vm, in, holders)
 		}
 	}
@@ -73,11 +76,11 @@ func (r *VirtualMachineReconciler) resolve(ctx context.Context, vm v1alpha1.Virt
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) stepRootImage(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepRootImage(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	if vm.Spec.Image == nil {
 		return in, nil, nil
 	}
-	image, imageOS, gate, err := lookupImage(ctx, r.Client, vm.Namespace, *vm.Spec.Image, v1alpha1.ImageTypeDisk)
+	image, imageOS, gate, err := lookupImage(ctx, r.Client, vm.Namespace, *vm.Spec.Image, computev1.ImageTypeDisk)
 	if err != nil || gate != nil {
 		return in, gate, err
 	}
@@ -85,22 +88,22 @@ func (r *VirtualMachineReconciler) stepRootImage(ctx context.Context, vm v1alpha
 	return in, nil, nil
 }
 
-func lookupImage(ctx context.Context, c client.Client, namespace string, ref v1alpha1.ImageRef, wantType string) (ResolvedImage, *v1alpha1.ImageOS, *Gate, error) {
-	if ref.Scope == v1alpha1.ImageScopeProject {
-		var img v1alpha1.Image
+func lookupImage(ctx context.Context, c client.Client, namespace string, ref commonv1.ImageRef, wantType string) (ResolvedImage, *computev1.ImageOS, *Gate, error) {
+	if ref.Scope == commonv1.ImageScopeProject {
+		var img computev1.Image
 		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, &img); err != nil {
 			return ResolvedImage{}, nil, imageLookupGate(err, ref.Name), ignoreNotFound(err)
 		}
 		return resolveFound(img.Spec, img.Status, namespace, wantType)
 	}
-	var img v1alpha1.ClusterImage
+	var img computev1.ClusterImage
 	if err := c.Get(ctx, client.ObjectKey{Name: ref.Name}, &img); err != nil {
 		return ResolvedImage{}, nil, imageLookupGate(err, ref.Name), ignoreNotFound(err)
 	}
 	return resolveFound(img.Spec, img.Status, images.CatalogNamespace, wantType)
 }
 
-func resolveFound(spec v1alpha1.ImageSpec, status v1alpha1.ImageStatus, namespace, wantType string) (ResolvedImage, *v1alpha1.ImageOS, *Gate, error) {
+func resolveFound(spec computev1.ImageSpec, status computev1.ImageStatus, namespace, wantType string) (ResolvedImage, *computev1.ImageOS, *Gate, error) {
 	image, err := ResolveImage(spec, status, namespace, wantType)
 	if imageErr, ok := err.(ImageError); ok {
 		return ResolvedImage{}, nil, &Gate{Reason: imageErr.Reason, Message: imageErr.Message}, nil
@@ -122,7 +125,7 @@ func ignoreNotFound(err error) error {
 	return err
 }
 
-func (r *VirtualMachineReconciler) stepRootDisk(_ context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepRootDisk(_ context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	if issue := RootDiskIssue(vm.Spec.RootDisk.SizeGi, in.RootImage); issue != nil {
 		return in, &Gate{Reason: issue.Reason, Message: issue.Message}, nil
 	}
@@ -147,7 +150,7 @@ func (h *holderCache) get(ctx context.Context) (volumeHolders, error) {
 	return *h.loaded, nil
 }
 
-func (r *VirtualMachineReconciler) stepRootVolume(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput, holders *holderCache) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepRootVolume(ctx context.Context, vm computev1.VirtualMachine, in RenderInput, holders *holderCache) (RenderInput, *Gate, error) {
 	ref := vm.Spec.RootDisk.VolumeRef
 	if ref == "" {
 		return in, nil, nil
@@ -169,7 +172,7 @@ func (r *VirtualMachineReconciler) stepRootVolume(ctx context.Context, vm v1alph
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) mountedRootClaim(ctx context.Context, vm v1alpha1.VirtualMachine) (string, error) {
+func (r *VirtualMachineReconciler) mountedRootClaim(ctx context.Context, vm computev1.VirtualMachine) (string, error) {
 	instance := emptyOf(kubeVirtVMIGVK)
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), instance)
 	if notFound(err) {
@@ -182,7 +185,7 @@ func (r *VirtualMachineReconciler) mountedRootClaim(ctx context.Context, vm v1al
 }
 
 func (r *VirtualMachineReconciler) busOf(ctx context.Context, namespace, name string) string {
-	var volume v1alpha1.Volume
+	var volume storagev1.Volume
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &volume); err != nil {
 		return ""
 	}
@@ -202,7 +205,7 @@ func rootClaimNameIn(obj *unstructured.Unstructured) string {
 	return ""
 }
 
-func (r *VirtualMachineReconciler) stepCDROMs(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepCDROMs(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	for _, cdrom := range vm.Spec.CDROMs {
 		image, gate, err := r.isoNamed(ctx, vm.Namespace, cdrom.ImageRef)
 		if err != nil || gate != nil {
@@ -214,15 +217,15 @@ func (r *VirtualMachineReconciler) stepCDROMs(ctx context.Context, vm v1alpha1.V
 }
 
 func (r *VirtualMachineReconciler) isoNamed(ctx context.Context, namespace, name string) (ResolvedImage, *Gate, error) {
-	image, _, gate, err := lookupImage(ctx, r.Client, namespace, v1alpha1.ImageRef{Name: name, Scope: v1alpha1.ImageScopeProject}, v1alpha1.ImageTypeISO)
+	image, _, gate, err := lookupImage(ctx, r.Client, namespace, commonv1.ImageRef{Name: name, Scope: commonv1.ImageScopeProject}, computev1.ImageTypeISO)
 	if gate == nil || gate.Reason != ReasonImageNotFound {
 		return image, gate, err
 	}
-	image, _, gate, err = lookupImage(ctx, r.Client, namespace, v1alpha1.ImageRef{Name: name, Scope: v1alpha1.ImageScopeCluster}, v1alpha1.ImageTypeISO)
+	image, _, gate, err = lookupImage(ctx, r.Client, namespace, commonv1.ImageRef{Name: name, Scope: commonv1.ImageScopeCluster}, computev1.ImageTypeISO)
 	return image, gate, err
 }
 
-func (r *VirtualMachineReconciler) stepInstanceType(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepInstanceType(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	if vm.Spec.InstanceType == "" {
 		return in, nil, nil
 	}
@@ -233,7 +236,7 @@ func (r *VirtualMachineReconciler) stepInstanceType(ctx context.Context, vm v1al
 	return in, nil, err
 }
 
-func (r *VirtualMachineReconciler) stepPreference(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepPreference(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	name := EffectivePreference(vm, in.ImageOS)
 	if name == "" {
 		return in, nil, nil
@@ -254,7 +257,7 @@ func (r *VirtualMachineReconciler) stepPreference(ctx context.Context, vm v1alph
 // stepLegacyDiskBus keeps the disk bus of a KubeVirt VM that an older release
 // rendered with KubeVirt's default bus: a new bus renames the boot disk of the
 // guest, and a guest without the driver does not boot.
-func (r *VirtualMachineReconciler) stepLegacyDiskBus(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepLegacyDiskBus(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	existing := emptyOf(kubeVirtVMGVK)
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), existing)
 	if notFound(err) {
@@ -268,13 +271,13 @@ func (r *VirtualMachineReconciler) stepLegacyDiskBus(ctx context.Context, vm v1a
 	return in, nil, nil
 }
 
-func portSecurityOff(network v1alpha1.VMNetwork) bool {
+func portSecurityOff(network computev1.VMNetwork) bool {
 	return network.PortSecurity != nil && !*network.PortSecurity
 }
 
-func (r *VirtualMachineReconciler) stepSubnets(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepSubnets(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	for _, network := range EffectiveNetworks(vm) {
-		var subnet v1alpha1.Subnet
+		var subnet networkv1.Subnet
 		err := r.Client.Get(ctx, client.ObjectKey{Namespace: vm.Namespace, Name: network.SubnetRef}, &subnet)
 		if notFound(err) || (err == nil && SubnetReady(subnet) != nil) {
 			return in, gateOf(ReasonSubnetNotReady, "the subnet %q is not ready", network.SubnetRef), nil
@@ -294,7 +297,7 @@ func (r *VirtualMachineReconciler) stepSubnets(ctx context.Context, vm v1alpha1.
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) primaryDNSServers(ctx context.Context, subnet v1alpha1.Subnet) ([]string, error) {
+func (r *VirtualMachineReconciler) primaryDNSServers(ctx context.Context, subnet networkv1.Subnet) ([]string, error) {
 	if len(subnet.Spec.DNSServers) > 0 {
 		return container.DNSServersOf(subnet, nil), nil
 	}
@@ -305,12 +308,12 @@ func (r *VirtualMachineReconciler) primaryDNSServers(ctx context.Context, subnet
 	return container.DNSServersOf(subnet, cfg.DNSServers), nil
 }
 
-func (r *VirtualMachineReconciler) stepSecurityGroups(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepSecurityGroups(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	for _, nic := range in.NICs {
 		for _, name := range nic.SecurityGroups {
-			var group v1alpha1.SecurityGroup
+			var group networkv1.SecurityGroup
 			err := r.Client.Get(ctx, client.ObjectKey{Namespace: vm.Namespace, Name: name}, &group)
-			if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(group.Status.Conditions, v1alpha1.ConditionReady)) {
+			if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(group.Status.Conditions, commonv1.ConditionReady)) {
 				return in, gateOf(ReasonSecurityGroupNotReady, "the security group %q is not ready", name), nil
 			}
 			if err != nil {
@@ -321,7 +324,7 @@ func (r *VirtualMachineReconciler) stepSecurityGroups(ctx context.Context, vm v1
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) stepDefaultGroup(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepDefaultGroup(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	if !slices.ContainsFunc(in.NICs, func(nic NIC) bool { return len(nic.SecurityGroups) == 0 }) {
 		return in, nil, nil
 	}
@@ -333,11 +336,11 @@ func (r *VirtualMachineReconciler) stepDefaultGroup(ctx context.Context, vm v1al
 	return in, nil, err
 }
 
-func (r *VirtualMachineReconciler) stepSSHKeys(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepSSHKeys(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	for _, name := range vm.Spec.SSHKeys {
-		var key v1alpha1.SSHKey
+		var key computev1.SSHKey
 		err := r.Client.Get(ctx, client.ObjectKey{Namespace: vm.Namespace, Name: name}, &key)
-		if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(key.Status.Conditions, v1alpha1.ConditionReady)) {
+		if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(key.Status.Conditions, commonv1.ConditionReady)) {
 			return in, gateOf(ReasonSSHKeyNotReady, "the SSH key %q is not ready", name), nil
 		}
 		if err != nil {
@@ -352,7 +355,7 @@ func (r *VirtualMachineReconciler) stepSSHKeys(ctx context.Context, vm v1alpha1.
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) stepCloudInit(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepCloudInit(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	var referenced *corev1.Secret
 	if vm.Spec.CloudInit != nil && vm.Spec.CloudInit.SecretRef != "" {
 		var secret corev1.Secret
@@ -375,7 +378,7 @@ func (r *VirtualMachineReconciler) stepCloudInit(ctx context.Context, vm v1alpha
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) stepVolumes(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput, holders *holderCache) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepVolumes(ctx context.Context, vm computev1.VirtualMachine, in RenderInput, holders *holderCache) (RenderInput, *Gate, error) {
 	for _, disk := range vm.Spec.Disks {
 		volume, gate, err := r.attachableVolume(ctx, vm, disk.VolumeRef, holders)
 		if err != nil || gate != nil {
@@ -386,12 +389,12 @@ func (r *VirtualMachineReconciler) stepVolumes(ctx context.Context, vm v1alpha1.
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) attachableVolume(ctx context.Context, vm v1alpha1.VirtualMachine, name string, holders *holderCache) (v1alpha1.Volume, *Gate, error) {
+func (r *VirtualMachineReconciler) attachableVolume(ctx context.Context, vm computev1.VirtualMachine, name string, holders *holderCache) (storagev1.Volume, *Gate, error) {
 	listed, err := holders.get(ctx)
 	if err != nil {
-		return v1alpha1.Volume{}, nil, err
+		return storagev1.Volume{}, nil, err
 	}
-	var volume v1alpha1.Volume
+	var volume storagev1.Volume
 	err = r.Client.Get(ctx, client.ObjectKey{Namespace: vm.Namespace, Name: name}, &volume)
 	if notFound(err) {
 		return volume, gateOf(ReasonVolumeNotFound, "the volume %q does not exist", name), nil
@@ -406,9 +409,9 @@ func (r *VirtualMachineReconciler) attachableVolume(ctx context.Context, vm v1al
 	return volume, gate, err
 }
 
-func (r *VirtualMachineReconciler) usable(ctx context.Context, volume v1alpha1.Volume) (*Gate, error) {
+func (r *VirtualMachineReconciler) usable(ctx context.Context, volume storagev1.Volume) (*Gate, error) {
 	unusable := gateOf(ReasonVolumeNotUsable, "the volume %q is not ready to attach", volume.Name)
-	if !meta.IsStatusConditionTrue(volume.Status.Conditions, v1alpha1.ConditionReady) {
+	if !meta.IsStatusConditionTrue(volume.Status.Conditions, commonv1.ConditionReady) {
 		return unusable, nil
 	}
 	claim := emptyOf(dataVolumeGVK)
@@ -436,7 +439,7 @@ func (r *VirtualMachineReconciler) usable(ctx context.Context, volume v1alpha1.V
 	return nil, nil
 }
 
-func effectiveBus(disk v1alpha1.VMDisk, volume v1alpha1.Volume) string {
+func effectiveBus(disk computev1.VMDisk, volume storagev1.Volume) string {
 	if disk.Bus != "" {
 		return disk.Bus
 	}

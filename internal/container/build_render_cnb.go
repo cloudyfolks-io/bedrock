@@ -5,7 +5,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -35,14 +35,14 @@ fi
 
 type cnbPhase struct {
 	name string
-	auth func(v1alpha1.BuildSpec) bool
+	auth func(computev1.BuildSpec) bool
 	args func(in BuildInput) []string
 }
 
-func always(v1alpha1.BuildSpec) bool { return true }
-func never(v1alpha1.BuildSpec) bool  { return false }
+func always(computev1.BuildSpec) bool { return true }
+func never(computev1.BuildSpec) bool  { return false }
 
-func whenCached(spec v1alpha1.BuildSpec) bool { return spec.Cache.Enabled }
+func whenCached(spec computev1.BuildSpec) bool { return spec.Cache.Enabled }
 
 func cnbPhases() (inits []cnbPhase, exporter cnbPhase) {
 	return []cnbPhase{
@@ -54,11 +54,11 @@ func cnbPhases() (inits []cnbPhase, exporter cnbPhase) {
 		cnbPhase{cnbExporterName, always, exporterArgs}
 }
 
-func appDir(spec v1alpha1.BuildSpec) string {
+func appDir(spec computev1.BuildSpec) string {
 	return path.Join(workspaceDir, valueOrDefault(spec.ContextPath, "."))
 }
 
-func cacheArg(spec v1alpha1.BuildSpec) []string {
+func cacheArg(spec computev1.BuildSpec) []string {
 	if !spec.Cache.Enabled {
 		return nil
 	}

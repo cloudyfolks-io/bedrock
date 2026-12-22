@@ -38,22 +38,22 @@ s3_lists() {
 object_user() {
   local name=$1 permission=$2 buckets=$3
   kubectl -n "$NS" apply -f - <<USER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
-kind: ObjectStorageUser
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: BucketUser
 metadata:
   name: $name
 spec:
   permission: $permission
   buckets: $buckets
 USER
-  wait_condition 300 objectstorageuser "$name" Ready True -n "$NS"
+  wait_condition 300 bucketuser "$name" Ready True -n "$NS"
 }
 
 bucket_manifest() {
   local name=$1 extra=${2:-}
   cat <<BUCKET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
-kind: ObjectStorageBucket
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: Bucket
 metadata:
   name: $name
 spec:
@@ -66,13 +66,13 @@ object_bucket() {
 }
 
 bucket_ready() {
-  wait_condition 300 objectstoragebucket "$2" Ready True -n "$1"
+  wait_condition 300 bucket "$2" Ready True -n "$1"
 }
 
 bucket_removed() {
   local namespace=$1 name=$2
-  kubectl -n "$namespace" delete objectstoragebucket "$name" --wait=false
-  wait_gone 300 objectstoragebucket "$name" -n "$namespace"
+  kubectl -n "$namespace" delete bucket "$name" --wait=false
+  wait_gone 300 bucket "$name" -n "$namespace"
 }
 
 objectstorage_user_and_bucket() {
@@ -86,8 +86,8 @@ objectstorage_user_and_bucket() {
   object_user writer readWrite '[data]'
   object_user all readWrite '[]'
   for user in reader writer all; do
-    expect_equal "$user-s3" "$(kubectl -n "$NS" get objectstorageuser "$user" -o jsonpath='{.status.credentialsSecret}')" "credentials secret of $user"
-    expect_contains "$(kubectl -n "$NS" get objectstorageuser "$user" -o jsonpath='{.status.arn}')" "user/$NS.$user" "principal of $user"
+    expect_equal "$user-s3" "$(kubectl -n "$NS" get bucketuser "$user" -o jsonpath='{.status.credentialsSecret}')" "credentials secret of $user"
+    expect_contains "$(kubectl -n "$NS" get bucketuser "$user" -o jsonpath='{.status.arn}')" "user/$NS.$user" "principal of $user"
     expect_equal "$NS" "$(kubectl -n rook-ceph get cephobjectstoreuser "$NS.$user" -o jsonpath='{.spec.accountRef.name}')" "account of $user"
   done
   expect_equal Ready "$(kubectl -n rook-ceph get cephobjectstoreaccount "$NS" -o jsonpath='{.status.phase}')" "account of the project"
@@ -96,8 +96,8 @@ objectstorage_user_and_bucket() {
   object_bucket "$NS" other
   bucket_ready "$NS" data
   bucket_ready "$NS" other
-  expect_equal "$NS-data" "$(kubectl -n "$NS" get objectstoragebucket data -o jsonpath='{.status.bucketName}')" "bucket name"
-  expect_equal "$rgw_endpoint" "$(kubectl -n "$NS" get objectstoragebucket data -o jsonpath='{.status.endpoint}')" "bucket endpoint"
+  expect_equal "$NS-data" "$(kubectl -n "$NS" get bucket data -o jsonpath='{.status.bucketName}')" "bucket name"
+  expect_equal "$rgw_endpoint" "$(kubectl -n "$NS" get bucket data -o jsonpath='{.status.endpoint}')" "bucket endpoint"
   expect_equal no "$(as_user dana -n rook-ceph auth can-i get secrets)" "owner reads Rook secrets"
   expect_equal no "$(as_user dana -n rook-ceph auth can-i get cephobjectstoreaccounts.ceph.rook.io)" "owner reads accounts"
   names=$(kubectl -n "$NS" get secrets -o name)
@@ -111,7 +111,7 @@ objectstorage_user_and_bucket() {
 
 objectstorage_roundtrip() {
   local bucket
-  bucket=$(kubectl -n "$NS" get objectstoragebucket data -o jsonpath='{.status.bucketName}')
+  bucket=$(kubectl -n "$NS" get bucket data -o jsonpath='{.status.bucketName}')
   s3_job s3-roundtrip writer "$bucket" true
   kubectl -n objectstorage-e2e wait --for=condition=complete job/s3-roundtrip --timeout=300s
   s3_job s3-denied reader "$NS-other" false
@@ -131,15 +131,15 @@ objectstorage_permissions() {
 objectstorage_names() {
   object_bucket acme-data data
   bucket_ready acme-data data
-  expect_equal acme-data-data "$(kubectl -n acme-data get objectstoragebucket data -o jsonpath='{.status.bucketName}')" "same object name in a second project"
+  expect_equal acme-data-data "$(kubectl -n acme-data get bucket data -o jsonpath='{.status.bucketName}')" "same object name in a second project"
   object_bucket acme-data clash "  bucketName: $NS-data"
-  wait_reason 300 objectstoragebucket clash Ready NameTaken -n acme-data
+  wait_reason 300 bucket clash Ready NameTaken -n acme-data
   object_bucket acme-data chosen '  bucketName: acme-chosen-name'
   bucket_ready acme-data chosen
-  expect_equal acme-chosen-name "$(kubectl -n acme-data get objectstoragebucket chosen -o jsonpath='{.status.bucketName}')" "chosen bucket name"
+  expect_equal acme-chosen-name "$(kubectl -n acme-data get bucket chosen -o jsonpath='{.status.bucketName}')" "chosen bucket name"
   bucket_manifest reserved '  bucketName: admin' | expect_refused "only an administrator may use a reserved bucket name" as_user alice -n acme-data apply -f -
   object_bucket acme-data reserved '  bucketName: admin'
-  wait_reason 300 objectstoragebucket reserved Ready NameReserved -n acme-data
+  wait_reason 300 bucket reserved Ready NameReserved -n acme-data
   for name in clash chosen reserved data; do
     bucket_removed acme-data "$name"
   done
@@ -147,21 +147,21 @@ objectstorage_names() {
 
 objectstorage_quota() {
   local over_quota=2097152
-  kubectl -n "$NS" patch objectstoragebucket data --type merge -p '{"spec":{"quota":{"bytes":"1Mi"}}}'
-  wait_jsonpath 300 1048576/0 -n "$NS" get objectstoragebucket data -o jsonpath="$applied_quota_annotation"
-  wait_condition 300 objectstoragebucket data QuotaApplied True -n "$NS"
+  kubectl -n "$NS" patch bucket data --type merge -p '{"spec":{"quota":{"bytes":"1Mi"}}}'
+  wait_jsonpath 300 1048576/0 -n "$NS" get bucket data -o jsonpath="$applied_quota_annotation"
+  wait_condition 300 bucket data QuotaApplied True -n "$NS"
   S3_DEBUG=1 expect_refused QuotaExceeded s3_put writer "s3://$NS-data/big.bin" "$over_quota"
-  kubectl -n "$NS" patch objectstoragebucket data --type merge -p '{"spec":{"quota":null}}'
-  wait_jsonpath 300 "" -n "$NS" get objectstoragebucket data -o jsonpath="$applied_quota_annotation"
+  kubectl -n "$NS" patch bucket data --type merge -p '{"spec":{"quota":null}}'
+  wait_jsonpath 300 "" -n "$NS" get bucket data -o jsonpath="$applied_quota_annotation"
   retry_until 120 s3_put writer "s3://$NS-data/big.bin" "$over_quota"
 }
 
 objectstorage_suspend() {
   retry_until 120 s3_lists writer "s3://$NS-data"
-  kubectl -n "$NS" patch objectstorageuser writer --type merge -p '{"spec":{"suspended":true}}'
+  kubectl -n "$NS" patch bucketuser writer --type merge -p '{"spec":{"suspended":true}}'
   wait_jsonpath 300 '[]' -n rook-ceph get cephobjectstoreuser "$NS.writer" -o jsonpath='{.spec.opMask}'
   retry_until 180 objectstorage_scope_blocked writer
-  kubectl -n "$NS" patch objectstorageuser writer --type merge -p '{"spec":{"suspended":false}}'
+  kubectl -n "$NS" patch bucketuser writer --type merge -p '{"spec":{"suspended":false}}'
   wait_jsonpath 300 "" -n rook-ceph get cephobjectstoreuser "$NS.writer" -o jsonpath='{.spec.opMask}'
   retry_until 180 s3_get writer "s3://$NS-data/hello.txt"
 }
@@ -179,10 +179,10 @@ objectstorage_force_destroy() {
   retry_until 120 s3_put all "s3://$NS-guarded/one.txt"
   bucket_removed "$NS" scratch
   S3_DEBUG=1 expect_refused NoSuchBucket s3_lists all "s3://$NS-scratch"
-  kubectl -n "$NS" delete objectstoragebucket guarded --wait=false
-  wait_reason 300 objectstoragebucket guarded Ready NotEmpty -n "$NS"
-  kubectl -n "$NS" patch objectstoragebucket guarded --type merge -p '{"spec":{"forceDestroy":true}}'
-  wait_gone 300 objectstoragebucket guarded -n "$NS"
+  kubectl -n "$NS" delete bucket guarded --wait=false
+  wait_reason 300 bucket guarded Ready NotEmpty -n "$NS"
+  kubectl -n "$NS" patch bucket guarded --type merge -p '{"spec":{"forceDestroy":true}}'
+  wait_gone 300 bucket guarded -n "$NS"
 }
 
 objectstorage_serves_host() {
@@ -191,12 +191,12 @@ objectstorage_serves_host() {
 
 objectstorage_public_host() {
   kubectl patch setting objectstorage.public-host --type merge -p "{\"spec\":{\"value\":\"s3.$HOST\"}}"
-  wait_jsonpath 300 "https://s3.$HOST" -n "$NS" get objectstoragebucket data -o jsonpath='{.status.endpoint}'
+  wait_jsonpath 300 "https://s3.$HOST" -n "$NS" get bucket data -o jsonpath='{.status.endpoint}'
   wait_not_empty 300 -n rook-ceph get certificate objectstorage-public -o jsonpath='{.metadata.name}'
   wait_not_empty 300 -n rook-ceph get ingressroute objectstorage-public -o jsonpath='{.metadata.name}'
   retry_until 120 objectstorage_serves_host "s3.$HOST"
   kubectl patch setting objectstorage.public-host --type merge -p '{"spec":{"value":""}}'
-  wait_jsonpath 300 "$rgw_endpoint" -n "$NS" get objectstoragebucket data -o jsonpath='{.status.endpoint}'
+  wait_jsonpath 300 "$rgw_endpoint" -n "$NS" get bucket data -o jsonpath='{.status.endpoint}'
   wait_gone 300 certificate objectstorage-public -n rook-ceph
   wait_jsonpath 900 Ready -n rook-ceph get cephobjectstore bedrock-rgw -o jsonpath='{.status.phase}'
 }

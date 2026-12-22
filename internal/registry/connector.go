@@ -8,7 +8,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/harbor"
 )
@@ -50,7 +50,7 @@ func (c Connector) AdminPassword(ctx context.Context) (string, bool, error) {
 }
 
 func (c Connector) addonEnabled(ctx context.Context) (bool, error) {
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	err := c.Client.Get(ctx, client.ObjectKey{Name: addons.Registry}, &addon)
 	if apierrors.IsNotFound(err) {
 		return false, nil

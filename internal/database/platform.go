@@ -11,14 +11,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
 var operatorNamespaces = []string{"bedrock-system", "cnpg", "ps-operator", "monitoring"}
 
 func platformLabels(kind, name string) map[string]string {
-	return map[string]string{v1alpha1.LabelKind: kind, v1alpha1.LabelName: name}
+	return map[string]string{commonv1.LabelKind: kind, commonv1.LabelName: name}
 }
 
 func NamespaceObject() *corev1.Namespace {
@@ -33,7 +34,7 @@ func QuotaObject(cfg Config) *corev1.ResourceQuota {
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ResourceQuota"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name: QuotaName, Namespace: PlatformNamespace, Labels: platformLabels("ResourceQuota", QuotaName),
-			Annotations: map[string]string{v1alpha1.DatabaseQuotaMaxUtilization: strconv.FormatFloat(cfg.MaxUtilization, 'g', -1, 64)},
+			Annotations: map[string]string{databasev1.DatabaseQuotaMaxUtilization: strconv.FormatFloat(cfg.MaxUtilization, 'g', -1, 64)},
 		},
 		Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{
 			corev1.ResourceRequestsCPU:    cfg.CapacityCPU,
@@ -79,19 +80,19 @@ func OperatorRoleBindingObject() *rbacv1.RoleBinding {
 }
 
 func EnsurePlatform(ctx context.Context, c client.Client, cfg Config) error {
-	if err := ssa.Apply(ctx, c, NamespaceObject(), v1alpha1.DatabaseFieldManager); err != nil {
+	if err := ssa.Apply(ctx, c, NamespaceObject(), databasev1.DatabaseFieldManager); err != nil {
 		return err
 	}
-	if err := ssa.Apply(ctx, c, QuotaObject(cfg), v1alpha1.DatabaseFieldManager); err != nil {
+	if err := ssa.Apply(ctx, c, QuotaObject(cfg), databasev1.DatabaseFieldManager); err != nil {
 		return err
 	}
-	if err := ssa.Apply(ctx, c, OperatorRoleObject(), v1alpha1.DatabaseFieldManager); err != nil {
+	if err := ssa.Apply(ctx, c, OperatorRoleObject(), databasev1.DatabaseFieldManager); err != nil {
 		return err
 	}
-	if err := ssa.Apply(ctx, c, OperatorRoleBindingObject(), v1alpha1.DatabaseFieldManager); err != nil {
+	if err := ssa.Apply(ctx, c, OperatorRoleBindingObject(), databasev1.DatabaseFieldManager); err != nil {
 		return err
 	}
-	return ssa.Apply(ctx, c, EnginesPolicyObject(), v1alpha1.DatabaseFieldManager)
+	return ssa.Apply(ctx, c, EnginesPolicyObject(), databasev1.DatabaseFieldManager)
 }
 
 type Refusal struct {

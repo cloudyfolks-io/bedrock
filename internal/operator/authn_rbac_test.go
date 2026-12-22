@@ -18,7 +18,8 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func applyManifest(t *testing.T, ctx context.Context, c client.Client, path string) {
@@ -81,7 +82,7 @@ func labeledAuthnSecret(name string) *corev1.Secret {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: "bedrock-system",
-			Labels:    map[string]string{v1alpha1.LabelAuthn: "true", v1alpha1.LabelKind: "Credential", v1alpha1.LabelName: name},
+			Labels:    map[string]string{commonv1.LabelAuthn: "true", commonv1.LabelKind: "Credential", commonv1.LabelName: name},
 		},
 		Data: map[string][]byte{"hash": []byte("x")},
 	}
@@ -122,7 +123,7 @@ func TestAuthnSecretPolicy(t *testing.T) {
 	}
 
 	unlabel := good.DeepCopy()
-	delete(unlabel.Labels, v1alpha1.LabelAuthn)
+	delete(unlabel.Labels, commonv1.LabelAuthn)
 	if err := authn.Update(ctx, unlabel); !apierrors.IsForbidden(err) {
 		t.Fatalf("removing the label must be refused, got %v", err)
 	}
@@ -161,5 +162,42 @@ func TestAgentReadsAuthnFiles(t *testing.T) {
 	var other corev1.ConfigMap
 	if err := node.Get(ctx, client.ObjectKey{Namespace: "bedrock-system", Name: "other-config"}, &other); !apierrors.IsForbidden(err) {
 		t.Fatalf("a node must not read any other object in bedrock-system, got %v", err)
+	}
+}
+
+func TestAgentUpdatesOnlyItsOwnHostStatus(t *testing.T) {
+	admin, cfg := StartTestEnv(t)
+	ctx := context.Background()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-system"}}); err != nil {
+		t.Fatal(err)
+	}
+	applyManifest(t, ctx, admin, filepath.Join("..", "..", "manifests", "90-bedrock", "agent-rbac.yaml"))
+	for _, name := range []string{"x", "y"} {
+		if err := admin.Create(ctx, &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node := impersonateAs(t, cfg, "system:node:x", []string{"system:nodes", "system:authenticated"})
+
+	update := func(name string, opts ...client.SubResourceUpdateOption) error {
+		var host platformv1.Host
+		if err := node.Get(ctx, client.ObjectKey{Name: name}, &host); err != nil {
+			t.Fatal(err)
+		}
+		host.Status.ObservedGeneration++
+		return node.Status().Update(ctx, &host, opts...)
+	}
+	// the API server enforces a new policy only after a moment
+	deadline := time.Now().Add(20 * time.Second)
+	err := update("y", client.DryRunAll)
+	for err == nil && time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+		err = update("y", client.DryRunAll)
+	}
+	if !apierrors.IsInvalid(err) {
+		t.Fatalf("a node must not update the status of another Host, got %v", err)
+	}
+	if err := update("x"); err != nil {
+		t.Fatalf("a node must update the status of its own Host: %v", err)
 	}
 }

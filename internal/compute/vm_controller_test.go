@@ -20,11 +20,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
-func noMutation(*v1alpha1.VirtualMachine) {}
+func noMutation(*computev1.VirtualMachine) {}
 
 func TestVMRendersUnderlyingObjects(t *testing.T) {
 	c, _ := startEnv(t)
@@ -32,7 +36,7 @@ func TestVMRendersUnderlyingObjects(t *testing.T) {
 	createVM(t, c, ns, "web-1", noMutation)
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	vm := getVM(t, c, ns, "web-1")
-	want := v1alpha1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
+	want := commonv1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
 	kubeVirt := requirePresent(t, c, kubeVirtVMGVK, ns, "web-1")
 	root := requirePresent(t, c, dataVolumeGVK, ns, "web-1-root")
 	var secret corev1.Secret
@@ -53,7 +57,7 @@ func TestVMRendersUnderlyingObjects(t *testing.T) {
 	if !managed {
 		t.Error("the KubeVirt VM has no bedrock-compute field manager")
 	}
-	var alice v1alpha1.SSHKey
+	var alice computev1.SSHKey
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "alice"}, &alice))
 	normalized, _ := AuthorizedKey(alice.Spec.PublicKey)
 	if !strings.Contains(string(secret.Data["userdata"]), normalized) {
@@ -81,13 +85,13 @@ func TestVMOutsideProjectNamespaceIsRefused(t *testing.T) {
 func TestVMRefusesInvalidSpec(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVM(t, c, ns, "scoped", func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.Scheduling = &v1alpha1.VMScheduling{Affinity: &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+	createVM(t, c, ns, "scoped", func(vm *computev1.VirtualMachine) {
+		vm.Spec.Scheduling = &computev1.VMScheduling{Affinity: &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
 			TopologyKey: "kubernetes.io/hostname", NamespaceSelector: &metav1.LabelSelector{},
 		}}}}}
 	})
-	createVM(t, c, ns, "script", func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.CloudInit = &v1alpha1.VMCloudInit{UserData: "#!/bin/bash\necho hi\n"}
+	createVM(t, c, ns, "script", func(vm *computev1.VirtualMachine) {
+		vm.Spec.CloudInit = &computev1.VMCloudInit{UserData: "#!/bin/bash\necho hi\n"}
 	})
 	r := newVMReconciler(c)
 	reconcileVM(t, r, ns, "scoped")
@@ -112,7 +116,7 @@ func TestVMNeverAttachesAnotherNamespace(t *testing.T) {
 		t.Fatalf("network name %q", name)
 	}
 	createVM(t, c, other, "lonely", noMutation)
-	must(t, c.Delete(context.Background(), &v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: other, Name: "default"}}))
+	must(t, c.Delete(context.Background(), &networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: other, Name: "default"}}))
 	reconcileVM(t, r, other, "lonely")
 	requireReason(t, getVM(t, c, other, "lonely"), "SubnetNotReady")
 	requireAbsent(t, c, kubeVirtVMGVK, other, "lonely")
@@ -122,24 +126,24 @@ func TestVMWaitsForImage(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	r := newVMReconciler(c)
-	createVM(t, c, ns, "missing", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "missing", func(vm *computev1.VirtualMachine) {
 		vm.Spec.Image.Name = "ghost-image"
 		vm.Spec.Disks = nil
 	})
 	reconcileVM(t, r, ns, "missing")
 	requireReason(t, getVM(t, c, ns, "missing"), "ImageNotFound")
-	createVM(t, c, ns, "iso", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "iso", func(vm *computev1.VirtualMachine) {
 		vm.Spec.Image.Name = "install-iso"
 		vm.Spec.Disks = nil
 	})
 	reconcileVM(t, r, ns, "iso")
 	requireReason(t, getVM(t, c, ns, "iso"), "ImageWrongType")
-	ensureClusterImage(t, c, "ubuntu-24.04", v1alpha1.ImageTypeDisk, "ubuntu-24-04", v1alpha1.ImagePhaseImporting, 0, "ubuntu")
+	ensureClusterImage(t, c, "ubuntu-24.04", computev1.ImageTypeDisk, "ubuntu-24-04", computev1.ImagePhaseImporting, 0, "ubuntu")
 	createVM(t, c, ns, "web-1", noMutation)
 	reconcileVM(t, r, ns, "web-1")
 	requireReason(t, getVM(t, c, ns, "web-1"), "ImageNotReady")
 	requireAbsent(t, c, kubeVirtVMGVK, ns, "web-1")
-	ensureClusterImage(t, c, "ubuntu-24.04", v1alpha1.ImageTypeDisk, "ubuntu-24-04", v1alpha1.ImagePhaseReady, 3<<30, "ubuntu")
+	ensureClusterImage(t, c, "ubuntu-24.04", computev1.ImageTypeDisk, "ubuntu-24-04", computev1.ImagePhaseReady, 3<<30, "ubuntu")
 	reconcileVM(t, r, ns, "web-1")
 	requirePresent(t, c, kubeVirtVMGVK, ns, "web-1")
 }
@@ -147,7 +151,7 @@ func TestVMWaitsForImage(t *testing.T) {
 func TestVMWaitsForSubnet(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "default"}, &subnet))
 	subnet.Status.Conditions = readyConditions(metav1.ConditionFalse)
 	must(t, c.Status().Update(context.Background(), &subnet))
@@ -162,7 +166,7 @@ func TestVMWaitsForSubnet(t *testing.T) {
 	requireAbsent(t, c, dataVolumeGVK, ns, "web-1-root")
 }
 
-func conditionOf(vm v1alpha1.VirtualMachine, name string) *metav1.Condition {
+func conditionOf(vm computev1.VirtualMachine, name string) *metav1.Condition {
 	for index := range vm.Status.Conditions {
 		if vm.Status.Conditions[index].Type == name {
 			return &vm.Status.Conditions[index]
@@ -174,7 +178,7 @@ func conditionOf(vm v1alpha1.VirtualMachine, name string) *metav1.Condition {
 func TestVMWaitsForSecurityGroup(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = []string{"ghost"} })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = []string{"ghost"} })
 	r := newVMReconciler(c)
 	reconcileVM(t, r, ns, "web-1")
 	requireReason(t, getVM(t, c, ns, "web-1"), "SecurityGroupNotReady")
@@ -191,7 +195,7 @@ func TestVMWaitsForSSHKey(t *testing.T) {
 	r := newVMReconciler(c)
 	for _, key := range []string{"absent", "pending"} {
 		name := "vm-" + key
-		createVM(t, c, ns, name, func(vm *v1alpha1.VirtualMachine) { vm.Spec.SSHKeys = []string{key} })
+		createVM(t, c, ns, name, func(vm *computev1.VirtualMachine) { vm.Spec.SSHKeys = []string{key} })
 		reconcileVM(t, r, ns, name)
 		requireReason(t, getVM(t, c, ns, name), "SSHKeyNotReady")
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name + "-cloudinit"}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
@@ -211,7 +215,7 @@ func TestVMRefusesVolumeInUse(t *testing.T) {
 	requirePresent(t, c, kubeVirtVMGVK, ns, "a")
 	requireReason(t, getVM(t, c, ns, "b"), "VolumeInUse")
 	requireAbsent(t, c, kubeVirtVMGVK, ns, "b")
-	createVM(t, c, ns, "c", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = []v1alpha1.VMDisk{{VolumeRef: "ghost"}} })
+	createVM(t, c, ns, "c", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = []computev1.VMDisk{{VolumeRef: "ghost"}} })
 	reconcileVM(t, r, ns, "c")
 	requireReason(t, getVM(t, c, ns, "c"), "VolumeNotFound")
 }
@@ -223,10 +227,10 @@ func TestVMListsVolumeHoldersOncePerReconcile(t *testing.T) {
 	readyVolume(t, plain, ns, "data3")
 	readyVolume(t, plain, ns, "data4")
 	lists := func(name string, disks ...string) map[string]int {
-		createVM(t, plain, ns, name, func(vm *v1alpha1.VirtualMachine) {
+		createVM(t, plain, ns, name, func(vm *computev1.VirtualMachine) {
 			vm.Spec.Disks = nil
 			for _, disk := range disks {
-				vm.Spec.Disks = append(vm.Spec.Disks, v1alpha1.VMDisk{VolumeRef: disk})
+				vm.Spec.Disks = append(vm.Spec.Disks, computev1.VMDisk{VolumeRef: disk})
 			}
 		})
 		counts := map[string]int{}
@@ -248,21 +252,21 @@ func TestVMListsVolumeHoldersOncePerReconcile(t *testing.T) {
 }
 
 func TestVolumeOwner(t *testing.T) {
-	at := func(name string, minute int, volumes ...string) v1alpha1.VirtualMachine {
-		vm := v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(fixedNow.Add(time.Duration(minute) * time.Minute))}}
+	at := func(name string, minute int, volumes ...string) computev1.VirtualMachine {
+		vm := computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(fixedNow.Add(time.Duration(minute) * time.Minute))}}
 		for _, volume := range volumes {
-			vm.Spec.Disks = append(vm.Spec.Disks, v1alpha1.VMDisk{VolumeRef: volume})
+			vm.Spec.Disks = append(vm.Spec.Disks, computev1.VMDisk{VolumeRef: volume})
 		}
 		return vm
 	}
 	cases := []struct {
 		name string
-		vms  []v1alpha1.VirtualMachine
+		vms  []computev1.VirtualMachine
 		want string
 	}{
-		{"oldest wins", []v1alpha1.VirtualMachine{at("b", 1, "d"), at("a", 2, "d")}, "b"},
-		{"tie by name", []v1alpha1.VirtualMachine{at("b", 1, "d"), at("a", 1, "d")}, "a"},
-		{"none", []v1alpha1.VirtualMachine{at("a", 1, "other")}, ""},
+		{"oldest wins", []computev1.VirtualMachine{at("b", 1, "d"), at("a", 2, "d")}, "b"},
+		{"tie by name", []computev1.VirtualMachine{at("b", 1, "d"), at("a", 1, "d")}, "a"},
+		{"none", []computev1.VirtualMachine{at("a", 1, "other")}, ""},
 		{"empty", nil, ""},
 	}
 	for _, tc := range cases {
@@ -275,7 +279,7 @@ func TestVolumeOwner(t *testing.T) {
 func TestVMRootDiskTooSmall(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.RootDisk.SizeGi = 2 })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.RootDisk.SizeGi = 2 })
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	requireReason(t, getVM(t, c, ns, "web-1"), "RootDiskTooSmall")
 }
@@ -284,9 +288,9 @@ func TestVMInstanceTypeAndPreferenceMustExist(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	r := newVMReconciler(c)
-	createVM(t, c, ns, "no-type", func(vm *v1alpha1.VirtualMachine) { vm.Spec.InstanceType = "u9.none" })
-	createVM(t, c, ns, "no-preference", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Preference = "nope" })
-	createVM(t, c, ns, "from-image", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "no-type", func(vm *computev1.VirtualMachine) { vm.Spec.InstanceType = "u9.none" })
+	createVM(t, c, ns, "no-preference", func(vm *computev1.VirtualMachine) { vm.Spec.Preference = "nope" })
+	createVM(t, c, ns, "from-image", func(vm *computev1.VirtualMachine) {
 		vm.Spec.Preference = ""
 		vm.Spec.Disks = nil
 	})
@@ -304,7 +308,7 @@ func TestVMInstanceTypeAndPreferenceMustExist(t *testing.T) {
 func TestVMUsesTheDefaultSubnet(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks = nil })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Networks = nil })
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	networks, _, _ := unstructured.NestedSlice(requirePresent(t, c, kubeVirtVMGVK, ns, "web-1").Object, "spec", "template", "spec", "networks")
 	if len(networks) != 1 || networks[0].(map[string]any)["name"] != "default" {
@@ -318,8 +322,8 @@ func TestVMUsesTheDefaultSubnet(t *testing.T) {
 func TestVMGateOrder(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	must(t, c.Delete(context.Background(), &v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "default"}}))
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Image.Name = "ghost-image" })
+	must(t, c.Delete(context.Background(), &networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "default"}}))
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Image.Name = "ghost-image" })
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	vm := getVM(t, c, ns, "web-1")
 	requireReason(t, vm, "ImageNotFound")
@@ -331,7 +335,7 @@ func TestVMGateOrder(t *testing.T) {
 func TestVMRunningFalseRendersHalted(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Running = false })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Running = false })
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	if got, _, _ := unstructured.NestedString(requirePresent(t, c, kubeVirtVMGVK, ns, "web-1").Object, "spec", "runStrategy"); got != "Halted" {
 		t.Fatalf("runStrategy %q", got)
@@ -342,7 +346,7 @@ func TestVMReadsCloudInitSecretRef(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createObject(t, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "init"}, Data: map[string][]byte{"userdata": []byte("#cloud-config\nhostname: from-secret\n")}})
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.CloudInit = &v1alpha1.VMCloudInit{SecretRef: "init"} })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.CloudInit = &computev1.VMCloudInit{SecretRef: "init"} })
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	var secret corev1.Secret
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "web-1-cloudinit"}, &secret))
@@ -431,9 +435,9 @@ func TestPVCsCarryTheOwnerLabels(t *testing.T) {
 	createPVC(t, c, ns, "web-1-root", 40, "block")
 	createPVC(t, c, ns, "web-1-cdrom-0", 1, "block")
 	createPVC(t, c, ns, "other", 1, "block")
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.CDROMs = []v1alpha1.VMCDROM{{ImageRef: "install-iso"}} })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.CDROMs = []computev1.VMCDROM{{ImageRef: "install-iso"}} })
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
-	want := v1alpha1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
+	want := commonv1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
 	for _, name := range []string{"web-1-root", "web-1-cdrom-0"} {
 		var pvc corev1.PersistentVolumeClaim
 		must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, &pvc))
@@ -495,7 +499,7 @@ func TestRunningPodGetsSecurityGroupChange(t *testing.T) {
 func TestVMIgnoresElasticIPRef(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].ElasticIPRef = "ghost" })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].ElasticIPRef = "ghost" })
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	requirePresent(t, c, kubeVirtVMGVK, ns, "web-1")
 	if got := getVM(t, c, ns, "web-1").Status.ElasticIP; got != "" {
@@ -533,9 +537,9 @@ func TestVMApplyFailureIsReported(t *testing.T) {
 func TestVMRefusesAClaimOfAnotherOwner(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	newVolume(t, c, ns, "web-1-root", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "web-1-root", func(v *storagev1.Volume) {})
 	volume := reconcileVolume(t, c, ns, "web-1-root")
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = nil })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = nil })
 	result := reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	requireReason(t, getVM(t, c, ns, "web-1"), "NameConflict")
 	if result.RequeueAfter != 30*time.Second {
@@ -543,7 +547,7 @@ func TestVMRefusesAClaimOfAnotherOwner(t *testing.T) {
 	}
 	claim := requirePresent(t, c, dataVolumeGVK, ns, "web-1-root")
 	refs := claim.GetOwnerReferences()
-	if len(refs) != 1 || refs[0].UID != volume.UID || claim.GetLabels()[v1alpha1.LabelKind] != "Volume" {
+	if len(refs) != 1 || refs[0].UID != volume.UID || claim.GetLabels()[commonv1.LabelKind] != "Volume" {
 		t.Fatalf("the claim was taken over: %+v", claim.Object["metadata"])
 	}
 	requireAbsent(t, c, kubeVirtVMGVK, ns, "web-1")
@@ -567,17 +571,17 @@ func TestVMRefusesAForeignSecretAndMachine(t *testing.T) {
 func TestVolumeRefusesAClaimOfAnotherOwner(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVM(t, c, ns, "a", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = nil })
+	createVM(t, c, ns, "a", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = nil })
 	reconcileVM(t, newVMReconciler(c), ns, "a")
 	vm := getVM(t, c, ns, "a")
-	newVolume(t, c, ns, "a-root", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "a-root", func(v *storagev1.Volume) {})
 	volume := reconcileVolume(t, c, ns, "a-root")
 	requireVolumeReason(t, volume, "NameConflict")
 	claim := requirePresent(t, c, dataVolumeGVK, ns, "a-root")
 	if refs := claim.GetOwnerReferences(); len(refs) != 1 || refs[0].UID != vm.UID {
 		t.Fatalf("the claim was taken over: %+v", refs)
 	}
-	if claim.GetLabels()[v1alpha1.LabelKind] != "VirtualMachine" {
+	if claim.GetLabels()[commonv1.LabelKind] != "VirtualMachine" {
 		t.Fatalf("labels %+v", claim.GetLabels())
 	}
 }
@@ -586,7 +590,7 @@ func TestVMWaitsForTheDefaultSecurityGroup(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	must(t, c.Delete(context.Background(), emptyNamed(fabricGroupGVK, network.DefaultSecurityGroupName(ns))))
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = nil })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = nil })
 	r := newVMReconciler(c)
 	result := reconcileVM(t, r, ns, "web-1")
 	vm := getVM(t, c, ns, "web-1")
@@ -620,13 +624,13 @@ func TestVMDoesNotAttachAClaimOfAnotherOwner(t *testing.T) {
 	for _, claim := range []string{"a-root", "a-cdrom-0"} {
 		ns := seedPlatform(t, c)
 		r := newVMReconciler(c)
-		createVM(t, c, ns, "a", func(vm *v1alpha1.VirtualMachine) {
+		createVM(t, c, ns, "a", func(vm *computev1.VirtualMachine) {
 			vm.Spec.Disks = nil
-			vm.Spec.CDROMs = []v1alpha1.VMCDROM{{ImageRef: "install-iso"}}
+			vm.Spec.CDROMs = []computev1.VMCDROM{{ImageRef: "install-iso"}}
 		})
 		reconcileVM(t, r, ns, "a")
-		newVolume(t, c, ns, claim, func(v *v1alpha1.Volume) {})
-		createVM(t, c, ns, "b", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = []v1alpha1.VMDisk{{VolumeRef: claim}} })
+		newVolume(t, c, ns, claim, func(v *storagev1.Volume) {})
+		createVM(t, c, ns, "b", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = []computev1.VMDisk{{VolumeRef: claim}} })
 		reconcileVM(t, r, ns, "b")
 		requireReason(t, getVM(t, c, ns, "b"), "VolumeNotUsable")
 		reconcileVolume(t, c, ns, claim)
@@ -658,7 +662,7 @@ func foreignKubeVirtMachine(ns, name string) *unstructured.Unstructured {
 	foreign.SetNamespace(ns)
 	foreign.SetName(name)
 	controller := true
-	foreign.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "VirtualMachine", Name: "other", UID: "another-uid", Controller: &controller}})
+	foreign.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: computev1.GroupVersion.String(), Kind: "VirtualMachine", Name: "other", UID: "another-uid", Controller: &controller}})
 	foreign.Object["spec"] = map[string]any{"runStrategy": "Halted", "template": map[string]any{"spec": map[string]any{"domain": map[string]any{"devices": map[string]any{}}}}}
 	return foreign
 }
@@ -723,16 +727,16 @@ func TestVMAdoptsObjectsThatARestoreLeftWithoutOwner(t *testing.T) {
 func setSetting(t *testing.T, c client.Client, name, value string) {
 	t.Helper()
 	ctx := context.Background()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SettingSpec{Value: value}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.SettingSpec{Value: value}}
 	must(t, c.Create(ctx, setting))
 	t.Cleanup(func() { _ = c.Delete(ctx, setting) })
 }
 
-func customSize(cores, memoryMiB int32) func(*v1alpha1.VirtualMachine) {
-	return func(vm *v1alpha1.VirtualMachine) {
+func customSize(cores, memoryMiB int32) func(*computev1.VirtualMachine) {
+	return func(vm *computev1.VirtualMachine) {
 		vm.Spec.InstanceType = ""
 		vm.Spec.Disks = nil
-		vm.Spec.Compute = &v1alpha1.VMCompute{Cores: cores, MemoryMiB: memoryMiB}
+		vm.Spec.Compute = &computev1.VMCompute{Cores: cores, MemoryMiB: memoryMiB}
 	}
 }
 
@@ -758,7 +762,7 @@ func TestVMCustomSizeFollowsThePreferenceTopology(t *testing.T) {
 	ns := seedPlatform(t, c)
 	ensureUnstructured(t, c, preferenceGVK, "by-cores",
 		map[string]any{"cpu": map[string]any{"preferredCPUTopology": "preferCores"}})
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) {
 		customSize(2, 512)(vm)
 		vm.Spec.Preference = "by-cores"
 	})
@@ -791,8 +795,8 @@ func TestVMRootDiskBusDefaultsToVirtioUnlessThePreferenceChooses(t *testing.T) {
 	ensureUnstructured(t, c, preferenceGVK, "sata-disks",
 		map[string]any{"devices": map[string]any{"preferredDiskBus": "sata"}})
 	r := newVMReconciler(c)
-	createVM(t, c, ns, "plain", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = nil })
-	createVM(t, c, ns, "legacy-os", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "plain", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = nil })
+	createVM(t, c, ns, "legacy-os", func(vm *computev1.VirtualMachine) {
 		vm.Spec.Disks = nil
 		vm.Spec.Preference = "sata-disks"
 	})
@@ -810,7 +814,7 @@ func TestVMRenderedByAnOlderReleaseKeepsItsDiskBus(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	r := newVMReconciler(c)
-	createVM(t, c, ns, "web-1", func(*v1alpha1.VirtualMachine) {})
+	createVM(t, c, ns, "web-1", func(*computev1.VirtualMachine) {})
 	reconcileVM(t, r, ns, "web-1")
 	kubeVirt := requirePresent(t, c, kubeVirtVMGVK, ns, "web-1")
 	kubeVirt.SetAnnotations(nil)
@@ -820,7 +824,7 @@ func TestVMRenderedByAnOlderReleaseKeepsItsDiskBus(t *testing.T) {
 		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
 	}
 	vm := getVM(t, c, ns, "web-1")
-	vm.Spec.RootDisk.Bus = v1alpha1.DiskBusVirtio
+	vm.Spec.RootDisk.Bus = computev1.DiskBusVirtio
 	must(t, c.Update(context.Background(), &vm))
 	reconcileVM(t, r, ns, "web-1")
 	if root, cloudInit := renderedDiskBuses(t, c, ns, "web-1"); root != "virtio" || cloudInit != "virtio" {
@@ -873,10 +877,10 @@ func readyVolume(t *testing.T, c client.Client, ns, name string) {
 	reconcileVolume(t, c, ns, name)
 }
 
-func bootFrom(volume string) func(*v1alpha1.VirtualMachine) {
-	return func(vm *v1alpha1.VirtualMachine) {
+func bootFrom(volume string) func(*computev1.VirtualMachine) {
+	return func(vm *computev1.VirtualMachine) {
 		vm.Spec.Image = nil
-		vm.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: volume}
+		vm.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: volume}
 	}
 }
 
@@ -899,7 +903,7 @@ func TestVMBootsFromAVolume(t *testing.T) {
 	}
 	requireReason(t, getVM(t, c, ns, "web-1"), "Starting")
 	volume := reconcileVolume(t, c, ns, "boot1")
-	if volume.Status.AttachedTo != "web-1" || volume.Status.Phase != v1alpha1.VolumePhaseInUse {
+	if volume.Status.AttachedTo != "web-1" || volume.Status.Phase != computev1.VolumePhaseInUse {
 		t.Fatalf("volume status %+v", volume.Status)
 	}
 }
@@ -912,9 +916,9 @@ func TestVMRefusesARootVolumeAnotherVMUses(t *testing.T) {
 	r := newVMReconciler(c)
 	createVM(t, c, ns, "first", bootFrom("boot1"))
 	createVM(t, c, ns, "second", bootFrom("boot1"))
-	createVM(t, c, ns, "third", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "third", func(vm *computev1.VirtualMachine) {
 		bootFrom("boot2")(vm)
-		vm.Spec.Disks = []v1alpha1.VMDisk{{VolumeRef: "boot1"}}
+		vm.Spec.Disks = []computev1.VMDisk{{VolumeRef: "boot1"}}
 	})
 	for _, name := range []string{"first", "second", "third"} {
 		reconcileVM(t, r, ns, name)
@@ -931,7 +935,7 @@ func TestVMRefusesADiskVolumeAsRootOfAnotherVM(t *testing.T) {
 	ns := seedPlatform(t, c)
 	r := newVMReconciler(c)
 	createVM(t, c, ns, "older", noMutation)
-	createVM(t, c, ns, "z-booter", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "z-booter", func(vm *computev1.VirtualMachine) {
 		bootFrom("data1")(vm)
 		vm.Spec.Disks = nil
 	})
@@ -972,7 +976,7 @@ func TestDeletingTheVMKeepsTheRootVolume(t *testing.T) {
 	}
 	must(t, c.Delete(context.Background(), &vm))
 	volume := reconcileVolume(t, c, ns, "boot1")
-	if volume.Status.AttachedTo != "" || volume.Status.Phase != v1alpha1.VolumePhaseAvailable || !volume.DeletionTimestamp.IsZero() {
+	if volume.Status.AttachedTo != "" || volume.Status.Phase != computev1.VolumePhaseAvailable || !volume.DeletionTimestamp.IsZero() {
 		t.Fatalf("volume %+v", volume)
 	}
 	requirePresent(t, c, dataVolumeGVK, ns, "boot1")
@@ -984,7 +988,7 @@ func TestSwappingTheRootVolumeMovesTheClaim(t *testing.T) {
 	readyVolume(t, c, ns, "boot1")
 	readyVolume(t, c, ns, "boot2")
 	r := newVMReconciler(c)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) {
 		bootFrom("boot1")(vm)
 		vm.Spec.Running = false
 	})
@@ -1007,11 +1011,11 @@ func TestSwappingTheRootVolumeMovesTheClaim(t *testing.T) {
 func TestRefsAndOwnerCountTheRootVolume(t *testing.T) {
 	vm := fixtureVM("acme-web", "web-1")
 	vm.Spec.Image = nil
-	vm.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1"}
+	vm.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: "boot1"}
 	if !slices.Contains(Refs(vm), "volume/boot1") {
 		t.Fatalf("refs %v", Refs(vm))
 	}
-	if got := VolumeOwner([]v1alpha1.VirtualMachine{vm}, "boot1"); got != "web-1" {
+	if got := VolumeOwner([]computev1.VirtualMachine{vm}, "boot1"); got != "web-1" {
 		t.Fatalf("owner %q", got)
 	}
 }
@@ -1019,7 +1023,7 @@ func TestRefsAndOwnerCountTheRootVolume(t *testing.T) {
 func TestSnapshotOfARootVolume(t *testing.T) {
 	c, _ := startEnv(t)
 	ns, r := snapshotFixture(t, c, "block", rbdProvisioner, nil)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) {
 		bootFrom("data1")(vm)
 		vm.Spec.Disks = nil
 	})
@@ -1050,7 +1054,7 @@ func TestRootVolumeSwapWaitsForTheInstanceToStop(t *testing.T) {
 	readyVolume(t, c, ns, "boot1")
 	readyVolume(t, c, ns, "boot2")
 	r := newVMReconciler(c)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { bootFrom("boot1")(vm) })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { bootFrom("boot1")(vm) })
 	reconcileVM(t, r, ns, "web-1")
 	vmi := mountingInstance(t, c, ns, "web-1", "boot1")
 	vm := getVM(t, c, ns, "web-1")
@@ -1088,16 +1092,16 @@ func TestVMEvictionStrategyFollowsTheSetting(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	r := newVMReconciler(c)
-	createVM(t, c, ns, "plain", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = nil })
+	createVM(t, c, ns, "plain", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = nil })
 	reconcileVM(t, r, ns, "plain")
 	if got := evictionOf(t, c, ns, "plain"); got != "LiveMigrateIfPossible" {
 		t.Fatalf("default %q", got)
 	}
 	setSetting(t, c, "virt.eviction-strategy", "LiveMigrate")
-	createVM(t, c, ns, "followed", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = nil })
-	createVM(t, c, ns, "own", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "followed", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = nil })
+	createVM(t, c, ns, "own", func(vm *computev1.VirtualMachine) {
 		vm.Spec.Disks = nil
-		vm.Spec.EvictionStrategy = v1alpha1.EvictionStrategyNone
+		vm.Spec.EvictionStrategy = computev1.EvictionStrategyNone
 	})
 	reconcileVM(t, r, ns, "followed")
 	reconcileVM(t, r, ns, "own")
@@ -1109,8 +1113,8 @@ func TestVMEvictionStrategyFollowsTheSetting(t *testing.T) {
 	}
 }
 
-func bootOnly(volume string) func(*v1alpha1.VirtualMachine) {
-	return func(vm *v1alpha1.VirtualMachine) {
+func bootOnly(volume string) func(*computev1.VirtualMachine) {
+	return func(vm *computev1.VirtualMachine) {
 		bootFrom(volume)(vm)
 		vm.Spec.Disks = nil
 	}
@@ -1144,7 +1148,7 @@ func TestAVolumeStaysWithTheInstanceThatMountsIt(t *testing.T) {
 
 func setSubnetDNS(t *testing.T, c client.Client, ns, name string, servers []string) {
 	t.Helper()
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, &subnet))
 	subnet.Spec.DNSServers = servers
 	must(t, c.Update(context.Background(), &subnet))

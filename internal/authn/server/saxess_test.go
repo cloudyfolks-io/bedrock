@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -66,16 +66,16 @@ func TestSAxessConsoleLoginThroughMobileAPI(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "saxess-state"},
 		Data:       map[string][]byte{"state.json": []byte("{}")},
 	}
-	user := &v1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: v1alpha1.UserObjectName("admin")},
-		Spec: v1alpha1.UserSpec{Username: "admin", Email: "operator@example.com", Groups: []string{v1alpha1.GroupAdmins},
-			Methods: []string{v1alpha1.MethodPassword}},
+	user := &iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: iamv1.UserObjectName("admin")},
+		Spec: iamv1.UserSpec{Username: "admin", Email: "operator@example.com", Groups: []string{iamv1.GroupAdmins},
+			Methods: []string{iamv1.MethodPassword}},
 	}
-	oauth := &v1alpha1.OAuthClient{
+	oauth := &iamv1.OAuthClient{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "bedrock-console"},
-		Spec: v1alpha1.OAuthClientSpec{
+		Spec: iamv1.OAuthClientSpec{
 			ClientID: "bedrock-console", Public: true, RedirectURIs: []string{redirect},
-			GrantTypes: []string{v1alpha1.GrantAuthorizationCode},
+			GrantTypes: []string{iamv1.GrantAuthorizationCode},
 		},
 	}
 	for _, object := range []client.Object{state, user, oauth} {

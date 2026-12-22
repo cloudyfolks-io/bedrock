@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "compute.cloudyfolks.io/v1alpha1",
   "kind": "BuildList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "Build",
       "metadata": {
         "name": "shop-1",
@@ -57,7 +57,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "Build",
       "metadata": {
         "name": "shop-2",
@@ -106,7 +106,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "Build",
       "metadata": {
         "name": "shop-3",

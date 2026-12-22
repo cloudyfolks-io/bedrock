@@ -14,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -66,14 +66,14 @@ func bearerUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	http.Error(w, "webhook bearer unavailable", http.StatusServiceUnavailable)
 }
 
-func Review(token v1alpha1.APIToken, user v1alpha1.User, groups []string, now time.Time) authenticationv1.TokenReviewStatus {
+func Review(token iamv1.APIToken, user iamv1.User, groups []string, now time.Time) authenticationv1.TokenReviewStatus {
 	if user.Name == "" || token.Spec.UserRef != user.Name || user.Spec.Disabled || expired(token.Spec.ExpiresAt, now) {
 		return authenticationv1.TokenReviewStatus{}
 	}
 	return authenticationv1.TokenReviewStatus{
 		Authenticated: true,
 		User: authenticationv1.UserInfo{
-			Username: v1alpha1.AuthnPrefix + user.Name,
+			Username: iamv1.AuthnPrefix + user.Name,
 			UID:      string(user.UID),
 			Groups:   prefixed(groups),
 		},
@@ -88,15 +88,15 @@ func lookup(ctx context.Context, reader client.Reader, writer client.Client, tok
 	if !secret.IsAPIToken(token) {
 		return authenticationv1.TokenReviewStatus{}
 	}
-	var stored v1alpha1.APIToken
+	var stored iamv1.APIToken
 	if err := reader.Get(ctx, objectKey(secret.SHA256Hex(token)), &stored); err != nil {
 		return authenticationv1.TokenReviewStatus{}
 	}
-	var user v1alpha1.User
+	var user iamv1.User
 	if err := reader.Get(ctx, objectKey(stored.Spec.UserRef), &user); err != nil {
 		return authenticationv1.TokenReviewStatus{}
 	}
-	var groups v1alpha1.GroupList
+	var groups iamv1.GroupList
 	if err := reader.List(ctx, &groups, client.InNamespace(release.SystemNamespace)); err != nil {
 		return authenticationv1.TokenReviewStatus{}
 	}
@@ -109,11 +109,11 @@ func lookup(ctx context.Context, reader client.Reader, writer client.Client, tok
 
 func touch(ctx context.Context, writer client.Client, name string, now time.Time) error {
 	used := metav1.NewTime(now)
-	return ssa.ApplyStatus(ctx, writer, &v1alpha1.APIToken{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "APIToken"},
+	return ssa.ApplyStatus(ctx, writer, &iamv1.APIToken{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "APIToken"},
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace},
-		Status:     v1alpha1.APITokenStatus{LastUsed: &used},
-	}, v1alpha1.AuthnFieldManager)
+		Status:     iamv1.APITokenStatus{LastUsed: &used},
+	}, iamv1.AuthnFieldManager)
 }
 
 func authorized(header string, wanted []string) bool {
@@ -128,7 +128,7 @@ func expired(expiresAt *metav1.Time, now time.Time) bool {
 func prefixed(groups []string) []string {
 	out := make([]string, 0, len(groups))
 	for _, group := range groups {
-		out = append(out, v1alpha1.AuthnPrefix+group)
+		out = append(out, iamv1.AuthnPrefix+group)
 	}
 	slices.Sort(out)
 	return out

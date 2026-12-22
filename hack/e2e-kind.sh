@@ -65,7 +65,7 @@ wait_for_resource setting/platform.tls-mode 60
 kubectl wait --for=jsonpath='{.status.default}'=SelfSigned setting/platform.tls-mode --timeout=60s
 
 kubectl apply -f - <<EOF2
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: Cluster
 metadata:
   name: cluster
@@ -86,7 +86,7 @@ kubectl get cluster cluster -o jsonpath='{.status.release.version}' | grep -qx d
 
 node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
 kubectl apply -f - <<EOF2
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: Host
 metadata:
   name: ${node}

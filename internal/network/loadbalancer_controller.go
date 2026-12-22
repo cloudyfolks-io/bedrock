@@ -17,7 +17,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
@@ -48,7 +51,7 @@ type targetInfo struct {
 }
 
 func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := r.Client.Get(ctx, req.NamespacedName, &lb); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
@@ -70,7 +73,7 @@ func (r *LoadBalancerReconciler) Reconcile(ctx context.Context, req reconcile.Re
 	return r.publish(ctx, lb, cond, idle, requeue, address, internal), nil
 }
 
-func (r *LoadBalancerReconciler) addresses(ctx context.Context, lb v1alpha1.LoadBalancer) (string, string, error) {
+func (r *LoadBalancerReconciler) addresses(ctx context.Context, lb networkv1.LoadBalancer) (string, string, error) {
 	vip, err := r.vipAddress(ctx, lb)
 	if err != nil || lb.Spec.ElasticIPRef == "" {
 		return vip, "", err
@@ -82,7 +85,7 @@ func (r *LoadBalancerReconciler) addresses(ctx context.Context, lb v1alpha1.Load
 	return eip.Status.Address, vip, nil
 }
 
-func (r *LoadBalancerReconciler) vipAddress(ctx context.Context, lb v1alpha1.LoadBalancer) (string, error) {
+func (r *LoadBalancerReconciler) vipAddress(ctx context.Context, lb networkv1.LoadBalancer) (string, error) {
 	vip, err := getObject(ctx, r.Client, fabric.VipGVK, InternalVipName(lb.Namespace, lb.Name))
 	if apierrors.IsNotFound(err) || (err == nil && !ownedBy(vip, &lb)) {
 		return "", nil
@@ -93,11 +96,11 @@ func (r *LoadBalancerReconciler) vipAddress(ctx context.Context, lb v1alpha1.Loa
 	return fabric.VipAddress(vip), nil
 }
 
-func (r *LoadBalancerReconciler) publish(ctx context.Context, lb v1alpha1.LoadBalancer, cond metav1.Condition, idle []string, requeue time.Duration, address, internal string) reconcile.Result {
-	body := &v1alpha1.LoadBalancer{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "LoadBalancer"},
+func (r *LoadBalancerReconciler) publish(ctx context.Context, lb networkv1.LoadBalancer, cond metav1.Condition, idle []string, requeue time.Duration, address, internal string) reconcile.Result {
+	body := &networkv1.LoadBalancer{
+		TypeMeta:   metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "LoadBalancer"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: lb.Namespace, Name: lb.Name},
-		Status:     v1alpha1.LoadBalancerStatus{CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: lb.Generation, Conditions: withIdle(withCondition(lb.Status.Conditions, cond), lb.Generation, idle)}, Address: address, InternalAddress: internal},
+		Status:     networkv1.LoadBalancerStatus{CommonStatus: commonv1.CommonStatus{ObservedGeneration: lb.Generation, Conditions: withIdle(withCondition(lb.Status.Conditions, cond), lb.Generation, idle)}, Address: address, InternalAddress: internal},
 	}
 	if err := applyStatus(ctx, r.Client, body); err != nil && requeue == 0 {
 		return reconcile.Result{RequeueAfter: waitRequeue}
@@ -105,21 +108,21 @@ func (r *LoadBalancerReconciler) publish(ctx context.Context, lb v1alpha1.LoadBa
 	return reconcile.Result{RequeueAfter: requeue}
 }
 
-func refused(lb v1alpha1.LoadBalancer, v *Violation) (metav1.Condition, time.Duration, error) {
+func refused(lb networkv1.LoadBalancer, v *Violation) (metav1.Condition, time.Duration, error) {
 	requeue := time.Duration(0)
 	switch v.Reason {
 	case ReasonElasticIPNotReady, ReasonFabricNotReady, ReasonWaitingForAddress:
 		requeue = waitRequeue
 	}
-	return violationCondition(v1alpha1.ConditionReady, lb.Generation, v), requeue, nil
+	return violationCondition(commonv1.ConditionReady, lb.Generation, v), requeue, nil
 }
 
-func (r *LoadBalancerReconciler) program(ctx context.Context, lb v1alpha1.LoadBalancer, idle *[]string) (metav1.Condition, time.Duration, error) {
+func (r *LoadBalancerReconciler) program(ctx context.Context, lb networkv1.LoadBalancer, idle *[]string) (metav1.Condition, time.Duration, error) {
 	var namespace corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: lb.Namespace}, &namespace); err != nil {
 		return metav1.Condition{}, 0, err
 	}
-	tenant, project := namespace.Labels[v1alpha1.LabelTenant], namespace.Labels[v1alpha1.LabelProject]
+	tenant, project := namespace.Labels[commonv1.LabelTenant], namespace.Labels[commonv1.LabelProject]
 	if tenant == "" || project == "" {
 		return refused(lb, &Violation{Reason: ReasonNamespaceNotLabeled, Message: "the namespace has no tenant and project labels; only project namespaces hold load balancers"})
 	}
@@ -194,8 +197,8 @@ func withIdle(conditions []metav1.Condition, generation int64, idle []string) []
 	return withCondition(conditions, warning)
 }
 
-func (r *LoadBalancerReconciler) elasticIP(ctx context.Context, lb v1alpha1.LoadBalancer) (v1alpha1.ElasticIP, *Violation, error) {
-	var eip v1alpha1.ElasticIP
+func (r *LoadBalancerReconciler) elasticIP(ctx context.Context, lb networkv1.LoadBalancer) (networkv1.ElasticIP, *Violation, error) {
+	var eip networkv1.ElasticIP
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: lb.Namespace, Name: lb.Spec.ElasticIPRef}, &eip)
 	if apierrors.IsNotFound(err) {
 		return eip, &Violation{Reason: ReasonElasticIPNotFound, Message: fmt.Sprintf("the ElasticIP %q does not exist", lb.Spec.ElasticIPRef)}, nil
@@ -207,16 +210,16 @@ func (r *LoadBalancerReconciler) elasticIP(ctx context.Context, lb v1alpha1.Load
 		return eip, &Violation{Reason: ReasonElasticIPNotFound, Message: fmt.Sprintf("the ElasticIP %q is being deleted", lb.Spec.ElasticIPRef)}, nil
 	}
 	target := eip.Spec.Target
-	if target == nil || target.Kind != v1alpha1.ElasticIPTargetLoadBalancer || target.Name != lb.Name {
+	if target == nil || target.Kind != networkv1.ElasticIPTargetLoadBalancer || target.Name != lb.Name {
 		return eip, &Violation{Reason: ReasonTargetMismatch, Message: fmt.Sprintf("the ElasticIP %q must name this LoadBalancer as its target", eip.Name)}, nil
 	}
-	if !v1alpha1.IsConditionTrue(eip.Status.Conditions, v1alpha1.ConditionReady) || eip.Status.Address == "" {
+	if !commonv1.IsConditionTrue(eip.Status.Conditions, commonv1.ConditionReady) || eip.Status.Address == "" {
 		return eip, &Violation{Reason: ReasonElasticIPNotReady, Message: fmt.Sprintf("the ElasticIP %q is not ready yet", eip.Name)}, nil
 	}
 	return eip, nil, nil
 }
 
-func (r *LoadBalancerReconciler) resolve(ctx context.Context, lb v1alpha1.LoadBalancer) (resolvedTargets, *Violation, error) {
+func (r *LoadBalancerReconciler) resolve(ctx context.Context, lb networkv1.LoadBalancer) (resolvedTargets, *Violation, error) {
 	ips, err := listObjects(ctx, r.Client, fabric.IPGVK)
 	if err != nil {
 		return resolvedTargets{}, nil, err
@@ -244,7 +247,7 @@ func (r *LoadBalancerReconciler) resolve(ctx context.Context, lb v1alpha1.LoadBa
 	return resolved, nil, nil
 }
 
-func targetKeys(lb v1alpha1.LoadBalancer) []string {
+func targetKeys(lb networkv1.LoadBalancer) []string {
 	var keys []string
 	for _, l := range lb.Spec.Listeners {
 		for _, t := range l.Targets {
@@ -257,15 +260,15 @@ func targetKeys(lb v1alpha1.LoadBalancer) []string {
 	return keys
 }
 
-func (r *LoadBalancerReconciler) resolveTarget(ctx context.Context, lb v1alpha1.LoadBalancer, key string, ips []*unstructured.Unstructured) (targetInfo, *Violation, error) {
+func (r *LoadBalancerReconciler) resolveTarget(ctx context.Context, lb networkv1.LoadBalancer, key string, ips []*unstructured.Unstructured) (targetInfo, *Violation, error) {
 	if name, isContainer := strings.CutPrefix(key, containerTargetPrefix); isContainer {
 		return r.resolveContainerTarget(ctx, lb, name, ips)
 	}
 	return r.resolveVMTarget(ctx, lb, key, ips)
 }
 
-func (r *LoadBalancerReconciler) resolveVMTarget(ctx context.Context, lb v1alpha1.LoadBalancer, name string, ips []*unstructured.Unstructured) (targetInfo, *Violation, error) {
-	var vm v1alpha1.VirtualMachine
+func (r *LoadBalancerReconciler) resolveVMTarget(ctx context.Context, lb networkv1.LoadBalancer, name string, ips []*unstructured.Unstructured) (targetInfo, *Violation, error) {
+	var vm computev1.VirtualMachine
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: lb.Namespace, Name: name}, &vm); err != nil || len(vm.Spec.Networks) == 0 {
 		if err == nil || apierrors.IsNotFound(err) {
 			return targetInfo{}, &Violation{Reason: ReasonTargetNotFound, Message: fmt.Sprintf("the VirtualMachine %q does not exist or has no interface", name)}, nil
@@ -284,8 +287,8 @@ func (r *LoadBalancerReconciler) resolveVMTarget(ctx context.Context, lb v1alpha
 	return info, nil, nil
 }
 
-func (r *LoadBalancerReconciler) resolveContainerTarget(ctx context.Context, lb v1alpha1.LoadBalancer, name string, ips []*unstructured.Unstructured) (targetInfo, *Violation, error) {
-	var container v1alpha1.Container
+func (r *LoadBalancerReconciler) resolveContainerTarget(ctx context.Context, lb networkv1.LoadBalancer, name string, ips []*unstructured.Unstructured) (targetInfo, *Violation, error) {
+	var container computev1.Container
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: lb.Namespace, Name: name}, &container)
 	if apierrors.IsNotFound(err) {
 		return targetInfo{}, &Violation{Reason: ReasonTargetNotFound, Message: fmt.Sprintf("the Container %q does not exist", name)}, nil
@@ -330,14 +333,14 @@ func PodReady(pod corev1.Pod) bool {
 }
 
 func (r *LoadBalancerReconciler) networkOf(ctx context.Context, namespace, subnetName, kind, owner string) (targetInfo, *Violation, error) {
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: subnetName}, &subnet); err != nil {
 		if apierrors.IsNotFound(err) {
 			return targetInfo{}, &Violation{Reason: ReasonTargetNotFound, Message: fmt.Sprintf("the Subnet %q of the %s %q does not exist", subnetName, kind, owner)}, nil
 		}
 		return targetInfo{}, nil, err
 	}
-	var parent v1alpha1.Network
+	var parent networkv1.Network
 	err := r.Client.Get(ctx, client.ObjectKey{Name: subnet.Spec.NetworkRef}, &parent)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return targetInfo{}, nil, err
@@ -365,13 +368,13 @@ func isRule(u *unstructured.Unstructured) bool {
 	return u.GetKind() == fabric.RouterLBRuleGVK.Kind || u.GetKind() == fabric.SwitchLBRuleGVK.Kind
 }
 
-func (r *LoadBalancerReconciler) apply(ctx context.Context, lb v1alpha1.LoadBalancer, objects []*unstructured.Unstructured, missing []string) (metav1.Condition, time.Duration, error) {
+func (r *LoadBalancerReconciler) apply(ctx context.Context, lb networkv1.LoadBalancer, objects []*unstructured.Unstructured, missing []string) (metav1.Condition, time.Duration, error) {
 	wanted := map[string]bool{}
 	for _, object := range objects {
 		if existing, err := getObject(ctx, r.Client, object.GroupVersionKind(), object.GetName()); err == nil && !ownedBy(existing, &lb) {
 			return refused(lb, &Violation{Reason: ReasonFabricConflict, Message: fmt.Sprintf("a Fabric %s named %s belongs to another owner", object.GetKind(), object.GetName())})
 		}
-		if err := ssa.Apply(ctx, r.Client, object, v1alpha1.NetworkFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, object, networkv1.NetworkFieldManager); err != nil {
 			return metav1.Condition{}, 0, err
 		}
 		wanted[objectKey(object)] = true
@@ -402,12 +405,12 @@ func (r *LoadBalancerReconciler) apply(ctx context.Context, lb v1alpha1.LoadBala
 			return refused(lb, &Violation{Reason: ReasonFabricNotReady, Message: "waiting for Fabric to program the rules"})
 		}
 	}
-	return trueCondition(v1alpha1.ConditionReady, lb.Generation, ReasonProgrammed), 0, nil
+	return trueCondition(commonv1.ConditionReady, lb.Generation, ReasonProgrammed), 0, nil
 }
 
 var balancerKinds = []schema.GroupVersionKind{fabric.RouterLBRuleGVK, fabric.SwitchLBRuleGVK, fabric.VipGVK}
 
-func (r *LoadBalancerReconciler) ownedObjects(ctx context.Context, lb *v1alpha1.LoadBalancer) ([]*unstructured.Unstructured, error) {
+func (r *LoadBalancerReconciler) ownedObjects(ctx context.Context, lb *networkv1.LoadBalancer) ([]*unstructured.Unstructured, error) {
 	var owned []*unstructured.Unstructured
 	for _, gvk := range balancerKinds {
 		objects, err := listObjects(ctx, r.Client, gvk)
@@ -422,7 +425,7 @@ func (r *LoadBalancerReconciler) ownedObjects(ctx context.Context, lb *v1alpha1.
 	return owned, nil
 }
 
-func (r *LoadBalancerReconciler) programInternal(ctx context.Context, lb v1alpha1.LoadBalancer, tenant, project string, idle *[]string) (metav1.Condition, time.Duration, error) {
+func (r *LoadBalancerReconciler) programInternal(ctx context.Context, lb networkv1.LoadBalancer, tenant, project string, idle *[]string) (metav1.Condition, time.Duration, error) {
 	for _, kind := range []string{"SwitchLBRule", "Vip"} {
 		if v := missingKind(r.Kinds, kind); v != nil {
 			return refused(lb, v)
@@ -461,7 +464,7 @@ func (r *LoadBalancerReconciler) programInternal(ctx context.Context, lb v1alpha
 	return r.apply(ctx, lb, objects, missing)
 }
 
-func (r *LoadBalancerReconciler) internalObjects(ctx context.Context, lb v1alpha1.LoadBalancer, tenant, project string, listeners []Listener, vpc string) ([]*unstructured.Unstructured, *Violation, error) {
+func (r *LoadBalancerReconciler) internalObjects(ctx context.Context, lb networkv1.LoadBalancer, tenant, project string, listeners []Listener, vpc string) ([]*unstructured.Unstructured, *Violation, error) {
 	in := InternalInput{Namespace: lb.Namespace, Name: lb.Name, Labels: ObjectLabels("LoadBalancer", lb.Name, tenant, project), Annotations: OwnerAnnotations(&lb), Listeners: listeners}
 	plane := LBSubnetName(vpc)
 	if present, err := exists(ctx, r.Client, fabric.SubnetGVK, plane); err != nil || !present {
@@ -476,11 +479,11 @@ func (r *LoadBalancerReconciler) internalObjects(ctx context.Context, lb v1alpha
 	return append([]*unstructured.Unstructured{vip}, InternalRules(in)...), nil, nil
 }
 
-func (r *LoadBalancerReconciler) allocateVip(ctx context.Context, lb v1alpha1.LoadBalancer, vip *unstructured.Unstructured) (string, *Violation, error) {
+func (r *LoadBalancerReconciler) allocateVip(ctx context.Context, lb networkv1.LoadBalancer, vip *unstructured.Unstructured) (string, *Violation, error) {
 	if existing, err := getObject(ctx, r.Client, fabric.VipGVK, vip.GetName()); err == nil && !ownedBy(existing, &lb) {
 		return "", &Violation{Reason: ReasonFabricConflict, Message: fmt.Sprintf("a Fabric Vip named %s belongs to another owner", vip.GetName())}, nil
 	}
-	if err := ssa.Apply(ctx, r.Client, vip, v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, vip, networkv1.NetworkFieldManager); err != nil {
 		return "", nil, err
 	}
 	observed, err := getObject(ctx, r.Client, fabric.VipGVK, vip.GetName())
@@ -494,7 +497,7 @@ func (r *LoadBalancerReconciler) allocateVip(ctx context.Context, lb v1alpha1.Lo
 	return address, nil, nil
 }
 
-func (r *LoadBalancerReconciler) deleteOwned(ctx context.Context, lb *v1alpha1.LoadBalancer) error {
+func (r *LoadBalancerReconciler) deleteOwned(ctx context.Context, lb *networkv1.LoadBalancer) error {
 	owned, err := r.ownedObjects(ctx, lb)
 	if err != nil {
 		return err
@@ -507,7 +510,7 @@ func (r *LoadBalancerReconciler) deleteOwned(ctx context.Context, lb *v1alpha1.L
 	return nil
 }
 
-func (r *LoadBalancerReconciler) finalize(ctx context.Context, lb *v1alpha1.LoadBalancer) (reconcile.Result, error) {
+func (r *LoadBalancerReconciler) finalize(ctx context.Context, lb *networkv1.LoadBalancer) (reconcile.Result, error) {
 	if err := r.deleteOwned(ctx, lb); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -526,7 +529,7 @@ const SettingDefaultHealthCheck = "network.load-balancer.default-health-check"
 // DefaultHealthCheck reads SettingDefaultHealthCheck. A missing or empty
 // Setting is the catalog default.
 func DefaultHealthCheck(ctx context.Context, c client.Reader) (bool, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := c.Get(ctx, client.ObjectKey{Name: SettingDefaultHealthCheck}, &setting)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return false, err

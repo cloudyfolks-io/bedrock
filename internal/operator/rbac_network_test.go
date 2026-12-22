@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+
 	rbacv1 "k8s.io/api/rbac/v1"
 )
 
@@ -45,7 +47,7 @@ func TestNetworkRulesNeverUseWildcards(t *testing.T) {
 
 func TestNetworkRulesCoverTheFinalizersOfOwnerReferences(t *testing.T) {
 	for _, resource := range []string{"subnets", "securitygroups"} {
-		if got := verbsOn(networkRules(), "bedrock.cloudyfolks.io", resource+"/finalizers"); !slices.Equal(got, []string{"update"}) {
+		if got := verbsOn(networkRules(), bedrockapi.GroupVersionOfResource(resource+"/finalizers").Group, resource+"/finalizers"); !slices.Equal(got, []string{"update"}) {
 			t.Fatalf("%s/finalizers: %v", resource, got)
 		}
 	}
@@ -53,7 +55,7 @@ func TestNetworkRulesCoverTheFinalizersOfOwnerReferences(t *testing.T) {
 
 func TestNetworkRulesSkipFinalizersThatNothingNeeds(t *testing.T) {
 	for _, resource := range []string{"networks", "elasticips", "loadbalancers", "internetgateways", "dnszones"} {
-		if got := verbsOn(networkRules(), "bedrock.cloudyfolks.io", resource+"/finalizers"); len(got) != 0 {
+		if got := verbsOn(networkRules(), bedrockapi.GroupVersionOfResource(resource+"/finalizers").Group, resource+"/finalizers"); len(got) != 0 {
 			t.Fatalf("%s/finalizers: %v", resource, got)
 		}
 	}
@@ -95,8 +97,8 @@ func TestOperatorRoleLetsTheOVNTLSRenewalWork(t *testing.T) {
 		{"apps", "daemonsets", []string{"get"}},
 		{"", "pods", []string{"list"}},
 		{"", "pods/exec", []string{"create"}},
-		{"bedrock.cloudyfolks.io", "settings", []string{"get"}},
-		{"bedrock.cloudyfolks.io", "clusters", []string{"get"}},
+		{"platform.cloudyfolks.io", "settings", []string{"get"}},
+		{"platform.cloudyfolks.io", "clusters", []string{"get"}},
 	} {
 		got := verbsOn(role.Rules, want.group, want.resource)
 		for _, verb := range want.verbs {

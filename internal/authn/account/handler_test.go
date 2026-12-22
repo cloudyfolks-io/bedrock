@@ -17,7 +17,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
@@ -64,7 +65,7 @@ func TestAccountNeedsSession(t *testing.T) {
 	if code := errorOf(t, call(t, h, http.MethodPost, "/api/v1/account/logout", aliceCookie, bobCSRF, nil), http.StatusForbidden); code != "csrf" {
 		t.Fatalf("another session's CSRF: %q", code)
 	}
-	var stored v1alpha1.User
+	var stored iamv1.User
 	if err := h.client.Get(context.Background(), clientKey(bob.Name), &stored); err != nil {
 		t.Fatal(err)
 	}
@@ -95,10 +96,10 @@ func TestChangePassword(t *testing.T) {
 		t.Fatalf("password with the user name: %q", code)
 	}
 	other := loginAs(t, h, alice)
-	refreshOf := func(name, session string) *v1alpha1.RefreshToken {
-		token := &v1alpha1.RefreshToken{
+	refreshOf := func(name, session string) *iamv1.RefreshToken {
+		token := &iamv1.RefreshToken{
 			ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(name), Namespace: release.SystemNamespace},
-			Spec: v1alpha1.RefreshTokenSpec{
+			Spec: iamv1.RefreshTokenSpec{
 				Family: name, UserRef: "alice", ClientID: "bedrock-console", AuthTime: metav1.Now(),
 				Session: session, ExpiresAt: metav1.NewTime(time.Now().Add(time.Hour)),
 			},
@@ -110,13 +111,13 @@ func TestChangePassword(t *testing.T) {
 	revoked := refreshOf("refresh-of-the-other-session", secret.SHA256Hex(other))
 	apiToken := decode[map[string]string](t, call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci"}), http.StatusCreated)["id"]
 	noContent(t, call(t, h, http.MethodPost, "/api/v1/account/password", cookie, csrf, map[string]string{"current": testPassword, "new": "a much longer passphrase"}))
-	if exists(t, h.client, &v1alpha1.APIToken{}, apiToken) || exists(t, h.client, &v1alpha1.Session{}, secret.SHA256Hex(other)) {
+	if exists(t, h.client, &iamv1.APIToken{}, apiToken) || exists(t, h.client, &iamv1.Session{}, secret.SHA256Hex(other)) {
 		t.Fatal("a password change must revoke API tokens and other sessions")
 	}
-	if !exists(t, h.client, &v1alpha1.Session{}, secret.SHA256Hex(cookie)) || !exists(t, h.client, &v1alpha1.RefreshToken{}, kept.Name) {
+	if !exists(t, h.client, &iamv1.Session{}, secret.SHA256Hex(cookie)) || !exists(t, h.client, &iamv1.RefreshToken{}, kept.Name) {
 		t.Fatal("the session that changed the password and its refresh token must stay")
 	}
-	if exists(t, h.client, &v1alpha1.RefreshToken{}, revoked.Name) {
+	if exists(t, h.client, &iamv1.RefreshToken{}, revoked.Name) {
 		t.Fatal("a password change must revoke the refresh tokens of other sessions")
 	}
 	fresh, err := h.store.User(context.Background(), "alice")
@@ -124,11 +125,11 @@ func TestChangePassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	flow := methods.Flow{ClientIP: "203.0.113.9", Now: time.Now()}
-	result, err := h.registry[v1alpha1.MethodPassword].Complete(context.Background(), flow, fresh, methods.Answer{Password: "a much longer passphrase"})
+	result, err := h.registry[iamv1.MethodPassword].Complete(context.Background(), flow, fresh, methods.Answer{Password: "a much longer passphrase"})
 	if err != nil || result.Subject == nil {
 		t.Fatalf("the new password must work: %+v, %v", result, err)
 	}
-	old, err := h.registry[v1alpha1.MethodPassword].Complete(context.Background(), flow, fresh, methods.Answer{Password: testPassword})
+	old, err := h.registry[iamv1.MethodPassword].Complete(context.Background(), flow, fresh, methods.Answer{Password: testPassword})
 	if err != nil || old.Subject != nil {
 		t.Fatalf("the old password must stop working: %+v, %v", old, err)
 	}
@@ -173,7 +174,7 @@ func TestTOTPEnrollAndVerify(t *testing.T) {
 			enrolled = append(enrolled, method.Method)
 		}
 	}
-	if !slices.Contains(enrolled, v1alpha1.MethodTOTP) || !slices.Contains(enrolled, v1alpha1.MethodRecovery) {
+	if !slices.Contains(enrolled, iamv1.MethodTOTP) || !slices.Contains(enrolled, iamv1.MethodRecovery) {
 		t.Fatalf("enrolled methods %v", enrolled)
 	}
 	if code := errorOf(t, call(t, h, http.MethodPost, "/api/v1/account/totp", cookie, csrf, nil), http.StatusConflict); code != "already_enrolled" {
@@ -187,9 +188,9 @@ func TestRemoveTOTPRefusedWhenRequired(t *testing.T) {
 	cookie := loginAs(t, h, alice)
 	csrf := accountOf(t, h, cookie).CSRF
 	enrollTOTP(t, h, cookie, csrf)
-	ops := &v1alpha1.Group{
+	ops := &iamv1.Group{
 		ObjectMeta: metav1.ObjectMeta{Name: "ops", Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.GroupSpec{Members: []string{"alice"}, RequireSecondFactor: true},
+		Spec:       iamv1.GroupSpec{Members: []string{"alice"}, RequireSecondFactor: true},
 	}
 	create(t, h.client, ops)
 	if code := errorOf(t, call(t, h, http.MethodDelete, "/api/v1/account/totp", cookie, csrf, nil), http.StatusConflict); code != "second_factor_required" {
@@ -199,8 +200,8 @@ func TestRemoveTOTPRefusedWhenRequired(t *testing.T) {
 		t.Fatal(err)
 	}
 	noContent(t, call(t, h, http.MethodDelete, "/api/v1/account/totp", cookie, csrf, nil))
-	for _, method := range []string{v1alpha1.MethodTOTP, v1alpha1.MethodRecovery} {
-		if exists(t, h.client, &v1alpha1.Credential{}, v1alpha1.CredentialName("alice", method)) {
+	for _, method := range []string{iamv1.MethodTOTP, iamv1.MethodRecovery} {
+		if exists(t, h.client, &iamv1.Credential{}, iamv1.CredentialName("alice", method)) {
 			t.Fatalf("the %s credential must be gone", method)
 		}
 	}
@@ -269,11 +270,11 @@ func TestCreateListRevokeToken(t *testing.T) {
 	if !secret.IsAPIToken(token) || id != secret.SHA256Hex(token) {
 		t.Fatalf("created %v", created)
 	}
-	var stored v1alpha1.APIToken
+	var stored iamv1.APIToken
 	if err := h.client.Get(context.Background(), clientKey(id), &stored); err != nil {
 		t.Fatal(err)
 	}
-	if stored.Spec.UserRef != "alice" || stored.Labels[v1alpha1.LabelKind] != "APIToken" || stored.Labels[v1alpha1.LabelName] != id[:63] || !stored.Spec.ExpiresAt.Equal(&expiry) {
+	if stored.Spec.UserRef != "alice" || stored.Labels[commonv1.LabelKind] != "APIToken" || stored.Labels[commonv1.LabelName] != id[:63] || !stored.Spec.ExpiresAt.Equal(&expiry) {
 		t.Fatalf("stored token %+v", stored)
 	}
 	listed := decode[[]tokenView](t, call(t, h, http.MethodGet, "/api/v1/account/tokens", cookie, "", nil), http.StatusOK)
@@ -295,7 +296,7 @@ func TestNewToken(t *testing.T) {
 	if got.Name != name || got.Namespace != release.SystemNamespace || got.Spec.UserRef != "alice" || got.Spec.Description != "ci" {
 		t.Fatalf("token %+v", got)
 	}
-	if got.Labels[v1alpha1.LabelKind] != "APIToken" || got.Labels[v1alpha1.LabelName] != name[:63] {
+	if got.Labels[commonv1.LabelKind] != "APIToken" || got.Labels[commonv1.LabelName] != name[:63] {
 		t.Fatalf("labels %v", got.Labels)
 	}
 	scopes[0] = "changed"
@@ -319,14 +320,14 @@ func TestCannotRevokeOthersSession(t *testing.T) {
 	if code := errorOf(t, call(t, h, http.MethodDelete, "/api/v1/account/sessions/"+bobSession, aliceCookie, aliceCSRF, nil), http.StatusNotFound); code != "not_found" {
 		t.Fatalf("revoke another user's session: %q", code)
 	}
-	if !exists(t, h.client, &v1alpha1.Session{}, bobSession) {
+	if !exists(t, h.client, &iamv1.Session{}, bobSession) {
 		t.Fatal("bob's session must survive")
 	}
 	bobToken := decode[map[string]string](t, call(t, h, http.MethodPost, "/api/v1/account/tokens", bobCookie, bobCSRF, map[string]any{"description": "bob"}), http.StatusCreated)["id"]
 	if code := errorOf(t, call(t, h, http.MethodDelete, "/api/v1/account/tokens/"+bobToken, aliceCookie, aliceCSRF, nil), http.StatusNotFound); code != "not_found" {
 		t.Fatalf("revoke another user's token: %q", code)
 	}
-	if !exists(t, h.client, &v1alpha1.APIToken{}, bobToken) {
+	if !exists(t, h.client, &iamv1.APIToken{}, bobToken) {
 		t.Fatal("bob's token must survive")
 	}
 	if code := errorOf(t, call(t, h, http.MethodDelete, "/api/v1/account/tokens/not-a-token-id", aliceCookie, aliceCSRF, nil), http.StatusNotFound); code != "not_found" {
@@ -342,9 +343,9 @@ func TestExpiredOrMissingSessionClearsCookie(t *testing.T) {
 	h := newHarness(t)
 	alice := createUser(t, h, "alice", "")
 	expiredCookie := "expired-session-cookie-0123456789"
-	expired := &v1alpha1.Session{
+	expired := &iamv1.Session{
 		ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(expiredCookie), Namespace: release.SystemNamespace},
-		Spec: v1alpha1.SessionSpec{
+		Spec: iamv1.SessionSpec{
 			UserRef:   alice.Name,
 			AuthTime:  metav1.Now(),
 			ExpiresAt: metav1.NewTime(time.Now().Add(-time.Hour)),
@@ -374,9 +375,9 @@ func TestLogoutClearsCookie(t *testing.T) {
 	first := loginAs(t, h, alice)
 	second := loginAs(t, h, alice)
 	firstSession := secret.SHA256Hex(first)
-	refresh := &v1alpha1.RefreshToken{
+	refresh := &iamv1.RefreshToken{
 		ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex("refresh-of-the-first-session"), Namespace: release.SystemNamespace},
-		Spec: v1alpha1.RefreshTokenSpec{
+		Spec: iamv1.RefreshTokenSpec{
 			Family:    "family-1",
 			UserRef:   "alice",
 			ClientID:  "bedrock-cli",
@@ -398,7 +399,7 @@ func TestLogoutClearsCookie(t *testing.T) {
 	if cleared == nil || cleared.MaxAge >= 0 || cleared.Value != "" {
 		t.Fatalf("the session cookie must be cleared: %+v", cleared)
 	}
-	if exists(t, h.client, &v1alpha1.Session{}, firstSession) || exists(t, h.client, &v1alpha1.RefreshToken{}, refresh.Name) {
+	if exists(t, h.client, &iamv1.Session{}, firstSession) || exists(t, h.client, &iamv1.RefreshToken{}, refresh.Name) {
 		t.Fatal("logout must delete the session and its refresh tokens")
 	}
 	if code := errorOf(t, call(t, h, http.MethodGet, "/api/v1/account", first, "", nil), http.StatusUnauthorized); code != "no_session" {

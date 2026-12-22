@@ -5,7 +5,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -23,8 +23,8 @@ const (
 const ImagesImportingRegistration = ImagesImportingTaint + "=true:NoSchedule"
 
 func ManagedLabelKeys() []string {
-	keys := []string{FabricGWLabel, FabricRoleLabel, v1alpha1.LabelManaged}
-	for _, role := range v1alpha1.AllRoles() {
+	keys := []string{FabricGWLabel, FabricRoleLabel, platformv1.LabelManaged}
+	for _, role := range platformv1.AllRoles() {
 		keys = append(keys, LabelPrefix+role)
 	}
 	return keys
@@ -35,17 +35,17 @@ func Labels(names []string) map[string]string {
 	for _, role := range names {
 		labels[LabelPrefix+role] = "true"
 	}
-	if slices.Contains(names, v1alpha1.RoleFabricGateway) {
+	if slices.Contains(names, platformv1.RoleFabricGateway) {
 		labels[FabricGWLabel] = "true"
 	}
-	if slices.Contains(names, v1alpha1.RoleControlPlane) {
+	if slices.Contains(names, platformv1.RoleControlPlane) {
 		labels[FabricRoleLabel] = "master"
 	}
 	return labels
 }
 
 func Taints(names []string) []corev1.Taint {
-	if slices.Contains(names, v1alpha1.RoleWorkload) {
+	if slices.Contains(names, platformv1.RoleWorkload) {
 		return nil
 	}
 	return []corev1.Taint{{Key: NoWorkloadTaint, Effect: corev1.TaintEffectNoSchedule}}
@@ -53,7 +53,7 @@ func Taints(names []string) []corev1.Taint {
 
 func FromLabels(labels map[string]string) []string {
 	var out []string
-	for _, role := range v1alpha1.AllRoles() {
+	for _, role := range platformv1.AllRoles() {
 		if labels[LabelPrefix+role] == "true" {
 			out = append(out, role)
 		}

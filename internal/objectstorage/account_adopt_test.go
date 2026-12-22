@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func setNamespaceAnnotation(t *testing.T, namespace, key, value string) {
@@ -122,7 +122,7 @@ func TestUserReportsAClaimedAccountName(t *testing.T) {
 		t.Fatal(err)
 	}
 	adoptAccountName(t, "acme-prod", "beta-prod")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, userReconcilerAt("http://unused.invalid"), "acme-prod", "app")
 	requireUserReason(t, "acme-prod", "app", metav1.ConditionFalse, "AccountNameTaken")
 	if countRook(t, cephObjectStoreUserGVK, StoreNamespace) != 0 {
@@ -138,7 +138,7 @@ func TestBucketReportsAClaimedAccountName(t *testing.T) {
 		t.Fatal(err)
 	}
 	adoptAccountName(t, "acme-prod", "beta-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, bucketReconciler(url), "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "AccountNameTaken")
 }
@@ -149,7 +149,7 @@ func TestBucketOfAnAdoptedAccountIsBoundNotTaken(t *testing.T) {
 	store.fill("old-assets", 2)
 	adoptAccountName(t, "acme-prod", "production-acme")
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{BucketName: "old-assets"})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{BucketName: "old-assets"})
 	settle(t, bucketReconciler(url), "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionTrue, "Bound")
 	if readBucket(t, "acme-prod", "data").Status.BucketName != "old-assets" || len(store.objects["old-assets"]) != 2 {

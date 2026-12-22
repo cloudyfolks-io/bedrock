@@ -6,7 +6,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func TestLockDurationDoublesToFourHours(t *testing.T) {
@@ -28,7 +28,7 @@ func TestLockDurationDoublesToFourHours(t *testing.T) {
 
 func TestRecordFailureWindow(t *testing.T) {
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
-	status := v1alpha1.UserStatus{}
+	status := iamv1.UserStatus{}
 	for i := 0; i < 4; i++ {
 		status = RecordFailure(status, 5, now.Add(time.Duration(i)*time.Minute))
 	}
@@ -43,7 +43,7 @@ func TestRecordFailureWindow(t *testing.T) {
 		t.Fatalf("lockedUntil = %v", status.LockedUntil)
 	}
 
-	later := v1alpha1.UserStatus{FailedAttempts: 3, FailureWindowStart: &metav1.Time{Time: now}}
+	later := iamv1.UserStatus{FailedAttempts: 3, FailureWindowStart: &metav1.Time{Time: now}}
 	afterWindow := RecordFailure(later, 5, now.Add(16*time.Minute))
 	if afterWindow.FailedAttempts != 1 {
 		t.Fatalf("a failure after the 15 minute window must restart the count: %+v", afterWindow)
@@ -52,7 +52,7 @@ func TestRecordFailureWindow(t *testing.T) {
 
 func TestRecordSuccessResets(t *testing.T) {
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
-	status := v1alpha1.UserStatus{
+	status := iamv1.UserStatus{
 		FailedAttempts:     4,
 		FailureWindowStart: &metav1.Time{Time: now},
 		LockedUntil:        &metav1.Time{Time: now.Add(time.Hour)},

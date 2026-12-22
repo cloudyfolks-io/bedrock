@@ -50,16 +50,16 @@ func TestOperatorRules(t *testing.T) {
 		{"", "pods", "list"}, {"", "pods", "watch"},
 		{"kubevirt.io", "virtualmachineinstances", "list"},
 		{"", "secrets", "get"},
-		{"bedrock.cloudyfolks.io", "containers/finalizers", "update"},
-		{"bedrock.cloudyfolks.io", "builds/finalizers", "update"},
+		{"compute.cloudyfolks.io", "containers/finalizers", "update"},
+		{"compute.cloudyfolks.io", "builds/finalizers", "update"},
 	})
 }
 
 func TestProxyRules(t *testing.T) {
 	requireExactly(t, ProxyRules(), []grant{
-		{"bedrock.cloudyfolks.io", "containers", "get"}, {"bedrock.cloudyfolks.io", "containers", "patch"},
+		{"compute.cloudyfolks.io", "containers", "get"}, {"compute.cloudyfolks.io", "containers", "patch"},
 		{"apps", "deployments", "get"}, {"apps", "replicasets", "list"},
-		{"bedrock.cloudyfolks.io", "builds", "get"},
+		{"compute.cloudyfolks.io", "builds", "get"},
 		{"batch", "jobs", "get"},
 		{"", "pods", "get"}, {"", "pods", "list"},
 		{"", "pods/log", "get"},

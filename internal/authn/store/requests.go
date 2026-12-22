@@ -12,7 +12,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -28,7 +28,7 @@ const (
 var errLoginNotDone = errors.New("login is not finished")
 
 type AuthRequest struct {
-	Object v1alpha1.AuthRequest
+	Object iamv1.AuthRequest
 }
 
 func (r AuthRequest) GetID() string {
@@ -134,10 +134,10 @@ func (r AuthRequest) sessionID() string {
 	return r.Object.Status.Session
 }
 
-func FromOIDC(req *oidc.AuthRequest, id string, now time.Time) v1alpha1.AuthRequest {
-	return v1alpha1.AuthRequest{
+func FromOIDC(req *oidc.AuthRequest, id string, now time.Time) iamv1.AuthRequest {
+	return iamv1.AuthRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: release.SystemNamespace, Labels: objectLabels("AuthRequest", id)},
-		Spec: v1alpha1.AuthRequestSpec{
+		Spec: iamv1.AuthRequestSpec{
 			ClientID:            req.ClientID,
 			RedirectURI:         req.RedirectURI,
 			Scopes:              slices.Clone([]string(req.Scopes)),
@@ -172,7 +172,7 @@ func localeNames(locales oidc.Locales) []string {
 	return names
 }
 
-func pkceMissing(oauth v1alpha1.OAuthClient, req *oidc.AuthRequest) bool {
+func pkceMissing(oauth iamv1.OAuthClient, req *oidc.AuthRequest) bool {
 	if req.CodeChallenge == "" {
 		return oauth.Spec.Public
 	}
@@ -204,13 +204,13 @@ func (s *Store) CreateAuthRequest(ctx context.Context, req *oidc.AuthRequest, _ 
 	return AuthRequest{Object: stored}, nil
 }
 
-func (s *Store) authRequest(ctx context.Context, id string) (v1alpha1.AuthRequest, error) {
-	var stored v1alpha1.AuthRequest
+func (s *Store) authRequest(ctx context.Context, id string) (iamv1.AuthRequest, error) {
+	var stored iamv1.AuthRequest
 	if err := s.reader.Get(ctx, objectKey(id), &stored); err != nil {
-		return v1alpha1.AuthRequest{}, err
+		return iamv1.AuthRequest{}, err
 	}
 	if due(stored.Spec.ExpiresAt, s.clock()) {
-		return v1alpha1.AuthRequest{}, notFoundError{kind: "AuthRequest"}
+		return iamv1.AuthRequest{}, notFoundError{kind: "AuthRequest"}
 	}
 	return stored, nil
 }
@@ -223,8 +223,8 @@ func (s *Store) AuthRequestByID(ctx context.Context, id string) (op.AuthRequest,
 	return AuthRequest{Object: stored}, nil
 }
 
-func (s *Store) SaveLogin(ctx context.Context, id string, update func(v1alpha1.AuthRequest) v1alpha1.AuthRequest) (v1alpha1.AuthRequest, error) {
-	var saved v1alpha1.AuthRequest
+func (s *Store) SaveLogin(ctx context.Context, id string, update func(iamv1.AuthRequest) iamv1.AuthRequest) (iamv1.AuthRequest, error) {
+	var saved iamv1.AuthRequest
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current, err := s.authRequest(ctx, id)
 		if err != nil {
@@ -242,15 +242,15 @@ func (s *Store) SaveLogin(ctx context.Context, id string, update func(v1alpha1.A
 
 func (s *Store) SaveAuthCode(ctx context.Context, id, code string) error {
 	name := secret.SHA256Hex(code)
-	stored := v1alpha1.AuthCode{
+	stored := iamv1.AuthCode{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace, Labels: objectLabels("AuthCode", name)},
-		Spec:       v1alpha1.AuthCodeSpec{AuthRequest: id, ExpiresAt: metav1.NewTime(s.clock().Add(authCodeLifetime))},
+		Spec:       iamv1.AuthCodeSpec{AuthRequest: id, ExpiresAt: metav1.NewTime(s.clock().Add(authCodeLifetime))},
 	}
 	return s.client.Create(ctx, &stored, authnOwner())
 }
 
 func (s *Store) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequest, error) {
-	var stored v1alpha1.AuthCode
+	var stored iamv1.AuthCode
 	if err := s.reader.Get(ctx, objectKey(secret.SHA256Hex(code)), &stored); err != nil {
 		return nil, err
 	}
@@ -275,32 +275,32 @@ func (s *Store) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequ
 
 // CheckAuthRequestSubject prevents a replacement user from inheriting an
 // approval tied to another User UID.
-func CheckAuthRequestSubject(ctx context.Context, reader client.Reader, request v1alpha1.AuthRequest, allowSAxess bool) error {
-	if request.Status.Login.Primary != v1alpha1.MethodSAxess {
+func CheckAuthRequestSubject(ctx context.Context, reader client.Reader, request iamv1.AuthRequest, allowSAxess bool) error {
+	if request.Status.Login.Primary != iamv1.MethodSAxess {
 		return nil
 	}
 	subject, uid := request.Status.Subject, request.Status.Login.Provider
 	if !allowSAxess || subject == "" || uid == "" {
 		return errLoginNotDone
 	}
-	var user v1alpha1.User
+	var user iamv1.User
 	if err := reader.Get(ctx, objectKey(subject), &user); err != nil {
 		return err
 	}
 	if string(user.UID) != uid || user.Spec.Disabled || !user.DeletionTimestamp.IsZero() {
 		return errLoginNotDone
 	}
-	var groups v1alpha1.GroupList
+	var groups iamv1.GroupList
 	if err := reader.List(ctx, &groups, client.InNamespace(release.SystemNamespace)); err != nil {
 		return err
 	}
-	if !slices.Contains(policy.EffectiveGroups(user, groups.Items), v1alpha1.GroupAdmins) {
+	if !slices.Contains(policy.EffectiveGroups(user, groups.Items), iamv1.GroupAdmins) {
 		return errLoginNotDone
 	}
 	return nil
 }
 
 func (s *Store) DeleteAuthRequest(ctx context.Context, id string) error {
-	stale := &v1alpha1.AuthRequest{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: release.SystemNamespace}}
+	stale := &iamv1.AuthRequest{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: release.SystemNamespace}}
 	return client.IgnoreNotFound(s.client.Delete(ctx, stale))
 }

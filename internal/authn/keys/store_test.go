@@ -15,7 +15,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -25,7 +27,7 @@ func startTestEnv(t *testing.T) client.Client {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
@@ -62,11 +64,11 @@ func TestSaveAndLoadKeys(t *testing.T) {
 	if err := Save(ctx, c, key); err != nil {
 		t.Fatal(err)
 	}
-	var signing v1alpha1.SigningKey
+	var signing iamv1.SigningKey
 	if err := c.Get(ctx, objectKey(key.ID), &signing); err != nil {
 		t.Fatal(err)
 	}
-	if signing.Spec.Algorithm != v1alpha1.AlgorithmES256 || signing.Spec.SecretRef != key.ID || !signing.Spec.NotBefore.Time.Equal(t0) || !signing.Spec.RetireAfter.Time.Equal(t0.Add(Lifetime)) || signing.Labels[v1alpha1.LabelKind] != "SigningKey" {
+	if signing.Spec.Algorithm != iamv1.AlgorithmES256 || signing.Spec.SecretRef != key.ID || !signing.Spec.NotBefore.Time.Equal(t0) || !signing.Spec.RetireAfter.Time.Equal(t0.Add(Lifetime)) || signing.Labels[commonv1.LabelKind] != "SigningKey" {
 		t.Fatalf("signing key %+v", signing)
 	}
 	var stored corev1.Secret
@@ -74,7 +76,7 @@ func TestSaveAndLoadKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	owners := stored.OwnerReferences
-	if stored.Labels[v1alpha1.LabelAuthn] != "true" || len(owners) != 1 || owners[0].Kind != "SigningKey" || owners[0].UID != signing.UID || owners[0].Controller == nil || !*owners[0].Controller {
+	if stored.Labels[commonv1.LabelAuthn] != "true" || len(owners) != 1 || owners[0].Kind != "SigningKey" || owners[0].UID != signing.UID || owners[0].Controller == nil || !*owners[0].Controller {
 		t.Fatalf("secret labels %v owners %+v", stored.Labels, owners)
 	}
 	if !bytes.HasPrefix(stored.Data["key.pem"], []byte("-----BEGIN PRIVATE KEY-----")) {
@@ -87,9 +89,9 @@ func TestSaveAndLoadKeys(t *testing.T) {
 	if len(loaded) != 1 || loaded[0].ID != key.ID || !loaded[0].NotBefore.Equal(t0) || !loaded[0].RetireAfter.Equal(key.RetireAfter) || !loaded[0].Private.Equal(key.Private) {
 		t.Fatalf("loaded %+v", loaded)
 	}
-	orphan := v1alpha1.SigningKey{
+	orphan := iamv1.SigningKey{
 		ObjectMeta: metav1.ObjectMeta{Name: "k-20261028t120000z", Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.SigningKeySpec{Algorithm: v1alpha1.AlgorithmES256, SecretRef: "k-20261028t120000z", NotBefore: metav1.NewTime(t0.Add(Lifetime)), RetireAfter: metav1.NewTime(t0.Add(2 * Lifetime))},
+		Spec:       iamv1.SigningKeySpec{Algorithm: iamv1.AlgorithmES256, SecretRef: "k-20261028t120000z", NotBefore: metav1.NewTime(t0.Add(Lifetime)), RetireAfter: metav1.NewTime(t0.Add(2 * Lifetime))},
 	}
 	if err := c.Create(ctx, &orphan); err != nil {
 		t.Fatal(err)
@@ -100,7 +102,7 @@ func TestSaveAndLoadKeys(t *testing.T) {
 	if err := Delete(ctx, c, key); err != nil {
 		t.Fatal(err)
 	}
-	for _, obj := range []client.Object{&v1alpha1.SigningKey{}, &corev1.Secret{}} {
+	for _, obj := range []client.Object{&iamv1.SigningKey{}, &corev1.Secret{}} {
 		if err := c.Get(ctx, objectKey(key.ID), obj); err == nil {
 			t.Fatalf("%T must be deleted", obj)
 		}
@@ -163,7 +165,7 @@ func TestUsableReportsSecretPresenceAndDecodability(t *testing.T) {
 	if err := Save(ctx, c, key); err != nil {
 		t.Fatal(err)
 	}
-	var signing v1alpha1.SigningKey
+	var signing iamv1.SigningKey
 	if err := c.Get(ctx, objectKey(key.ID), &signing); err != nil {
 		t.Fatal(err)
 	}
@@ -171,9 +173,9 @@ func TestUsableReportsSecretPresenceAndDecodability(t *testing.T) {
 		t.Fatalf("a saved key must be usable, got %v, err %v", usable, err)
 	}
 
-	orphan := v1alpha1.SigningKey{
+	orphan := iamv1.SigningKey{
 		ObjectMeta: metav1.ObjectMeta{Name: "k-20261028t120000z", Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.SigningKeySpec{Algorithm: v1alpha1.AlgorithmES256, SecretRef: "k-20261028t120000z", NotBefore: metav1.NewTime(t0.Add(Lifetime)), RetireAfter: metav1.NewTime(t0.Add(2 * Lifetime))},
+		Spec:       iamv1.SigningKeySpec{Algorithm: iamv1.AlgorithmES256, SecretRef: "k-20261028t120000z", NotBefore: metav1.NewTime(t0.Add(Lifetime)), RetireAfter: metav1.NewTime(t0.Add(2 * Lifetime))},
 	}
 	if err := c.Create(ctx, &orphan); err != nil {
 		t.Fatal(err)

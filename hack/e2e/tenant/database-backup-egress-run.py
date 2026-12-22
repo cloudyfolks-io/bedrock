@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 BUILDER = runpy.run_path(str(HERE / "database-backup-egress.py"))
 PLATFORM = "bedrock-dbaas"
 PROJECT = "acme-web"
-API_GROUP = "bedrock.cloudyfolks.io/v1alpha1"
+API_GROUP = "database.cloudyfolks.io/v1alpha1"
 OWNER = "bedrock.cloudyfolks.io/e2e-database-backup-egress"
 ROOTS = {"postgresql": ("tech379-postgres", "17", "postgres"),
          "mysql": ("tech379-mysql", "8.4", "mysql")}

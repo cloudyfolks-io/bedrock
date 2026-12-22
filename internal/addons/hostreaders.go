@@ -8,7 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -54,5 +54,5 @@ func applyHostReaders(ctx context.Context, c client.Client) error {
 		stale := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: monitoringNamespace, Name: HostReadersPolicyName}}
 		return client.IgnoreNotFound(c.Delete(ctx, stale))
 	}
-	return ssa.Apply(ctx, c, HostReadersPolicy(sources), v1alpha1.AddonsFieldManager)
+	return ssa.Apply(ctx, c, HostReadersPolicy(sources), platformv1.AddonsFieldManager)
 }

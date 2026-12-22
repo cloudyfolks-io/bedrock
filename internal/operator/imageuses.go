@@ -10,7 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/clusters"
 	"github.com/cloudyfolks-io/bedrock/internal/k0sversion"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -114,7 +114,7 @@ func userName(obj unstructured.Unstructured) string {
 
 // allowsAnyK0sVersion says that a tenant cluster can ask for any k0s version.
 func allowsAnyK0sVersion(obj unstructured.Unstructured) bool {
-	if obj.GroupVersionKind().GroupKind() != v1alpha1.GroupVersion.WithKind("Setting").GroupKind() || obj.GetName() != clusters.VersionsSetting {
+	if obj.GroupVersionKind().GroupKind() != platformv1.GroupVersion.WithKind("Setting").GroupKind() || obj.GetName() != clusters.VersionsSetting {
 		return false
 	}
 	value, _, _ := unstructured.NestedString(obj.Object, "spec", "value")
@@ -208,16 +208,16 @@ func (u imageUses) mark(user, name string) {
 	u.users[name][user] = true
 }
 
-func (u imageUses) answer() (removable []string, kept []v1alpha1.KeptImage) {
+func (u imageUses) answer() (removable []string, kept []platformv1.KeptImage) {
 	for name := range u.candidates {
 		users := slices.Sorted(maps.Keys(u.users[name]))
 		if len(users) == 0 {
 			removable = append(removable, name)
 			continue
 		}
-		kept = append(kept, v1alpha1.KeptImage{Image: name, UsedBy: users[:min(len(users), maxImageUsers)]})
+		kept = append(kept, platformv1.KeptImage{Image: name, UsedBy: users[:min(len(users), maxImageUsers)]})
 	}
 	slices.Sort(removable)
-	slices.SortFunc(kept, func(a, b v1alpha1.KeptImage) int { return cmp.Compare(a.Image, b.Image) })
+	slices.SortFunc(kept, func(a, b platformv1.KeptImage) int { return cmp.Compare(a.Image, b.Image) })
 	return removable, kept
 }

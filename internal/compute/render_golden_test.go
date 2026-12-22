@@ -8,7 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func existingShapes() map[string]RenderInput {
@@ -30,11 +30,11 @@ func existingShapes() map[string]RenderInput {
 	blank.VirtualMachine.Spec.Preference = ""
 	blank.VirtualMachine.Spec.Disks = nil
 	blank.VirtualMachine.Spec.Running = false
-	blank.VirtualMachine.Spec.RootDisk = v1alpha1.VMRootDisk{SizeGi: 20, StorageClass: "block"}
+	blank.VirtualMachine.Spec.RootDisk = computev1.VMRootDisk{SizeGi: 20, StorageClass: "block"}
 	blank.RootImage, blank.ImageOS, blank.Volumes = nil, nil, nil
 
 	windows := plain
-	windows.VirtualMachine.Spec.Firmware = &v1alpha1.VMFirmware{UEFI: true}
+	windows.VirtualMachine.Spec.Firmware = &computev1.VMFirmware{UEFI: true}
 	windows.VirtualMachine.Spec.Preference = "windows.2k22"
 	windows.NetworkData = "version: 2\n"
 

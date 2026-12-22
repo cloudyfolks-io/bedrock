@@ -11,7 +11,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/harbor"
 )
 
@@ -25,7 +25,7 @@ const (
 
 var projectNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$`)
 
-func ProjectName(reg *v1alpha1.Registry) string {
+func ProjectName(reg *registryv1.Registry) string {
 	if reg.Spec.Name != "" {
 		return reg.Spec.Name
 	}
@@ -64,7 +64,7 @@ func adopting(obj metav1.Object) bool {
 	return obj.GetAnnotations()[AnnotationAdopt] == "true"
 }
 
-func specProblem(reg *v1alpha1.Registry, rules Rules) (string, string) {
+func specProblem(reg *registryv1.Registry, rules Rules) (string, string) {
 	if reg.Spec.Webhook != nil {
 		if problem := webhookURLProblem(reg.Spec.Webhook.URL); problem != "" {
 			return reasonWebhookURL, "the webhook URL " + problem
@@ -114,18 +114,18 @@ func internalAddr(addr netip.Addr) bool {
 	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || sharedRange.Contains(addr)
 }
 
-func quotaGB(reg *v1alpha1.Registry, rules Rules) int64 {
+func quotaGB(reg *registryv1.Registry, rules Rules) int64 {
 	if reg.Spec.QuotaGB != nil {
 		return *reg.Spec.QuotaGB
 	}
 	return rules.DefaultQuotaGB
 }
 
-func hasRetention(spec *v1alpha1.RegistryRetention) bool {
+func hasRetention(spec *registryv1.RegistryRetention) bool {
 	return spec != nil && (spec.KeepLastN != nil || spec.RetainDays != nil)
 }
 
-func retentionInput(spec *v1alpha1.RegistryRetention) harbor.RetentionInput {
+func retentionInput(spec *registryv1.RegistryRetention) harbor.RetentionInput {
 	if spec == nil {
 		return harbor.RetentionInput{}
 	}

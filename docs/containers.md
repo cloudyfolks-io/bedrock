@@ -58,7 +58,7 @@ It reports the reason `InvalidSpec`.
 ## Objects the operator creates
 
 Each object has the same name as the Container.
-Each object carries the labels `kind`, `name`, `tenant` and `project` of the group `bedrock.cloudyfolks.io`.
+Each object carries the labels `bedrock.cloudyfolks.io/kind`, `bedrock.cloudyfolks.io/name`, `bedrock.cloudyfolks.io/tenant` and `bedrock.cloudyfolks.io/project`.
 The Container owns each object. Delete the Container to delete them all.
 The operator applies the objects with server-side apply under the field manager `bedrock-container`.
 If an object of the same name exists and the Container does not own it, the reason is `NameConflict` and the operator does not touch the object.
@@ -215,7 +215,7 @@ The addon `kata` creates the RuntimeClass `kata`. See `docs/addons.md`.
 - One container in a pod. The container is named `app`.
 - Network probes require tenant management networking; the one-interface path supports `exec` only.
 - A Container with an `address` or with `volumes` has at most one replica. A Container with `addresses` has at most as many replicas as entries.
-- The quota key `count/containers.bedrock.cloudyfolks.io` limits the number of Containers of a project. The quota of memory and CPU counts the requests of the pods and the overhead of Kata.
+- The quota key `count/containers.compute.cloudyfolks.io` limits the number of Containers of a project. The quota of memory and CPU counts the requests of the pods and the overhead of Kata.
 - The cluster setting selects the interface model. Custom domains, ingress, container plans and revisions are not part of the Container kind.
 
 ## Troubleshooting

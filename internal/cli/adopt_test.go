@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -136,10 +136,10 @@ func TestReadRookKeysFileProblems(t *testing.T) {
 	}
 }
 
-func rookTestMonitors(ids ...string) []v1alpha1.AdoptMonitor {
-	monitors := make([]v1alpha1.AdoptMonitor, 0, len(ids))
+func rookTestMonitors(ids ...string) []platformv1.AdoptMonitor {
+	monitors := make([]platformv1.AdoptMonitor, 0, len(ids))
 	for i, id := range ids {
-		monitors = append(monitors, v1alpha1.AdoptMonitor{ID: id, Node: "node-" + string(rune('1'+i)), Address: "10.0.10." + string(rune('1'+i)) + "1"})
+		monitors = append(monitors, platformv1.AdoptMonitor{ID: id, Node: "node-" + string(rune('1'+i)), Address: "10.0.10." + string(rune('1'+i)) + "1"})
 	}
 	return monitors
 }
@@ -161,7 +161,7 @@ func TestRookMonSecret(t *testing.T) {
 	}
 }
 
-func mustEndpoints(t *testing.T, monitors []v1alpha1.AdoptMonitor) *corev1.ConfigMap {
+func mustEndpoints(t *testing.T, monitors []platformv1.AdoptMonitor) *corev1.ConfigMap {
 	t.Helper()
 	endpoints, err := rookMonEndpoints(monitors)
 	if err != nil {
@@ -208,8 +208,8 @@ func rookTestSecret() *corev1.Secret {
 	return rookMonSecret(rookKeys{FSID: labelFSID, MonSecret: monKeySecret, CephUsername: "client.admin", CephSecret: cephKeySecret})
 }
 
-func rookTestAdopt(keyFile string) *v1alpha1.AdoptSpec {
-	return &v1alpha1.AdoptSpec{FSID: labelFSID, KeyFile: keyFile, Monitors: rookTestMonitors("a", "b", "c")}
+func rookTestAdopt(keyFile string) *platformv1.AdoptSpec {
+	return &platformv1.AdoptSpec{FSID: labelFSID, KeyFile: keyFile, Monitors: rookTestMonitors("a", "b", "c")}
 }
 
 func missingKeyFile(t *testing.T) string {
@@ -508,8 +508,8 @@ func runScriptedAdoptInit(t *testing.T, script k0sScript, prepare func(t *testin
 	}
 	go func() {
 		for ctx.Err() == nil {
-			var cluster v1alpha1.Cluster
-			if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
+			var cluster platformv1.Cluster
+			if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
 				cluster.Status.Version = "v0.1.0-test"
 				_ = c.Status().Update(ctx, &cluster)
 				return
@@ -570,15 +570,15 @@ func TestRunInitAdoptWritesTheIdentityTheClusterAndTheDevices(t *testing.T) {
 	if endpoints.Data["data"] != "a=10.0.10.11:6789" || endpoints.Data["maxMonId"] != "0" {
 		t.Fatalf("endpoints %v", endpoints.Data)
 	}
-	var cluster v1alpha1.Cluster
-	if err := run.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := run.c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	adopt := cluster.Spec.Storage.Adopt
 	if adopt == nil || adopt.FSID != labelFSID || adopt.KeyFile != "" || len(adopt.Hosts) != 2 || adopt.Pools.Block != "storage-block" {
 		t.Fatalf("cluster adopt %+v", adopt)
 	}
-	var h v1alpha1.Host
+	var h platformv1.Host
 	if err := run.c.Get(ctx, client.ObjectKey{Name: "node-1"}, &h); err != nil {
 		t.Fatal(err)
 	}

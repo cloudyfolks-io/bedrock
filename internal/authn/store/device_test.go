@@ -11,7 +11,7 @@ import (
 
 	"github.com/zitadel/oidc/v3/pkg/op"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 )
@@ -54,11 +54,11 @@ func TestDeviceFlowStates(t *testing.T) {
 	if err := s.StoreDeviceAuthorization(ctx, "bedrock-cli", "device-code-1", "WXZB-CDFG", expires, scopes); err != nil {
 		t.Fatal(err)
 	}
-	var stored v1alpha1.DeviceRequest
+	var stored iamv1.DeviceRequest
 	if err := c.Get(ctx, objectKey(secret.SHA256Hex("device-code-1")), &stored); err != nil {
 		t.Fatalf("the request must be stored under the device code's SHA-256: %v", err)
 	}
-	if stored.Spec.UserCodeHash != secret.SHA256Hex("WXZBCDFG") || stored.Status.State != v1alpha1.DeviceStatePending || !reflect.DeepEqual(stored.Spec.Audience, []string{"bedrock", "bedrock-cli"}) || !stored.Spec.ExpiresAt.Time.Equal(expires) {
+	if stored.Spec.UserCodeHash != secret.SHA256Hex("WXZBCDFG") || stored.Status.State != iamv1.DeviceStatePending || !reflect.DeepEqual(stored.Spec.Audience, []string{"bedrock", "bedrock-cli"}) || !stored.Spec.ExpiresAt.Time.Equal(expires) {
 		t.Fatalf("stored request %+v %+v", stored.Spec, stored.Status)
 	}
 	if err := s.StoreDeviceAuthorization(ctx, "bedrock-cli", "device-code-2", "wxzb cdfg", expires, scopes); !errors.Is(err, op.ErrDuplicateUserCode) {

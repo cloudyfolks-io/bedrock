@@ -13,7 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
@@ -21,7 +22,7 @@ import (
 
 func TestCheckInitNetworksRefusesOtherNetworksOnAnInstalledCluster(t *testing.T) {
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
@@ -30,7 +31,7 @@ func TestCheckInitNetworksRefusesOtherNetworksOnAnInstalledCluster(t *testing.T)
 	if err := checkInitNetworks(ctx, empty, custom); err != nil {
 		t.Fatalf("without a Cluster any networks are fine: %v", err)
 	}
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{PodCIDR: custom.Pod, ServiceCIDR: custom.Service, JoinCIDR: custom.Join}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{PodCIDR: custom.Pod, ServiceCIDR: custom.Service, JoinCIDR: custom.Join}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).Build()
 	if err := checkInitNetworks(ctx, c, custom); err != nil {
 		t.Fatalf("the same networks: %v", err)
@@ -39,7 +40,7 @@ func TestCheckInitNetworksRefusesOtherNetworksOnAnInstalledCluster(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "cannot change") || !strings.Contains(err.Error(), "172.20.0.0/16") {
 		t.Fatalf("err %v", err)
 	}
-	legacy := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{JoinCIDR: config.DefaultJoinCIDR}}
+	legacy := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{JoinCIDR: config.DefaultJoinCIDR}}
 	if err := checkInitNetworks(ctx, fake.NewClientBuilder().WithScheme(scheme).WithObjects(legacy).Build(), config.DefaultNetworks()); err != nil {
 		t.Fatalf("a Cluster without recorded networks has the defaults: %v", err)
 	}
@@ -94,8 +95,8 @@ func TestCheckK0sNetworksIgnoresTheK0sYamlOfAResetHost(t *testing.T) {
 	}
 }
 
-func initNetworksConfig() v1alpha1.ClusterConfig {
-	var cfg v1alpha1.ClusterConfig
+func initNetworksConfig() platformv1.ClusterConfig {
+	var cfg platformv1.ClusterConfig
 	cfg.Spec.API.VIP = "10.0.10.10"
 	cfg.Spec.Platform.Host = "cloud.example.com"
 	return config.WithDefaults(cfg)

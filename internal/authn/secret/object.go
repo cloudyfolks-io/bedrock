@@ -5,7 +5,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -16,9 +16,9 @@ func Object(owner client.Object, name string, data map[string][]byte) *corev1.Se
 			Namespace: release.SystemNamespace,
 			Name:      name,
 			Labels: map[string]string{
-				v1alpha1.LabelAuthn: "true",
-				v1alpha1.LabelKind:  gvk.Kind,
-				v1alpha1.LabelName:  v1alpha1.LabelValue(owner.GetName()),
+				commonv1.LabelAuthn: "true",
+				commonv1.LabelKind:  gvk.Kind,
+				commonv1.LabelName:  commonv1.LabelValue(owner.GetName()),
 			},
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(owner, gvk),

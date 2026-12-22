@@ -14,7 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 const (
@@ -41,9 +42,9 @@ func snapshotFixture(t *testing.T, c client.Client, class, provisioner string, r
 	ns := uniqueNamespace(t, c)
 	createVolume(t, c, ns, "data1")
 	createPVC(t, c, ns, "data1", 10, class)
-	createObject(t, c, &v1alpha1.VolumeSnapshot{
+	createObject(t, c, &storagev1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "snap1"},
-		Spec:       v1alpha1.VolumeSnapshotSpec{VolumeRef: "data1", Retention: retention},
+		Spec:       storagev1.VolumeSnapshotSpec{VolumeRef: "data1", Retention: retention},
 	})
 	return ns, &VolumeSnapshotReconciler{Client: c, Now: func() time.Time { return fixedNow }}
 }
@@ -55,18 +56,18 @@ func reconcileSnapshot(t *testing.T, r *VolumeSnapshotReconciler, ns string) ctr
 	return result
 }
 
-func getSnapshot(t *testing.T, c client.Client, ns string) (v1alpha1.VolumeSnapshot, error) {
+func getSnapshot(t *testing.T, c client.Client, ns string) (storagev1.VolumeSnapshot, error) {
 	t.Helper()
-	var snapshot v1alpha1.VolumeSnapshot
+	var snapshot storagev1.VolumeSnapshot
 	err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "snap1"}, &snapshot)
 	return snapshot, err
 }
 
-func requireSnapshotReason(t *testing.T, c client.Client, ns, want string) v1alpha1.VolumeSnapshot {
+func requireSnapshotReason(t *testing.T, c client.Client, ns, want string) storagev1.VolumeSnapshot {
 	t.Helper()
 	snapshot, err := getSnapshot(t, c, ns)
 	must(t, err)
-	cond := meta.FindStatusCondition(snapshot.Status.Conditions, v1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(snapshot.Status.Conditions, commonv1.ConditionReady)
 	if cond == nil || cond.Reason != want {
 		t.Fatalf("Ready %+v, want %s", cond, want)
 	}
@@ -85,7 +86,7 @@ func TestVolumeSnapshotRendersCSISnapshot(t *testing.T) {
 	if claim != "data1" || class != "block" || len(refs) != 1 || refs[0].UID != snapshot.UID || refs[0].Controller == nil || !*refs[0].Controller {
 		t.Fatalf("snapshot %+v", csi.Object)
 	}
-	if csi.GetLabels()[v1alpha1.LabelKind] != "VolumeSnapshot" || csi.GetLabels()[v1alpha1.LabelProject] != "web" {
+	if csi.GetLabels()[commonv1.LabelKind] != "VolumeSnapshot" || csi.GetLabels()[commonv1.LabelProject] != "web" {
 		t.Fatalf("labels %+v", csi.GetLabels())
 	}
 }
@@ -126,7 +127,7 @@ func TestVolumeSnapshotNoClass(t *testing.T) {
 func TestVolumeSnapshotVolumeNotFound(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
-	createObject(t, c, &v1alpha1.VolumeSnapshot{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "snap1"}, Spec: v1alpha1.VolumeSnapshotSpec{VolumeRef: "ghost"}})
+	createObject(t, c, &storagev1.VolumeSnapshot{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "snap1"}, Spec: storagev1.VolumeSnapshotSpec{VolumeRef: "ghost"}})
 	reconcileSnapshot(t, &VolumeSnapshotReconciler{Client: c}, ns)
 	requireSnapshotReason(t, c, ns, "VolumeNotFound")
 }
@@ -151,7 +152,7 @@ func TestVolumeSnapshotStatus(t *testing.T) {
 	must(t, c.Status().Update(context.Background(), csi))
 	reconcileSnapshot(t, r, ns)
 	snapshot = requireSnapshotReason(t, c, ns, "Failed")
-	if snapshot.Status.Phase != "Failed" || meta.FindStatusCondition(snapshot.Status.Conditions, v1alpha1.ConditionReady).Message != "the storage driver could not create the snapshot" {
+	if snapshot.Status.Phase != "Failed" || meta.FindStatusCondition(snapshot.Status.Conditions, commonv1.ConditionReady).Message != "the storage driver could not create the snapshot" {
 		t.Fatalf("status %+v", snapshot.Status)
 	}
 }

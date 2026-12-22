@@ -9,10 +9,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func OwnedPods(container v1alpha1.Container, deployment appsv1.Deployment, sets []appsv1.ReplicaSet, pods []corev1.Pod) []corev1.Pod {
+func OwnedPods(container computev1.Container, deployment appsv1.Deployment, sets []appsv1.ReplicaSet, pods []corev1.Pod) []corev1.Pod {
 	if !metav1.IsControlledBy(&deployment, &container) {
 		return nil
 	}
@@ -30,7 +31,7 @@ func OwnedPods(container v1alpha1.Container, deployment appsv1.Deployment, sets 
 	return owned
 }
 
-func PodsOfContainer(ctx context.Context, reader client.Reader, container v1alpha1.Container) ([]corev1.Pod, error) {
+func PodsOfContainer(ctx context.Context, reader client.Reader, container computev1.Container) ([]corev1.Pod, error) {
 	var deployment appsv1.Deployment
 	err := reader.Get(ctx, client.ObjectKey{Namespace: container.Namespace, Name: container.Name}, &deployment)
 	if apierrors.IsNotFound(err) {
@@ -39,7 +40,7 @@ func PodsOfContainer(ctx context.Context, reader client.Reader, container v1alph
 	if err != nil {
 		return nil, err
 	}
-	selector := client.MatchingLabels{v1alpha1.LabelKind: "Container", v1alpha1.LabelName: container.Name}
+	selector := client.MatchingLabels{commonv1.LabelKind: "Container", commonv1.LabelName: container.Name}
 	var sets appsv1.ReplicaSetList
 	if err := reader.List(ctx, &sets, client.InNamespace(container.Namespace), selector); err != nil {
 		return nil, err

@@ -76,7 +76,7 @@ The operator checks the key and sets the condition `Ready`.
 ## Objects the operator creates
 
 Each object has the same name as its owner plus a fixed suffix.
-Each object carries the labels `kind`, `name`, `tenant` and `project` of the group `bedrock.cloudyfolks.io`.
+Each object carries the labels `bedrock.cloudyfolks.io/kind`, `bedrock.cloudyfolks.io/name`, `bedrock.cloudyfolks.io/tenant` and `bedrock.cloudyfolks.io/project`.
 Each object has the Bedrock object as owner, so a delete removes it.
 
 | Object | Name | Purpose |
@@ -264,7 +264,7 @@ The area has no restore of a VM snapshot. Use backups to restore a VM.
 ## Actions and consoles
 
 The proxy checks the right of the caller before it runs an action.
-The path is `/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/<namespace>/virtualmachines/<name>/<subresource>`.
+The path is `/apis/compute.cloudyfolks.io/v1alpha1/namespaces/<namespace>/virtualmachines/<name>/<subresource>`.
 
 | Subresource | Method | Needed right | Result |
 |---|---|---|---|

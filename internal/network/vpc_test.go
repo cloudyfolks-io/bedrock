@@ -7,14 +7,14 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
 func vpcInput(t *testing.T, external bool, values map[string]string, vrf uint32) VpcInput {
 	t.Helper()
 	return VpcInput{
-		Network: v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16", EnableExternal: external}},
+		Network: networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16", EnableExternal: external}},
 		Config:  configOf(t, values),
 		VrfID:   vrf,
 	}

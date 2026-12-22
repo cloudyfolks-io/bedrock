@@ -26,7 +26,7 @@ const snapshotSize: ColumnDef = {
 
 export function volumeFromSnapshot(snapshot: KubeObject, name: string, sizeGi: number): KubeObject {
   return {
-    apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+    apiVersion: "storage.cloudyfolks.io/v1alpha1",
     kind: "Volume",
     metadata: { name, ...(snapshot.metadata.namespace === undefined ? {} : { namespace: snapshot.metadata.namespace }) },
     spec: { sizeGi, source: { snapshotRef: snapshot.metadata.name } },
@@ -89,7 +89,7 @@ export default function SnapshotsPage() {
   const def = definitionFor("volumesnapshots");
   const project = useCurrentProject();
   const [restoring, setRestoring] = useState<KubeObject | undefined>();
-  const [canCreate] = useCans(project ? [{ verb: "create", group: "bedrock.cloudyfolks.io", resource: "volumes", namespace: project.namespace }] : []);
+  const [canCreate] = useCans(project ? [{ verb: "create", group: "storage.cloudyfolks.io", resource: "volumes", namespace: project.namespace }] : []);
   if (!def) {
     return null;
   }

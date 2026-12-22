@@ -9,20 +9,21 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
 func settingValues(ctx context.Context, c client.Client) (map[string]string, error) {
-	var list v1alpha1.SettingList
+	var list platformv1.SettingList
 	if err := c.List(ctx, &list); err != nil {
 		return nil, err
 	}
 	return listedSettingValues(list.Items), nil
 }
 
-func listedSettingValues(items []v1alpha1.Setting) map[string]string {
+func listedSettingValues(items []platformv1.Setting) map[string]string {
 	values := map[string]string{}
 	for _, def := range settings.Catalog() {
 		values[def.Key] = def.Default
@@ -48,11 +49,11 @@ func Seed(ctx context.Context, c client.Client, bundle release.Bundle) error {
 			}
 		}
 		enabled, _ := strconv.ParseBool(values[def.EnabledSetting])
-		addon := &v1alpha1.Addon{
-			ObjectMeta: metav1.ObjectMeta{Name: def.Name, Labels: map[string]string{v1alpha1.LabelKind: "Addon", v1alpha1.LabelName: def.Name}},
-			Spec:       v1alpha1.AddonSpec{Enabled: enabled},
+		addon := &platformv1.Addon{
+			ObjectMeta: metav1.ObjectMeta{Name: def.Name, Labels: map[string]string{commonv1.LabelKind: "Addon", commonv1.LabelName: def.Name}},
+			Spec:       platformv1.AddonSpec{Enabled: enabled},
 		}
-		if err := c.Create(ctx, addon, client.FieldOwner(v1alpha1.AddonsFieldManager)); err != nil && !apierrors.IsAlreadyExists(err) {
+		if err := c.Create(ctx, addon, client.FieldOwner(platformv1.AddonsFieldManager)); err != nil && !apierrors.IsAlreadyExists(err) {
 			return err
 		}
 	}

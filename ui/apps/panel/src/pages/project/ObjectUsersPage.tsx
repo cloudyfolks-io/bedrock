@@ -10,7 +10,7 @@ import { CredentialsDialog } from "./CredentialsDialog";
 
 export default function ObjectUsersPage() {
   const { t } = useLingui();
-  const def = definitionFor("objectstorageusers");
+  const def = definitionFor("bucketusers");
   const project = useCurrentProject();
   const [showing, setShowing] = useState<KubeObject | undefined>();
   const [canRead] = useCans(project ? [{ verb: "get", group: "", resource: "secrets", namespace: project.namespace }] : []);

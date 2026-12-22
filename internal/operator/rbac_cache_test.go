@@ -213,12 +213,12 @@ func vendoredCRDPlurals(t *testing.T) map[schema.GroupKind]string {
 func TestEveryKindThatTheControllersCacheHasListAndWatchInTheOperatorRole(t *testing.T) {
 	cached, typed := cachedKindsAndTypedOfTheOperator(t)
 	for _, anchor := range []schema.GroupVersionKind{
-		{Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Kind: "Network"},
-		{Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Kind: "VirtualMachine"},
-		{Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Kind: "Container"},
-		{Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Kind: "ObjectStorageBucket"},
-		{Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Kind: "KubernetesCluster"},
-		{Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Kind: "Addon"},
+		{Group: "network.cloudyfolks.io", Version: "v1alpha1", Kind: "Network"},
+		{Group: "compute.cloudyfolks.io", Version: "v1alpha1", Kind: "VirtualMachine"},
+		{Group: "compute.cloudyfolks.io", Version: "v1alpha1", Kind: "Container"},
+		{Group: "storage.cloudyfolks.io", Version: "v1alpha1", Kind: "Bucket"},
+		{Group: "compute.cloudyfolks.io", Version: "v1alpha1", Kind: "KubernetesCluster"},
+		{Group: "platform.cloudyfolks.io", Version: "v1alpha1", Kind: "Addon"},
 		{Version: "v1", Kind: "Pod"},
 		{Version: "v1", Kind: "Namespace"},
 		{Version: "v1", Kind: "Secret"},

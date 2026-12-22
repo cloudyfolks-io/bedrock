@@ -17,7 +17,8 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func runningTwoWorkerCluster(t *testing.T, h *harness) {
@@ -31,7 +32,7 @@ func runningTwoWorkerCluster(t *testing.T, h *harness) {
 		h.setVMPhase("prod-"+worker, "Running")
 	}
 	h.reconcile("prod")
-	if got := h.cluster("prod").Status.Phase; got != v1alpha1.KubernetesClusterPhaseReady {
+	if got := h.cluster("prod").Status.Phase; got != computev1.KubernetesClusterPhaseReady {
 		t.Fatalf("phase %s", got)
 	}
 }
@@ -57,7 +58,7 @@ func (h *harness) deleteCluster(name string) {
 }
 
 func (h *harness) clusterExists(name string) bool {
-	var cluster v1alpha1.KubernetesCluster
+	var cluster computev1.KubernetesCluster
 	err := h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: name}, &cluster)
 	return !apierrors.IsNotFound(err)
 }
@@ -169,7 +170,7 @@ func TestDeleteWithTheAddonOffStillReleases(t *testing.T) {
 	h := newHarness(t)
 	h.create(testCluster2("prod"))
 	h.reconcile("prod")
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	if err := h.client.Get(context.Background(), client.ObjectKey{Name: "clusters"}, &addon); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestDeleteWhenTheK0smotronKindsAreNotServedStillReleases(t *testing.T) {
 	now := metav1.Now()
 	cluster.DeletionTimestamp = &now
 	noKind := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "k0smotron.io", Kind: "Cluster"}, SearchedVersions: []string{"v1beta2"}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(fixtureObjects(), cluster)...).WithStatusSubresource(&v1alpha1.KubernetesCluster{}).WithInterceptorFuncs(interceptor.Funcs{
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(fixtureObjects(), cluster)...).WithStatusSubresource(&computev1.KubernetesCluster{}).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if obj.GetObjectKind().GroupVersionKind().Group == "k0smotron.io" {
 				return noKind
@@ -222,7 +223,7 @@ func TestRemovingAWorkerEntryDeletesTheVMThenTheTokenThenTheSecret(t *testing.T)
 		t.Fatal(err)
 	}
 	mark := len(*h.events)
-	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Workers = c.Spec.Workers[1:] })
+	h.setSpec("prod", func(c *computev1.KubernetesCluster) { c.Spec.Workers = c.Spec.Workers[1:] })
 	h.reconcile("prod")
 	if _, found := h.secret("prod-a-join"); !found {
 		t.Fatal("the cloud-init secret stays while the VM terminates")
@@ -278,7 +279,7 @@ func TestAWorkerRemovedBeforeItsVMExistsLosesItsRequestAndSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "prod-a-join", OwnerReferences: []metav1.OwnerReference{OwnerRef(h.cluster("prod"))}}})
-	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Workers = c.Spec.Workers[1:] })
+	h.setSpec("prod", func(c *computev1.KubernetesCluster) { c.Spec.Workers = c.Spec.Workers[1:] })
 	h.reconcile("prod")
 	if _, found := h.vm("prod-a"); found {
 		t.Fatal("no VM for the removed worker")

@@ -7,7 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -42,7 +42,7 @@ func providerReady(pn *unstructured.Unstructured) bool {
 	return len(nodes) > 0
 }
 
-func lowestName(pns []v1alpha1.ProviderNetworkSpec, keep func(v1alpha1.ProviderNetworkSpec) bool) string {
+func lowestName(pns []platformv1.ProviderNetworkSpec, keep func(platformv1.ProviderNetworkSpec) bool) string {
 	names := []string{}
 	for _, pn := range pns {
 		if keep(pn) {
@@ -52,7 +52,7 @@ func lowestName(pns []v1alpha1.ProviderNetworkSpec, keep func(v1alpha1.ProviderN
 	return slices.Min(names)
 }
 
-func explicitCarrier(iface string, pns []v1alpha1.ProviderNetworkSpec) string {
+func explicitCarrier(iface string, pns []platformv1.ProviderNetworkSpec) string {
 	for _, pn := range pns {
 		if pn.Interface == iface && pn.ProviderName != "" {
 			return pn.ProviderName
@@ -61,7 +61,7 @@ func explicitCarrier(iface string, pns []v1alpha1.ProviderNetworkSpec) string {
 	return ""
 }
 
-func carrierFor(iface string, pns []v1alpha1.ProviderNetworkSpec, existing []*unstructured.Unstructured) string {
+func carrierFor(iface string, pns []platformv1.ProviderNetworkSpec, existing []*unstructured.Unstructured) string {
 	owners := slices.DeleteFunc(slices.Clone(existing), func(o *unstructured.Unstructured) bool {
 		return o.GetKind() != "ProviderNetwork" || interfaceOf(o) != iface
 	})
@@ -69,7 +69,7 @@ func carrierFor(iface string, pns []v1alpha1.ProviderNetworkSpec, existing []*un
 		if named := explicitCarrier(iface, pns); named != "" {
 			return named
 		}
-		return lowestName(pns, func(pn v1alpha1.ProviderNetworkSpec) bool { return pn.Interface == iface })
+		return lowestName(pns, func(pn platformv1.ProviderNetworkSpec) bool { return pn.Interface == iface })
 	}
 	slices.SortFunc(owners, func(x, y *unstructured.Unstructured) int {
 		if providerReady(x) != providerReady(y) {
@@ -88,7 +88,7 @@ type vlanChoice struct {
 	provider string
 }
 
-func vlanFor(pn v1alpha1.ProviderNetworkSpec, carrier string, pns []v1alpha1.ProviderNetworkSpec, existing []*unstructured.Unstructured) vlanChoice {
+func vlanFor(pn platformv1.ProviderNetworkSpec, carrier string, pns []platformv1.ProviderNetworkSpec, existing []*unstructured.Unstructured) vlanChoice {
 	onInterface := map[string]bool{}
 	for _, o := range existing {
 		if o.GetKind() == "ProviderNetwork" && interfaceOf(o) == pn.Interface {
@@ -100,7 +100,7 @@ func vlanFor(pn v1alpha1.ProviderNetworkSpec, carrier string, pns []v1alpha1.Pro
 		return o.GetKind() != "Vlan" || id != int64(pn.Vlan) || !onInterface[nestedStringOf(o, "spec", "provider")]
 	})
 	if len(matches) == 0 {
-		name := lowestName(pns, func(other v1alpha1.ProviderNetworkSpec) bool {
+		name := lowestName(pns, func(other platformv1.ProviderNetworkSpec) bool {
 			return other.Interface == pn.Interface && other.Vlan == pn.Vlan
 		})
 		return vlanChoice{name: name, provider: carrier}
@@ -118,7 +118,7 @@ func vlanFor(pn v1alpha1.ProviderNetworkSpec, carrier string, pns []v1alpha1.Pro
 	return vlanChoice{name: matches[0].GetName(), provider: nestedStringOf(matches[0], "spec", "provider")}
 }
 
-func providerObjects(cfg Config, pns []v1alpha1.ProviderNetworkSpec, existing []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+func providerObjects(cfg Config, pns []platformv1.ProviderNetworkSpec, existing []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
 	var objects []*unstructured.Unstructured
 	carriers := map[string]string{}
 	emitted := map[string]bool{}
@@ -153,13 +153,13 @@ func providerObjects(cfg Config, pns []v1alpha1.ProviderNetworkSpec, existing []
 	return objects, nil
 }
 
-func poolMeta(pn v1alpha1.ProviderNetworkSpec) fabric.Meta {
+func poolMeta(pn platformv1.ProviderNetworkSpec) fabric.Meta {
 	meta := underlayMeta("Subnet", ExternalSubnetName(pn.Name))
 	meta.Labels[LabelUsability] = Usability(pn.Role)
 	return meta
 }
 
-func externalVlanSubnet(cfg Config, pn v1alpha1.ProviderNetworkSpec, vlan string) (*unstructured.Unstructured, error) {
+func externalVlanSubnet(cfg Config, pn platformv1.ProviderNetworkSpec, vlan string) (*unstructured.Unstructured, error) {
 	acls, err := servicesACLs(cfg, pn)
 	if err != nil {
 		return nil, err
@@ -167,7 +167,7 @@ func externalVlanSubnet(cfg Config, pn v1alpha1.ProviderNetworkSpec, vlan string
 	return fabric.Subnet(poolMeta(pn), fabric.SubnetSpec{CIDR: pn.CIDR, Gateway: pn.Gateway, Vlan: vlan, ExcludeIPs: pn.ExcludeIPs, ACLs: acls}), nil
 }
 
-func externalOverlaySubnet(pn v1alpha1.ProviderNetworkSpec) *unstructured.Unstructured {
+func externalOverlaySubnet(pn platformv1.ProviderNetworkSpec) *unstructured.Unstructured {
 	return fabric.Subnet(poolMeta(pn), fabric.SubnetSpec{CIDR: pn.CIDR, Gateway: pn.Gateway, ExcludeIPs: pn.ExcludeIPs})
 }
 
@@ -209,12 +209,12 @@ func RenderUnderlayOver(cfg Config, existing []*unstructured.Unstructured) ([]*u
 }
 
 func renderBGP(cfg Config, existing []*unstructured.Unstructured) ([]*unstructured.Unstructured, []string, error) {
-	var underlay []v1alpha1.ProviderNetworkSpec
+	var underlay []platformv1.ProviderNetworkSpec
 	var overlay []*unstructured.Unstructured
 	for _, pn := range cfg.ProviderNetworks {
 		switch {
 		case pn.Name == cfg.BGP.Transit:
-			pn.Role = v1alpha1.ProviderRoleTransit
+			pn.Role = platformv1.ProviderRoleTransit
 			underlay = append(underlay, pn)
 		case isServicesPool(pn):
 			underlay = append(underlay, pn)

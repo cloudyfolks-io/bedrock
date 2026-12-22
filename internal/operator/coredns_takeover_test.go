@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -282,7 +282,7 @@ func TestInstallRunsTheTakeoverBeforeTheCoreDNSGroup(t *testing.T) {
 
 func createCluster(t *testing.T, c client.Client) {
 	t.Helper()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.10.10"}}}
 	if err := c.Create(context.Background(), cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -290,11 +290,11 @@ func createCluster(t *testing.T, c client.Client) {
 
 func takeoverMark(t *testing.T, c client.Client) string {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
-	return cluster.Annotations[v1alpha1.AnnotationK0sCoreDNSTakeover]
+	return cluster.Annotations[platformv1.AnnotationK0sCoreDNSTakeover]
 }
 
 func TestTakeoverMarksTheClusterWhenTheObjectsAreReplaced(t *testing.T) {

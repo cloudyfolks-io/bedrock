@@ -13,22 +13,24 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 const databaseAdoptMessage = "only an administrator may set the adopt annotation of a database user or schema"
 
-func adoptingDatabaseUser(name string, annotations map[string]string) *v1alpha1.DatabaseUser {
-	return &v1alpha1.DatabaseUser{
+func adoptingDatabaseUser(name string, annotations map[string]string) *databasev1.DatabaseUser {
+	return &databasev1.DatabaseUser{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "t-acme", Annotations: annotations},
-		Spec:       v1alpha1.DatabaseUserSpec{DatabaseRef: "orders"},
+		Spec:       databasev1.DatabaseUserSpec{DatabaseRef: "orders"},
 	}
 }
 
-func adoptingSchema(name string, annotations map[string]string) *v1alpha1.DatabaseSchema {
-	return &v1alpha1.DatabaseSchema{
+func adoptingSchema(name string, annotations map[string]string) *databasev1.DatabaseSchema {
+	return &databasev1.DatabaseSchema{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "t-acme", Annotations: annotations},
-		Spec:       v1alpha1.DatabaseSchemaSpec{DatabaseRef: "orders"},
+		Spec:       databasev1.DatabaseSchemaSpec{DatabaseRef: "orders"},
 	}
 }
 
@@ -39,7 +41,8 @@ func databaseAdoptWorld(t *testing.T) (admin, alice, root client.Client) {
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "database-access-writer"},
 			Rules: []rbacv1.PolicyRule{
-				{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"databaseusers", "databaseschemas", "securitygroups"}, Verbs: []string{"create", "update", "get", "delete"}},
+				{APIGroups: []string{"network.cloudyfolks.io"}, Resources: []string{"securitygroups"}, Verbs: []string{"create", "update", "get", "delete"}},
+				{APIGroups: []string{"database.cloudyfolks.io"}, Resources: []string{"databaseusers", "databaseschemas"}, Verbs: []string{"create", "update", "get", "delete"}},
 				{APIGroups: []string{""}, Resources: []string{"pods", "configmaps"}, Verbs: []string{"create", "update", "get", "delete"}},
 				{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"create"}},
 			},
@@ -52,12 +55,12 @@ func databaseAdoptWorld(t *testing.T) (admin, alice, root client.Client) {
 				{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "bedrock:bedrock-admins"},
 			},
 		},
-		namespaceNamed("t-acme", map[string]string{v1alpha1.LabelTenant: "acme"}),
+		namespaceNamed("t-acme", map[string]string{commonv1.LabelTenant: "acme"}),
 	)
 	applyFile(t, admin, manifestPath("86-tenancy", "90-database-adopt-policy.yaml"))
 	alice = actingAs(t, cfg, "bedrock:alice")
 	root = actingAs(t, cfg, "bedrock:root", "bedrock:bedrock-admins", "system:authenticated")
-	probe := adoptingDatabaseUser("probe", map[string]string{v1alpha1.AnnotationAdopt: "true"})
+	probe := adoptingDatabaseUser("probe", map[string]string{databasev1.AnnotationAdopt: "true"})
 	if err := eventuallyForbidden(t, denyCreate(admin, alice, probe)); err == nil {
 		t.Fatal("the database adopt policy never denied")
 	}
@@ -74,7 +77,7 @@ func requireAdoptDenied(t *testing.T, err error, what string) {
 func TestNonAdminCannotAdoptADatabaseUserOrSchema(t *testing.T) {
 	_, alice, _ := databaseAdoptWorld(t)
 	ctx := context.Background()
-	annotated := map[string]string{v1alpha1.AnnotationAdopt: "true"}
+	annotated := map[string]string{databasev1.AnnotationAdopt: "true"}
 	requireAdoptDenied(t, alice.Create(ctx, adoptingDatabaseUser("u-create", annotated)), "user create")
 	requireAdoptDenied(t, alice.Create(ctx, adoptingSchema("s-create", annotated)), "schema create")
 	user, schema := adoptingDatabaseUser("u-plain", nil), adoptingSchema("s-plain", nil)
@@ -86,7 +89,7 @@ func TestNonAdminCannotAdoptADatabaseUserOrSchema(t *testing.T) {
 
 func TestNonAdminCannotRemoveTheAdoptAnnotation(t *testing.T) {
 	admin, alice, _ := databaseAdoptWorld(t)
-	adopted := adoptingDatabaseUser("u-adopted", map[string]string{v1alpha1.AnnotationAdopt: "true"})
+	adopted := adoptingDatabaseUser("u-adopted", map[string]string{databasev1.AnnotationAdopt: "true"})
 	mustCreate(t, admin, adopted)
 	adopted.Annotations = nil
 	requireAdoptDenied(t, alice.Update(context.Background(), adopted), "user update")
@@ -94,10 +97,10 @@ func TestNonAdminCannotRemoveTheAdoptAnnotation(t *testing.T) {
 
 func TestAdminCanAdoptAndNonAdminKeepsEditing(t *testing.T) {
 	_, alice, root := databaseAdoptWorld(t)
-	annotated := map[string]string{v1alpha1.AnnotationAdopt: "true"}
+	annotated := map[string]string{databasev1.AnnotationAdopt: "true"}
 	user := adoptingDatabaseUser("u-root", annotated)
 	mustCreate(t, root, user, adoptingSchema("s-root", annotated))
-	user.Spec.Grants = []v1alpha1.DatabaseGrant{{Database: "app", Level: "readonly"}}
+	user.Spec.Grants = []databasev1.DatabaseGrant{{Database: "app", Level: "readonly"}}
 	if err := alice.Update(context.Background(), user); err != nil {
 		t.Fatalf("an unrelated change must pass: %v", err)
 	}
@@ -106,14 +109,14 @@ func TestAdminCanAdoptAndNonAdminKeepsEditing(t *testing.T) {
 func TestNonAdminCannotChangeTheDatabaseSecurityGroup(t *testing.T) {
 	admin, alice, root := databaseAdoptWorld(t)
 	ctx := context.Background()
-	group := &v1alpha1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{
+	group := &networkv1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{
 		Name: "database-100", Namespace: "t-acme",
 		OwnerReferences: []metav1.OwnerReference{{
-			APIVersion: v1alpha1.GroupVersion.String(), Kind: "Database", Name: "orders", UID: "uid-db", Controller: ptr.To(true),
+			APIVersion: databasev1.GroupVersion.String(), Kind: "Database", Name: "orders", UID: "uid-db", Controller: ptr.To(true),
 		}},
 	}}
 	mustCreate(t, admin, group)
-	group.Spec.Ingress = []v1alpha1.SecurityGroupRule{{CIDR: "0.0.0.0/0", Port: 5432, Protocol: "tcp"}}
+	group.Spec.Ingress = []networkv1.SecurityGroupRule{{CIDR: "0.0.0.0/0", Port: 5432, Protocol: "tcp"}}
 	// databaseAdoptWorld waits for the adopt policy only, and each policy of the file starts on its own.
 	change := func() error { return alice.Update(ctx, group.DeepCopy(), client.DryRunAll) }
 	if err := eventuallyForbidden(t, change); !apierrors.IsForbidden(err) {
@@ -125,7 +128,7 @@ func TestNonAdminCannotChangeTheDatabaseSecurityGroup(t *testing.T) {
 	if err := root.Update(ctx, group); err != nil {
 		t.Fatalf("the admin could not change the database security group: %v", err)
 	}
-	ordinary := &v1alpha1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: "customer-rules", Namespace: "t-acme"}}
+	ordinary := &networkv1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Name: "customer-rules", Namespace: "t-acme"}}
 	mustCreate(t, alice, ordinary)
 	if err := alice.Delete(ctx, ordinary); err != nil {
 		t.Fatalf("the tenant could not delete an independent security group: %v", err)
@@ -187,7 +190,7 @@ func TestDatabaseProxyControllerUpdates(t *testing.T) {
 		subjects = append(subjects, rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: "User", Name: actor})
 	}
 	mustCreate(t, admin,
-		namespaceNamed("t-acme", map[string]string{v1alpha1.LabelTenant: "acme"}),
+		namespaceNamed("t-acme", map[string]string{commonv1.LabelTenant: "acme"}),
 		&rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{Name: "proxy-pod-writer", Namespace: "t-acme"},
 			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"create", "update", "patch", "delete"}}},

@@ -9,7 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func labelsOf(samples []sample, desc string) [][]string {
@@ -24,9 +24,9 @@ func labelsOf(samples []sample, desc string) [][]string {
 
 func TestClusterSamplesExportConditions(t *testing.T) {
 	started := metav1.NewTime(time.Unix(1700000000, 0))
-	cluster := v1alpha1.Cluster{}
+	cluster := platformv1.Cluster{}
 	cluster.Name = "cluster"
-	cluster.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionNodePortsScoped, Status: metav1.ConditionFalse, Reason: "Open", LastTransitionTime: started}}
+	cluster.Status.Conditions = []metav1.Condition{{Type: platformv1.ConditionNodePortsScoped, Status: metav1.ConditionFalse, Reason: "Open", LastTransitionTime: started}}
 	samples := clusterSamples(cluster)
 	if got := labelsOf(samples, "bedrock_condition_status"); len(got) != 1 || got[0][2] != "NodePortsScoped" || got[0][3] != "Open" {
 		t.Fatalf("conditions %v", got)
@@ -37,25 +37,25 @@ func TestClusterSamplesExportConditions(t *testing.T) {
 }
 
 func TestClusterSamplesSkipTenantLegsGuardedWithoutTenantLegs(t *testing.T) {
-	cluster := v1alpha1.Cluster{}
-	cluster.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionTenantLegsGuarded, Status: metav1.ConditionFalse, Reason: "NoTenantLegs"}}
+	cluster := platformv1.Cluster{}
+	cluster.Status.Conditions = []metav1.Condition{{Type: platformv1.ConditionTenantLegsGuarded, Status: metav1.ConditionFalse, Reason: "NoTenantLegs"}}
 	if got := labelsOf(clusterSamples(cluster), "bedrock_condition_status"); len(got) != 0 {
 		t.Fatalf("exported %v", got)
 	}
-	cluster.Spec.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "eno1"}}
+	cluster.Spec.TenantLegs = []platformv1.TenantLegSpec{{Interface: "eno1"}}
 	if got := labelsOf(clusterSamples(cluster), "bedrock_condition_status"); len(got) != 1 {
 		t.Fatalf("exported %v", got)
 	}
 }
 
 func TestHostSamplesCountControllersAndExportEtcdHealth(t *testing.T) {
-	controller := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{EtcdHealthy: true}}}
+	controller := platformv1.Host{Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}}, Status: platformv1.HostStatus{Checks: &platformv1.HostChecks{EtcdHealthy: true}}}
 	controller.Name = "c1"
-	sick := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{}}}
+	sick := platformv1.Host{Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}}, Status: platformv1.HostStatus{Checks: &platformv1.HostChecks{}}}
 	sick.Name = "c2"
-	worker := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{}}}
+	worker := platformv1.Host{Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}, Status: platformv1.HostStatus{Checks: &platformv1.HostChecks{}}}
 	worker.Name = "w1"
-	samples := hostSamples([]v1alpha1.Host{controller, sick, worker})
+	samples := hostSamples([]platformv1.Host{controller, sick, worker})
 	values := map[string]float64{}
 	for _, s := range samples {
 		if strings.Contains(s.desc.String(), `"bedrock_host_etcd_healthy"`) {
@@ -74,10 +74,10 @@ func TestHostSamplesExportTheMaintenancePhaseStart(t *testing.T) {
 	started := metav1.NewTime(time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC))
 	entered := metav1.NewTime(started.Add(3 * time.Minute))
 	leaving := metav1.NewTime(started.Add(time.Hour))
-	hosts := []v1alpha1.Host{
-		{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Status: v1alpha1.HostStatus{Maintenance: &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseEntering, StartedAt: started}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "n2"}, Status: v1alpha1.HostStatus{Maintenance: &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance, StartedAt: started, EnteredAt: &entered}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Status: v1alpha1.HostStatus{Maintenance: &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving, StartedAt: started, EnteredAt: &entered, LeavingAt: &leaving}}},
+	hosts := []platformv1.Host{
+		{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Status: platformv1.HostStatus{Maintenance: &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseEntering, StartedAt: started}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n2"}, Status: platformv1.HostStatus{Maintenance: &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseInMaintenance, StartedAt: started, EnteredAt: &entered}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Status: platformv1.HostStatus{Maintenance: &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseLeaving, StartedAt: started, EnteredAt: &entered, LeavingAt: &leaving}}},
 		{ObjectMeta: metav1.ObjectMeta{Name: "n4"}},
 	}
 	values := map[string]float64{}

@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "database.cloudyfolks.io/v1alpha1",
   "kind": "DatabaseSchemaList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "database.cloudyfolks.io/v1alpha1",
       "kind": "DatabaseSchema",
       "metadata": {
         "name": "shop",
@@ -33,7 +33,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "database.cloudyfolks.io/v1alpha1",
       "kind": "DatabaseSchema",
       "metadata": {
         "name": "scratch",

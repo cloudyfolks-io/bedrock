@@ -5,12 +5,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func TestUserWithoutAPermissionIsLegacy(t *testing.T) {
 	r := userReconcilerAt("http://unused.invalid")
-	legacy, err := r.isLegacy(context.Background(), &v1alpha1.ObjectStorageUser{Spec: v1alpha1.ObjectStorageUserSpec{}})
+	legacy, err := r.isLegacy(context.Background(), &storagev1.BucketUser{Spec: storagev1.BucketUserSpec{}})
 	if err != nil || !legacy {
 		t.Fatalf("legacy %v err %v", legacy, err)
 	}
@@ -19,7 +19,7 @@ func TestUserWithoutAPermissionIsLegacy(t *testing.T) {
 func TestUserWithAPermissionAndNoRookUserIsNotLegacy(t *testing.T) {
 	fresh(t)
 	r := userReconcilerAt("http://unused.invalid")
-	user := &v1alpha1.ObjectStorageUser{Spec: v1alpha1.ObjectStorageUserSpec{Permission: "read"}}
+	user := &storagev1.BucketUser{Spec: storagev1.BucketUserSpec{Permission: "read"}}
 	user.Name, user.Namespace = "app", "acme-prod"
 	legacy, err := r.isLegacy(context.Background(), user)
 	if err != nil || legacy {

@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type Value struct {
@@ -21,7 +21,7 @@ type Definition struct {
 	Name           string
 	EnabledSetting string
 	Values         []Value
-	Preflight      func(hosts []v1alpha1.Host) Verdict
+	Preflight      func(hosts []platformv1.Host) Verdict
 	Check          func(Facts) Verdict
 	Vars           func(values, settings map[string]string) (map[string]string, error)
 	Adjust         func(objects []*unstructured.Unstructured, settings map[string]string) ([]*unstructured.Unstructured, error)

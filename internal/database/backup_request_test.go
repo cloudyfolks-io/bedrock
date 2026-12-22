@@ -10,19 +10,19 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 var requestedAt = time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 
 var planNow = requestedAt.Add(2 * time.Hour)
 
-func requesting(at time.Time, previous *v1alpha1.DatabaseBackupRequest, edit func(*v1alpha1.Database)) v1alpha1.Database {
+func requesting(at time.Time, previous *databasev1.DatabaseBackupRequest, edit func(*databasev1.Database)) databasev1.Database {
 	db := goldenDatabase()
 	db.UID = "uid-1"
-	db.Annotations = map[string]string{v1alpha1.AnnotationBackupRequested: at.Format(time.RFC3339)}
+	db.Annotations = map[string]string{databasev1.AnnotationBackupRequested: at.Format(time.RFC3339)}
 	if previous != nil {
-		db.Status.Backup = &v1alpha1.DatabaseBackupStatus{Request: previous}
+		db.Status.Backup = &databasev1.DatabaseBackupStatus{Request: previous}
 	}
 	if edit != nil {
 		edit(&db)
@@ -30,9 +30,9 @@ func requesting(at time.Time, previous *v1alpha1.DatabaseBackupRequest, edit fun
 	return db
 }
 
-func backupRequestOf(at time.Time, phase, id string) *v1alpha1.DatabaseBackupRequest {
+func backupRequestOf(at time.Time, phase, id string) *databasev1.DatabaseBackupRequest {
 	stamp := metav1.NewTime(at)
-	return &v1alpha1.DatabaseBackupRequest{At: &stamp, Phase: phase, BackupID: id}
+	return &databasev1.DatabaseBackupRequest{At: &stamp, Phase: phase, BackupID: id}
 }
 
 func TestNoAnnotationNoBackupRequest(t *testing.T) {
@@ -41,8 +41,8 @@ func TestNoAnnotationNoBackupRequest(t *testing.T) {
 	if plan.Status != nil || plan.Create != "" {
 		t.Fatalf("plan %+v", plan)
 	}
-	db.Status.Backup = &v1alpha1.DatabaseBackupStatus{Request: backupRequestOf(requestedAt, v1alpha1.DatabaseBackupRequestCompleted, "x")}
-	if plan := PlanBackupRequest(db, nil, true, planNow); plan.Status == nil || plan.Status.Phase != v1alpha1.DatabaseBackupRequestCompleted {
+	db.Status.Backup = &databasev1.DatabaseBackupStatus{Request: backupRequestOf(requestedAt, databasev1.DatabaseBackupRequestCompleted, "x")}
+	if plan := PlanBackupRequest(db, nil, true, planNow); plan.Status == nil || plan.Status.Phase != databasev1.DatabaseBackupRequestCompleted {
 		t.Fatalf("the last result is lost: %+v", plan)
 	}
 }
@@ -50,14 +50,14 @@ func TestNoAnnotationNoBackupRequest(t *testing.T) {
 func TestANewRequestMakesOneBackupWhenTheEngineIsReady(t *testing.T) {
 	plan := PlanBackupRequest(requesting(requestedAt, nil, nil), nil, true, planNow)
 	want := "db-uid-1-req-" + "1792573200"
-	if plan.Create != want || plan.Status.Phase != v1alpha1.DatabaseBackupRequestPending || plan.Status.BackupID != want || !plan.Status.At.Time.Equal(requestedAt) {
+	if plan.Create != want || plan.Status.Phase != databasev1.DatabaseBackupRequestPending || plan.Status.BackupID != want || !plan.Status.At.Time.Equal(requestedAt) {
 		t.Fatalf("plan %+v status %+v", plan, plan.Status)
 	}
 }
 
 func TestARequestWaitsForTheEngineAndThenStarts(t *testing.T) {
 	waiting := PlanBackupRequest(requesting(requestedAt, nil, nil), nil, false, planNow)
-	if waiting.Create != "" || waiting.Status.Phase != v1alpha1.DatabaseBackupRequestPending {
+	if waiting.Create != "" || waiting.Status.Phase != databasev1.DatabaseBackupRequestPending {
 		t.Fatalf("waiting %+v", waiting)
 	}
 	again := PlanBackupRequest(requesting(requestedAt, waiting.Status, nil), nil, true, planNow)
@@ -68,16 +68,16 @@ func TestARequestWaitsForTheEngineAndThenStarts(t *testing.T) {
 
 func TestARunningRequestFollowsItsBackup(t *testing.T) {
 	name := "db-uid-1-req-1"
-	running := backupRequestOf(requestedAt, v1alpha1.DatabaseBackupRequestRunning, name)
+	running := backupRequestOf(requestedAt, databasev1.DatabaseBackupRequestRunning, name)
 	done := requestedAt.Add(time.Minute)
 	cases := map[string]struct {
 		backups []*unstructured.Unstructured
 		want    string
 	}{
-		"completed": {[]*unstructured.Unstructured{cnpgBackupObject(name, "completed", &done, "stoppedAt")}, v1alpha1.DatabaseBackupRequestCompleted},
-		"failed":    {[]*unstructured.Unstructured{cnpgBackupObject(name, "failed", nil, "")}, v1alpha1.DatabaseBackupRequestFailed},
-		"running":   {[]*unstructured.Unstructured{cnpgBackupObject(name, "running", nil, "")}, v1alpha1.DatabaseBackupRequestRunning},
-		"unseen":    {nil, v1alpha1.DatabaseBackupRequestRunning},
+		"completed": {[]*unstructured.Unstructured{cnpgBackupObject(name, "completed", &done, "stoppedAt")}, databasev1.DatabaseBackupRequestCompleted},
+		"failed":    {[]*unstructured.Unstructured{cnpgBackupObject(name, "failed", nil, "")}, databasev1.DatabaseBackupRequestFailed},
+		"running":   {[]*unstructured.Unstructured{cnpgBackupObject(name, "running", nil, "")}, databasev1.DatabaseBackupRequestRunning},
+		"unseen":    {nil, databasev1.DatabaseBackupRequestRunning},
 	}
 	for label, tc := range cases {
 		plan := PlanBackupRequest(requesting(requestedAt, running, nil), tc.backups, true, planNow)
@@ -88,10 +88,10 @@ func TestARunningRequestFollowsItsBackup(t *testing.T) {
 }
 
 func TestAnOlderOrEqualTimeStartsNoSecondBackup(t *testing.T) {
-	last := backupRequestOf(requestedAt, v1alpha1.DatabaseBackupRequestCompleted, "db-uid-1-req-1")
+	last := backupRequestOf(requestedAt, databasev1.DatabaseBackupRequestCompleted, "db-uid-1-req-1")
 	for _, at := range []time.Time{requestedAt, requestedAt.Add(-time.Hour)} {
 		plan := PlanBackupRequest(requesting(at, last, nil), nil, true, planNow)
-		if plan.Create != "" || plan.Status.Phase != v1alpha1.DatabaseBackupRequestCompleted {
+		if plan.Create != "" || plan.Status.Phase != databasev1.DatabaseBackupRequestCompleted {
 			t.Errorf("%s: %+v", at, plan)
 		}
 	}
@@ -103,26 +103,26 @@ func TestAnOlderOrEqualTimeStartsNoSecondBackup(t *testing.T) {
 
 func TestARequestIsRefusedWithAReason(t *testing.T) {
 	cases := map[string]struct {
-		edit   func(*v1alpha1.Database)
+		edit   func(*databasev1.Database)
 		reason string
 	}{
-		"valkey": {func(db *v1alpha1.Database) {
-			db.Spec.Engine = v1alpha1.DatabaseEngineValkey
+		"valkey": {func(db *databasev1.Database) {
+			db.Spec.Engine = databasev1.DatabaseEngineValkey
 			db.Spec.Backup.Enabled = false
 		}, ReasonBackupNotSupported},
-		"disable": {func(db *v1alpha1.Database) { db.Spec.Backup.Enabled = false }, ReasonBackupsDisabled},
-		"garbage": {func(db *v1alpha1.Database) { db.Annotations[v1alpha1.AnnotationBackupRequested] = "yesterday" }, ReasonInvalidBackupRequest},
+		"disable": {func(db *databasev1.Database) { db.Spec.Backup.Enabled = false }, ReasonBackupsDisabled},
+		"garbage": {func(db *databasev1.Database) { db.Annotations[databasev1.AnnotationBackupRequested] = "yesterday" }, ReasonInvalidBackupRequest},
 	}
 	for label, tc := range cases {
 		plan := PlanBackupRequest(requesting(requestedAt, nil, tc.edit), nil, true, planNow)
-		if plan.Create != "" || plan.Status.Phase != v1alpha1.DatabaseBackupRequestRefused || plan.Status.Reason != tc.reason || plan.Status.Message == "" {
+		if plan.Create != "" || plan.Status.Phase != databasev1.DatabaseBackupRequestRefused || plan.Status.Reason != tc.reason || plan.Status.Message == "" {
 			t.Errorf("%s: %+v", label, plan.Status)
 		}
 	}
 }
 
 func TestARequestIsRefusedWhileAnEarlierRequestedBackupRuns(t *testing.T) {
-	last := backupRequestOf(requestedAt, v1alpha1.DatabaseBackupRequestRunning, "db-uid-1-req-1")
+	last := backupRequestOf(requestedAt, databasev1.DatabaseBackupRequestRunning, "db-uid-1-req-1")
 	for label, tc := range map[string]struct {
 		backups []*unstructured.Unstructured
 		refused bool
@@ -134,7 +134,7 @@ func TestARequestIsRefusedWhileAnEarlierRequestedBackupRuns(t *testing.T) {
 		"other":     {[]*unstructured.Unstructured{cnpgBackupObject("db-uid-1-pre-upgrade", "running", nil, "")}, false},
 	} {
 		plan := PlanBackupRequest(requesting(requestedAt.Add(time.Hour), last, nil), tc.backups, true, planNow)
-		if tc.refused && (plan.Create != "" || plan.Status.Phase != v1alpha1.DatabaseBackupRequestRefused || plan.Status.Reason != ReasonBackupInProgress) {
+		if tc.refused && (plan.Create != "" || plan.Status.Phase != databasev1.DatabaseBackupRequestRefused || plan.Status.Reason != ReasonBackupInProgress) {
 			t.Errorf("%s: %+v", label, plan)
 		}
 		if !tc.refused && plan.Create == "" {
@@ -144,9 +144,9 @@ func TestARequestIsRefusedWhileAnEarlierRequestedBackupRuns(t *testing.T) {
 }
 
 func TestARequestMoreThanFiveMinutesAheadIsRefusedAndBlocksNothing(t *testing.T) {
-	last := backupRequestOf(requestedAt, v1alpha1.DatabaseBackupRequestCompleted, "db-uid-1-req-1")
+	last := backupRequestOf(requestedAt, databasev1.DatabaseBackupRequestCompleted, "db-uid-1-req-1")
 	far := PlanBackupRequest(requesting(planNow.Add(6*time.Minute), last, nil), nil, true, planNow)
-	if far.Create != "" || far.Status.Phase != v1alpha1.DatabaseBackupRequestRefused || far.Status.Reason != ReasonBackupRequestInFuture || !far.Status.At.Time.Equal(requestedAt) {
+	if far.Create != "" || far.Status.Phase != databasev1.DatabaseBackupRequestRefused || far.Status.Reason != ReasonBackupRequestInFuture || !far.Status.At.Time.Equal(requestedAt) {
 		t.Fatalf("far %+v", far.Status)
 	}
 	near := PlanBackupRequest(requesting(planNow.Add(4*time.Minute), last, nil), nil, true, planNow)
@@ -162,7 +162,7 @@ func (w *world) requestBackup(at time.Time) {
 	if w.db.Annotations == nil {
 		w.db.Annotations = map[string]string{}
 	}
-	w.db.Annotations[v1alpha1.AnnotationBackupRequested] = at.UTC().Format(time.RFC3339)
+	w.db.Annotations[databasev1.AnnotationBackupRequested] = at.UTC().Format(time.RFC3339)
 	must(w.t, w.c.Update(ctx, w.db))
 }
 
@@ -190,7 +190,7 @@ func TestARequestedBackupRunsOnceAndTheResultShowsInTheStatus(t *testing.T) {
 		t.Fatalf("backups %v", created)
 	}
 	request := w.db.Status.Backup.Request
-	if request == nil || request.Phase != v1alpha1.DatabaseBackupRequestRunning || request.BackupID != created[0].GetName() {
+	if request == nil || request.Phase != databasev1.DatabaseBackupRequestRunning || request.BackupID != created[0].GetName() {
 		t.Fatalf("request %+v", request)
 	}
 	must(t, unstructured.SetNestedField(created[0].Object, "completed", "status", "phase"))
@@ -198,13 +198,13 @@ func TestARequestedBackupRunsOnceAndTheResultShowsInTheStatus(t *testing.T) {
 	must(t, w.c.Status().Update(context.Background(), created[0]))
 	w.reconcile()
 	w.reconcile()
-	if w.db.Status.Backup.Request.Phase != v1alpha1.DatabaseBackupRequestCompleted || len(w.requestedBackups()) != 1 {
+	if w.db.Status.Backup.Request.Phase != databasev1.DatabaseBackupRequestCompleted || len(w.requestedBackups()) != 1 {
 		t.Fatalf("request %+v backups %d", w.db.Status.Backup.Request, len(w.requestedBackups()))
 	}
 }
 
 func TestABackupRequestOnABackupOffDatabaseIsRefusedWithoutAnObject(t *testing.T) {
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) { spec.Backup.Enabled = false })
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) { spec.Backup.Enabled = false })
 	w.bringUp()
 	w.requestBackup(w.clock)
 	w.reconcile()

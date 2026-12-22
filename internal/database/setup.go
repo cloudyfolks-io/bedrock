@@ -14,7 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
@@ -51,9 +53,9 @@ const outputLimit = 1 << 20
 func (r *UserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("database-user").
-		For(&v1alpha1.DatabaseUser{}).
-		Watches(&v1alpha1.Database{}, handler.EnqueueRequestsFromMapFunc(r.usersOfDatabase)).
-		Watches(&v1alpha1.DatabaseSchema{}, handler.EnqueueRequestsFromMapFunc(r.usersOfSchema)).
+		For(&databasev1.DatabaseUser{}).
+		Watches(&databasev1.Database{}, handler.EnqueueRequestsFromMapFunc(r.usersOfDatabase)).
+		Watches(&databasev1.DatabaseSchema{}, handler.EnqueueRequestsFromMapFunc(r.usersOfSchema)).
 		Complete(r)
 }
 
@@ -62,7 +64,7 @@ func (r *UserReconciler) usersOfDatabase(ctx context.Context, obj client.Object)
 }
 
 func (r *UserReconciler) usersOfSchema(ctx context.Context, obj client.Object) []reconcile.Request {
-	schema, ok := obj.(*v1alpha1.DatabaseSchema)
+	schema, ok := obj.(*databasev1.DatabaseSchema)
 	if !ok {
 		return nil
 	}
@@ -70,7 +72,7 @@ func (r *UserReconciler) usersOfSchema(ctx context.Context, obj client.Object) [
 }
 
 func (r *UserReconciler) usersReferencing(ctx context.Context, namespace, database string) []reconcile.Request {
-	var users v1alpha1.DatabaseUserList
+	var users databasev1.DatabaseUserList
 	if err := r.Client.List(ctx, &users, client.InNamespace(namespace)); err != nil {
 		return nil
 	}
@@ -86,13 +88,13 @@ func (r *UserReconciler) usersReferencing(ctx context.Context, namespace, databa
 func (r *SchemaReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("database-schema").
-		For(&v1alpha1.DatabaseSchema{}).
-		Watches(&v1alpha1.Database{}, handler.EnqueueRequestsFromMapFunc(r.schemasOfDatabase)).
+		For(&databasev1.DatabaseSchema{}).
+		Watches(&databasev1.Database{}, handler.EnqueueRequestsFromMapFunc(r.schemasOfDatabase)).
 		Complete(r)
 }
 
 func (r *SchemaReconciler) schemasOfDatabase(ctx context.Context, obj client.Object) []reconcile.Request {
-	var schemas v1alpha1.DatabaseSchemaList
+	var schemas databasev1.DatabaseSchemaList
 	if err := r.Client.List(ctx, &schemas, client.InNamespace(obj.GetNamespace())); err != nil {
 		return nil
 	}
@@ -108,15 +110,15 @@ func (r *SchemaReconciler) schemasOfDatabase(ctx context.Context, obj client.Obj
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("database").
-		For(&v1alpha1.Database{}).
+		For(&databasev1.Database{}).
 		Owns(&appsv1.Deployment{}).
-		Owns(&v1alpha1.SecurityGroup{}).
+		Owns(&networkv1.SecurityGroup{}).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.databaseOfInstance), builder.WithPredicates(predicate.NewPredicateFuncs(inPlatformNamespace))).
-		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.databasesOfSubnet)).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases), builder.WithPredicates(predicate.NewPredicateFuncs(databaseSetting))).
-		Watches(&v1alpha1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases)).
+		Watches(&networkv1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.databasesOfSubnet)).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases), builder.WithPredicates(predicate.NewPredicateFuncs(databaseSetting))).
+		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases)).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases)).
-		Watches(&v1alpha1.Addon{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases), builder.WithPredicates(predicate.NewPredicateFuncs(engineAddon))).
+		Watches(&platformv1.Addon{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases), builder.WithPredicates(predicate.NewPredicateFuncs(engineAddon))).
 		Complete(r)
 }
 
@@ -124,7 +126,7 @@ func inPlatformNamespace(obj client.Object) bool { return obj.GetNamespace() == 
 
 func (r *Reconciler) databaseOfInstance(ctx context.Context, obj client.Object) []reconcile.Request {
 	uid := obj.GetLabels()[LabelInstance]
-	var list v1alpha1.DatabaseList
+	var list databasev1.DatabaseList
 	if uid == "" || r.Client.List(ctx, &list) != nil {
 		return nil
 	}
@@ -137,7 +139,7 @@ func (r *Reconciler) databaseOfInstance(ctx context.Context, obj client.Object) 
 }
 
 func (r *Reconciler) databasesOfSubnet(ctx context.Context, obj client.Object) []reconcile.Request {
-	var list v1alpha1.DatabaseList
+	var list databasev1.DatabaseList
 	if err := r.Client.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 		return nil
 	}
@@ -155,7 +157,7 @@ func databaseSetting(obj client.Object) bool {
 }
 
 func (r *Reconciler) allDatabases(ctx context.Context, _ client.Object) []reconcile.Request {
-	var list v1alpha1.DatabaseList
+	var list databasev1.DatabaseList
 	if err := r.Client.List(ctx, &list); err != nil {
 		return nil
 	}
@@ -183,14 +185,14 @@ func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctr
 func (r *PlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("database-platform").
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request { return platformRequest }), builder.WithPredicates(predicate.NewPredicateFuncs(databaseSetting))).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request { return platformRequest }), builder.WithPredicates(predicate.NewPredicateFuncs(databaseSetting))).
 		Complete(r)
 }
 
 func CachedTypes() []client.Object {
 	return []client.Object{
-		&v1alpha1.Database{}, &v1alpha1.DatabaseUser{}, &v1alpha1.DatabaseSchema{},
-		&v1alpha1.Setting{}, &v1alpha1.Addon{}, &v1alpha1.Subnet{}, &v1alpha1.SecurityGroup{},
-		&appsv1.Deployment{}, &v1alpha1.Cluster{}, &nodev1.RuntimeClass{},
+		&databasev1.Database{}, &databasev1.DatabaseUser{}, &databasev1.DatabaseSchema{},
+		&platformv1.Setting{}, &platformv1.Addon{}, &networkv1.Subnet{}, &networkv1.SecurityGroup{},
+		&appsv1.Deployment{}, &platformv1.Cluster{}, &nodev1.RuntimeClass{},
 	}
 }

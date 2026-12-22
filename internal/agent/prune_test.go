@@ -18,7 +18,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -121,23 +123,23 @@ func pruneFixture(t *testing.T) (Deps, *ctrExec) {
 
 // answered is a cluster that records the release, with the answer of the
 // operator that lets every image the host reports go.
-func answered(t *testing.T, deps Deps, recorded string, change ...func(*v1alpha1.Cluster, *v1alpha1.Host)) client.Client {
+func answered(t *testing.T, deps Deps, recorded string, change ...func(*platformv1.Cluster, *platformv1.Host)) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	images, err := olderImages(context.Background(), deps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cluster := &v1alpha1.Cluster{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-		Status: v1alpha1.ClusterStatus{Version: recorded, OldImages: &v1alpha1.OldImagesStatus{
+	cluster := &platformv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName},
+		Status: platformv1.ClusterStatus{Version: recorded, OldImages: &platformv1.OldImagesStatus{
 			Release: deps.Version, CheckedAt: metav1.NewTime(deps.Now()), Removable: images,
 		}},
 	}
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-b"}, Status: v1alpha1.HostStatus{AgentVersion: deps.Version}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-b"}, Status: platformv1.HostStatus{AgentVersion: deps.Version}}
 	for _, apply := range change {
 		apply(cluster, host)
 	}
@@ -230,27 +232,27 @@ func TestPruneImagesKeepsWhatAContainerUses(t *testing.T) {
 }
 
 func TestPruneImagesWaits(t *testing.T) {
-	type change = func(*v1alpha1.Cluster, *v1alpha1.Host)
+	type change = func(*platformv1.Cluster, *platformv1.Host)
 	with := func(apply change) func(*testing.T, *Deps) client.Client {
 		return func(t *testing.T, d *Deps) client.Client { return answered(t, *d, d.Version, apply) }
 	}
 	cases := map[string]func(*testing.T, *Deps) client.Client{
 		"the cluster runs the old release": func(t *testing.T, d *Deps) client.Client { return answered(t, *d, "v0.1.0") },
 		"the cluster runs a newer release": func(t *testing.T, d *Deps) client.Client { return answered(t, *d, "v0.3.0") },
-		"the release is being applied": with(func(c *v1alpha1.Cluster, _ *v1alpha1.Host) {
-			c.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease}}
+		"the release is being applied": with(func(c *platformv1.Cluster, _ *platformv1.Host) {
+			c.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: platformv1.ReasonApplyingRelease}}
 		}),
-		"the operator gave no answer": with(func(c *v1alpha1.Cluster, _ *v1alpha1.Host) { c.Status.OldImages = nil }),
-		"the answer is of another release": with(func(c *v1alpha1.Cluster, _ *v1alpha1.Host) {
+		"the operator gave no answer": with(func(c *platformv1.Cluster, _ *platformv1.Host) { c.Status.OldImages = nil }),
+		"the answer is of another release": with(func(c *platformv1.Cluster, _ *platformv1.Host) {
 			c.Status.OldImages.Release = "v0.1.0"
 		}),
-		"the answer is old": with(func(c *v1alpha1.Cluster, _ *v1alpha1.Host) {
+		"the answer is old": with(func(c *platformv1.Cluster, _ *platformv1.Host) {
 			c.Status.OldImages.CheckedAt = metav1.NewTime(c.Status.OldImages.CheckedAt.Add(-time.Hour))
 		}),
-		"a host runs the old release": with(func(_ *v1alpha1.Cluster, h *v1alpha1.Host) { h.Status.AgentVersion = "v0.1.0" }),
-		"a host asks for maintenance": with(func(_ *v1alpha1.Cluster, h *v1alpha1.Host) { h.Spec.Maintenance = true }),
-		"a host leaves maintenance": with(func(_ *v1alpha1.Cluster, h *v1alpha1.Host) {
-			h.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving}
+		"a host runs the old release": with(func(_ *platformv1.Cluster, h *platformv1.Host) { h.Status.AgentVersion = "v0.1.0" }),
+		"a host asks for maintenance": with(func(_ *platformv1.Cluster, h *platformv1.Host) { h.Spec.Maintenance = true }),
+		"a host leaves maintenance": with(func(_ *platformv1.Cluster, h *platformv1.Host) {
+			h.Status.Maintenance = &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseLeaving}
 		}),
 		"the own release is not complete": func(t *testing.T, d *Deps) client.Client {
 			c := answered(t, *d, d.Version)
@@ -286,7 +288,7 @@ func TestPruneImagesWaits(t *testing.T) {
 func TestPruneImagesKeepsWhatTheOperatorDoesNotLetGo(t *testing.T) {
 	for _, needed := range []string{oldImageRef, "quay.io/a/b@sha256:old"} {
 		deps, exec := pruneFixture(t)
-		c := answered(t, deps, deps.Version, func(c *v1alpha1.Cluster, _ *v1alpha1.Host) {
+		c := answered(t, deps, deps.Version, func(c *platformv1.Cluster, _ *platformv1.Host) {
 			c.Status.OldImages.Removable = slices.DeleteFunc(c.Status.OldImages.Removable, func(name string) bool { return name == needed })
 		})
 		if err := PruneImages(context.Background(), c, deps); err != nil {
@@ -381,9 +383,9 @@ func TestOlderImagesStatusNamesThePodThatUsesAnImage(t *testing.T) {
 	exec.containers["one"], exec.containers["two"], exec.containers["bare"] = oldImageRef, "sha256:oldid", "quay.io/a/b@sha256:old"
 	exec.containers["current"] = newImageRef
 	exec.pods = map[string]string{"one": "vms/launcher", "two": "vms/launcher"}
-	images, inUse := olderImagesStatus(context.Background(), deps, v1alpha1.HostStatus{})
+	images, inUse := olderImagesStatus(context.Background(), deps, platformv1.HostStatus{})
 	users := []string{"Pod vms/launcher", "container bare"}
-	want := []v1alpha1.KeptImage{{Image: oldImageRef, UsedBy: users}, {Image: "quay.io/a/b@sha256:old", UsedBy: users}}
+	want := []platformv1.KeptImage{{Image: oldImageRef, UsedBy: users}, {Image: "quay.io/a/b@sha256:old", UsedBy: users}}
 	if len(images) != 2 || !reflect.DeepEqual(inUse, want) {
 		t.Fatalf("images %v, in use %+v", images, inUse)
 	}
@@ -397,7 +399,7 @@ func TestOlderImagesStatusAsksForAFewContainersOfAnImage(t *testing.T) {
 		id := fmt.Sprintf("c%03d", i)
 		exec.containers[id], exec.pods[id] = oldImageRef, "vms/launcher-"+id
 	}
-	_, inUse := olderImagesStatus(context.Background(), deps, v1alpha1.HostStatus{})
+	_, inUse := olderImagesStatus(context.Background(), deps, platformv1.HostStatus{})
 	if len(inUse) != 2 || len(inUse[0].UsedBy) != maxImageUsers || exec.infos != maxImageUsers {
 		t.Fatalf("%d calls, in use %+v", exec.infos, inUse)
 	}

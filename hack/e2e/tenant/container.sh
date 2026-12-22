@@ -135,7 +135,7 @@ SCRIPT
 
 container_proof_vm() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: proof-vm
@@ -324,7 +324,7 @@ container_network_spec() {
 container_manifest() {
   local name=$1 extra=$2 address=${3:-}
   cat <<CONTAINER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Container
 metadata:
   name: $name
@@ -396,7 +396,7 @@ container_volume() {
     return 0
   fi
   kubectl -n "$NS" apply -f - <<VOLUME
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: Volume
 metadata:
   name: cdata
@@ -406,7 +406,7 @@ spec:
 VOLUME
   wait_jsonpath 180 Available -n "$NS" get volume cdata -o jsonpath='{.status.phase}'
   kubectl -n "$NS" apply -f - <<CONTAINER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Container
 metadata:
   name: stateful
@@ -422,7 +422,7 @@ CONTAINER
   wait_jsonpath 300 Running -n "$NS" get container stateful -o jsonpath='{.status.phase}'
   expect_equal Container/stateful "$(kubectl -n "$NS" get volume cdata -o jsonpath='{.status.attachedTo}')" "volume holder"
   kubectl -n "$NS" apply -f - <<CONTAINER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Container
 metadata:
   name: rival
@@ -470,7 +470,7 @@ container_load_balancer() {
   test -n "$subnet"
   wait_gone 10 vips.fabric.cloudyfolks.io "$subnet"
   kubectl -n "$NS" apply -f - <<BALANCER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: LoadBalancer
 metadata:
   name: clb
@@ -483,7 +483,7 @@ spec:
         - containerRef: web
           port: 8080
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: clbip

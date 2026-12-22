@@ -504,7 +504,7 @@ sets the policy from the Setting `audit.level`.
 | Health URLs, `events`, `leases` | Not logged |
 | Reads by nodes | Not logged |
 | Secrets, ConfigMaps, TokenReviews | `Metadata` |
-| The kinds `apitokens`, `authcodes`, `authrequests`, `credentials`, `devicerequests`, `refreshtokens`, `sessions`, `signingkeys` and all `*/status` of the Bedrock group | `Metadata` |
+| The kinds `apitokens`, `authcodes`, `authrequests`, `credentials`, `devicerequests`, `refreshtokens`, `sessions`, `signingkeys` and all `*/status` of the Bedrock API groups | `Metadata` |
 | All requests on Settings | `Metadata`, because a Setting can hold a webhook URL with a token |
 | Writes on other Bedrock kinds | `RequestResponse` |
 | Other reads | The Setting `audit.level` |

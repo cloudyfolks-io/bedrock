@@ -6,15 +6,15 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func Subject(kind, name string) (rbacv1.Subject, bool) {
-	known := kind == v1alpha1.SubjectKindUser || kind == v1alpha1.SubjectKindGroup
+	known := kind == iamv1.SubjectKindUser || kind == iamv1.SubjectKindGroup
 	if !known || name == "" {
 		return rbacv1.Subject{}, false
 	}
-	return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: kind, Name: v1alpha1.AuthnPrefix + name}, true
+	return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: kind, Name: iamv1.AuthnPrefix + name}, true
 }
 
 func SortedSubjects(subjects []rbacv1.Subject) []rbacv1.Subject {

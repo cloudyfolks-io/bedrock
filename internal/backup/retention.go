@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 type BackupInfo struct {
@@ -47,17 +47,17 @@ func Prune(infos []BackupInfo, keep int) []string {
 	return ids
 }
 
-func pinnedBackupID(restore v1alpha1.VirtualMachineRestore) string {
+func pinnedBackupID(restore storagev1.VirtualMachineRestore) string {
 	if restore.Spec.BackupID != "" {
 		return restore.Spec.BackupID
 	}
 	return restore.Status.BackupID
 }
 
-func Unpinned(ids []string, restores []v1alpha1.VirtualMachineRestore) []string {
+func Unpinned(ids []string, restores []storagev1.VirtualMachineRestore) []string {
 	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
-		return slices.ContainsFunc(restores, func(restore v1alpha1.VirtualMachineRestore) bool {
-			return restore.Status.Phase != v1alpha1.RestorePhaseCompleted && pinnedBackupID(restore) == id
+		return slices.ContainsFunc(restores, func(restore storagev1.VirtualMachineRestore) bool {
+			return restore.Status.Phase != storagev1.RestorePhaseCompleted && pinnedBackupID(restore) == id
 		})
 	})
 }

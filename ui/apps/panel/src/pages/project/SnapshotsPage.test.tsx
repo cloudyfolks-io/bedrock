@@ -8,7 +8,6 @@ import { renderPanel } from "../../test/renderPanel";
 import SnapshotsPage, { volumeFromSnapshot } from "./SnapshotsPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web";
 const list = snapshots as unknown as KubeList;
 
 function render() {
@@ -16,7 +15,7 @@ function render() {
     <Routes>
       <Route path="/p/:project/snapshots" element={<SnapshotsPage />} />
     </Routes>,
-    { route: "/p/web/snapshots", api: { "GET /proxy/v1/projects": { body: projects }, [`GET ${base}/volumesnapshots`]: { body: list }, [`POST ${base}/volumes`]: { status: 201, body: {} }, [`DELETE ${base}/volumesnapshots/data-1-snap`]: { body: {} } } },
+    { route: "/p/web/snapshots", api: { "GET /proxy/v1/projects": { body: projects }, [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumesnapshots`]: { body: list }, [`POST /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumes`]: { status: 201, body: {} }, [`DELETE /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumesnapshots/data-1-snap`]: { body: {} } } },
   );
 }
 
@@ -32,7 +31,7 @@ describe("SnapshotsPage", () => {
 
   it("builds a volume from a snapshot", () => {
     expect(volumeFromSnapshot(list.items[0] as never, "restored", 100)).toEqual({
-      apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+      apiVersion: "storage.cloudyfolks.io/v1alpha1",
       kind: "Volume",
       metadata: { name: "restored", namespace: "acme-web" },
       spec: { sizeGi: 100, source: { snapshotRef: "data-1-snap" } },

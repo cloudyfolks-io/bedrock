@@ -2,7 +2,7 @@ rotation_namespace=lab-rotation
 rotation_secret_count=2000
 
 rotation_supported() {
-  kubectl get crd clusters.bedrock.cloudyfolks.io -o json |
+  kubectl get crd clusters.platform.cloudyfolks.io -o json |
     jq -e '[.spec.versions[].schema.openAPIV3Schema.properties.spec.properties.encryption.properties | has("action")] | any' >/dev/null
 }
 

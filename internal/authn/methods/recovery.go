@@ -11,7 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -51,17 +52,17 @@ func NewRecovery(c client.Client, random io.Reader) Method {
 	return recoveryMethod{client: c, random: random}
 }
 
-func (m recoveryMethod) Name() string { return v1alpha1.MethodRecovery }
+func (m recoveryMethod) Name() string { return iamv1.MethodRecovery }
 
 func (m recoveryMethod) Kind() Kind { return Second }
 
-func (m recoveryMethod) Begin(ctx context.Context, flow Flow, user v1alpha1.User) (Challenge, error) {
+func (m recoveryMethod) Begin(ctx context.Context, flow Flow, user iamv1.User) (Challenge, error) {
 	return Challenge{Type: ChallengeRecovery, Username: user.Spec.Username}, nil
 }
 
-func (m recoveryMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User, answer Answer) (Result, error) {
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodRecovery)
-	var cred v1alpha1.Credential
+func (m recoveryMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, answer Answer) (Result, error) {
+	name := iamv1.CredentialName(user.Name, iamv1.MethodRecovery)
+	var cred iamv1.Credential
 	if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &cred); err != nil {
 		if apierrors.IsNotFound(err) {
 			return Result{Failure: FailureInvalidCode}, nil
@@ -81,14 +82,14 @@ func (m recoveryMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.U
 		return Result{Failure: FailureInvalidCode}, nil
 	}
 	sec.Data["codes"] = remaining
-	if err := m.client.Update(ctx, &sec, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+	if err := m.client.Update(ctx, &sec, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 		if apierrors.IsConflict(err) {
 			return Result{Failure: FailureInvalidCode}, nil
 		}
 		return Result{}, err
 	}
 	cred.Status.LastUsed = &metav1.Time{Time: flow.Now}
-	_ = m.client.Status().Update(ctx, &cred, client.FieldOwner(v1alpha1.AuthnFieldManager))
+	_ = m.client.Status().Update(ctx, &cred, client.FieldOwner(iamv1.AuthnFieldManager))
 	return Result{Subject: &Subject{User: user, AMR: []string{"otp"}}}, nil
 }
 
@@ -115,7 +116,7 @@ func consumeRecoveryCode(stored []byte, normalized string) ([]byte, bool, error)
 	return []byte(strings.Join(remaining, "\n")), matched, nil
 }
 
-func (m recoveryMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer) (Enrollment, error) {
+func (m recoveryMethod) Enroll(ctx context.Context, user iamv1.User, input Answer) (Enrollment, error) {
 	codes, err := NewRecoveryCodes(m.random)
 	if err != nil {
 		return Enrollment{}, err
@@ -128,21 +129,21 @@ func (m recoveryMethod) Enroll(ctx context.Context, user v1alpha1.User, input An
 		}
 		hashes[i] = hash
 	}
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodRecovery)
-	var cred v1alpha1.Credential
+	name := iamv1.CredentialName(user.Name, iamv1.MethodRecovery)
+	var cred iamv1.Credential
 	err = m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &cred)
 	switch {
 	case apierrors.IsNotFound(err):
-		cred = v1alpha1.Credential{
-			TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Credential"},
-			ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{v1alpha1.LabelKind: "Credential", v1alpha1.LabelName: v1alpha1.LabelValue(name)}},
-			Spec:       v1alpha1.CredentialSpec{UserRef: user.Name, Method: v1alpha1.MethodRecovery, SecretRef: name},
+		cred = iamv1.Credential{
+			TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Credential"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{commonv1.LabelKind: "Credential", commonv1.LabelName: commonv1.LabelValue(name)}},
+			Spec:       iamv1.CredentialSpec{UserRef: user.Name, Method: iamv1.MethodRecovery, SecretRef: name},
 		}
-		if err := m.client.Create(ctx, &cred, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		if err := m.client.Create(ctx, &cred, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return Enrollment{}, err
 		}
-		cred.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Credential"}
-		if err := m.client.Create(ctx, secret.Object(&cred, name, map[string][]byte{"codes": []byte(strings.Join(hashes, "\n"))}), client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		cred.TypeMeta = metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Credential"}
+		if err := m.client.Create(ctx, secret.Object(&cred, name, map[string][]byte{"codes": []byte(strings.Join(hashes, "\n"))}), client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return Enrollment{}, err
 		}
 	case err != nil:
@@ -156,12 +157,12 @@ func (m recoveryMethod) Enroll(ctx context.Context, user v1alpha1.User, input An
 			sec.Data = map[string][]byte{}
 		}
 		sec.Data["codes"] = []byte(strings.Join(hashes, "\n"))
-		if err := m.client.Update(ctx, &sec, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		if err := m.client.Update(ctx, &sec, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return Enrollment{}, err
 		}
 	}
 	cred.Status.EnrolledAt = &metav1.Time{Time: time.Now()}
-	if err := m.client.Status().Update(ctx, &cred, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+	if err := m.client.Status().Update(ctx, &cred, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 		return Enrollment{}, err
 	}
 	formatted := make([]string, len(codes))

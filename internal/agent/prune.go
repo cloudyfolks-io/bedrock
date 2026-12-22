@@ -18,7 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -83,8 +83,8 @@ func PruneImages(ctx context.Context, c client.Reader, deps Deps) error {
 // removableImages is empty unless the cluster runs the release of this agent
 // and the operator of that release answered a short while ago.
 func removableImages(ctx context.Context, c client.Reader, deps Deps) (map[string]bool, error) {
-	var cluster v1alpha1.Cluster
-	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	var cluster platformv1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	// A new agent runs before the operator that grants the read.
 	if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) || meta.IsNoMatchError(err) {
 		return nil, nil
@@ -107,11 +107,11 @@ func removableImages(ctx context.Context, c client.Reader, deps Deps) (map[strin
 // maintenance. The answer of the operator can be minutes old, a host can have
 // changed since.
 func hostsRunRelease(ctx context.Context, c client.Reader, own string) (bool, error) {
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := c.List(ctx, &hosts); err != nil {
 		return false, err
 	}
-	return !slices.ContainsFunc(hosts.Items, func(host v1alpha1.Host) bool {
+	return !slices.ContainsFunc(hosts.Items, func(host platformv1.Host) bool {
 		return host.Spec.Maintenance || host.Status.Maintenance != nil || host.Status.AgentVersion != own
 	}), nil
 }
@@ -134,7 +134,7 @@ func olderVersions(root, own string) ([]string, error) {
 }
 
 // olderImagesStatus keeps the last report when the images cannot be read.
-func olderImagesStatus(ctx context.Context, deps Deps, previous v1alpha1.HostStatus) ([]string, []v1alpha1.KeptImage) {
+func olderImagesStatus(ctx context.Context, deps Deps, previous platformv1.HostStatus) ([]string, []platformv1.KeptImage) {
 	images, err := olderImages(ctx, deps)
 	if err != nil {
 		logLine(fmt.Sprintf("images of older releases: %v", err))
@@ -150,7 +150,7 @@ func olderImagesStatus(ctx context.Context, deps Deps, previous v1alpha1.HostSta
 
 // imagesInUse says which containers of this host use one of the images. Their
 // tarballs stay, whatever the operator answers.
-func imagesInUse(ctx context.Context, deps Deps, images []string) ([]v1alpha1.KeptImage, error) {
+func imagesInUse(ctx context.Context, deps Deps, images []string) ([]platformv1.KeptImage, error) {
 	if len(images) == 0 {
 		return nil, nil
 	}
@@ -163,7 +163,7 @@ func imagesInUse(ctx context.Context, deps Deps, images []string) ([]v1alpha1.Ke
 		return nil, err
 	}
 	names := map[string]string{}
-	var out []v1alpha1.KeptImage
+	var out []platformv1.KeptImage
 	for _, image := range images {
 		users := map[string]bool{}
 		for _, id := range used[stored[image]] {
@@ -179,7 +179,7 @@ func imagesInUse(ctx context.Context, deps Deps, images []string) ([]v1alpha1.Ke
 		if len(users) == 0 {
 			continue
 		}
-		out = append(out, v1alpha1.KeptImage{Image: image, UsedBy: slices.Sorted(maps.Keys(users))})
+		out = append(out, platformv1.KeptImage{Image: image, UsedBy: slices.Sorted(maps.Keys(users))})
 	}
 	return out, nil
 }

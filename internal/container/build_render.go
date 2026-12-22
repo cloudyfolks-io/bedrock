@@ -15,7 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -53,7 +54,7 @@ const (
 
 	gitUsernameKey = "username"
 	gitTokenKey    = "token"
-	gitCAKey       = v1alpha1.BuildGitSecretCAKey
+	gitCAKey       = computev1.BuildGitSecretCAKey
 	pushConfigKey  = corev1.DockerConfigJsonKey
 	pushConfigFile = "config.json"
 )
@@ -88,7 +89,7 @@ fi
 `
 
 type BuildInput struct {
-	Build          v1alpha1.Build
+	Build          computev1.Build
 	Labels         map[string]string
 	NIC            network.NIC
 	DNSServers     []string
@@ -110,20 +111,20 @@ type Rendered struct {
 }
 
 func BuildSelectorLabels(name string) map[string]string {
-	return map[string]string{v1alpha1.LabelKind: BuildKind, v1alpha1.LabelName: name}
+	return map[string]string{commonv1.LabelKind: BuildKind, commonv1.LabelName: name}
 }
 
 func BuildOwnerLabels(name string, ns corev1.Namespace) (map[string]string, bool) {
-	tenant, project := ns.Labels[v1alpha1.LabelTenant], ns.Labels[v1alpha1.LabelProject]
+	tenant, project := ns.Labels[commonv1.LabelTenant], ns.Labels[commonv1.LabelProject]
 	if tenant == "" || project == "" {
 		return nil, false
 	}
-	return v1alpha1.TenantLabels(BuildKind, name, tenant, project), true
+	return commonv1.TenantLabels(BuildKind, name, tenant, project), true
 }
 
-func BuildOwnerRef(b v1alpha1.Build) metav1.OwnerReference {
+func BuildOwnerRef(b computev1.Build) metav1.OwnerReference {
 	return metav1.OwnerReference{
-		APIVersion:         v1alpha1.GroupVersion.String(),
+		APIVersion:         computev1.GroupVersion.String(),
 		Kind:               BuildKind,
 		Name:               b.Name,
 		UID:                b.UID,
@@ -138,9 +139,9 @@ func MirrorConfigName(buildName string) string {
 
 func RenderBuild(in BuildInput) (Rendered, error) {
 	switch in.Build.Spec.Type {
-	case "", v1alpha1.BuildTypeDockerfile:
+	case "", computev1.BuildTypeDockerfile:
 		return renderDockerfileBuild(in)
-	case v1alpha1.BuildTypeBuildpacks:
+	case computev1.BuildTypeBuildpacks:
 		return renderBuildpacksBuild(in)
 	}
 	return Rendered{}, fmt.Errorf("the build type %q is not supported", in.Build.Spec.Type)
@@ -289,7 +290,7 @@ func buildContainer(in BuildInput) corev1.Container {
 	}
 }
 
-func buildctlArgs(spec v1alpha1.BuildSpec) []string {
+func buildctlArgs(spec computev1.BuildSpec) []string {
 	dockerfile := valueOrDefault(spec.DockerfilePath, "Dockerfile")
 	args := []string{
 		"build",

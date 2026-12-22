@@ -8,7 +8,7 @@ import (
 	"filippo.io/age"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/seal"
 )
 
@@ -28,7 +28,7 @@ func archiveRecipients(ctx context.Context, c client.Client, host age.Recipient,
 }
 
 func archiveRecipientsValue(ctx context.Context, c client.Client) (string, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := c.Get(ctx, client.ObjectKey{Name: archiveRecipientsKey}, &setting)
 	return setting.Spec.Value, client.IgnoreNotFound(err)
 }

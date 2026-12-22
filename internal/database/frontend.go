@@ -19,7 +19,9 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
@@ -39,7 +41,7 @@ const (
 )
 
 type legacyEndpoint struct {
-	settings        v1alpha1.DatabaseEndpointSpec
+	settings        databasev1.DatabaseEndpointSpec
 	vpc             string
 	plane           string
 	loadBalancerID  string
@@ -62,7 +64,7 @@ func endpointObject(ctx context.Context, live client.Reader, gvk schema.GroupVer
 	return obj, err
 }
 
-func validateEndpointClaim(db v1alpha1.Database, subnet v1alpha1.Subnet, claim corev1.ConfigMap) *Refusal {
+func validateEndpointClaim(db databasev1.Database, subnet networkv1.Subnet, claim corev1.ConfigMap) *Refusal {
 	spec := db.Spec.Endpoint
 	if spec == nil || len(spec.LoadBalancerRef) > 55 || len(validation.IsDNS1123Label(spec.LoadBalancerRef)) > 0 || spec.Port < 1 || spec.Port > 65535 {
 		return refusal(ReasonEndpointAddressInvalid, "the legacy load balancer name and TCP port must be valid")
@@ -97,7 +99,7 @@ func approvedEndpointMarker(claim, marker corev1.ConfigMap) bool {
 	return true
 }
 
-func proxyDatabase(in *flow) v1alpha1.Database {
+func proxyDatabase(in *flow) databasev1.Database {
 	db := *in.db
 	if in.legacy != nil && !in.legacy.open {
 		db.Spec.AllowedCIDRs = []string{in.legacy.jobCIDR}
@@ -105,10 +107,10 @@ func proxyDatabase(in *flow) v1alpha1.Database {
 	return db
 }
 
-func (r *Reconciler) legacyEndpointClaim(ctx context.Context, db v1alpha1.Database, subnet v1alpha1.Subnet) (corev1.ConfigMap, *Refusal, error) {
+func (r *Reconciler) legacyEndpointClaim(ctx context.Context, db databasev1.Database, subnet networkv1.Subnet) (corev1.ConfigMap, *Refusal, error) {
 	spec := db.Spec.Endpoint
 	var claim corev1.ConfigMap
-	err := r.Live.Get(ctx, client.ObjectKey{Namespace: PlatformNamespace, Name: v1alpha1.DatabaseEndpointClaimName(spec.LoadBalancerRef)}, &claim)
+	err := r.Live.Get(ctx, client.ObjectKey{Namespace: PlatformNamespace, Name: databasev1.DatabaseEndpointClaimName(spec.LoadBalancerRef)}, &claim)
 	if apierrors.IsNotFound(err) {
 		return claim, refusal(ReasonEndpointAddressInvalid, "the legacy VIP needs an endpoint claim"), nil
 	}
@@ -119,7 +121,7 @@ func (r *Reconciler) legacyEndpointClaim(ctx context.Context, db v1alpha1.Databa
 		return claim, problem, nil
 	}
 	if !db.Spec.Suspended {
-		started, err := r.legacyEndpointStageApproved(ctx, claim, v1alpha1.DatabaseEndpointStartName(spec.LoadBalancerRef))
+		started, err := r.legacyEndpointStageApproved(ctx, claim, databasev1.DatabaseEndpointStartName(spec.LoadBalancerRef))
 		if err != nil {
 			return claim, nil, err
 		}
@@ -136,7 +138,7 @@ func (r *Reconciler) legacyEndpointStageApproved(ctx context.Context, claim core
 	return err == nil && approvedEndpointMarker(claim, marker), client.IgnoreNotFound(err)
 }
 
-func (r *Reconciler) legacyEndpointAuthorization(ctx context.Context, db v1alpha1.Database) (*Refusal, error) {
+func (r *Reconciler) legacyEndpointAuthorization(ctx context.Context, db databasev1.Database) (*Refusal, error) {
 	subnet, problem, err := resolveSubnet(ctx, r.Live, db)
 	if err != nil {
 		return nil, err
@@ -152,17 +154,17 @@ func (r *Reconciler) legacyEndpointAuthorization(ctx context.Context, db v1alpha
 	return rejected, err
 }
 
-func ownedByDatabase(obj metav1.Object, db v1alpha1.Database) bool {
+func ownedByDatabase(obj metav1.Object, db databasev1.Database) bool {
 	owner := metav1.GetControllerOf(obj)
-	return owner != nil && db.UID != "" && owner.UID == db.UID && owner.Name == db.Name && owner.Kind == Kind && owner.APIVersion == v1alpha1.GroupVersion.String()
+	return owner != nil && db.UID != "" && owner.UID == db.UID && owner.Name == db.Name && owner.Kind == Kind && owner.APIVersion == databasev1.GroupVersion.String()
 }
 
-func (r *Reconciler) legacyEndpointOpen(ctx context.Context, db v1alpha1.Database, claim corev1.ConfigMap) (bool, *Refusal, error) {
-	open, err := r.legacyEndpointStageApproved(ctx, claim, v1alpha1.DatabaseEndpointOpenName(db.Spec.Endpoint.LoadBalancerRef))
+func (r *Reconciler) legacyEndpointOpen(ctx context.Context, db databasev1.Database, claim corev1.ConfigMap) (bool, *Refusal, error) {
+	open, err := r.legacyEndpointStageApproved(ctx, claim, databasev1.DatabaseEndpointOpenName(db.Spec.Endpoint.LoadBalancerRef))
 	if open || err != nil {
 		return open, nil, err
 	}
-	var group v1alpha1.SecurityGroup
+	var group networkv1.SecurityGroup
 	err = r.Live.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: SecurityGroupName(db.UID)}, &group)
 	if client.IgnoreNotFound(err) != nil {
 		return false, nil, err
@@ -207,7 +209,7 @@ func (r *Reconciler) prepareLegacyEndpoint(ctx context.Context, in *flow) (*Refu
 	}
 	jobCIDR, _ := netip.ParsePrefix(claim.Data["jobCIDR"])
 
-	var parent v1alpha1.Network
+	var parent networkv1.Network
 	err = r.Live.Get(ctx, client.ObjectKey{Name: in.subnet.Spec.NetworkRef}, &parent)
 	if apierrors.IsNotFound(err) {
 		return refusal(ReasonProxyWaiting, "the Network of the proxy subnet does not exist"), nil
@@ -218,7 +220,7 @@ func (r *Reconciler) prepareLegacyEndpoint(ctx context.Context, in *flow) (*Refu
 	if parent.Spec.TenantRef != in.project.Tenant {
 		return refusal(ReasonEndpointAddressInvalid, "the Network of the proxy subnet belongs to another tenant"), nil
 	}
-	if parent.Status.VPC == "" || !meta.IsStatusConditionTrue(parent.Status.Conditions, v1alpha1.ConditionReady) {
+	if parent.Status.VPC == "" || !meta.IsStatusConditionTrue(parent.Status.Conditions, commonv1.ConditionReady) {
 		return refusal(ReasonProxyWaiting, "the Network of the proxy subnet is not ready"), nil
 	}
 	backend, err := endpointObject(ctx, r.Live, fabric.SubnetGVK, network.FabricName(db.Namespace, in.subnet.Name))
@@ -247,7 +249,7 @@ func (r *Reconciler) prepareLegacyEndpoint(ctx context.Context, in *flow) (*Refu
 	planeVPC, _, _ := unstructured.NestedString(subnet.Object, "spec", "vpc")
 	gateway, _, _ := unstructured.NestedString(subnet.Object, "spec", "gateway")
 	excluded, _, _ := unstructured.NestedStringSlice(subnet.Object, "spec", "excludeIps")
-	addressSpace := v1alpha1.Subnet{Spec: v1alpha1.SubnetSpec{CIDR: rawCIDR, Gateway: gateway, ExcludeIPs: excluded}}
+	addressSpace := networkv1.Subnet{Spec: networkv1.SubnetSpec{CIDR: rawCIDR, Gateway: gateway, ExcludeIPs: excluded}}
 	if !owned || planeOwner.Name != parent.Name || planeOwner.Namespace != "" || planeUID != parent.UID || planeVPC != parent.Status.VPC ||
 		network.CheckNICAddress(addressSpace, spec.Address) != nil {
 		return refusal(ReasonEndpointAddressInvalid, "the legacy VIP is outside the usable address range of the Network load balancer subnet"), nil
@@ -261,7 +263,7 @@ func (r *Reconciler) prepareLegacyEndpoint(ctx context.Context, in *flow) (*Refu
 	return nil, nil
 }
 
-func (e legacyEndpoint) vip(db v1alpha1.Database, project Project) *unstructured.Unstructured {
+func (e legacyEndpoint) vip(db databasev1.Database, project Project) *unstructured.Unstructured {
 	name := Suffixed(db.UID, "frontend-vip")
 	obj := fabric.Vip(fabric.Meta{Name: name}, db.Namespace, e.plane)
 	spec := obj.Object["spec"].(map[string]any)
@@ -269,7 +271,7 @@ func (e legacyEndpoint) vip(db v1alpha1.Database, project Project) *unstructured
 	return Adopt(obj, db, project)
 }
 
-func (e legacyEndpoint) loadBalancer(db v1alpha1.Database, project Project, proxy string, port int) *unstructured.Unstructured {
+func (e legacyEndpoint) loadBalancer(db databasev1.Database, project Project, proxy string, port int) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"spec": map[string]any{
 			"vpc": e.vpc, "namespace": db.Namespace,
@@ -284,7 +286,7 @@ func (e legacyEndpoint) loadBalancer(db v1alpha1.Database, project Project, prox
 	return Adopt(obj, db, project)
 }
 
-func (e legacyEndpoint) switchRule(db v1alpha1.Database, project Project, subnet v1alpha1.Subnet, proxy string, port int) *unstructured.Unstructured {
+func (e legacyEndpoint) switchRule(db databasev1.Database, project Project, subnet networkv1.Subnet, proxy string, port int) *unstructured.Unstructured {
 	metadata := fabric.Meta{Name: e.settings.LoadBalancerRef, Annotations: map[string]string{
 		frontendVPCAnnotation: e.vpc, frontendSubnetAnnotation: network.FabricName(db.Namespace, subnet.Name), fabric.AnnotationServiceHealthCheck: "false",
 	}}
@@ -292,7 +294,7 @@ func (e legacyEndpoint) switchRule(db v1alpha1.Database, project Project, subnet
 	return Adopt(fabric.SwitchLBRule(metadata, e.settings.Address, db.Namespace, []string{proxy}, ports), db, project)
 }
 
-func ownedFrontend(obj *unstructured.Unstructured, db v1alpha1.Database) bool {
+func ownedFrontend(obj *unstructured.Unstructured, db databasev1.Database) bool {
 	owner := platform.OwnerOf(obj)
 	return owner.Kind == Kind && owner.Name == db.Name && owner.Namespace == db.Namespace && owner.UID == db.UID &&
 		obj.GetLabels()[LabelManagedBy] == ManagedBy && db.UID != ""
@@ -400,7 +402,7 @@ func (e legacyEndpoint) checkFrontendConflict(ctx context.Context, live client.R
 	return nil, nil
 }
 
-func (e legacyEndpoint) checkServiceConflict(ctx context.Context, live client.Reader, db v1alpha1.Database, have *unstructured.Unstructured) (*Refusal, error) {
+func (e legacyEndpoint) checkServiceConflict(ctx context.Context, live client.Reader, db databasev1.Database, have *unstructured.Unstructured) (*Refusal, error) {
 	name := frontendChildPrefix + e.settings.LoadBalancerRef
 	if have != nil && have.GroupVersionKind() == fabric.SwitchLBRuleGVK {
 		name = e.settings.LoadBalancerRef
@@ -434,7 +436,7 @@ func (e legacyEndpoint) checkServiceConflict(ctx context.Context, live client.Re
 	return nil, client.IgnoreNotFound(err)
 }
 
-func existingVIPMatches(have, want *unstructured.Unstructured, db v1alpha1.Database, address string) (bool, *Refusal) {
+func existingVIPMatches(have, want *unstructured.Unstructured, db databasev1.Database, address string) (bool, *Refusal) {
 	if !ownedFrontend(have, db) || !matchesVIPReservation(have, want) {
 		return false, refusal(ReasonEndpointAddressTaken, "the legacy VIP reservation belongs to another owner or has different settings")
 	}
@@ -453,7 +455,7 @@ func (r *Reconciler) reserveLegacyVIP(ctx context.Context, in *flow) (bool, *Ref
 		return false, nil, err
 	}
 	if have == nil {
-		return false, nil, r.Client.Create(ctx, want, client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return false, nil, r.Client.Create(ctx, want, client.FieldOwner(databasev1.DatabaseFieldManager))
 	}
 	ready, rejected := existingVIPMatches(have, want, *in.db, in.legacy.settings.Address)
 	return ready, rejected, nil
@@ -504,7 +506,7 @@ func (r *Reconciler) applyLegacyFrontend(ctx context.Context, in *flow, address 
 		return rejected, err
 	}
 	if have == nil {
-		return nil, r.Client.Create(ctx, want, client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return nil, r.Client.Create(ctx, want, client.FieldOwner(databasev1.DatabaseFieldManager))
 	}
 	if owned && frontendSpecMatches(have, want) {
 		return nil, nil
@@ -516,10 +518,10 @@ func (r *Reconciler) applyLegacyFrontend(ctx context.Context, in *flow, address 
 		annotations[key] = value
 	}
 	next.SetAnnotations(annotations)
-	return nil, r.Client.Patch(ctx, next, client.MergeFromWithOptions(have, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+	return nil, r.Client.Patch(ctx, next, client.MergeFromWithOptions(have, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 }
 
-func (r *Reconciler) readyLegacyProxy(ctx context.Context, db v1alpha1.Database, subnet v1alpha1.Subnet, address string) (bool, error) {
+func (r *Reconciler) readyLegacyProxy(ctx context.Context, db databasev1.Database, subnet networkv1.Subnet, address string) (bool, error) {
 	deployment := &unstructured.Unstructured{}
 	deployment.SetGroupVersionKind(DeploymentGVK)
 	err := r.Live.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: EndpointName(db)}, deployment)
@@ -647,7 +649,7 @@ func hasFrontendTarget(endpoints corev1.Endpoints, address string, port int32) b
 		len(subset.Ports) == 1 && subset.Ports[0].Port == port && subset.Ports[0].Protocol == corev1.ProtocolTCP
 }
 
-func (r *Reconciler) legacyEndpointActive(ctx context.Context, db v1alpha1.Database) (bool, error) {
+func (r *Reconciler) legacyEndpointActive(ctx context.Context, db databasev1.Database) (bool, error) {
 	var proxy appsv1.Deployment
 	err := r.Live.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: EndpointName(db)}, &proxy)
 	if client.IgnoreNotFound(err) != nil {
@@ -668,13 +670,13 @@ func (r *Reconciler) legacyEndpointActive(ctx context.Context, db v1alpha1.Datab
 	return r.legacyProxyHasActivePods(ctx, db)
 }
 
-func (r *Reconciler) withdrawLegacyEndpoint(ctx context.Context, db v1alpha1.Database) (bool, error) {
+func (r *Reconciler) withdrawLegacyEndpoint(ctx context.Context, db databasev1.Database) (bool, error) {
 	proxyStopped, proxyErr := r.stopLegacyProxy(ctx, db)
 	frontendGone, frontendErr := r.removeLegacyFrontend(ctx, db)
 	return proxyStopped && frontendGone, errors.Join(proxyErr, frontendErr)
 }
 
-func (r *Reconciler) stopLegacyProxy(ctx context.Context, db v1alpha1.Database) (bool, error) {
+func (r *Reconciler) stopLegacyProxy(ctx context.Context, db databasev1.Database) (bool, error) {
 	var proxy appsv1.Deployment
 	err := r.Live.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: EndpointName(db)}, &proxy)
 	if client.IgnoreNotFound(err) != nil {
@@ -684,7 +686,7 @@ func (r *Reconciler) stopLegacyProxy(ctx context.Context, db v1alpha1.Database) 
 		if ptr.Deref(proxy.Spec.Replicas, 1) != 0 {
 			before := proxy.DeepCopy()
 			proxy.Spec.Replicas = ptr.To[int32](0)
-			return false, r.Client.Patch(ctx, &proxy, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+			return false, r.Client.Patch(ctx, &proxy, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 		}
 		if proxy.Status.ObservedGeneration < proxy.Generation || proxy.Status.Replicas != 0 {
 			return false, nil
@@ -694,7 +696,7 @@ func (r *Reconciler) stopLegacyProxy(ctx context.Context, db v1alpha1.Database) 
 	return err == nil && !pods, err
 }
 
-func (r *Reconciler) legacyProxyHasActivePods(ctx context.Context, db v1alpha1.Database) (bool, error) {
+func (r *Reconciler) legacyProxyHasActivePods(ctx context.Context, db databasev1.Database) (bool, error) {
 	var pods corev1.PodList
 	if err := r.Live.List(ctx, &pods, client.InNamespace(db.Namespace), client.MatchingLabels{managedProxyLabel: string(db.UID)}); err != nil {
 		return false, err
@@ -758,7 +760,7 @@ func legacyProxyContainerStopped(name string, statuses []corev1.ContainerStatus)
 	return stopped
 }
 
-func (r *Reconciler) removeLegacyFrontend(ctx context.Context, db v1alpha1.Database) (bool, error) {
+func (r *Reconciler) removeLegacyFrontend(ctx context.Context, db databasev1.Database) (bool, error) {
 	if !hasLegacyEndpoint(db) {
 		return true, nil
 	}
@@ -818,7 +820,7 @@ func (r *Reconciler) deleteFrontendObject(ctx context.Context, obj *unstructured
 	return client.IgnoreNotFound(r.Client.Delete(ctx, obj, client.Preconditions{UID: &uid, ResourceVersion: &version}))
 }
 
-func (r *Reconciler) releaseLegacyVIP(ctx context.Context, db v1alpha1.Database) (bool, error) {
+func (r *Reconciler) releaseLegacyVIP(ctx context.Context, db databasev1.Database) (bool, error) {
 	if !hasLegacyEndpoint(db) {
 		return true, nil
 	}

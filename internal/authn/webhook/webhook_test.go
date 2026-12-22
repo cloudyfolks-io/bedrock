@@ -25,7 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -34,11 +35,11 @@ const testBearer = "webhook-bearer-0123456789abcdefghij"
 
 func TestReview(t *testing.T) {
 	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
-	alice := v1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "alice", UID: "uid-alice"}, Spec: v1alpha1.UserSpec{Username: "alice"}}
+	alice := iamv1.User{ObjectMeta: metav1.ObjectMeta{Name: "alice", UID: "uid-alice"}, Spec: iamv1.UserSpec{Username: "alice"}}
 	disabled := *alice.DeepCopy()
 	disabled.Spec.Disabled = true
-	tokenFor := func(user string, expiresAt *metav1.Time) v1alpha1.APIToken {
-		return v1alpha1.APIToken{Spec: v1alpha1.APITokenSpec{UserRef: user, ExpiresAt: expiresAt}}
+	tokenFor := func(user string, expiresAt *metav1.Time) iamv1.APIToken {
+		return iamv1.APIToken{Spec: iamv1.APITokenSpec{UserRef: user, ExpiresAt: expiresAt}}
 	}
 	future := metav1.NewTime(now.Add(time.Hour))
 	exact := metav1.NewTime(now)
@@ -53,8 +54,8 @@ func TestReview(t *testing.T) {
 	}
 	cases := []struct {
 		name  string
-		token v1alpha1.APIToken
-		user  v1alpha1.User
+		token iamv1.APIToken
+		user  iamv1.User
 		want  authenticationv1.TokenReviewStatus
 	}{
 		{"no expiry", tokenFor("alice", nil), alice, valid},
@@ -63,7 +64,7 @@ func TestReview(t *testing.T) {
 		{"expired", tokenFor("alice", &past), alice, authenticationv1.TokenReviewStatus{}},
 		{"disabled", tokenFor("alice", nil), disabled, authenticationv1.TokenReviewStatus{}},
 		{"wrong user", tokenFor("bob", nil), alice, authenticationv1.TokenReviewStatus{}},
-		{"empty user", tokenFor("", nil), v1alpha1.User{}, authenticationv1.TokenReviewStatus{}},
+		{"empty user", tokenFor("", nil), iamv1.User{}, authenticationv1.TokenReviewStatus{}},
 	}
 	for _, tc := range cases {
 		got := Review(tc.token, tc.user, []string{"ops", "bedrock-admins"}, now)
@@ -128,7 +129,7 @@ func startTestEnv(t *testing.T) client.Client {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
@@ -151,24 +152,24 @@ func startTestEnv(t *testing.T) client.Client {
 	return c
 }
 
-func seed(t *testing.T, c client.Client) (v1alpha1.User, string) {
+func seed(t *testing.T, c client.Client) (iamv1.User, string) {
 	t.Helper()
 	ctx := context.Background()
-	alice := &v1alpha1.User{
+	alice := &iamv1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.UserSpec{Username: "alice", Methods: []string{v1alpha1.MethodPassword}},
+		Spec:       iamv1.UserSpec{Username: "alice", Methods: []string{iamv1.MethodPassword}},
 	}
-	ops := &v1alpha1.Group{
+	ops := &iamv1.Group{
 		ObjectMeta: metav1.ObjectMeta{Name: "ops", Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.GroupSpec{Members: []string{"alice"}},
+		Spec:       iamv1.GroupSpec{Members: []string{"alice"}},
 	}
 	token, err := secret.NewAPIToken(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored := &v1alpha1.APIToken{
+	stored := &iamv1.APIToken{
 		ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(token), Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.APITokenSpec{UserRef: "alice", Description: "ci"},
+		Spec:       iamv1.APITokenSpec{UserRef: "alice", Description: "ci"},
 	}
 	for _, obj := range []client.Object{alice, ops, stored} {
 		if err := c.Create(ctx, obj); err != nil {
@@ -284,7 +285,7 @@ func TestWebhookRefusesDisabledUser(t *testing.T) {
 	if !answer.Status.Authenticated || !reflect.DeepEqual(answer.Status.User, want) {
 		t.Fatalf("enabled user %+v, want %+v", answer.Status, want)
 	}
-	var stored v1alpha1.User
+	var stored iamv1.User
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: release.SystemNamespace, Name: "alice"}, &stored); err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +322,7 @@ func TestWebhookTouchesLastUsedOncePerMinute(t *testing.T) {
 	}
 	server := serve(t, c, c, clock, fixedBearer)
 	lastUsed := func() time.Time {
-		var stored v1alpha1.APIToken
+		var stored iamv1.APIToken
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: release.SystemNamespace, Name: secret.SHA256Hex(token)}, &stored); err != nil {
 			t.Fatal(err)
 		}

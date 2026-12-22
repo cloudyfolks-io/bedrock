@@ -12,14 +12,14 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 func rbacBundle(t *testing.T) release.Bundle {
 	t.Helper()
 	bundle := testBundle(t)
-	bundle.Spec.Components = append(bundle.Spec.Components, v1alpha1.ReleaseComponent{Name: "rook", Version: "1.21.0", Image: "quay.io/ceph/ceph:v20.2.4"})
+	bundle.Spec.Components = append(bundle.Spec.Components, platformv1.ReleaseComponent{Name: "rook", Version: "1.21.0", Image: "quay.io/ceph/ceph:v20.2.4"})
 	return bundle
 }
 
@@ -52,10 +52,10 @@ func TestOperatorRole(t *testing.T) {
 		{"storage.k8s.io", "storageclasses", "patch"},
 		{"apiextensions.k8s.io", "customresourcedefinitions", "patch"},
 		{"", "namespaces", "patch"},
-		{"bedrock.cloudyfolks.io", "clusters/status", "update"},
-		{"bedrock.cloudyfolks.io", "users", "patch"},
-		{"bedrock.cloudyfolks.io", "credentials/status", "update"},
-		{"bedrock.cloudyfolks.io", "settings/status", "patch"},
+		{"platform.cloudyfolks.io", "clusters/status", "update"},
+		{"iam.cloudyfolks.io", "users", "patch"},
+		{"iam.cloudyfolks.io", "credentials/status", "update"},
+		{"platform.cloudyfolks.io", "settings/status", "patch"},
 		{"", "nodes", "patch"},
 		{"", "pods", "delete"},
 		{"", "pods/eviction", "create"},
@@ -159,7 +159,7 @@ func TestOperatorRoleCoversAuthnAddon(t *testing.T) {
 	}
 	for _, rule := range []struct{ group, resource, verb string }{
 		{"traefik.io", "ingressroutes", "patch"},
-		{"bedrock.cloudyfolks.io", "oauthclients", "patch"},
+		{"iam.cloudyfolks.io", "oauthclients", "patch"},
 		{"", "configmaps", "patch"},
 		{"", "secrets", "patch"},
 		{"apps", "deployments", "get"},

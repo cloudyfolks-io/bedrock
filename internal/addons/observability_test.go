@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestAuditConfigMapFollowsTheSetting(t *testing.T) {
@@ -357,7 +357,7 @@ func TestObservabilityDoesNotWaitForTheMonitoringNamespace(t *testing.T) {
 
 func webhookCondition(t *testing.T, c client.Client) metav1.Condition {
 	t.Helper()
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "alertmanager.webhook-url"}, &setting); err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +378,7 @@ func TestObservabilityKeepsTheLastValidWebhookForAnInvalidURL(t *testing.T) {
 	if got := webhookCondition(t, c); got.Status != metav1.ConditionTrue {
 		t.Fatalf("condition %+v", got)
 	}
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(ctx, client.ObjectKey{Name: "alertmanager.webhook-url"}, &setting); err != nil {
 		t.Fatal(err)
 	}

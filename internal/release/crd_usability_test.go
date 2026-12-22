@@ -30,7 +30,7 @@ func undescribed(path string, schema apiextensionsv1.JSONSchemaProps) []string {
 }
 
 func TestCustomResourcesReadWellWithKubectl(t *testing.T) {
-	files, err := filepath.Glob("../../manifests/00-crds/bedrock.cloudyfolks.io_*.yaml")
+	files, err := filepath.Glob("../../manifests/00-crds/*.cloudyfolks.io_*.yaml")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no CRDs: %v", err)
 	}

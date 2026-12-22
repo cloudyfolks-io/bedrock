@@ -20,7 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -40,7 +41,7 @@ func (r *NetworkReconciler) live() client.Reader {
 }
 
 func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	var network v1alpha1.Network
+	var network networkv1.Network
 	if err := r.Client.Get(ctx, req.NamespacedName, &network); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
@@ -112,7 +113,7 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	}
 	spec = withRouting(spec, in)
 	vpc := fabric.Vpc(fabric.Meta{Name: vpcName, Labels: ObjectLabels("Network", network.Name, network.Spec.TenantRef, ""), Annotations: OwnerAnnotations(&network)}, spec)
-	if err := ssa.Apply(ctx, r.Client, vpc, v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, vpc, networkv1.NetworkFieldManager); err != nil {
 		return reconcile.Result{}, err
 	}
 	if conflict, err := r.applyLBPlane(ctx, &network, cfg); err != nil || conflict {
@@ -133,13 +134,13 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	return r.publish(ctx, &network, status)
 }
 
-func (r *NetworkReconciler) readyGateway(ctx context.Context, network v1alpha1.Network) (bool, error) {
-	var all v1alpha1.InternetGatewayList
+func (r *NetworkReconciler) readyGateway(ctx context.Context, network networkv1.Network) (bool, error) {
+	var all networkv1.InternetGatewayList
 	if err := r.Client.List(ctx, &all); err != nil {
 		return false, err
 	}
 	gateways := InternetGatewayReconciler{Client: r.Client}
-	var oldest *v1alpha1.InternetGateway
+	var oldest *networkv1.InternetGateway
 	for i := range all.Items {
 		gateway := &all.Items[i]
 		if gateway.Spec.NetworkRef != network.Name || oldest != nil && !Older(gateway, oldest) {
@@ -153,7 +154,7 @@ func (r *NetworkReconciler) readyGateway(ctx context.Context, network v1alpha1.N
 			oldest = gateway
 		}
 	}
-	return oldest != nil && v1alpha1.IsConditionTrue(oldest.Status.Conditions, v1alpha1.ConditionReady), nil
+	return oldest != nil && commonv1.IsConditionTrue(oldest.Status.Conditions, commonv1.ConditionReady), nil
 }
 
 func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) error {
@@ -303,25 +304,25 @@ func routerLBSources(rule *unstructured.Unstructured) []LBSource {
 	return sources
 }
 
-func (r *NetworkReconciler) peerLinks(ctx context.Context, network *v1alpha1.Network) ([]PeerLink, error) {
-	var peerings v1alpha1.NetworkPeeringList
-	var networks v1alpha1.NetworkList
+func (r *NetworkReconciler) peerLinks(ctx context.Context, network *networkv1.Network) ([]PeerLink, error) {
+	var peerings networkv1.NetworkPeeringList
+	var networks networkv1.NetworkList
 	if err := errors.Join(r.Client.List(ctx, &peerings), r.Client.List(ctx, &networks)); err != nil {
 		return nil, err
 	}
 	return PeerLinks(network.Name, peerings.Items, networks.Items), nil
 }
 
-func (r *NetworkReconciler) applyLBPlane(ctx context.Context, network *v1alpha1.Network, cfg Config) (bool, error) {
+func (r *NetworkReconciler) applyLBPlane(ctx context.Context, network *networkv1.Network, cfg Config) (bool, error) {
 	meta := fabric.Meta{Name: LBSubnetName(VpcName(network.Name)), Labels: ObjectLabels("Network", network.Name, network.Spec.TenantRef, ""), Annotations: OwnerAnnotations(network)}
 	subnet := fabric.PlaneSubnet(meta, VpcName(network.Name), cfg.LoadBalancer.CIDR.String(), cfg.LoadBalancer.Gateway.String())
 	if conflict, err := r.conflicts(ctx, subnet, network); err != nil || conflict {
 		return conflict, err
 	}
-	return false, ssa.Apply(ctx, r.Client, subnet, v1alpha1.NetworkFieldManager)
+	return false, ssa.Apply(ctx, r.Client, subnet, networkv1.NetworkFieldManager)
 }
 
-func (r *NetworkReconciler) existingAttachment(ctx context.Context, network *v1alpha1.Network) ([]string, string, error) {
+func (r *NetworkReconciler) existingAttachment(ctx context.Context, network *networkv1.Network) ([]string, string, error) {
 	existing, err := getObject(ctx, r.Client, fabric.VpcGVK, VpcName(network.Name))
 	if apierrors.IsNotFound(err) || (err == nil && !ownedBy(existing, network)) {
 		return nil, "", nil
@@ -332,7 +333,7 @@ func (r *NetworkReconciler) existingAttachment(ctx context.Context, network *v1a
 	return fabric.VpcSpecExternalSubnets(existing), fabric.VpcDefaultNextHop(existing), nil
 }
 
-func (r *NetworkReconciler) conflicts(ctx context.Context, object *unstructured.Unstructured, network *v1alpha1.Network) (bool, error) {
+func (r *NetworkReconciler) conflicts(ctx context.Context, object *unstructured.Unstructured, network *networkv1.Network) (bool, error) {
 	existing, err := getObject(ctx, r.Client, object.GroupVersionKind(), object.GetName())
 	if apierrors.IsNotFound(err) {
 		return false, nil
@@ -343,7 +344,7 @@ func (r *NetworkReconciler) conflicts(ctx context.Context, object *unstructured.
 	return !ownedBy(existing, network), nil
 }
 
-func (r *NetworkReconciler) vrfID(ctx context.Context, network *v1alpha1.Network, cfg Config) (uint32, error) {
+func (r *NetworkReconciler) vrfID(ctx context.Context, network *networkv1.Network, cfg Config) (uint32, error) {
 	if cfg.EIPMode != EIPModeBGP || !network.Spec.EnableExternal {
 		return 0, nil
 	}
@@ -369,14 +370,14 @@ func (r *NetworkReconciler) vrfID(ctx context.Context, network *v1alpha1.Network
 	return r.recordVrfID(ctx, network, id)
 }
 
-func (r *NetworkReconciler) vrfBreach(ctx context.Context, network *v1alpha1.Network, cfg Config) (*Violation, error) {
+func (r *NetworkReconciler) vrfBreach(ctx context.Context, network *networkv1.Network, cfg Config) (*Violation, error) {
 	if network.Spec.VrfID == nil {
 		return nil, nil
 	}
 	if reserved := VrfReserved(uint32(*network.Spec.VrfID), cfg.BGP.RedistributeTables); reserved != nil {
 		return reserved, nil
 	}
-	var networks v1alpha1.NetworkList
+	var networks networkv1.NetworkList
 	if err := r.live().List(ctx, &networks); err != nil {
 		return nil, err
 	}
@@ -416,7 +417,7 @@ func usedVrfIDs(ctx context.Context, reader client.Reader, exclude func(*unstruc
 	if err != nil {
 		return nil, err
 	}
-	var networks v1alpha1.NetworkList
+	var networks networkv1.NetworkList
 	if err := reader.List(ctx, &networks); err != nil {
 		return nil, err
 	}
@@ -428,7 +429,7 @@ func usedVrfIDs(ctx context.Context, reader client.Reader, exclude func(*unstruc
 	return used, nil
 }
 
-func (r *NetworkReconciler) recordVrfID(ctx context.Context, network *v1alpha1.Network, id uint32) (uint32, error) {
+func (r *NetworkReconciler) recordVrfID(ctx context.Context, network *networkv1.Network, id uint32) (uint32, error) {
 	claimed := id
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := r.live().Get(ctx, client.ObjectKeyFromObject(network), network); err != nil {
@@ -440,7 +441,7 @@ func (r *NetworkReconciler) recordVrfID(ctx context.Context, network *v1alpha1.N
 		}
 		before := network.DeepCopy()
 		network.Annotations = withAnnotation(network.Annotations, AnnotationVrfID, strconv.FormatUint(uint64(id), 10))
-		return r.Client.Patch(ctx, network, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.NetworkFieldManager))
+		return r.Client.Patch(ctx, network, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(networkv1.NetworkFieldManager))
 	})
 	return claimed, err
 }
@@ -454,12 +455,12 @@ func withAnnotation(annotations map[string]string, key, value string) map[string
 	return out
 }
 
-func (r *NetworkReconciler) observedStatus(ctx context.Context, in VpcInput, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External) (v1alpha1.NetworkStatus, error) {
+func (r *NetworkReconciler) observedStatus(ctx context.Context, in VpcInput, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External) (networkv1.NetworkStatus, error) {
 	network := in.Network
 	conditions := network.Status.Conditions
-	ready := falseCondition(v1alpha1.ConditionReady, network.Generation, ReasonVpcPending, "waiting for Fabric to program the Vpc")
+	ready := falseCondition(commonv1.ConditionReady, network.Generation, ReasonVpcPending, "waiting for Fabric to program the Vpc")
 	if fabric.VpcStandby(vpc) {
-		ready = trueCondition(v1alpha1.ConditionReady, network.Generation, ReasonVpcReady)
+		ready = trueCondition(commonv1.ConditionReady, network.Generation, ReasonVpcReady)
 	}
 	conditions = withCondition(conditions, ready)
 	if !external.Requested {
@@ -467,12 +468,12 @@ func (r *NetworkReconciler) observedStatus(ctx context.Context, in VpcInput, vpc
 	} else {
 		condition, err := r.externalCondition(ctx, network, vpc, spec, external, in.Config)
 		if err != nil {
-			return v1alpha1.NetworkStatus{}, err
+			return networkv1.NetworkStatus{}, err
 		}
 		conditions = withCondition(conditions, condition)
 	}
-	status := v1alpha1.NetworkStatus{
-		CommonStatus:     v1alpha1.CommonStatus{ObservedGeneration: network.Generation, Conditions: conditions},
+	status := networkv1.NetworkStatus{
+		CommonStatus:     commonv1.CommonStatus{ObservedGeneration: network.Generation, Conditions: conditions},
 		VPC:              vpc.GetName(),
 		Subnets:          network.Status.Subnets,
 		ServicesIdentity: network.Status.ServicesIdentity,
@@ -484,7 +485,7 @@ func (r *NetworkReconciler) observedStatus(ctx context.Context, in VpcInput, vpc
 	return status, nil
 }
 
-func (r *NetworkReconciler) externalCondition(ctx context.Context, network v1alpha1.Network, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External, cfg Config) (metav1.Condition, error) {
+func (r *NetworkReconciler) externalCondition(ctx context.Context, network networkv1.Network, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External, cfg Config) (metav1.Condition, error) {
 	if external.Reason != ReasonConnected {
 		return falseCondition(ConditionExternalReady, network.Generation, external.Reason, external.Message), nil
 	}
@@ -534,21 +535,21 @@ func containsString(list []string, value string) bool {
 	return false
 }
 
-func (r *NetworkReconciler) acceptedSubnets(ctx context.Context, network v1alpha1.Network) ([]v1alpha1.NetworkSubnetStatus, error) {
+func (r *NetworkReconciler) acceptedSubnets(ctx context.Context, network networkv1.Network) ([]networkv1.NetworkSubnetStatus, error) {
 	facts, err := ownedSubnetFacts(ctx, r.Client, network)
 	if err != nil {
 		return nil, err
 	}
 	accepted := AcceptedSubnets(facts, VerdictsFor(network.Spec.Ranges(), facts))
-	out := make([]v1alpha1.NetworkSubnetStatus, len(accepted))
+	out := make([]networkv1.NetworkSubnetStatus, len(accepted))
 	for i, s := range accepted {
-		out[i] = v1alpha1.NetworkSubnetStatus{Namespace: s.Namespace, Name: s.Name, CIDR: s.CIDR}
+		out[i] = networkv1.NetworkSubnetStatus{Namespace: s.Namespace, Name: s.Name, CIDR: s.CIDR}
 	}
 	return out, nil
 }
 
-func ownedSubnetFacts(ctx context.Context, c client.Reader, network v1alpha1.Network) ([]SubnetFacts, error) {
-	var subnets v1alpha1.SubnetList
+func ownedSubnetFacts(ctx context.Context, c client.Reader, network networkv1.Network) ([]SubnetFacts, error) {
+	var subnets networkv1.SubnetList
 	if err := c.List(ctx, &subnets); err != nil {
 		return nil, err
 	}
@@ -564,7 +565,7 @@ func ownedSubnetFacts(ctx context.Context, c client.Reader, network v1alpha1.Net
 			if err := c.Get(ctx, client.ObjectKey{Name: s.Namespace}, &namespace); client.IgnoreNotFound(err) != nil {
 				return nil, err
 			}
-			tenant = namespace.Labels[v1alpha1.LabelTenant]
+			tenant = namespace.Labels[commonv1.LabelTenant]
 			tenants[s.Namespace] = tenant
 		}
 		if NetworkAllowed(tenant, network) == nil {
@@ -574,24 +575,24 @@ func ownedSubnetFacts(ctx context.Context, c client.Reader, network v1alpha1.Net
 	return facts, nil
 }
 
-func notReadyStatus(network v1alpha1.Network, reason, message string) v1alpha1.NetworkStatus {
+func notReadyStatus(network networkv1.Network, reason, message string) networkv1.NetworkStatus {
 	status := network.Status
 	status.ObservedGeneration = network.Generation
-	status.Conditions = withCondition(network.Status.Conditions, falseCondition(v1alpha1.ConditionReady, network.Generation, reason, message))
+	status.Conditions = withCondition(network.Status.Conditions, falseCondition(commonv1.ConditionReady, network.Generation, reason, message))
 	return status
 }
 
-func (r *NetworkReconciler) publish(ctx context.Context, network *v1alpha1.Network, status v1alpha1.NetworkStatus) (reconcile.Result, error) {
-	body := &v1alpha1.Network{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Network"},
+func (r *NetworkReconciler) publish(ctx context.Context, network *networkv1.Network, status networkv1.NetworkStatus) (reconcile.Result, error) {
+	body := &networkv1.Network{
+		TypeMeta:   metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "Network"},
 		ObjectMeta: metav1.ObjectMeta{Name: network.Name},
 		Status:     status,
 	}
-	if err := ssa.ApplyStatus(ctx, r.Client, body, v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.ApplyStatus(ctx, r.Client, body, networkv1.NetworkFieldManager); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "write the Network status", "network", network.Name)
 		return reconcile.Result{RequeueAfter: waitRequeue}, nil
 	}
-	if meta.IsStatusConditionTrue(status.Conditions, v1alpha1.ConditionReady) && externalSettled(status.Conditions) {
+	if meta.IsStatusConditionTrue(status.Conditions, commonv1.ConditionReady) && externalSettled(status.Conditions) {
 		return reconcile.Result{}, nil
 	}
 	return reconcile.Result{RequeueAfter: waitRequeue}, nil
@@ -602,7 +603,7 @@ func externalSettled(conditions []metav1.Condition) bool {
 	return external == nil || external.Status == metav1.ConditionTrue
 }
 
-func (r *NetworkReconciler) finalize(ctx context.Context, network *v1alpha1.Network) (reconcile.Result, error) {
+func (r *NetworkReconciler) finalize(ctx context.Context, network *networkv1.Network) (reconcile.Result, error) {
 	facts, err := ownedSubnetFacts(ctx, r.Client, *network)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -641,18 +642,18 @@ func (r *NetworkReconciler) finalize(ctx context.Context, network *v1alpha1.Netw
 	return reconcile.Result{}, releaseFinalizer(ctx, r.Client, network)
 }
 
-func (r *NetworkReconciler) writeTerminatingStatus(ctx context.Context, network *v1alpha1.Network, status v1alpha1.NetworkStatus) {
-	body := &v1alpha1.Network{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Network"},
+func (r *NetworkReconciler) writeTerminatingStatus(ctx context.Context, network *networkv1.Network, status networkv1.NetworkStatus) {
+	body := &networkv1.Network{
+		TypeMeta:   metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "Network"},
 		ObjectMeta: metav1.ObjectMeta{Name: network.Name},
 		Status:     status,
 	}
-	if err := ssa.ApplyStatus(ctx, r.Client, body, v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.ApplyStatus(ctx, r.Client, body, networkv1.NetworkFieldManager); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "write the Network status", "network", network.Name)
 	}
 }
 
-func (r *NetworkReconciler) planeHolders(ctx context.Context, network *v1alpha1.Network) ([]string, error) {
+func (r *NetworkReconciler) planeHolders(ctx context.Context, network *networkv1.Network) ([]string, error) {
 	vips, err := listObjects(ctx, r.Client, fabric.VipGVK)
 	if err != nil {
 		return nil, err
@@ -689,14 +690,14 @@ func remainingSubnets(facts []SubnetFacts) string {
 	return fmt.Sprintf("%d subnets remain: %s", len(facts), strings.Join(names, ", "))
 }
 
-func (r *NetworkReconciler) deleteOwnedFabric(ctx context.Context, network *v1alpha1.Network) (bool, error) {
+func (r *NetworkReconciler) deleteOwnedFabric(ctx context.Context, network *networkv1.Network) (bool, error) {
 	if gone, err := r.deleteOwned(ctx, network, fabric.SubnetGVK, LBSubnetName(VpcName(network.Name))); err != nil || !gone {
 		return false, err
 	}
 	return r.deleteOwned(ctx, network, fabric.VpcGVK, VpcName(network.Name))
 }
 
-func (r *NetworkReconciler) deleteOwned(ctx context.Context, network *v1alpha1.Network, gvk schema.GroupVersionKind, name string) (bool, error) {
+func (r *NetworkReconciler) deleteOwned(ctx context.Context, network *networkv1.Network, gvk schema.GroupVersionKind, name string) (bool, error) {
 	object, err := getObject(ctx, r.Client, gvk, name)
 	if apierrors.IsNotFound(err) {
 		return true, nil

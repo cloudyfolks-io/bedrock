@@ -9,7 +9,7 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [database.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE]
         resources: [databases]

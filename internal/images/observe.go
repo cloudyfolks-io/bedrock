@@ -12,7 +12,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -25,14 +27,14 @@ func PlatformHost(ctx context.Context, c client.Reader) (string, error) {
 }
 
 func settingValue(ctx context.Context, c client.Reader, name string) (string, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(ctx, client.ObjectKey{Name: name}, &setting); err != nil {
 		return "", client.IgnoreNotFound(err)
 	}
 	return setting.Spec.Value, nil
 }
 
-func Observe(ctx context.Context, c client.Reader, s Subject, prev v1alpha1.ImageStatus, host string) (World, error) {
+func Observe(ctx context.Context, c client.Reader, s Subject, prev computev1.ImageStatus, host string) (World, error) {
 	world := World{PlatformHost: host, Prev: prev}
 	cron, err := getOptional(ctx, c, DataImportCronGVK, s.Namespace, s.Name)
 	if err != nil {
@@ -113,8 +115,8 @@ func observeDataSources(ctx context.Context, c client.Reader, s Subject) ([]unst
 
 func ownedLabels(s Subject) map[string]string {
 	return map[string]string{
-		v1alpha1.LabelKind: s.Labels[v1alpha1.LabelKind],
-		v1alpha1.LabelName: s.Labels[v1alpha1.LabelName],
+		commonv1.LabelKind: s.Labels[commonv1.LabelKind],
+		commonv1.LabelName: s.Labels[commonv1.LabelName],
 	}
 }
 

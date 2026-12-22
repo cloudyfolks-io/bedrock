@@ -22,13 +22,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 )
 
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, v1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, rbacv1.AddToScheme, bedrockapi.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +40,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 
 func fakeCluster(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
-	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithStatusSubresource(&v1alpha1.Addon{}, &v1alpha1.Registry{}, &v1alpha1.RegistryCredential{}).WithInterceptorFuncs(interceptor.Funcs{Apply: applyNetworkPolicies}).WithObjects(objects...).Build()
+	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithStatusSubresource(&platformv1.Addon{}, &registryv1.Registry{}, &registryv1.RegistryCredential{}).WithInterceptorFuncs(interceptor.Funcs{Apply: applyNetworkPolicies}).WithObjects(objects...).Build()
 }
 
 func repeating(b byte) io.Reader {
@@ -60,12 +62,12 @@ func names(objects []*unstructured.Unstructured) []string {
 	return out
 }
 
-func addonObject(name string, enabled bool) *v1alpha1.Addon {
-	return &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.AddonSpec{Enabled: enabled}}
+func addonObject(name string, enabled bool) *platformv1.Addon {
+	return &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.AddonSpec{Enabled: enabled}}
 }
 
-func setting(name, value string) *v1alpha1.Setting {
-	return &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SettingSpec{Value: value}}
+func setting(name, value string) *platformv1.Setting {
+	return &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.SettingSpec{Value: value}}
 }
 
 func getSecret(t *testing.T, c client.Client, name string) corev1.Secret {

@@ -75,7 +75,7 @@ database_import_mysql_backup_secret() {
       .data as $keys
       | select(all(["ACCESS_KEY_ID","ACCESS_SECRET_KEY","AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY"][]; ($keys[.] // "" | length > 0)))
       | {apiVersion:"v1", kind:"Secret", type:"Opaque", metadata:{name:$name, annotations:{
-          "dadehat.cloudyfolks.com/source":("databases/" + $source),
+          "database.cloudyfolks.io/source":("databases/" + $source),
           "bedrock.cloudyfolks.io/import-project":$project,
           "bedrock.cloudyfolks.io/import-target":$target,
           "bedrock.cloudyfolks.io/import-target-uid":$uid}},

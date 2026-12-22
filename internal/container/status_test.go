@@ -12,7 +12,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func settled(desired, replicas, updated, ready int32) DeploymentStatus {
@@ -39,28 +40,28 @@ func TestDecide(t *testing.T) {
 		reason     string
 		message    string
 	}{
-		{"stopped", settled(0, 0, 0, 0), nil, v1alpha1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"},
-		{"stopped with terminating pods", settled(0, 1, 0, 0), []PodView{{Name: "a", Terminating: true}}, v1alpha1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"},
-		{"stopped before the deployment exists", DeploymentStatus{Desired: 0}, nil, v1alpha1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"},
-		{"running", settled(2, 2, 2, 2), []PodView{{Name: "a", Ready: true, Address: "10.0.0.5"}, {Name: "b", Ready: true, Address: "10.0.0.4"}}, v1alpha1.ContainerPhaseRunning, ReasonRunning, "2 of 2 replicas are ready"},
-		{"scaling up", settled(3, 3, 3, 2), nil, v1alpha1.ContainerPhasePending, ReasonDeploying, "2 of 3 replicas are ready"},
-		{"rolling", settled(2, 3, 1, 2), nil, v1alpha1.ContainerPhasePending, ReasonDeploying, "2 of 2 replicas are ready"},
-		{"not observed yet", unsettled, nil, v1alpha1.ContainerPhasePending, ReasonDeploying, "1 of 1 replicas are ready"},
-		{"no deployment yet", DeploymentStatus{Desired: 1}, nil, v1alpha1.ContainerPhasePending, ReasonDeploying, "0 of 1 replicas are ready"},
-		{"quota refused a replica", quotaRefused, nil, v1alpha1.ContainerPhasePending, ReasonQuotaExceeded, `pods "web-1-x" is forbidden: exceeded quota: project-quota, requested: requests.cpu=1, used: requests.cpu=4, limited: requests.cpu=4`},
-		{"quota wins over the progress deadline", quotaAndDeadline, nil, v1alpha1.ContainerPhasePending, ReasonQuotaExceeded, `pods "web-1-x" is forbidden: exceeded quota: project-quota, requested: requests.cpu=1, used: requests.cpu=4, limited: requests.cpu=4`},
-		{"a stopped container ignores the quota", quotaStopped, nil, v1alpha1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"},
-		{"progress deadline", progressFalse, nil, v1alpha1.ContainerPhaseFailed, ReasonFailed, "ReplicaSet web-1 has timed out progressing."},
-		{"progress deadline with a bad image", progressFalse, []PodView{{Name: "a", WaitingReason: "ImagePullBackOff", WaitingMessage: "Back-off pulling image"}}, v1alpha1.ContainerPhaseFailed, ReasonImagePullFailed, "Back-off pulling image"},
-		{"image pull", settled(1, 1, 1, 0), []PodView{{Name: "a", WaitingReason: "ErrImagePull", WaitingMessage: "pull access denied"}}, v1alpha1.ContainerPhasePending, ReasonImagePullFailed, "pull access denied"},
-		{"invalid image name", settled(1, 1, 1, 0), []PodView{{Name: "a", WaitingReason: "InvalidImageName", WaitingMessage: "bad name"}}, v1alpha1.ContainerPhasePending, ReasonImagePullFailed, "bad name"},
-		{"config error", settled(1, 1, 1, 0), []PodView{{Name: "a", WaitingReason: "CreateContainerConfigError", WaitingMessage: `secret "creds" not found`}}, v1alpha1.ContainerPhasePending, ReasonContainerConfigError, `secret "creds" not found`},
+		{"stopped", settled(0, 0, 0, 0), nil, computev1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"},
+		{"stopped with terminating pods", settled(0, 1, 0, 0), []PodView{{Name: "a", Terminating: true}}, computev1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"},
+		{"stopped before the deployment exists", DeploymentStatus{Desired: 0}, nil, computev1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"},
+		{"running", settled(2, 2, 2, 2), []PodView{{Name: "a", Ready: true, Address: "10.0.0.5"}, {Name: "b", Ready: true, Address: "10.0.0.4"}}, computev1.ContainerPhaseRunning, ReasonRunning, "2 of 2 replicas are ready"},
+		{"scaling up", settled(3, 3, 3, 2), nil, computev1.ContainerPhasePending, ReasonDeploying, "2 of 3 replicas are ready"},
+		{"rolling", settled(2, 3, 1, 2), nil, computev1.ContainerPhasePending, ReasonDeploying, "2 of 2 replicas are ready"},
+		{"not observed yet", unsettled, nil, computev1.ContainerPhasePending, ReasonDeploying, "1 of 1 replicas are ready"},
+		{"no deployment yet", DeploymentStatus{Desired: 1}, nil, computev1.ContainerPhasePending, ReasonDeploying, "0 of 1 replicas are ready"},
+		{"quota refused a replica", quotaRefused, nil, computev1.ContainerPhasePending, ReasonQuotaExceeded, `pods "web-1-x" is forbidden: exceeded quota: project-quota, requested: requests.cpu=1, used: requests.cpu=4, limited: requests.cpu=4`},
+		{"quota wins over the progress deadline", quotaAndDeadline, nil, computev1.ContainerPhasePending, ReasonQuotaExceeded, `pods "web-1-x" is forbidden: exceeded quota: project-quota, requested: requests.cpu=1, used: requests.cpu=4, limited: requests.cpu=4`},
+		{"a stopped container ignores the quota", quotaStopped, nil, computev1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"},
+		{"progress deadline", progressFalse, nil, computev1.ContainerPhaseFailed, ReasonFailed, "ReplicaSet web-1 has timed out progressing."},
+		{"progress deadline with a bad image", progressFalse, []PodView{{Name: "a", WaitingReason: "ImagePullBackOff", WaitingMessage: "Back-off pulling image"}}, computev1.ContainerPhaseFailed, ReasonImagePullFailed, "Back-off pulling image"},
+		{"image pull", settled(1, 1, 1, 0), []PodView{{Name: "a", WaitingReason: "ErrImagePull", WaitingMessage: "pull access denied"}}, computev1.ContainerPhasePending, ReasonImagePullFailed, "pull access denied"},
+		{"invalid image name", settled(1, 1, 1, 0), []PodView{{Name: "a", WaitingReason: "InvalidImageName", WaitingMessage: "bad name"}}, computev1.ContainerPhasePending, ReasonImagePullFailed, "bad name"},
+		{"config error", settled(1, 1, 1, 0), []PodView{{Name: "a", WaitingReason: "CreateContainerConfigError", WaitingMessage: `secret "creds" not found`}}, computev1.ContainerPhasePending, ReasonContainerConfigError, `secret "creds" not found`},
 		{"first fatal pod by name", settled(2, 2, 2, 0), []PodView{
 			{Name: "b", WaitingReason: "CreateContainerConfigError", WaitingMessage: "second"},
 			{Name: "a", WaitingReason: "ErrImagePull", WaitingMessage: "first"},
-		}, v1alpha1.ContainerPhasePending, ReasonImagePullFailed, "first"},
-		{"terminating pods do not count as fatal", settled(1, 1, 1, 0), []PodView{{Name: "a", Terminating: true, WaitingReason: "ErrImagePull"}}, v1alpha1.ContainerPhasePending, ReasonDeploying, "0 of 1 replicas are ready"},
-		{"container creating is not fatal", settled(1, 1, 1, 0), []PodView{{Name: "a", WaitingReason: "ContainerCreating"}}, v1alpha1.ContainerPhasePending, ReasonDeploying, "0 of 1 replicas are ready"},
+		}, computev1.ContainerPhasePending, ReasonImagePullFailed, "first"},
+		{"terminating pods do not count as fatal", settled(1, 1, 1, 0), []PodView{{Name: "a", Terminating: true, WaitingReason: "ErrImagePull"}}, computev1.ContainerPhasePending, ReasonDeploying, "0 of 1 replicas are ready"},
+		{"container creating is not fatal", settled(1, 1, 1, 0), []PodView{{Name: "a", WaitingReason: "ContainerCreating"}}, computev1.ContainerPhasePending, ReasonDeploying, "0 of 1 replicas are ready"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,7 +97,7 @@ func TestDecideListsThePodsSortedAndBounded(t *testing.T) {
 		{Name: "a", Phase: "Pending"},
 	}
 	got := Decide(settled(2, 2, 2, 1), pods).Pods
-	want := []v1alpha1.ContainerPodStatus{
+	want := []computev1.ContainerPodStatus{
 		{Name: "a", Phase: "Pending"},
 		{Name: "b", Phase: "Running", Ready: true, Node: "n2", StartedAt: &started},
 	}
@@ -127,7 +128,7 @@ func TestPodViewOfReadsPhaseNodeAndStart(t *testing.T) {
 }
 
 func TestDeploymentStatusOf(t *testing.T) {
-	c := v1alpha1.Container{Spec: v1alpha1.ContainerSpec{Replicas: ptr.To(int32(3))}}
+	c := computev1.Container{Spec: computev1.ContainerSpec{Replicas: ptr.To(int32(3))}}
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Generation: 4},
 		Status: appsv1.DeploymentStatus{
@@ -151,20 +152,20 @@ func TestDeploymentStatusOf(t *testing.T) {
 func TestDesiredReplicas(t *testing.T) {
 	cases := []struct {
 		name       string
-		spec       v1alpha1.ContainerSpec
+		spec       computev1.ContainerSpec
 		deployment *appsv1.Deployment
 		want       int32
 	}{
-		{"default", v1alpha1.ContainerSpec{}, nil, 1},
-		{"explicit", v1alpha1.ContainerSpec{Replicas: ptr.To(int32(4))}, nil, 4},
-		{"stopped", v1alpha1.ContainerSpec{Replicas: ptr.To(int32(0))}, &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))}}, 0},
-		{"autoscale follows the deployment", v1alpha1.ContainerSpec{Autoscale: &v1alpha1.ContainerAutoscale{Min: 1, Max: 8}}, &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(5))}}, 5},
-		{"autoscale never goes under the minimum", v1alpha1.ContainerSpec{Autoscale: &v1alpha1.ContainerAutoscale{Min: 2, Max: 8}}, &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(0))}}, 2},
-		{"autoscale without a deployment", v1alpha1.ContainerSpec{Autoscale: &v1alpha1.ContainerAutoscale{Min: 3, Max: 8}}, nil, 3},
+		{"default", computev1.ContainerSpec{}, nil, 1},
+		{"explicit", computev1.ContainerSpec{Replicas: ptr.To(int32(4))}, nil, 4},
+		{"stopped", computev1.ContainerSpec{Replicas: ptr.To(int32(0))}, &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))}}, 0},
+		{"autoscale follows the deployment", computev1.ContainerSpec{Autoscale: &computev1.ContainerAutoscale{Min: 1, Max: 8}}, &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(5))}}, 5},
+		{"autoscale never goes under the minimum", computev1.ContainerSpec{Autoscale: &computev1.ContainerAutoscale{Min: 2, Max: 8}}, &appsv1.Deployment{Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(0))}}, 2},
+		{"autoscale without a deployment", computev1.ContainerSpec{Autoscale: &computev1.ContainerAutoscale{Min: 3, Max: 8}}, nil, 3},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := desiredOf(v1alpha1.Container{Spec: tc.spec}, tc.deployment); got != tc.want {
+			if got := desiredOf(computev1.Container{Spec: tc.spec}, tc.deployment); got != tc.want {
 				t.Fatalf("desired %d, want %d", got, tc.want)
 			}
 		})
@@ -218,8 +219,8 @@ func TestPodViewKeepsTheVPCAddressWhenTheClassLabelIsRemoved(t *testing.T) {
 func TestStatusOfBuildsTheReadyCondition(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	earlier := metav1.NewTime(now.Add(-time.Hour))
-	c := v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Name: "web", Generation: 3}}
-	c.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: earlier}}
+	c := computev1.Container{ObjectMeta: metav1.ObjectMeta{Name: "web", Generation: 3}}
+	c.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, LastTransitionTime: earlier}}
 	cases := []struct {
 		name   string
 		gate   *Gate
@@ -229,11 +230,11 @@ func TestStatusOfBuildsTheReadyCondition(t *testing.T) {
 		reason string
 		kept   bool
 	}{
-		{"running", nil, Status{Phase: v1alpha1.ContainerPhaseRunning, Reason: ReasonRunning, Replicas: 2, Ready: 2}, v1alpha1.ContainerPhaseRunning, metav1.ConditionTrue, ReasonRunning, true},
-		{"stopped is ready", nil, Status{Phase: v1alpha1.ContainerPhaseStopped, Reason: ReasonStopped}, v1alpha1.ContainerPhaseStopped, metav1.ConditionTrue, ReasonStopped, true},
-		{"deploying", nil, Status{Phase: v1alpha1.ContainerPhasePending, Reason: ReasonDeploying}, v1alpha1.ContainerPhasePending, metav1.ConditionFalse, ReasonDeploying, false},
-		{"failed", nil, Status{Phase: v1alpha1.ContainerPhaseFailed, Reason: ReasonFailed}, v1alpha1.ContainerPhaseFailed, metav1.ConditionFalse, ReasonFailed, false},
-		{"gated", &Gate{Reason: ReasonRuntimeUnavailable, Message: "no kata"}, Status{Phase: v1alpha1.ContainerPhaseRunning, Reason: ReasonRunning}, v1alpha1.ContainerPhasePending, metav1.ConditionFalse, ReasonRuntimeUnavailable, false},
+		{"running", nil, Status{Phase: computev1.ContainerPhaseRunning, Reason: ReasonRunning, Replicas: 2, Ready: 2}, computev1.ContainerPhaseRunning, metav1.ConditionTrue, ReasonRunning, true},
+		{"stopped is ready", nil, Status{Phase: computev1.ContainerPhaseStopped, Reason: ReasonStopped}, computev1.ContainerPhaseStopped, metav1.ConditionTrue, ReasonStopped, true},
+		{"deploying", nil, Status{Phase: computev1.ContainerPhasePending, Reason: ReasonDeploying}, computev1.ContainerPhasePending, metav1.ConditionFalse, ReasonDeploying, false},
+		{"failed", nil, Status{Phase: computev1.ContainerPhaseFailed, Reason: ReasonFailed}, computev1.ContainerPhaseFailed, metav1.ConditionFalse, ReasonFailed, false},
+		{"gated", &Gate{Reason: ReasonRuntimeUnavailable, Message: "no kata"}, Status{Phase: computev1.ContainerPhaseRunning, Reason: ReasonRunning}, computev1.ContainerPhasePending, metav1.ConditionFalse, ReasonRuntimeUnavailable, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -250,7 +251,7 @@ func TestStatusOfBuildsTheReadyCondition(t *testing.T) {
 }
 
 func TestDeploymentStatusOfReadsAQuotaRefusal(t *testing.T) {
-	c := v1alpha1.Container{Spec: v1alpha1.ContainerSpec{Replicas: ptr.To(int32(3))}}
+	c := computev1.Container{Spec: computev1.ContainerSpec{Replicas: ptr.To(int32(3))}}
 	refused := &appsv1.Deployment{Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{
 		{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate", Message: `pods "x" is forbidden: exceeded quota: q`},
 	}}}
@@ -291,7 +292,7 @@ func TestPodViewOfFlagsAPodHeldByTheQuotaGateAfterTheGrace(t *testing.T) {
 
 func TestADeploymentWithAGatedPodShowsQuotaExceeded(t *testing.T) {
 	got := Decide(settled(4, 4, 4, 1), []PodView{{Name: "a", Ready: true}, {Name: "b", QuotaGated: true}})
-	if got.Reason != ReasonQuotaExceeded || got.Phase != v1alpha1.ContainerPhasePending {
+	if got.Reason != ReasonQuotaExceeded || got.Phase != computev1.ContainerPhasePending {
 		t.Fatalf("status %+v", got)
 	}
 	stopped := Decide(settled(0, 0, 0, 0), []PodView{{Name: "b", QuotaGated: true}})

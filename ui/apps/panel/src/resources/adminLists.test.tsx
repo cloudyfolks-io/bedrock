@@ -8,8 +8,8 @@ import tenants from "../fixtures/tenants.json";
 import { renderPanel } from "../test/renderPanel";
 import { definitionFor } from "./registry";
 import { ResourceListPage } from "./ResourceListPage";
+import { apiRoot } from "../api/groups";
 
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1";
 
 function render(plural: string, path: string, body: unknown) {
   const def = definitionFor(plural);
@@ -20,7 +20,7 @@ function render(plural: string, path: string, body: unknown) {
     <Routes>
       <Route path={`/admin/${def.path}`} element={<ResourceListPage def={def} />} />
     </Routes>,
-    { route: `/admin/${def.path}`, api: { [`GET ${base}/${plural}`]: { body }, [`DELETE ${base}/${plural}/${path}`]: { body: {} } } },
+    { route: `/admin/${def.path}`, api: { [`GET ${apiRoot(plural)}/${plural}`]: { body }, [`DELETE ${apiRoot(plural)}/${plural}/${path}`]: { body: {} } } },
   );
 }
 

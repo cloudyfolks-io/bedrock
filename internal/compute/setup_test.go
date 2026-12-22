@@ -22,7 +22,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
@@ -140,28 +142,28 @@ func TestSetupStartsControllers(t *testing.T) {
 		if _, err := getUnstructured(c, kubeVirtVMGVK, ns, "web-1"); err != nil {
 			return false
 		}
-		var vm v1alpha1.VirtualMachine
+		var vm computev1.VirtualMachine
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "web-1"}, &vm); err != nil {
 			return false
 		}
-		return meta.FindStatusCondition(vm.Status.Conditions, v1alpha1.ConditionReady) != nil
+		return meta.FindStatusCondition(vm.Status.Conditions, commonv1.ConditionReady) != nil
 	})
-	newVolume(t, c, ns, "extra", func(v *v1alpha1.Volume) {})
+	newVolume(t, c, ns, "extra", func(v *storagev1.Volume) {})
 	eventually(t, "the volume claim and finalizer", func() bool {
-		var volume v1alpha1.Volume
+		var volume storagev1.Volume
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "extra"}, &volume); err != nil {
 			return false
 		}
 		_, err := getUnstructured(c, dataVolumeGVK, ns, "extra")
 		return err == nil && containsString(volume.Finalizers, FinalizerVolumeInUse)
 	})
-	createObject(t, c, &v1alpha1.SSHKey{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bob"}, Spec: v1alpha1.SSHKeySpec{PublicKey: ed25519Key(t)}})
+	createObject(t, c, &computev1.SSHKey{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bob"}, Spec: computev1.SSHKeySpec{PublicKey: ed25519Key(t)}})
 	eventually(t, "the SSH key condition", func() bool {
-		var key v1alpha1.SSHKey
+		var key computev1.SSHKey
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "bob"}, &key); err != nil {
 			return false
 		}
-		return v1alpha1.IsConditionTrue(key.Status.Conditions, v1alpha1.ConditionReady)
+		return commonv1.IsConditionTrue(key.Status.Conditions, commonv1.ConditionReady)
 	})
 }
 
@@ -171,7 +173,7 @@ func TestSetupRegistersNoSecretWatch(t *testing.T) {
 	startRecordedManager(t, cfg, &logLines{}, recorder)
 	ns := seedPlatform(t, c)
 	createObject(t, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "init"}, Data: map[string][]byte{"userdata": []byte("#cloud-config\n")}})
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.CloudInit = &v1alpha1.VMCloudInit{SecretRef: "init"} })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.CloudInit = &computev1.VMCloudInit{SecretRef: "init"} })
 	eventually(t, "the cloud-init Secret", func() bool {
 		return c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "web-1-cloudinit"}, &corev1.Secret{}) == nil
 	})
@@ -216,17 +218,17 @@ func TestSetupRegistersWhenKubeVirtCRDsArrive(t *testing.T) {
 	lines := &logLines{}
 	startManager(t, cfg, lines)
 	ns := uniqueNamespace(t, c)
-	createObject(t, c, &v1alpha1.SSHKey{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bob"}, Spec: v1alpha1.SSHKeySpec{PublicKey: ed25519Key(t)}})
+	createObject(t, c, &computev1.SSHKey{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "bob"}, Spec: computev1.SSHKeySpec{PublicKey: ed25519Key(t)}})
 	eventually(t, "the wait log line", func() bool { return lines.matching("the controllers wait until the required kinds are served") == 1 })
 
 	_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{Paths: testenv.CRDPaths()[1:], ErrorIfPathMissing: true})
 	must(t, err)
 
 	eventually(t, "the SSH key condition", func() bool {
-		var key v1alpha1.SSHKey
+		var key computev1.SSHKey
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "bob"}, &key); err != nil {
 			return false
 		}
-		return v1alpha1.IsConditionTrue(key.Status.Conditions, v1alpha1.ConditionReady)
+		return commonv1.IsConditionTrue(key.Status.Conditions, commonv1.ConditionReady)
 	})
 }

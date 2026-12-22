@@ -19,7 +19,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/admin"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
@@ -28,10 +30,10 @@ import (
 const (
 	conditionQuotaApplied = "QuotaApplied"
 	defaultMaxPurgePages  = 100000
-	legacyBucketMessage   = "this bucket was made by an older release; delete the ObjectStorageBucket and create it again"
+	legacyBucketMessage   = "this bucket was made by an older release; delete the Bucket and create it again"
 )
 
-var bucketFinalizer = platform.Finalizer("ObjectStorageBucket")
+var bucketFinalizer = platform.Finalizer("Bucket")
 
 type BucketReconciler struct {
 	Client        client.Client
@@ -52,7 +54,7 @@ type bucketState struct {
 }
 
 func (r *BucketReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var bucket v1alpha1.ObjectStorageBucket
+	var bucket storagev1.Bucket
 	if err := r.Client.Get(ctx, req.NamespacedName, &bucket); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -69,17 +71,17 @@ func (r *BucketReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return r.report(ctx, &bucket, state), nil
 }
 
-func (r *BucketReconciler) ensureFinalizer(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket) error {
+func (r *BucketReconciler) ensureFinalizer(ctx context.Context, bucket *storagev1.Bucket) error {
 	if controllerutil.ContainsFinalizer(bucket, bucketFinalizer) {
 		return nil
 	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		latest := &v1alpha1.ObjectStorageBucket{}
+		latest := &storagev1.Bucket{}
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(bucket), latest); err != nil {
 			return err
 		}
 		controllerutil.AddFinalizer(latest, bucketFinalizer)
-		if err := r.Client.Update(ctx, latest, client.FieldOwner(v1alpha1.ObjectStorageFieldManager)); err != nil {
+		if err := r.Client.Update(ctx, latest, client.FieldOwner(storagev1.ObjectStorageFieldManager)); err != nil {
 			return err
 		}
 		*bucket = *latest
@@ -91,7 +93,7 @@ func blocked(reason, message string, requeue time.Duration) bucketState {
 	return bucketState{outcome: outcome{reason: reason, message: message, requeue: requeue}}
 }
 
-func (r *BucketReconciler) converge(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket) (bucketState, error) {
+func (r *BucketReconciler) converge(ctx context.Context, bucket *storagev1.Bucket) (bucketState, error) {
 	project, found, err := LoadProject(ctx, r.Client, bucket.Namespace)
 	if err != nil {
 		return bucketState{}, err
@@ -138,17 +140,17 @@ func (r *BucketReconciler) converge(ctx context.Context, bucket *v1alpha1.Object
 	return state, err
 }
 
-func (r *BucketReconciler) hasOldClaim(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket) (bool, error) {
+func (r *BucketReconciler) hasOldClaim(ctx context.Context, bucket *storagev1.Bucket) (bool, error) {
 	_, found, err := getRook(ctx, r.Client, objectBucketClaimGVK, client.ObjectKeyFromObject(bucket))
 	return found, err
 }
 
-func (r *BucketReconciler) projectRefusal(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, name string, rules Rules) (bucketState, error) {
-	var buckets v1alpha1.ObjectStorageBucketList
+func (r *BucketReconciler) projectRefusal(ctx context.Context, bucket *storagev1.Bucket, name string, rules Rules) (bucketState, error) {
+	var buckets storagev1.BucketList
 	if err := r.Client.List(ctx, &buckets, client.InNamespace(bucket.Namespace)); err != nil {
 		return bucketState{}, err
 	}
-	others := []v1alpha1.ObjectStorageBucket{}
+	others := []storagev1.Bucket{}
 	draining := false
 	for _, other := range buckets.Items {
 		switch {
@@ -169,18 +171,18 @@ func (r *BucketReconciler) projectRefusal(ctx context.Context, bucket *v1alpha1.
 	return bucketState{}, nil
 }
 
-func ownsBucket(bucket *v1alpha1.ObjectStorageBucket, name string) bool {
+func ownsBucket(bucket *storagev1.Bucket, name string) bool {
 	return bucket.Status.BucketName == name
 }
 
-func comesBefore(a, b *v1alpha1.ObjectStorageBucket) bool {
+func comesBefore(a, b *storagev1.Bucket) bool {
 	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
 		return a.CreationTimestamp.Before(&b.CreationTimestamp)
 	}
 	return a.Name < b.Name
 }
 
-func usesName(others []v1alpha1.ObjectStorageBucket, bucket *v1alpha1.ObjectStorageBucket, name string) bool {
+func usesName(others []storagev1.Bucket, bucket *storagev1.Bucket, name string) bool {
 	for i := range others {
 		if S3BucketName(&others[i]) == name && comesBefore(&others[i], bucket) {
 			return true
@@ -189,7 +191,7 @@ func usesName(others []v1alpha1.ObjectStorageBucket, bucket *v1alpha1.ObjectStor
 	return false
 }
 
-func rank(others []v1alpha1.ObjectStorageBucket, bucket *v1alpha1.ObjectStorageBucket) int {
+func rank(others []storagev1.Bucket, bucket *storagev1.Bucket) int {
 	count := 0
 	for i := range others {
 		if ownsBucket(&others[i], S3BucketName(&others[i])) || comesBefore(&others[i], bucket) {
@@ -218,7 +220,7 @@ func bucketFailure(err error) outcome {
 	return outcome{reason: failureReason(err, "BucketFailed"), message: err.Error(), requeue: pendingRequeue}
 }
 
-func (r *BucketReconciler) applyS3(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, root s3.Credentials, name string, rules Rules) (outcome, error) {
+func (r *BucketReconciler) applyS3(ctx context.Context, bucket *storagev1.Bucket, root s3.Credentials, name string, rules Rules) (outcome, error) {
 	if err := ValidatePolicy(bucket.Spec.Policy); err != nil {
 		return outcome{reason: "PolicyInvalid", message: err.Error(), requeue: steadyRequeue}, nil
 	}
@@ -248,7 +250,7 @@ func messageOf(err error) string {
 	return err.Error()
 }
 
-func (r *BucketReconciler) applyCORS(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, root s3.Credentials, name string, rules Rules) (failed, err error) {
+func (r *BucketReconciler) applyCORS(ctx context.Context, bucket *storagev1.Bucket, root s3.Credentials, name string, rules Rules) (failed, err error) {
 	desired := mergeOrigins(rules.CORSOrigins, bucket.Spec.CORSOrigins)
 	joined := strings.Join(desired, ",")
 	if joined == bucket.Annotations[AppliedCORSAnnotation] {
@@ -266,7 +268,7 @@ func (r *BucketReconciler) applyCORS(ctx context.Context, bucket *v1alpha1.Objec
 	return nil, r.setAnnotation(ctx, bucket, AppliedCORSAnnotation, joined)
 }
 
-func (r *BucketReconciler) applyVersioning(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, root s3.Credentials, name string) (failed, err error) {
+func (r *BucketReconciler) applyVersioning(ctx context.Context, bucket *storagev1.Bucket, root s3.Credentials, name string) (failed, err error) {
 	applied := bucket.Annotations[AppliedVersioningAnnotation]
 	target := versioningTarget(bucket.Spec.Versioning, applied)
 	if target == "" {
@@ -294,7 +296,7 @@ func versioningTarget(wanted bool, applied string) string {
 	return ""
 }
 
-func (r *BucketReconciler) applyPolicy(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, root s3.Credentials, name string) (failed, err error) {
+func (r *BucketReconciler) applyPolicy(ctx context.Context, bucket *storagev1.Bucket, root s3.Credentials, name string) (failed, err error) {
 	wanted := bucket.Spec.Policy != ""
 	if !wanted && bucket.Annotations[AppliedPolicyAnnotation] != "true" {
 		return nil, nil
@@ -327,7 +329,7 @@ func samePolicy(stored, desired string) bool {
 	return reflect.DeepEqual(left, right)
 }
 
-func (r *BucketReconciler) setAnnotation(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, key, value string) error {
+func (r *BucketReconciler) setAnnotation(ctx context.Context, bucket *storagev1.Bucket, key, value string) error {
 	if bucket.Annotations[key] == value {
 		return nil
 	}
@@ -339,12 +341,12 @@ func (r *BucketReconciler) setAnnotation(ctx context.Context, bucket *v1alpha1.O
 	if err != nil {
 		return err
 	}
-	target := &v1alpha1.ObjectStorageBucket{}
+	target := &storagev1.Bucket{}
 	target.Name, target.Namespace = bucket.Name, bucket.Namespace
-	return r.Client.Patch(ctx, target, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(v1alpha1.ObjectStorageFieldManager))
+	return r.Client.Patch(ctx, target, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(storagev1.ObjectStorageFieldManager))
 }
 
-func (r *BucketReconciler) finalize(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket) (ctrl.Result, error) {
+func (r *BucketReconciler) finalize(ctx context.Context, bucket *storagev1.Bucket) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(bucket, bucketFinalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -359,17 +361,17 @@ func (r *BucketReconciler) finalize(ctx context.Context, bucket *v1alpha1.Object
 		}
 	}
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		latest := &v1alpha1.ObjectStorageBucket{}
+		latest := &storagev1.Bucket{}
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(bucket), latest); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		controllerutil.RemoveFinalizer(latest, bucketFinalizer)
-		return client.IgnoreNotFound(r.Client.Update(ctx, latest, client.FieldOwner(v1alpha1.ObjectStorageFieldManager)))
+		return client.IgnoreNotFound(r.Client.Update(ctx, latest, client.FieldOwner(storagev1.ObjectStorageFieldManager)))
 	})
 	return ctrl.Result{}, err
 }
 
-func (r *BucketReconciler) release(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket) (bucketState, error) {
+func (r *BucketReconciler) release(ctx context.Context, bucket *storagev1.Bucket) (bucketState, error) {
 	name := S3BucketName(bucket)
 	if !ownsBucket(bucket, name) {
 		return bucketState{}, nil
@@ -466,8 +468,8 @@ func (r *BucketReconciler) purge(ctx context.Context, root s3.Credentials, name 
 	return bucketState{}
 }
 
-func (r *BucketReconciler) report(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, state bucketState) ctrl.Result {
-	err := updateStatus(ctx, r.Client, bucket, func(latest *v1alpha1.ObjectStorageBucket) {
+func (r *BucketReconciler) report(ctx context.Context, bucket *storagev1.Bucket, state bucketState) ctrl.Result {
+	err := updateStatus(ctx, r.Client, bucket, func(latest *storagev1.Bucket) {
 		latest.Status.ObservedGeneration = latest.Generation
 		if state.bucketName != "" {
 			latest.Status.BucketName = state.bucketName
@@ -476,9 +478,9 @@ func (r *BucketReconciler) report(ctx context.Context, bucket *v1alpha1.ObjectSt
 		if state.seen.usage != nil {
 			latest.Status.Usage = state.seen.usage
 		}
-		v1alpha1.SetCondition(&latest.Status.Conditions, condition(v1alpha1.ConditionReady, state.ready(), state.reason, state.message, latest.Generation))
+		commonv1.SetCondition(&latest.Status.Conditions, condition(commonv1.ConditionReady, state.ready(), state.reason, state.message, latest.Generation))
 		if quota := state.seen.quota; quota != nil {
-			v1alpha1.SetCondition(&latest.Status.Conditions, condition(conditionQuotaApplied, quota.ok, quota.reason, quota.message, latest.Generation))
+			commonv1.SetCondition(&latest.Status.Conditions, condition(conditionQuotaApplied, quota.ok, quota.reason, quota.message, latest.Generation))
 		}
 	})
 	if err != nil {
@@ -489,7 +491,7 @@ func (r *BucketReconciler) report(ctx context.Context, bucket *v1alpha1.ObjectSt
 
 func (r *BucketReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("objectstorage-bucket").
-		For(&v1alpha1.ObjectStorageBucket{}).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.bucketsOfSetting), builder.WithPredicates(predicate.NewPredicateFuncs(objectStorageSetting))).
+		For(&storagev1.Bucket{}).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.bucketsOfSetting), builder.WithPredicates(predicate.NewPredicateFuncs(objectStorageSetting))).
 		Complete(r)
 }

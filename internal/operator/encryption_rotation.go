@@ -12,7 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 )
 
@@ -22,9 +22,9 @@ type rotationInput struct {
 	Action   string
 	KMS      bool
 	Applying bool
-	Status   v1alpha1.EncryptionRotationStatus
+	Status   platformv1.EncryptionRotationStatus
 	Secret   []byte
-	Hosts    []v1alpha1.Host
+	Hosts    []platformv1.Host
 	Nodes    []corev1.Node
 	Leases   []coordinationv1.Lease
 	Now      time.Time
@@ -32,7 +32,7 @@ type rotationInput struct {
 }
 
 type rotationDecision struct {
-	Status      v1alpha1.EncryptionRotationStatus
+	Status      platformv1.EncryptionRotationStatus
 	Secret      []byte
 	Grant       string
 	GrantHash   string
@@ -44,9 +44,9 @@ type rotationDecision struct {
 
 func nextRotation(in rotationInput) rotationDecision {
 	switch in.Action {
-	case v1alpha1.EncryptionActionRotate:
+	case platformv1.EncryptionActionRotate:
 		return startRotation(in)
-	case v1alpha1.EncryptionActionRevert:
+	case platformv1.EncryptionActionRevert:
 		return revertRotation(in)
 	}
 	if in.Status.Phase == "" {
@@ -83,7 +83,7 @@ func startRotation(in rotationInput) rotationDecision {
 	if err != nil {
 		return refuseAction(in, "rotate refused: "+err.Error())
 	}
-	status := v1alpha1.EncryptionRotationStatus{Phase: v1alpha1.RotationAddingKey, OldKey: names[0], NewKey: next, LastRotatedAt: in.Status.LastRotatedAt}
+	status := platformv1.EncryptionRotationStatus{Phase: platformv1.RotationAddingKey, OldKey: names[0], NewKey: next, LastRotatedAt: in.Status.LastRotatedAt}
 	content, err := encryption.AddKey(in.Secret, next, in.Random)
 	if err != nil {
 		return refuseAction(in, "rotate refused: "+err.Error())
@@ -97,7 +97,7 @@ func revertRotation(in rotationInput) rotationDecision {
 		return refuseAction(in, "revert ignored: no rotation is in progress")
 	case in.Status.Reverting:
 		return refuseAction(in, "revert ignored: the rotation is already reverting")
-	case in.Status.Phase == v1alpha1.RotationRemovingKey:
+	case in.Status.Phase == platformv1.RotationRemovingKey:
 		return refuseAction(in, "revert refused: the old key is already removed on some hosts")
 	case in.Secret == nil:
 		return refuseAction(in, "revert refused: the encryption Secret is missing")
@@ -109,9 +109,9 @@ func revertRotation(in rotationInput) rotationDecision {
 	status.OldKey, status.NewKey = in.Status.NewKey, in.Status.OldKey
 	status.Reverting = true
 	status.Message = "reverting the rotation"
-	status.Phase = v1alpha1.RotationPromotingKey
-	if in.Status.Phase == v1alpha1.RotationAddingKey {
-		status.Phase = v1alpha1.RotationRemovingKey
+	status.Phase = platformv1.RotationPromotingKey
+	if in.Status.Phase == platformv1.RotationAddingKey {
+		status.Phase = platformv1.RotationRemovingKey
 	}
 	content, err := phaseContent(status, in.Secret, in.Random)
 	if err != nil {
@@ -120,11 +120,11 @@ func revertRotation(in rotationInput) rotationDecision {
 	return rotationDecision{Status: status, Secret: changedContent(content, in.Secret), ClearAction: true}
 }
 
-func phaseContent(status v1alpha1.EncryptionRotationStatus, secret []byte, random io.Reader) ([]byte, error) {
+func phaseContent(status platformv1.EncryptionRotationStatus, secret []byte, random io.Reader) ([]byte, error) {
 	switch status.Phase {
-	case v1alpha1.RotationAddingKey:
+	case platformv1.RotationAddingKey:
 		return encryption.AddKey(secret, status.NewKey, random)
-	case v1alpha1.RotationPromotingKey, v1alpha1.RotationRewritingSecrets:
+	case platformv1.RotationPromotingKey, platformv1.RotationRewritingSecrets:
 		return encryption.Promote(secret, status.NewKey)
 	}
 	return encryption.RemoveKey(secret, status.OldKey)
@@ -137,7 +137,7 @@ func changedContent(wanted, current []byte) []byte {
 	return wanted
 }
 
-func stalled(status v1alpha1.EncryptionRotationStatus, message string, revoke []string) rotationDecision {
+func stalled(status platformv1.EncryptionRotationStatus, message string, revoke []string) rotationDecision {
 	status.Message = message
 	return rotationDecision{Status: status, Revoke: revoke}
 }
@@ -161,32 +161,32 @@ func advanceRotation(in rotationInput) rotationDecision {
 	return convergeHosts(in)
 }
 
-func controlPlaneHosts(hosts []v1alpha1.Host) []v1alpha1.Host {
-	selected := slices.DeleteFunc(slices.Clone(hosts), func(host v1alpha1.Host) bool {
-		return !v1alpha1.HostHasRole(host, v1alpha1.RoleControlPlane)
+func controlPlaneHosts(hosts []platformv1.Host) []platformv1.Host {
+	selected := slices.DeleteFunc(slices.Clone(hosts), func(host platformv1.Host) bool {
+		return !platformv1.HostHasRole(host, platformv1.RoleControlPlane)
 	})
-	slices.SortFunc(selected, func(a, b v1alpha1.Host) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(selected, func(a, b platformv1.Host) int { return strings.Compare(a.Name, b.Name) })
 	return selected
 }
 
-func hostConverged(host v1alpha1.Host, hash string) bool {
+func hostConverged(host platformv1.Host, hash string) bool {
 	status := host.Status.Encryption
 	grant, granted := hostGrant(host)
 	return status != nil && status.Hash == hash && !status.RestartPending && (!granted || grant == hash)
 }
 
-func hostReports(host v1alpha1.Host, hash string) bool {
+func hostReports(host platformv1.Host, hash string) bool {
 	status := host.Status.Encryption
 	return status != nil && status.Hash == hash && !status.RestartPending
 }
 
-func grantResolved(host v1alpha1.Host) bool {
+func grantResolved(host platformv1.Host) bool {
 	grant, granted := hostGrant(host)
 	status := host.Status.Encryption
 	return !granted || (status != nil && (status.Hash == grant || status.FailedHash == grant || status.HandledGrant == grant))
 }
 
-func unresolvedHost(hosts []v1alpha1.Host) string {
+func unresolvedHost(hosts []platformv1.Host) string {
 	for _, host := range hosts {
 		if !grantResolved(host) {
 			return host.Name
@@ -195,12 +195,12 @@ func unresolvedHost(hosts []v1alpha1.Host) string {
 	return ""
 }
 
-func hostGrant(host v1alpha1.Host) (string, bool) {
-	value, ok := host.Annotations[v1alpha1.AnnotationEncryptionApply]
+func hostGrant(host platformv1.Host) (string, bool) {
+	value, ok := host.Annotations[platformv1.AnnotationEncryptionApply]
 	return value, ok
 }
 
-func staleGrants(hosts []v1alpha1.Host, hash string) []string {
+func staleGrants(hosts []platformv1.Host, hash string) []string {
 	var revoke []string
 	for _, host := range hosts {
 		if value, ok := hostGrant(host); ok && value != hash && grantResolved(host) {
@@ -217,17 +217,17 @@ func convergeHosts(in rotationInput) rotationDecision {
 	}
 	hash := encryption.Hash(in.Secret)
 	revoke := staleGrants(hosts, hash)
-	pending := slices.DeleteFunc(slices.Clone(hosts), func(host v1alpha1.Host) bool { return hostConverged(host, hash) })
+	pending := slices.DeleteFunc(slices.Clone(hosts), func(host platformv1.Host) bool { return hostConverged(host, hash) })
 	if len(pending) == 0 {
 		return finishPhase(in, hosts, revoke)
 	}
-	if only := slices.DeleteFunc(slices.Clone(pending), func(host v1alpha1.Host) bool { return slices.Contains(revoke, host.Name) && hostReports(host, hash) }); len(only) == 0 {
+	if only := slices.DeleteFunc(slices.Clone(pending), func(host platformv1.Host) bool { return slices.Contains(revoke, host.Name) && hostReports(host, hash) }); len(only) == 0 {
 		return rotationDecision{Status: in.Status, Revoke: revoke}
 	}
 	return grantNext(in, hosts, pending, hash, revoke)
 }
 
-func grantNext(in rotationInput, all, pending []v1alpha1.Host, hash string, revoke []string) rotationDecision {
+func grantNext(in rotationInput, all, pending []platformv1.Host, hash string, revoke []string) rotationDecision {
 	for _, host := range pending {
 		if host.Status.Encryption != nil && host.Status.Encryption.FailedHash == hash {
 			failed := stalled(in.Status, fmt.Sprintf("rotation stalled: host %s failed to apply the encryption config", host.Name), revoke)
@@ -254,32 +254,32 @@ func grantNext(in rotationInput, all, pending []v1alpha1.Host, hash string, revo
 	return rotationDecision{Status: status, Grant: next, GrantHash: hash, Revoke: slices.DeleteFunc(revoke, func(name string) bool { return name == next })}
 }
 
-func finishPhase(in rotationInput, hosts []v1alpha1.Host, revoke []string) rotationDecision {
+func finishPhase(in rotationInput, hosts []platformv1.Host, revoke []string) rotationDecision {
 	status := in.Status
 	status.Message = ""
 	switch status.Phase {
-	case v1alpha1.RotationAddingKey:
-		status.Phase = v1alpha1.RotationPromotingKey
-	case v1alpha1.RotationPromotingKey:
-		status.Phase = v1alpha1.RotationRewritingSecrets
-	case v1alpha1.RotationRewritingSecrets:
+	case platformv1.RotationAddingKey:
+		status.Phase = platformv1.RotationPromotingKey
+	case platformv1.RotationPromotingKey:
+		status.Phase = platformv1.RotationRewritingSecrets
+	case platformv1.RotationRewritingSecrets:
 		return rotationDecision{Status: status, Revoke: revoke, Rewrite: true}
-	case v1alpha1.RotationRemovingKey:
+	case platformv1.RotationRemovingKey:
 		return rotationDecision{Status: endedRotation(in), Revoke: grantedHosts(hosts)}
 	}
 	return rotationDecision{Status: status, Revoke: revoke}
 }
 
-func endedRotation(in rotationInput) v1alpha1.EncryptionRotationStatus {
+func endedRotation(in rotationInput) platformv1.EncryptionRotationStatus {
 	finished := metav1.NewTime(in.Now)
-	ended := v1alpha1.EncryptionRotationStatus{LastRotatedAt: &finished, RewrittenSecrets: in.Status.RewrittenSecrets}
+	ended := platformv1.EncryptionRotationStatus{LastRotatedAt: &finished, RewrittenSecrets: in.Status.RewrittenSecrets}
 	if in.Status.Reverting {
 		ended.Message = "the rotation was reverted"
 	}
 	return ended
 }
 
-func grantedHosts(hosts []v1alpha1.Host) []string {
+func grantedHosts(hosts []platformv1.Host) []string {
 	var granted []string
 	for _, host := range hosts {
 		if _, ok := hostGrant(host); ok {
@@ -289,8 +289,8 @@ func grantedHosts(hosts []v1alpha1.Host) []string {
 	return granted
 }
 
-func finishRewrite(status v1alpha1.EncryptionRotationStatus, rewritten int64) v1alpha1.EncryptionRotationStatus {
-	status.Phase = v1alpha1.RotationRemovingKey
+func finishRewrite(status platformv1.EncryptionRotationStatus, rewritten int64) platformv1.EncryptionRotationStatus {
+	status.Phase = platformv1.RotationRemovingKey
 	status.RewrittenSecrets += rewritten
 	status.Message = ""
 	return status

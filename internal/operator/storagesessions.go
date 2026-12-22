@@ -10,7 +10,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 // sessionAutocloseMargin is added to the fencing grace period to give the
@@ -36,7 +36,7 @@ func sessionAutoclose(values map[string]string) int {
 func advanceStorage(ctx context.Context, c client.Client, exec execFunc, in AddonInput) []metav1.Condition {
 	conditions := advanceAdoption(ctx, c, exec, in)
 	// An adoption runs its own commands until the old cluster is Adopted.
-	if in.Cluster.Spec.Storage.Adopt != nil && adoptPhase(in.Cluster) != v1alpha1.ReasonAdopted {
+	if in.Cluster.Spec.Storage.Adopt != nil && adoptPhase(in.Cluster) != platformv1.ReasonAdopted {
 		return conditions
 	}
 	pod, err := rookOperatorPod(ctx, c)

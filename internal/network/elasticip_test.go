@@ -5,11 +5,11 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestCheckAddress(t *testing.T) {
-	provider := v1alpha1.ProviderNetworkSpec{Name: "public", CIDR: "192.0.2.0/24", Gateway: "192.0.2.1", ExcludeIPs: []string{"192.0.2.5..192.0.2.9"}}
+	provider := platformv1.ProviderNetworkSpec{Name: "public", CIDR: "192.0.2.0/24", Gateway: "192.0.2.1", ExcludeIPs: []string{"192.0.2.5..192.0.2.9"}}
 	cases := map[string]string{
 		"":             "",
 		"192.0.2.50":   "",

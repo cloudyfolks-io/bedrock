@@ -15,7 +15,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
@@ -26,7 +28,7 @@ type SubnetReconciler struct {
 }
 
 func (r *SubnetReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	if err := r.Client.Get(ctx, req.NamespacedName, &subnet); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
@@ -50,7 +52,7 @@ func (r *SubnetReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		return reconcile.Result{}, err
 	}
 	if violation != nil {
-		return r.publish(ctx, subnet, violationCondition(v1alpha1.ConditionReady, subnet.Generation, violation), retryFor(violation))
+		return r.publish(ctx, subnet, violationCondition(commonv1.ConditionReady, subnet.Generation, violation), retryFor(violation))
 	}
 	desired, attachment := DesiredFabricSubnet(in), DesiredAttachment(in)
 	if conflict, err := r.conflicts(ctx, desired, attachment, subnet); err != nil || conflict {
@@ -58,10 +60,10 @@ func (r *SubnetReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 			return reconcile.Result{}, err
 		}
 		message := fmt.Sprintf("the Fabric Subnet %s or the attachment %s belongs to another owner", desired.GetName(), attachment.GetName())
-		return r.publish(ctx, subnet, falseCondition(v1alpha1.ConditionReady, subnet.Generation, ReasonFabricConflict, message), 0)
+		return r.publish(ctx, subnet, falseCondition(commonv1.ConditionReady, subnet.Generation, ReasonFabricConflict, message), 0)
 	}
 	for _, object := range []*unstructured.Unstructured{desired, attachment} {
-		if err := ssa.Apply(ctx, r.Client, object, v1alpha1.NetworkFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, object, networkv1.NetworkFieldManager); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
@@ -74,16 +76,16 @@ func (r *SubnetReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 		if message == "" {
 			message = "waiting for Fabric to program the Subnet"
 		}
-		return r.publish(ctx, subnet, falseCondition(v1alpha1.ConditionReady, subnet.Generation, ReasonFabricNotReady, message), waitRequeue)
+		return r.publish(ctx, subnet, falseCondition(commonv1.ConditionReady, subnet.Generation, ReasonFabricNotReady, message), waitRequeue)
 	}
 	defaults, err := getObject(ctx, r.Client, fabric.SecurityGroupGVK, DefaultSecurityGroupName(subnet.Namespace))
 	if err != nil && !apierrors.IsNotFound(err) {
 		return reconcile.Result{}, err
 	}
 	if err != nil || !fabric.SecurityGroupProgrammed(defaults) {
-		return r.publish(ctx, subnet, falseCondition(v1alpha1.ConditionReady, subnet.Generation, ReasonWaitingForDefaultSecurityGroup, "waiting for Fabric to program the default security group of the namespace"), waitRequeue)
+		return r.publish(ctx, subnet, falseCondition(commonv1.ConditionReady, subnet.Generation, ReasonWaitingForDefaultSecurityGroup, "waiting for Fabric to program the default security group of the namespace"), waitRequeue)
 	}
-	return r.publish(ctx, subnet, trueCondition(v1alpha1.ConditionReady, subnet.Generation, ReasonApplied), 0)
+	return r.publish(ctx, subnet, trueCondition(commonv1.ConditionReady, subnet.Generation, ReasonApplied), 0)
 }
 
 func retryFor(v *Violation) time.Duration {
@@ -93,8 +95,8 @@ func retryFor(v *Violation) time.Duration {
 	return 0
 }
 
-func (r *SubnetReconciler) check(ctx context.Context, subnet v1alpha1.Subnet, cfg Config, rangeRefusal *Violation) (SubnetInput, *Violation, error) {
-	var network v1alpha1.Network
+func (r *SubnetReconciler) check(ctx context.Context, subnet networkv1.Subnet, cfg Config, rangeRefusal *Violation) (SubnetInput, *Violation, error) {
+	var network networkv1.Network
 	err := r.Client.Get(ctx, client.ObjectKey{Name: subnet.Spec.NetworkRef}, &network)
 	if apierrors.IsNotFound(err) {
 		return SubnetInput{}, &Violation{Reason: ReasonNetworkNotFound, Message: fmt.Sprintf("the Network %q does not exist", subnet.Spec.NetworkRef)}, nil
@@ -106,7 +108,7 @@ func (r *SubnetReconciler) check(ctx context.Context, subnet v1alpha1.Subnet, cf
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: subnet.Namespace}, &namespace); err != nil {
 		return SubnetInput{}, nil, err
 	}
-	tenant, project := namespace.Labels[v1alpha1.LabelTenant], namespace.Labels[v1alpha1.LabelProject]
+	tenant, project := namespace.Labels[commonv1.LabelTenant], namespace.Labels[commonv1.LabelProject]
 	if tenant == "" || project == "" {
 		return SubnetInput{}, &Violation{Reason: ReasonNamespaceNotLabeled, Message: "the namespace has no tenant and project labels; only project namespaces hold Subnets"}, nil
 	}
@@ -130,7 +132,7 @@ func (r *SubnetReconciler) check(ctx context.Context, subnet v1alpha1.Subnet, cf
 	if v := CheckExcludeIPs(subnet.Spec.CIDR, subnet.Spec.ExcludeIPs); v != nil {
 		return SubnetInput{}, v, nil
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.Client.List(ctx, &hosts); err != nil {
 		return SubnetInput{}, nil, err
 	}
@@ -141,13 +143,13 @@ func (r *SubnetReconciler) check(ctx context.Context, subnet v1alpha1.Subnet, cf
 	if v := MTUViolation(mtuOf(subnet, cfg.MTU), UnderlayMTU(nodes.Items, hosts.Items)); v != nil {
 		return SubnetInput{}, v, nil
 	}
-	if !v1alpha1.IsConditionTrue(network.Status.Conditions, v1alpha1.ConditionReady) {
+	if !commonv1.IsConditionTrue(network.Status.Conditions, commonv1.ConditionReady) {
 		return SubnetInput{}, &Violation{Reason: ReasonNetworkNotReady, Message: fmt.Sprintf("the Network %q is not ready yet", network.Name)}, nil
 	}
 	return SubnetInput{Subnet: subnet, Network: network, Tenant: tenant, Project: project, DefaultMTU: cfg.MTU, DefaultDNSServers: cfg.DNSServers}, nil, nil
 }
 
-func (r *SubnetReconciler) rangeJudgement(ctx context.Context, subnet v1alpha1.Subnet, cfg Config) (policy, refusal *Violation, err error) {
+func (r *SubnetReconciler) rangeJudgement(ctx context.Context, subnet networkv1.Subnet, cfg Config) (policy, refusal *Violation, err error) {
 	reserved, err := r.reservedRanges(ctx, cfg)
 	if err != nil {
 		return nil, nil, err
@@ -168,8 +170,8 @@ func (r *SubnetReconciler) rangeJudgement(ctx context.Context, subnet v1alpha1.S
 
 func (r *SubnetReconciler) reservedRanges(ctx context.Context, cfg Config) ([]ReservedRange, error) {
 	join, vip := config.DefaultJoinCIDR, ""
-	var cluster v1alpha1.Cluster
-	err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	var cluster platformv1.Cluster
+	err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return nil, err
 	}
@@ -191,7 +193,7 @@ func (r *SubnetReconciler) reservedRanges(ctx context.Context, cfg Config) ([]Re
 	return ReservedRanges(cfg, join, vip, addresses), nil
 }
 
-func (r *SubnetReconciler) conflicts(ctx context.Context, desired, attachment *unstructured.Unstructured, subnet v1alpha1.Subnet) (bool, error) {
+func (r *SubnetReconciler) conflicts(ctx context.Context, desired, attachment *unstructured.Unstructured, subnet networkv1.Subnet) (bool, error) {
 	existing, err := getObject(ctx, r.Client, fabric.SubnetGVK, desired.GetName())
 	if err == nil && !ownedBy(existing, &subnet) {
 		return true, nil
@@ -206,7 +208,7 @@ func (r *SubnetReconciler) conflicts(ctx context.Context, desired, attachment *u
 	return false, client.IgnoreNotFound(err)
 }
 
-func (r *SubnetReconciler) attachment(ctx context.Context, subnet v1alpha1.Subnet) (*unstructured.Unstructured, error) {
+func (r *SubnetReconciler) attachment(ctx context.Context, subnet networkv1.Subnet) (*unstructured.Unstructured, error) {
 	nad := newObject(attachmentGVK, subnet.Name)
 	return nad, r.Client.Get(ctx, client.ObjectKey{Namespace: subnet.Namespace, Name: subnet.Name}, nad)
 }
@@ -220,11 +222,11 @@ func controlledBy(u *unstructured.Unstructured, uid types.UID) bool {
 	return false
 }
 
-func (r *SubnetReconciler) publish(ctx context.Context, subnet v1alpha1.Subnet, cond metav1.Condition, requeue time.Duration) (reconcile.Result, error) {
-	body := &v1alpha1.Subnet{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Subnet"},
+func (r *SubnetReconciler) publish(ctx context.Context, subnet networkv1.Subnet, cond metav1.Condition, requeue time.Duration) (reconcile.Result, error) {
+	body := &networkv1.Subnet{
+		TypeMeta:   metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "Subnet"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: subnet.Namespace, Name: subnet.Name},
-		Status:     v1alpha1.SubnetStatus{CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: subnet.Generation, Conditions: withCondition(subnet.Status.Conditions, cond)}},
+		Status:     networkv1.SubnetStatus{CommonStatus: commonv1.CommonStatus{ObservedGeneration: subnet.Generation, Conditions: withCondition(subnet.Status.Conditions, cond)}},
 	}
 	if err := applyStatus(ctx, r.Client, body); err != nil && requeue == 0 {
 		return reconcile.Result{RequeueAfter: waitRequeue}, nil
@@ -232,7 +234,7 @@ func (r *SubnetReconciler) publish(ctx context.Context, subnet v1alpha1.Subnet, 
 	return reconcile.Result{RequeueAfter: requeue}, nil
 }
 
-func (r *SubnetReconciler) finalize(ctx context.Context, subnet *v1alpha1.Subnet) (reconcile.Result, error) {
+func (r *SubnetReconciler) finalize(ctx context.Context, subnet *networkv1.Subnet) (reconcile.Result, error) {
 	name := FabricName(subnet.Namespace, subnet.Name)
 	fabricSubnet, err := getObject(ctx, r.Client, fabric.SubnetGVK, name)
 	owned := err == nil && ownedBy(fabricSubnet, subnet)
@@ -242,7 +244,7 @@ func (r *SubnetReconciler) finalize(ctx context.Context, subnet *v1alpha1.Subnet
 	if owned {
 		if used := fabric.SubnetUsedAddresses(fabricSubnet); used > 0 {
 			message := fmt.Sprintf("%d addresses are still in use; delete the VMs that use this Subnet", used)
-			return r.publish(ctx, *subnet, falseCondition(v1alpha1.ConditionReady, subnet.Generation, ReasonInUse, message), terminatingRequeue)
+			return r.publish(ctx, *subnet, falseCondition(commonv1.ConditionReady, subnet.Generation, ReasonInUse, message), terminatingRequeue)
 		}
 	}
 	attachmentLeft, err := r.deleteAttachment(ctx, subnet)
@@ -261,7 +263,7 @@ func (r *SubnetReconciler) finalize(ctx context.Context, subnet *v1alpha1.Subnet
 	return reconcile.Result{}, releaseFinalizer(ctx, r.Client, subnet)
 }
 
-func (r *SubnetReconciler) deleteAttachment(ctx context.Context, subnet *v1alpha1.Subnet) (bool, error) {
+func (r *SubnetReconciler) deleteAttachment(ctx context.Context, subnet *networkv1.Subnet) (bool, error) {
 	nad, err := r.attachment(ctx, *subnet)
 	if err != nil || !controlledBy(nad, subnet.UID) {
 		return false, client.IgnoreNotFound(err)

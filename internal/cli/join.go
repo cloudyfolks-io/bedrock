@@ -15,7 +15,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
@@ -77,16 +77,16 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		nodeRoles = strings.Split(o.roles, ",")
 	}
 	for _, role := range nodeRoles {
-		if !v1alpha1.ValidRole(role) {
+		if !platformv1.ValidRole(role) {
 			return fail(stderr, fmt.Errorf("unknown role %q", role))
 		}
 	}
-	if hasRole(nodeRoles, v1alpha1.RoleControlPlane) {
+	if hasRole(nodeRoles, platformv1.RoleControlPlane) {
 		if err := requireEncryptionPath(token.K0sConfig); err != nil {
 			return fail(stderr, err)
 		}
 	}
-	var adopt *v1alpha1.AdoptSpec
+	var adopt *platformv1.AdoptSpec
 	if o.adopt != "" {
 		adopt, err = loadAdoptSpec(o.adopt)
 		if err != nil {
@@ -107,7 +107,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 	vipInterface := joinVIPInterface(token, nodeRoles, facts)
-	var cfg v1alpha1.ClusterConfig
+	var cfg platformv1.ClusterConfig
 	cfg.Spec.API.VIP = token.VIP
 	cfg.Spec.Network.ManagementInterface = vipInterface
 	cfg.Spec.Storage.Adopt = adopt
@@ -140,7 +140,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	}
 
 	step(stdout, "k0s %s", token.K0sVersion)
-	bundle := release.Bundle{Spec: v1alpha1.ReleaseSpec{K0sVersion: token.K0sVersion, K0sChecksums: token.K0sChecksums}}
+	bundle := release.Bundle{Spec: platformv1.ReleaseSpec{K0sVersion: token.K0sVersion, K0sChecksums: token.K0sChecksums}}
 	if err := ensureK0s(ctx, k0sClient, initOptions{k0sBin: o.k0sBin, k0sBaseURL: o.k0sBaseURL, bundleDir: bundleDir}, bundle, facts.Arch); err != nil {
 		return fail(stderr, err)
 	}
@@ -178,7 +178,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 
-	nodeAddress, err := joinNodeAddress(ctx, deps.Exec, token, hasRole(nodeRoles, v1alpha1.RoleControlPlane), stderr)
+	nodeAddress, err := joinNodeAddress(ctx, deps.Exec, token, hasRole(nodeRoles, platformv1.RoleControlPlane), stderr)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -195,7 +195,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	}
 	defer os.Remove(tokenPath)
 
-	controlPlane := hasRole(nodeRoles, v1alpha1.RoleControlPlane)
+	controlPlane := hasRole(nodeRoles, platformv1.RoleControlPlane)
 	running := k0sClient.Running(ctx)
 	var encryptionFile []byte
 	opts := k0s.InstallOptions{Role: "worker", TokenFile: tokenPath, Labels: roles.Labels(nodeRoles), KubeletExtraArgs: kubeletArgs, DataDir: o.dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir}
@@ -318,7 +318,7 @@ func holdWorkloadsForImages(root, bundleDir string, stdout io.Writer) (bool, err
 // so the VIP unit and the preflight use it too. A worker, or a token of an
 // older release, keeps the interface of the default route.
 func joinVIPInterface(token k0s.Token, nodeRoles []string, facts host.Facts) string {
-	if hasRole(nodeRoles, v1alpha1.RoleControlPlane) && token.ManagementInterface != "" {
+	if hasRole(nodeRoles, platformv1.RoleControlPlane) && token.ManagementInterface != "" {
 		return token.ManagementInterface
 	}
 	return facts.DefaultInterface
@@ -345,10 +345,10 @@ func joinNodeAddress(ctx context.Context, e host.Exec, token k0s.Token, controlP
 	return "", nil
 }
 
-func requireOSDRole(adopt v1alpha1.AdoptSpec, hostname string, nodeRoles []string) error {
-	listed := slices.ContainsFunc(adopt.Hosts, func(h v1alpha1.AdoptHost) bool { return h.Node == hostname })
-	if listed && !hasRole(nodeRoles, v1alpha1.RoleCephOSD) {
-		return fmt.Errorf("join: %s is in storage.adopt.hosts, the token has no %s role, create a token with bedrock token create --roles %s", hostname, v1alpha1.RoleCephOSD, v1alpha1.RoleCephOSD)
+func requireOSDRole(adopt platformv1.AdoptSpec, hostname string, nodeRoles []string) error {
+	listed := slices.ContainsFunc(adopt.Hosts, func(h platformv1.AdoptHost) bool { return h.Node == hostname })
+	if listed && !hasRole(nodeRoles, platformv1.RoleCephOSD) {
+		return fmt.Errorf("join: %s is in storage.adopt.hosts, the token has no %s role, create a token with bedrock token create --roles %s", hostname, platformv1.RoleCephOSD, platformv1.RoleCephOSD)
 	}
 	return nil
 }

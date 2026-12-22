@@ -29,7 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
@@ -204,10 +205,10 @@ func resetEnv(t *testing.T) (client.Client, func(string) (client.Client, error))
 	return c, newClient
 }
 
-func createTestUser(t *testing.T, c client.Client, spec v1alpha1.UserSpec) *v1alpha1.User {
+func createTestUser(t *testing.T, c client.Client, spec iamv1.UserSpec) *iamv1.User {
 	t.Helper()
-	name := v1alpha1.UserObjectName(spec.Username)
-	user := &v1alpha1.User{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{v1alpha1.LabelKind: "User", v1alpha1.LabelName: name}}, Spec: spec}
+	name := iamv1.UserObjectName(spec.Username)
+	user := &iamv1.User{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{commonv1.LabelKind: "User", commonv1.LabelName: name}}, Spec: spec}
 	if err := c.Create(context.Background(), user); err != nil {
 		t.Fatal(err)
 	}
@@ -217,17 +218,17 @@ func createTestUser(t *testing.T, c client.Client, spec v1alpha1.UserSpec) *v1al
 func loginObjects(user, seed string) []client.Object {
 	now := metav1.Now()
 	expires := metav1.NewTime(now.Add(time.Hour))
-	token := &v1alpha1.RefreshToken{
-		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: secret.SHA256Hex("refresh-" + seed), Labels: map[string]string{v1alpha1.LabelFamily: "family-" + seed}},
-		Spec:       v1alpha1.RefreshTokenSpec{Family: "family-" + seed, UserRef: user, ClientID: "bedrock-cli", Scopes: []string{"openid"}, Audience: []string{"bedrock"}, AMR: []string{"pwd"}, AuthTime: now, Session: secret.SHA256Hex("session-" + seed), ExpiresAt: expires},
+	token := &iamv1.RefreshToken{
+		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: secret.SHA256Hex("refresh-" + seed), Labels: map[string]string{iamv1.LabelFamily: "family-" + seed}},
+		Spec:       iamv1.RefreshTokenSpec{Family: "family-" + seed, UserRef: user, ClientID: "bedrock-cli", Scopes: []string{"openid"}, Audience: []string{"bedrock"}, AMR: []string{"pwd"}, AuthTime: now, Session: secret.SHA256Hex("session-" + seed), ExpiresAt: expires},
 	}
-	session := &v1alpha1.Session{
+	session := &iamv1.Session{
 		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: secret.SHA256Hex("session-" + seed)},
-		Spec:       v1alpha1.SessionSpec{UserRef: user, AMR: []string{"pwd"}, AuthTime: now, UserAgent: "test", ClientIP: "127.0.0.1", ExpiresAt: expires},
+		Spec:       iamv1.SessionSpec{UserRef: user, AMR: []string{"pwd"}, AuthTime: now, UserAgent: "test", ClientIP: "127.0.0.1", ExpiresAt: expires},
 	}
-	apiToken := &v1alpha1.APIToken{
+	apiToken := &iamv1.APIToken{
 		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: secret.SHA256Hex("api-" + seed)},
-		Spec:       v1alpha1.APITokenSpec{UserRef: user},
+		Spec:       iamv1.APITokenSpec{UserRef: user},
 	}
 	return []client.Object{token, session, apiToken}
 }
@@ -235,15 +236,15 @@ func loginObjects(user, seed string) []client.Object {
 func loginsOf(t *testing.T, c client.Client, user string) int {
 	t.Helper()
 	ctx := context.Background()
-	var tokens v1alpha1.RefreshTokenList
+	var tokens iamv1.RefreshTokenList
 	if err := c.List(ctx, &tokens, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}); err != nil {
 		t.Fatal(err)
 	}
-	var sessions v1alpha1.SessionList
+	var sessions iamv1.SessionList
 	if err := c.List(ctx, &sessions, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}); err != nil {
 		t.Fatal(err)
 	}
-	var apiTokens v1alpha1.APITokenList
+	var apiTokens iamv1.APITokenList
 	if err := c.List(ctx, &apiTokens, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}); err != nil {
 		t.Fatal(err)
 	}
@@ -253,8 +254,8 @@ func loginsOf(t *testing.T, c client.Client, user string) int {
 func TestResetPassword(t *testing.T) {
 	c, newClient := resetEnv(t)
 	ctx := context.Background()
-	alice := createTestUser(t, c, v1alpha1.UserSpec{Username: "alice", Methods: []string{v1alpha1.MethodPassword}})
-	createTestUser(t, c, v1alpha1.UserSpec{Username: "bob", Methods: []string{v1alpha1.MethodPassword}})
+	alice := createTestUser(t, c, iamv1.UserSpec{Username: "alice", Methods: []string{iamv1.MethodPassword}})
+	createTestUser(t, c, iamv1.UserSpec{Username: "bob", Methods: []string{iamv1.MethodPassword}})
 	if err := methods.SetPassword(ctx, c, rand.Reader, *alice, "old-password-123"); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +263,7 @@ func TestResetPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	locked := metav1.NewTime(time.Now().Add(time.Hour))
-	alice.Status = v1alpha1.UserStatus{LockedUntil: &locked, FailedAttempts: 5, FailureWindowStart: &locked, Locks: 2}
+	alice.Status = iamv1.UserStatus{LockedUntil: &locked, FailedAttempts: 5, FailureWindowStart: &locked, Locks: 2}
 	if err := c.Status().Update(ctx, alice); err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +288,7 @@ func TestResetPassword(t *testing.T) {
 	if ok, _ := secret.Verify(hash, "old-password-123"); ok {
 		t.Fatal("the old password must stop working")
 	}
-	var after v1alpha1.User
+	var after iamv1.User
 	if err := c.Get(ctx, client.ObjectKeyFromObject(alice), &after); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +302,7 @@ func TestResetPassword(t *testing.T) {
 
 func TestResetPasswordNeverHoldsAOneLetterUserName(t *testing.T) {
 	c, newClient := resetEnv(t)
-	createTestUser(t, c, v1alpha1.UserSpec{Username: "a", Methods: []string{v1alpha1.MethodPassword}})
+	createTestUser(t, c, iamv1.UserSpec{Username: "a", Methods: []string{iamv1.MethodPassword}})
 	for range 8 {
 		var out, errOut bytes.Buffer
 		if code := RunResetPassword(context.Background(), []string{"a", "--kubeconfig", "/unused/admin.conf"}, newClient, rand.Reader, &out, &errOut); code != 0 {
@@ -315,7 +316,7 @@ func TestResetPasswordNeverHoldsAOneLetterUserName(t *testing.T) {
 
 func TestResetPasswordRefusesLDAPUser(t *testing.T) {
 	c, newClient := resetEnv(t)
-	createTestUser(t, c, v1alpha1.UserSpec{Username: "t.farahani", Source: "corp-ldap", Methods: []string{v1alpha1.MethodLDAP}})
+	createTestUser(t, c, iamv1.UserSpec{Username: "t.farahani", Source: "corp-ldap", Methods: []string{iamv1.MethodLDAP}})
 	var out, errOut bytes.Buffer
 	if code := RunResetPassword(context.Background(), []string{"t.farahani"}, newClient, rand.Reader, &out, &errOut); code != 1 {
 		t.Fatalf("exit %d", code)
@@ -323,8 +324,8 @@ func TestResetPasswordRefusesLDAPUser(t *testing.T) {
 	if !strings.Contains(errOut.String(), "user t.farahani comes from corp-ldap") || out.Len() != 0 {
 		t.Fatalf("stdout %q stderr %q", out.String(), errOut.String())
 	}
-	var credential v1alpha1.Credential
-	err := c.Get(context.Background(), client.ObjectKey{Namespace: release.SystemNamespace, Name: v1alpha1.CredentialName("t.farahani", v1alpha1.MethodPassword)}, &credential)
+	var credential iamv1.Credential
+	err := c.Get(context.Background(), client.ObjectKey{Namespace: release.SystemNamespace, Name: iamv1.CredentialName("t.farahani", iamv1.MethodPassword)}, &credential)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("no password may be set for an LDAP user: %v", err)
 	}
@@ -363,14 +364,14 @@ func TestCreateAdmin(t *testing.T) {
 		t.Fatalf("exit %d stderr %s", code, errOut.String())
 	}
 	password := adminPasswordOf(t, out.String())
-	var admin v1alpha1.User
-	if err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: v1alpha1.UserAdmin}, &admin); err != nil {
+	var admin iamv1.User
+	if err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: iamv1.UserAdmin}, &admin); err != nil {
 		t.Fatal(err)
 	}
-	if admin.Spec.Username != v1alpha1.UserAdmin || len(admin.Spec.Groups) != 1 || admin.Spec.Groups[0] != v1alpha1.GroupAdmins || len(admin.Spec.Methods) != 1 || admin.Spec.Methods[0] != v1alpha1.MethodPassword {
+	if admin.Spec.Username != iamv1.UserAdmin || len(admin.Spec.Groups) != 1 || admin.Spec.Groups[0] != iamv1.GroupAdmins || len(admin.Spec.Methods) != 1 || admin.Spec.Methods[0] != iamv1.MethodPassword {
 		t.Fatalf("admin spec %+v", admin.Spec)
 	}
-	hash := storedPasswordHash(t, c, v1alpha1.UserAdmin)
+	hash := storedPasswordHash(t, c, iamv1.UserAdmin)
 	if ok, err := secret.Verify(hash, password); err != nil || !ok {
 		t.Fatalf("the printed password must verify: %v %v", ok, err)
 	}
@@ -378,20 +379,20 @@ func TestCreateAdmin(t *testing.T) {
 	if code := RunCreateAdmin(ctx, nil, newClient, rand.Reader, &out, &errOut); code != 0 || out.String() != "admin exists\n" {
 		t.Fatalf("a second run prints no password: exit %d stdout %q", code, out.String())
 	}
-	if storedPasswordHash(t, c, v1alpha1.UserAdmin) != hash {
+	if storedPasswordHash(t, c, iamv1.UserAdmin) != hash {
 		t.Fatal("a second run must keep the password")
 	}
 }
 
 func TestCreateAdminRepairsAHalfCreatedAdmin(t *testing.T) {
 	c, newClient := resetEnv(t)
-	createTestUser(t, c, v1alpha1.UserSpec{Username: v1alpha1.UserAdmin, Groups: []string{v1alpha1.GroupAdmins}, Methods: []string{v1alpha1.MethodPassword}})
+	createTestUser(t, c, iamv1.UserSpec{Username: iamv1.UserAdmin, Groups: []string{iamv1.GroupAdmins}, Methods: []string{iamv1.MethodPassword}})
 	var out, errOut bytes.Buffer
 	if code := RunCreateAdmin(context.Background(), nil, newClient, rand.Reader, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d stderr %s", code, errOut.String())
 	}
 	password := adminPasswordOf(t, out.String())
-	if ok, err := secret.Verify(storedPasswordHash(t, c, v1alpha1.UserAdmin), password); err != nil || !ok {
+	if ok, err := secret.Verify(storedPasswordHash(t, c, iamv1.UserAdmin), password); err != nil || !ok {
 		t.Fatalf("an admin without a credential gets a password: %v %v", ok, err)
 	}
 }

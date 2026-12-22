@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 var errSkipped = errors.New("skipped")
@@ -21,9 +21,9 @@ func steps() []step {
 	}
 }
 
-func Apply(ctx context.Context, deps Deps, config Config) []v1alpha1.StepResult {
+func Apply(ctx context.Context, deps Deps, config Config) []platformv1.StepResult {
 	all := steps()
-	results := make([]v1alpha1.StepResult, 0, len(all))
+	results := make([]platformv1.StepResult, 0, len(all))
 	for _, s := range all {
 		message, err := s.run(ctx, deps, config)
 		results = append(results, result(s.name, message, err))
@@ -31,18 +31,18 @@ func Apply(ctx context.Context, deps Deps, config Config) []v1alpha1.StepResult 
 	return results
 }
 
-func result(name, message string, err error) v1alpha1.StepResult {
+func result(name, message string, err error) platformv1.StepResult {
 	switch {
 	case errors.Is(err, errSkipped):
-		return v1alpha1.StepResult{Name: name, State: StateSkipped, Message: message}
+		return platformv1.StepResult{Name: name, State: StateSkipped, Message: message}
 	case err != nil:
-		return v1alpha1.StepResult{Name: name, State: StateFailed, Message: err.Error()}
+		return platformv1.StepResult{Name: name, State: StateFailed, Message: err.Error()}
 	default:
-		return v1alpha1.StepResult{Name: name, State: StateApplied, Message: message}
+		return platformv1.StepResult{Name: name, State: StateApplied, Message: message}
 	}
 }
 
-func Failed(steps []v1alpha1.StepResult) bool {
+func Failed(steps []platformv1.StepResult) bool {
 	for _, s := range steps {
 		if s.State == StateFailed {
 			return true

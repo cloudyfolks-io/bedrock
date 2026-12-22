@@ -4,7 +4,8 @@ import (
 	"cmp"
 	"slices"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type PoolUsage struct {
@@ -28,8 +29,8 @@ func LeastUsed(pools []PoolUsage) (string, bool) {
 	return best.Name, true
 }
 
-func IsTenantPool(pn v1alpha1.ProviderNetworkSpec) bool {
-	return pn.Role == "" || pn.Role == v1alpha1.ProviderRoleTenant
+func IsTenantPool(pn platformv1.ProviderNetworkSpec) bool {
+	return pn.Role == "" || pn.Role == platformv1.ProviderRoleTenant
 }
 
 func TenantPoolNames(cfg Config) []string {
@@ -45,16 +46,16 @@ func TenantPoolNames(cfg Config) []string {
 
 func Usability(role string) string {
 	switch role {
-	case v1alpha1.ProviderRolePlatform:
+	case platformv1.ProviderRolePlatform:
 		return "private"
-	case v1alpha1.ProviderRoleTransit:
+	case platformv1.ProviderRoleTransit:
 		return "transit"
-	case v1alpha1.ProviderRoleServices:
+	case platformv1.ProviderRoleServices:
 		return "services"
 	}
 	return "public"
 }
 
-func PoolOf(eip v1alpha1.ElasticIP) string {
+func PoolOf(eip networkv1.ElasticIP) string {
 	return cmp.Or(eip.Spec.ProviderNetwork, eip.Status.ProviderNetwork)
 }

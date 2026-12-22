@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 )
 
@@ -21,7 +21,7 @@ func ApplyPatch(ctx context.Context, c client.Client, patch engine.Patch) error 
 	if target.GetNamespace() == "" {
 		target.SetNamespace(PlatformNamespace)
 	}
-	err := c.Patch(ctx, target, client.RawPatch(types.MergePatchType, patch.Body), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+	err := c.Patch(ctx, target, client.RawPatch(types.MergePatchType, patch.Body), client.FieldOwner(databasev1.DatabaseFieldManager))
 	return client.IgnoreNotFound(err)
 }
 
@@ -61,5 +61,5 @@ func ApplyPlan(ctx context.Context, c client.Client, kind string, spec engine.Sp
 		return err
 	}
 	backup.SetAnnotations(map[string]string{annotationUpgradeTarget: spec.Version, annotationUpgradeRequest: now.UTC().Format(time.RFC3339)})
-	return client.IgnoreAlreadyExists(c.Create(ctx, backup, client.FieldOwner(v1alpha1.DatabaseFieldManager)))
+	return client.IgnoreAlreadyExists(c.Create(ctx, backup, client.FieldOwner(databasev1.DatabaseFieldManager)))
 }

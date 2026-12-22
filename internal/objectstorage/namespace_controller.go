@@ -13,7 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
@@ -41,11 +42,11 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 func (r *NamespaceReconciler) hasTenantObjects(ctx context.Context, namespace string) (bool, error) {
-	var users v1alpha1.ObjectStorageUserList
+	var users storagev1.BucketUserList
 	if err := r.Client.List(ctx, &users, client.InNamespace(namespace), client.Limit(1)); err != nil {
 		return false, err
 	}
-	var buckets v1alpha1.ObjectStorageBucketList
+	var buckets storagev1.BucketList
 	if err := r.Client.List(ctx, &buckets, client.InNamespace(namespace), client.Limit(1)); err != nil {
 		return false, err
 	}
@@ -55,7 +56,7 @@ func (r *NamespaceReconciler) hasTenantObjects(ctx context.Context, namespace st
 func ReleaseNamespace(ctx context.Context, c client.Client, namespace string) error {
 	users := &unstructured.UnstructuredList{}
 	users.SetGroupVersionKind(cephObjectStoreUserGVK.GroupVersion().WithKind("CephObjectStoreUserList"))
-	err := c.List(ctx, users, client.InNamespace(StoreNamespace), client.HasLabels{v1alpha1.LabelKind})
+	err := c.List(ctx, users, client.InNamespace(StoreNamespace), client.HasLabels{commonv1.LabelKind})
 	if err != nil && !meta.IsNoMatchError(err) {
 		return err
 	}

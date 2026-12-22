@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -28,8 +28,8 @@ func fixedNow() time.Time {
 	return testNow
 }
 
-func httpImage(name, namespace string) *v1alpha1.Image {
-	return &v1alpha1.Image{
+func httpImage(name, namespace string) *computev1.Image {
+	return &computev1.Image{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec:       httpSpec("https://example.com/rocky.qcow2"),
 	}
@@ -52,7 +52,7 @@ func TestImageReconcilerWritesStatus(t *testing.T) {
 		t.Fatalf("requeue %v", result.RequeueAfter)
 	}
 
-	var got v1alpha1.Image
+	var got computev1.Image
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(img), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestImageReconcilerWritesStatus(t *testing.T) {
 func TestClusterImageReconcilerUsesTheCatalogNamespace(t *testing.T) {
 	c := startEnv(t)
 	ensureNamespace(t, c, "bedrock-images", nil)
-	img := &v1alpha1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "rocky-9"}, Spec: httpSpec("https://example.com/rocky.qcow2")}
+	img := &computev1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "rocky-9"}, Spec: httpSpec("https://example.com/rocky.qcow2")}
 	if err := c.Create(context.Background(), img); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestClusterImageReconcilerUsesTheCatalogNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	fetch(t, c, DataVolumeGVK, "bedrock-images", "rocky-9-import")
-	var got v1alpha1.ClusterImage
+	var got computev1.ClusterImage
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(img), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -101,12 +101,12 @@ func TestReconcileIgnoresDeletedImages(t *testing.T) {
 	}
 }
 
-func fakeWithStatusUpdates(t *testing.T, img *v1alpha1.Image, updates *atomic.Int32, conflicts int32) client.Client {
+func fakeWithStatusUpdates(t *testing.T, img *computev1.Image, updates *atomic.Int32, conflicts int32) client.Client {
 	t.Helper()
 	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(img).WithStatusSubresource(img).WithInterceptorFuncs(interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 			if updates.Add(1) <= conflicts {
-				return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("images").GroupResource(), obj.GetName(), nil)
+				return apierrors.NewConflict(computev1.GroupVersion.WithResource("images").GroupResource(), obj.GetName(), nil)
 			}
 			return c.SubResource(subResource).Update(ctx, obj, opts...)
 		},
@@ -124,7 +124,7 @@ func TestWriteStatusRetriesOnConflict(t *testing.T) {
 	if updates.Load() != 2 {
 		t.Fatalf("updates %d", updates.Load())
 	}
-	var got v1alpha1.Image
+	var got computev1.Image
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(img), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestWriteStatusIgnoresAnObsoleteImage(t *testing.T) {
 		{name: "replacement", uid: "replacement", generation: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			original := &v1alpha1.ClusterImage{
+			original := &computev1.ClusterImage{
 				ObjectMeta: metav1.ObjectMeta{Name: "windows", UID: "original", Generation: 1},
 			}
 			current := original.DeepCopy()
@@ -167,11 +167,11 @@ func TestWriteStatusIgnoresAnObsoleteImage(t *testing.T) {
 			current.Generation = tc.generation
 			c := fake.NewClientBuilder().WithScheme(testScheme(t)).
 				WithObjects(current).WithStatusSubresource(current).Build()
-			result := Result{Phase: v1alpha1.ImagePhaseReady, DataSource: "previous-disk"}
+			result := Result{Phase: computev1.ImagePhaseReady, DataSource: "previous-disk"}
 			if err := writeStatus(t.Context(), c, original, clusterImageStatus, result, testNow); err != nil {
 				t.Fatal(err)
 			}
-			var got v1alpha1.ClusterImage
+			var got computev1.ClusterImage
 			if err := c.Get(t.Context(), client.ObjectKeyFromObject(original), &got); err != nil {
 				t.Fatal(err)
 			}
@@ -217,7 +217,7 @@ func TestManagerReconcilesAnImage(t *testing.T) {
 	if err := c.Create(ctx, img); err != nil {
 		t.Fatal(err)
 	}
-	var got v1alpha1.Image
+	var got computev1.Image
 	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(img), &got); err != nil {
 			return false, nil
@@ -248,7 +248,7 @@ func TestSetupRegistersWhenCDIKindsArrive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var got v1alpha1.Image
+	var got computev1.Image
 	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(img), &got); err != nil {
 			return false, nil

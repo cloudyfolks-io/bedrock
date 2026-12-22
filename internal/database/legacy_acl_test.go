@@ -7,7 +7,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -15,15 +17,15 @@ import (
 func TestManagedLegacyProxyRequiresCurrentFabricACLReceipt(t *testing.T) {
 	c := startEnv(t)
 	ctx := context.Background()
-	db := v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "acl-test", Namespace: "legacy-acl-test", UID: uuid.NewUUID()}}
-	subnet := v1alpha1.Subnet{Spec: v1alpha1.SubnetSpec{CIDR: "10.50.0.0/24"}}
+	db := databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "acl-test", Namespace: "legacy-acl-test", UID: uuid.NewUUID()}}
+	subnet := networkv1.Subnet{Spec: networkv1.SubnetSpec{CIDR: "10.50.0.0/24"}}
 	desired := SecurityGroupObject(db, Project{Namespace: db.Namespace, Tenant: "acme", Name: "web"}, subnet, "", 5432)
 	group := desired.DeepCopy()
 	group.UID = uuid.NewUUID()
 	group.Generation = 4
 	group.Status.ObservedGeneration = 4
 	group.Status.Conditions = []metav1.Condition{
-		{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 4},
+		{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 4},
 	}
 	ingress, failure := network.FabricRules(group.Namespace, network.NormalizeRules(group.Spec.Ingress))
 	if failure != nil {
@@ -37,7 +39,7 @@ func TestManagedLegacyProxyRequiresCurrentFabricACLReceipt(t *testing.T) {
 	must(t, c.Create(ctx, child))
 	receipt := map[string]any{"portGroup": "legacy-proxy-pg", "ingressLastSyncSuccess": true, "egressLastSyncSuccess": true}
 	r := &Reconciler{Live: c}
-	check := func(name string, actual, expected *v1alpha1.SecurityGroup, want bool) {
+	check := func(name string, actual, expected *networkv1.SecurityGroup, want bool) {
 		t.Helper()
 		ready, err := r.legacySecurityGroupReady(ctx, db, actual, expected)
 		if err != nil || ready != want {

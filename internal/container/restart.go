@@ -9,7 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 type RestartResult struct {
@@ -37,11 +38,11 @@ func RestartContainer(ctx context.Context, d Deps, c client.Client, key client.O
 		return RestartResult{}, err
 	}
 	stamp := d.now().UTC().Format(time.RFC3339)
-	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{v1alpha1.AnnotationRestartedAt: stamp}}})
+	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{computev1.AnnotationRestartedAt: stamp}}})
 	if err != nil {
 		return RestartResult{}, internalError(err)
 	}
-	if err := c.Patch(ctx, &container, client.RawPatch(types.MergePatchType, body), client.FieldOwner(v1alpha1.ProxyFieldManager)); err != nil {
+	if err := c.Patch(ctx, &container, client.RawPatch(types.MergePatchType, body), client.FieldOwner(commonv1.ProxyFieldManager)); err != nil {
 		return RestartResult{}, internalError(err)
 	}
 	return RestartResult{RestartedAt: stamp}, nil

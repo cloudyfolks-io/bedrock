@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -20,10 +20,10 @@ const diskKeyLength = 20
 type ResolvedVolume struct{ Name, Bus string }
 
 type RenderInput struct {
-	VirtualMachine     v1alpha1.VirtualMachine
+	VirtualMachine     computev1.VirtualMachine
 	Labels             map[string]string
 	RootImage          *ResolvedImage
-	ImageOS            *v1alpha1.ImageOS
+	ImageOS            *computev1.ImageOS
 	CDROMs             []ResolvedImage
 	NICs               []NIC
 	DNSServers         []string
@@ -54,7 +54,7 @@ func DiskKey(volume string) string {
 	return hex.EncodeToString(sum[:])[:diskKeyLength]
 }
 
-func EffectivePreference(vm v1alpha1.VirtualMachine, image *v1alpha1.ImageOS) string {
+func EffectivePreference(vm computev1.VirtualMachine, image *computev1.ImageOS) string {
 	if vm.Spec.Preference != "" {
 		return vm.Spec.Preference
 	}
@@ -101,7 +101,7 @@ func rootClaimOf(in RenderInput) *unstructured.Unstructured {
 	return RootClaim(in.VirtualMachine, in.Labels, in.RootImage)
 }
 
-func schedulingAffinity(scheduling *v1alpha1.VMScheduling) *corev1.Affinity {
+func schedulingAffinity(scheduling *computev1.VMScheduling) *corev1.Affinity {
 	if scheduling == nil {
 		return nil
 	}
@@ -115,8 +115,8 @@ func kubeVirtVM(in RenderInput, affinity *corev1.Affinity) (*unstructured.Unstru
 	// The pod of a worker of a KubernetesCluster carries the cluster, so the
 	// anti-affinity of the workers can select all of them with one stable
 	// selector.
-	if cluster := vm.Labels[v1alpha1.LabelKubernetesCluster]; cluster != "" {
-		templateLabels[v1alpha1.LabelKubernetesCluster] = cluster
+	if cluster := vm.Labels[computev1.LabelKubernetesCluster]; cluster != "" {
+		templateLabels[computev1.LabelKubernetesCluster] = cluster
 	}
 	templateSpec := map[string]any{
 		"evictionStrategy": evictionStrategyOf(vm.Spec.EvictionStrategy, in.EvictionStrategy),
@@ -160,7 +160,7 @@ func kubeVirtVM(in RenderInput, affinity *corev1.Affinity) (*unstructured.Unstru
 	}}
 	obj.SetLabels(copyOf(in.Labels))
 	if !in.LegacyDiskBus {
-		obj.SetAnnotations(map[string]string{AnnotationDefaultDiskBus: v1alpha1.DiskBusVirtio})
+		obj.SetAnnotations(map[string]string{AnnotationDefaultDiskBus: computev1.DiskBusVirtio})
 	}
 	obj.SetOwnerReferences([]metav1.OwnerReference{OwnerRef(vm)})
 	return obj, nil
@@ -209,7 +209,7 @@ func evictionStrategyOf(spec, fallback string) string {
 	case fallback != "":
 		return fallback
 	}
-	return v1alpha1.EvictionStrategyLiveMigrateIfPossible
+	return computev1.EvictionStrategyLiveMigrateIfPossible
 }
 
 func mergeLabels(first, second map[string]string) map[string]string {
@@ -254,7 +254,7 @@ func domainOf(in RenderInput) map[string]any {
 	return domain
 }
 
-func firmwareOf(firmware *v1alpha1.VMFirmware) map[string]any {
+func firmwareOf(firmware *computev1.VMFirmware) map[string]any {
 	if firmware == nil {
 		return nil
 	}
@@ -274,7 +274,7 @@ func firmwareOf(firmware *v1alpha1.VMFirmware) map[string]any {
 	return out
 }
 
-func cpuOf(cpu *v1alpha1.VMCPU, compute *v1alpha1.VMCompute, topology string) map[string]any {
+func cpuOf(cpu *computev1.VMCPU, compute *computev1.VMCompute, topology string) map[string]any {
 	out := map[string]any{}
 	if compute != nil {
 		counted := countedCPUField(topology)
@@ -305,7 +305,7 @@ func countedCPUField(topology string) string {
 	return "sockets"
 }
 
-func devicesOf(vm v1alpha1.VirtualMachine, in RenderInput) map[string]any {
+func devicesOf(vm computev1.VirtualMachine, in RenderInput) map[string]any {
 	devices := map[string]any{
 		"autoattachPodInterface": false,
 		"logSerialConsole":       true,
@@ -364,7 +364,7 @@ func rootDiskBus(in RenderInput) string {
 	if in.LegacyDiskBus || in.PreferredDiskBus != "" {
 		return ""
 	}
-	return v1alpha1.DiskBusVirtio
+	return computev1.DiskBusVirtio
 }
 
 // cloudInitDiskBus follows the root disk: a guest that boots from a bus has
@@ -383,7 +383,7 @@ func busDevice(bus string) map[string]any {
 	return map[string]any{"bus": bus}
 }
 
-func serialOf(declared []v1alpha1.VMDisk, volume, fallback string) string {
+func serialOf(declared []computev1.VMDisk, volume, fallback string) string {
 	for _, disk := range declared {
 		if disk.VolumeRef == volume && disk.Serial != "" {
 			return disk.Serial
@@ -421,7 +421,7 @@ func networksOf(nics []NIC) []any {
 	return out
 }
 
-func hostDevicesOf(devices []v1alpha1.VMHostDevice) []any {
+func hostDevicesOf(devices []computev1.VMHostDevice) []any {
 	out := make([]any, 0, len(devices))
 	for index, device := range devices {
 		out = append(out, map[string]any{"name": fmt.Sprintf("hostdev-%d", index), "deviceName": device.ClaimRef})

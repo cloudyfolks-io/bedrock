@@ -10,7 +10,7 @@ import { actionStates } from "../../resources/vmActionStates";
 import VmDetailPage from "./VmDetailPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines";
+const base = "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines";
 
 function vm(name: string): KubeObject {
   const found = virtualMachines().items.find((item) => item.metadata.name === name);

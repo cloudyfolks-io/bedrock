@@ -18,7 +18,7 @@ func networkRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: read},
 		{APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, Verbs: read},
 		{
-			APIGroups: []string{"bedrock.cloudyfolks.io"},
+			APIGroups: []string{"network.cloudyfolks.io"},
 			Resources: []string{"securitygroups/finalizers", "subnets/finalizers"},
 			Verbs:     []string{"update"},
 		},

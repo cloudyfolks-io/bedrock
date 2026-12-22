@@ -6,11 +6,11 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestRenderStorageObjectStoreHostingFollowsThePublicHost(t *testing.T) {
-	hosts := []v1alpha1.Host{osdHost("a", "/dev/sdb")}
+	hosts := []platformv1.Host{osdHost("a", "/dev/sdb")}
 	plain, err := RenderStorage(storageInput(hosts, "1"))
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestRenderStorageObjectStoreHostingFollowsThePublicHost(t *testing.T) {
 }
 
 func TestRenderStorageIgnoresAnInvalidPublicHost(t *testing.T) {
-	input := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1")
+	input := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1")
 	input.Settings["objectstorage.public-host"] = "bad host"
 	out, err := RenderStorage(input)
 	if err != nil {

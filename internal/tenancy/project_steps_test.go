@@ -14,7 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func quotaObject(t *testing.T, c client.Client, namespace string) *unstructured.Unstructured {
@@ -32,9 +34,9 @@ func hardOf(quota *unstructured.Unstructured) map[string]string {
 	return hard
 }
 
-func fullQuotaProject(name, tenant string) *v1alpha1.Project {
+func fullQuotaProject(name, tenant string) *iamv1.Project {
 	project := projectFor(name, tenant)
-	project.Spec.Quota = v1alpha1.ProjectQuota{CPU: quantity("4"), Memory: quantity("8Gi"), Storage: quantity("100Gi"), VMs: ptr.To(int32(5))}
+	project.Spec.Quota = iamv1.ProjectQuota{CPU: quantity("4"), Memory: quantity("8Gi"), Storage: quantity("100Gi"), VMs: ptr.To(int32(5))}
 	return project
 }
 
@@ -47,7 +49,7 @@ func TestProjectAppliesTheQuota(t *testing.T) {
 		"requests.cpu":     "4",
 		"requests.memory":  "8Gi",
 		"requests.storage": "100Gi",
-		"count/virtualmachines.bedrock.cloudyfolks.io": "5",
+		"count/virtualmachines.compute.cloudyfolks.io": "5",
 	}
 	if !reflect.DeepEqual(hardOf(quota), want) {
 		t.Fatalf("hard = %v", hardOf(quota))
@@ -71,7 +73,7 @@ func TestProjectReadsUsageFromTheQuota(t *testing.T) {
 		"requests.cpu":     "2",
 		"requests.memory":  "4Gi",
 		"requests.storage": "10Gi",
-		"count/virtualmachines.bedrock.cloudyfolks.io": "3",
+		"count/virtualmachines.compute.cloudyfolks.io": "3",
 	}, "status", "used"); err != nil {
 		t.Fatal(err)
 	}
@@ -98,8 +100,8 @@ func TestProjectGrantsNoAccessWithoutTheQuota(t *testing.T) {
 	setSubnetReady(t, c, "acme-shop", metav1.ConditionTrue, "")
 	projectReady(t, c, "shop", hasCondition(ConditionQuotaReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
 	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
-	projectReady(t, c, "shop", hasCondition(v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
-	projectReady(t, c, "shop", hasCondition(v1alpha1.ConditionProgressing, metav1.ConditionTrue, ""))
+	projectReady(t, c, "shop", hasCondition(commonv1.ConditionReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
+	projectReady(t, c, "shop", hasCondition(commonv1.ConditionProgressing, metav1.ConditionTrue, ""))
 	bindings := &rbacv1.RoleBindingList{}
 	if err := c.List(context.Background(), bindings, client.InNamespace("acme-shop")); err != nil || len(bindings.Items) != 0 {
 		t.Fatalf("bindings = %v, %v", bindings.Items, err)
@@ -126,24 +128,24 @@ func TestProjectDoesNotRaiseTheQuotaPastTheCeiling(t *testing.T) {
 		return c.Update(context.Background(), project) == nil
 	})
 	projectReady(t, c, "b-web", hasCondition(ConditionQuotaReady, metav1.ConditionFalse, ReasonTenantQuotaExceeded))
-	projectReady(t, c, "b-web", hasCondition(v1alpha1.ConditionDegraded, metav1.ConditionTrue, ""))
+	projectReady(t, c, "b-web", hasCondition(commonv1.ConditionDegraded, metav1.ConditionTrue, ""))
 	if got := hardOf(quotaObject(t, c, "acme-b-web"))["requests.cpu"]; got != "4" {
 		t.Fatalf("requests.cpu = %s", got)
 	}
 	projectReady(t, c, "a-data", hasCondition(ConditionQuotaReady, metav1.ConditionTrue, ReasonApplied))
 }
 
-func membersProject() *v1alpha1.Project {
+func membersProject() *iamv1.Project {
 	project := projectFor("shop", "acme")
-	project.Spec.Members = []v1alpha1.ProjectMember{
+	project.Spec.Members = []iamv1.ProjectMember{
 		member("User", "bob", "editor"), member("Group", "ops", "owner"), member("User", "carol", "viewer"), member("Group", "system:masters", "editor"),
 	}
 	return project
 }
 
-func aliceTenant() *v1alpha1.Tenant {
+func aliceTenant() *iamv1.Tenant {
 	tenant := tenantWith("acme", "10.100.0.0/16")
-	tenant.Spec.Owners = []v1alpha1.SubjectRef{{Kind: "User", Name: "alice"}}
+	tenant.Spec.Owners = []iamv1.SubjectRef{{Kind: "User", Name: "alice"}}
 	return tenant
 }
 
@@ -169,7 +171,7 @@ func TestProjectBindsMembers(t *testing.T) {
 			t.Fatalf("binding %s = %+v, want %+v", want.Name, got, want.Subjects)
 		}
 		for _, subject := range got.Subjects {
-			if len(subject.Name) < len(v1alpha1.AuthnPrefix) || subject.Name[:len(v1alpha1.AuthnPrefix)] != v1alpha1.AuthnPrefix {
+			if len(subject.Name) < len(iamv1.AuthnPrefix) || subject.Name[:len(iamv1.AuthnPrefix)] != iamv1.AuthnPrefix {
 				t.Fatalf("subject without prefix: %+v", subject)
 			}
 		}
@@ -209,13 +211,13 @@ func TestProjectIsReadyWhenEverythingIsReady(t *testing.T) {
 	c, _ := projectWorld(t)
 	mustCreate(t, c, aliceTenant(), membersProject())
 	setSubnetReady(t, c, "acme-shop", metav1.ConditionTrue, "")
-	projectReady(t, c, "shop", hasCondition(v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonReady))
+	projectReady(t, c, "shop", hasCondition(commonv1.ConditionReady, metav1.ConditionTrue, ReasonReady))
 	project := fetchProject(t, c, "shop")
-	for _, name := range []string{ConditionAdmitted, ConditionNamespaceReady, ConditionSubnetReady, ConditionQuotaReady, ConditionAccessReady, v1alpha1.ConditionReady} {
+	for _, name := range []string{ConditionAdmitted, ConditionNamespaceReady, ConditionSubnetReady, ConditionQuotaReady, ConditionAccessReady, commonv1.ConditionReady} {
 		requireCondition(t, project.Status.Conditions, name, metav1.ConditionTrue, "")
 	}
-	requireCondition(t, project.Status.Conditions, v1alpha1.ConditionProgressing, metav1.ConditionFalse, "")
-	requireCondition(t, project.Status.Conditions, v1alpha1.ConditionDegraded, metav1.ConditionFalse, "")
+	requireCondition(t, project.Status.Conditions, commonv1.ConditionProgressing, metav1.ConditionFalse, "")
+	requireCondition(t, project.Status.Conditions, commonv1.ConditionDegraded, metav1.ConditionFalse, "")
 	for _, condition := range project.Status.Conditions {
 		if condition.ObservedGeneration != project.Generation {
 			t.Fatalf("%s observedGeneration = %d, generation %d", condition.Type, condition.ObservedGeneration, project.Generation)
@@ -239,9 +241,9 @@ func TestOwnedObjectsCarryOwnerReferences(t *testing.T) {
 	project := fetchProject(t, c, "shop")
 	tenantUID, projectUID := string(tenant.UID), string(project.UID)
 	waitFor(t, func() bool {
-		return getInto(t, c, "acme", &v1alpha1.Network{}) && getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{}) && getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRoleBinding{})
+		return getInto(t, c, "acme", &networkv1.Network{}) && getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{}) && getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRoleBinding{})
 	})
-	network, role, binding := &v1alpha1.Network{}, &rbacv1.ClusterRole{}, &rbacv1.ClusterRoleBinding{}
+	network, role, binding := &networkv1.Network{}, &rbacv1.ClusterRole{}, &rbacv1.ClusterRoleBinding{}
 	getInto(t, c, "acme", network)
 	getInto(t, c, "tenant:acme:owner", role)
 	getInto(t, c, "tenant:acme:owner", binding)

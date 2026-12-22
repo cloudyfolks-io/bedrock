@@ -9,8 +9,8 @@ import type { FakeReply } from "../test/fakeApi";
 import { createFakeSockets, type FakeSocket } from "../test/fakeSocket";
 import { defaultSession, renderPanel } from "../test/renderPanel";
 
-const vms: ResourceRef = { group: "bedrock.cloudyfolks.io", version: "v1alpha1", plural: "virtualmachines", namespaced: true };
-const listPath = "GET /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/web/virtualmachines";
+const vms: ResourceRef = { group: "compute.cloudyfolks.io", version: "v1alpha1", plural: "virtualmachines", namespaced: true };
+const listPath = "GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/web/virtualmachines";
 const objectPath = `${listPath}/web-1`;
 const hello = { type: "hello", expiresAt: "2026-10-09T00:00:00Z", limits: { maxSubscriptions: 64 } };
 
@@ -192,7 +192,7 @@ describe("useLiveList", () => {
       socket: sockets,
       api: {
         [listPath]: { body: { items: [vm("web-1")], metadata: { resourceVersion: "100" } } },
-        "GET /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/other/virtualmachines": { body: { items: [], metadata: { resourceVersion: "5" } } },
+        "GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/other/virtualmachines": { body: { items: [], metadata: { resourceVersion: "5" } } },
       },
     });
     await screen.findByText("web-1:Running");

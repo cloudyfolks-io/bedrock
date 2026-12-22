@@ -9,7 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
@@ -51,8 +51,8 @@ func OwnerExists(c client.Client) func(context.Context, platform.Owner) (bool, e
 		switch owner.Kind {
 		case "Namespace":
 			return stillOwns(ctx, c, namespaceMeta(), client.ObjectKey{Name: owner.Name}, owner)
-		case "ObjectStorageUser":
-			return stillOwns(ctx, c, &v1alpha1.ObjectStorageUser{}, client.ObjectKey{Namespace: owner.Namespace, Name: owner.Name}, owner)
+		case "BucketUser":
+			return stillOwns(ctx, c, &storagev1.BucketUser{}, client.ObjectKey{Namespace: owner.Namespace, Name: owner.Name}, owner)
 		}
 		return true, nil
 	}

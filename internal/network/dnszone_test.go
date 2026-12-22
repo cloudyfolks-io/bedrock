@@ -6,7 +6,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -74,12 +74,12 @@ func TestFabricRecordsAcceptIPv6ForAAAA(t *testing.T) {
 	}
 }
 
-func subnetRef(namespace, name, network, zone string) v1alpha1.Subnet {
-	return v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Spec: v1alpha1.SubnetSpec{NetworkRef: network, DNSZoneRef: zone}}
+func subnetRef(namespace, name, network, zone string) networkv1.Subnet {
+	return networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Spec: networkv1.SubnetSpec{NetworkRef: network, DNSZoneRef: zone}}
 }
 
 func TestNetworksOf(t *testing.T) {
-	subnets := []v1alpha1.Subnet{
+	subnets := []networkv1.Subnet{
 		subnetRef("a", "s1", "net2", "zone"), subnetRef("a", "s2", "net1", "zone"), subnetRef("a", "s3", "net1", "zone"),
 		subnetRef("a", "s4", "net3", "other"), subnetRef("b", "s5", "net4", "zone"), subnetRef("a", "s6", "net5", ""),
 	}

@@ -24,7 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/harbor"
 )
@@ -66,7 +67,7 @@ func (r *RegistryReconciler) connector() Connector {
 }
 
 func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var reg v1alpha1.Registry
+	var reg registryv1.Registry
 	if err := r.Client.Get(ctx, req.NamespacedName, &reg); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -86,7 +87,7 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	return ctrl.Result{RequeueAfter: out.requeue}, nil
 }
 
-func (r *RegistryReconciler) reconcileProject(ctx context.Context, reg *v1alpha1.Registry) (facts, result, error) {
+func (r *RegistryReconciler) reconcileProject(ctx context.Context, reg *registryv1.Registry) (facts, result, error) {
 	rules, err := LoadRules(ctx, r.Client)
 	if err != nil {
 		return facts{}, result{reason: reasonSettings, message: err.Error(), requeue: usageInterval}, nil
@@ -122,7 +123,7 @@ func (r *RegistryReconciler) reconcileProject(ctx context.Context, reg *v1alpha1
 
 // webhookNamespaceProblem refuses hosts the cluster DNS search domains complete inside Harbor:
 // <...>.<namespace> through svc.cluster.local, and <pod>.<service> through <Harbor namespace>.svc.cluster.local.
-func (r *RegistryReconciler) webhookNamespaceProblem(ctx context.Context, reg *v1alpha1.Registry) (string, string, error) {
+func (r *RegistryReconciler) webhookNamespaceProblem(ctx context.Context, reg *registryv1.Registry) (string, string, error) {
 	if reg.Spec.Webhook == nil {
 		return "", "", nil
 	}
@@ -155,7 +156,7 @@ func objectExists(ctx context.Context, c client.Client, key client.ObjectKey, ob
 	return err == nil, err
 }
 
-func (r *RegistryReconciler) dropWebhook(ctx context.Context, reg *v1alpha1.Registry, name string, got facts, out result) (facts, result, error) {
+func (r *RegistryReconciler) dropWebhook(ctx context.Context, reg *registryv1.Registry, name string, got facts, out result) (facts, result, error) {
 	hc, unavailable, err := r.connector().Harbor(ctx)
 	if err != nil {
 		return got, result{}, err
@@ -190,7 +191,7 @@ func harborError(err error) error {
 	return err
 }
 
-func (r *RegistryReconciler) converge(ctx context.Context, reg *v1alpha1.Registry, hc *harbor.Client, rules Rules, name string, got facts) (facts, result, error) {
+func (r *RegistryReconciler) converge(ctx context.Context, reg *registryv1.Registry, hc *harbor.Client, rules Rules, name string, got facts) (facts, result, error) {
 	project, taken, err := r.ensureProject(ctx, reg, hc, rules, name)
 	if err != nil {
 		return got, result{}, err
@@ -219,7 +220,7 @@ func (r *RegistryReconciler) converge(ctx context.Context, reg *v1alpha1.Registr
 	return got, result{ready: true, reason: reasonReady, message: "the Harbor project " + name + " is ready", requeue: usageInterval}, nil
 }
 
-func (r *RegistryReconciler) ensureProject(ctx context.Context, reg *v1alpha1.Registry, hc *harbor.Client, rules Rules, name string) (harbor.Project, bool, error) {
+func (r *RegistryReconciler) ensureProject(ctx context.Context, reg *registryv1.Registry, hc *harbor.Client, rules Rules, name string) (harbor.Project, bool, error) {
 	owned := reg.Status.ProjectName == name
 	project, err := hc.GetProject(ctx, name)
 	switch {
@@ -235,7 +236,7 @@ func (r *RegistryReconciler) ensureProject(ctx context.Context, reg *v1alpha1.Re
 	return r.createProject(ctx, reg, hc, rules, name, owned)
 }
 
-func (r *RegistryReconciler) createProject(ctx context.Context, reg *v1alpha1.Registry, hc *harbor.Client, rules Rules, name string, owned bool) (harbor.Project, bool, error) {
+func (r *RegistryReconciler) createProject(ctx context.Context, reg *registryv1.Registry, hc *harbor.Client, rules Rules, name string, owned bool) (harbor.Project, bool, error) {
 	if !owned {
 		if err := r.recordProject(ctx, reg, name, 0); err != nil {
 			return harbor.Project{}, false, err
@@ -255,24 +256,24 @@ func (r *RegistryReconciler) createProject(ctx context.Context, reg *v1alpha1.Re
 	return project, false, r.recordProject(ctx, reg, name, project.ID)
 }
 
-func (r *RegistryReconciler) forgetUnlessOwned(ctx context.Context, reg *v1alpha1.Registry, owned bool) error {
+func (r *RegistryReconciler) forgetUnlessOwned(ctx context.Context, reg *registryv1.Registry, owned bool) error {
 	if owned {
 		return nil
 	}
 	return r.recordProject(ctx, reg, "", 0)
 }
 
-func (r *RegistryReconciler) adoptProject(ctx context.Context, reg *v1alpha1.Registry, project harbor.Project) error {
+func (r *RegistryReconciler) adoptProject(ctx context.Context, reg *registryv1.Registry, project harbor.Project) error {
 	return r.recordProject(ctx, reg, project.Name, project.ID)
 }
 
-func (r *RegistryReconciler) recordProject(ctx context.Context, reg *v1alpha1.Registry, name string, id int64) error {
+func (r *RegistryReconciler) recordProject(ctx context.Context, reg *registryv1.Registry, name string, id int64) error {
 	var marked *metav1.Time
 	if name != "" {
 		now := metav1.Now()
 		marked = &now
 	}
-	mutate := func(status *v1alpha1.RegistryStatus) {
+	mutate := func(status *registryv1.RegistryStatus) {
 		status.ProjectName, status.ProjectID, status.ProjectMarkedAt = name, id, marked
 	}
 	if err := r.mutateStatus(ctx, reg, mutate); err != nil {
@@ -289,7 +290,7 @@ func (r *RegistryReconciler) applyQuota(ctx context.Context, hc *harbor.Client, 
 	return hc.SetQuota(ctx, name, gb)
 }
 
-func applyRetention(ctx context.Context, hc *harbor.Client, name string, spec *v1alpha1.RegistryRetention, applied bool) (bool, error) {
+func applyRetention(ctx context.Context, hc *harbor.Client, name string, spec *registryv1.RegistryRetention, applied bool) (bool, error) {
 	if spec == nil && !applied {
 		return false, nil
 	}
@@ -306,7 +307,7 @@ func applyRetention(ctx context.Context, hc *harbor.Client, name string, spec *v
 	return hasRetention(spec), hc.SetRetention(ctx, name, retention)
 }
 
-func (r *RegistryReconciler) applyWebhook(ctx context.Context, reg *v1alpha1.Registry, hc *harbor.Client, name string) (result, error) {
+func (r *RegistryReconciler) applyWebhook(ctx context.Context, reg *registryv1.Registry, hc *harbor.Client, name string) (result, error) {
 	webhook := reg.Spec.Webhook
 	if webhook == nil {
 		return result{}, hc.DeleteWebhook(ctx, name)
@@ -321,7 +322,7 @@ func (r *RegistryReconciler) applyWebhook(ctx context.Context, reg *v1alpha1.Reg
 	return result{}, hc.EnsureWebhook(ctx, name, webhook.URL, header)
 }
 
-func (r *RegistryReconciler) webhookHeader(ctx context.Context, namespace string, ref *v1alpha1.RegistrySecretKeyRef) (string, bool, error) {
+func (r *RegistryReconciler) webhookHeader(ctx context.Context, namespace string, ref *registryv1.RegistrySecretKeyRef) (string, bool, error) {
 	if ref == nil {
 		return "", true, nil
 	}
@@ -337,7 +338,7 @@ func (r *RegistryReconciler) webhookHeader(ctx context.Context, namespace string
 	return string(value), found, nil
 }
 
-func (r *RegistryReconciler) finalize(ctx context.Context, reg *v1alpha1.Registry) (ctrl.Result, error) {
+func (r *RegistryReconciler) finalize(ctx context.Context, reg *registryv1.Registry) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(reg, platform.Finalizer("Registry")) {
 		return ctrl.Result{}, nil
 	}
@@ -369,14 +370,14 @@ func (r *RegistryReconciler) finalize(ctx context.Context, reg *v1alpha1.Registr
 	return ctrl.Result{}, r.removeFinalizer(ctx, reg)
 }
 
-func (r *RegistryReconciler) holdDelete(ctx context.Context, reg *v1alpha1.Registry, out result) (ctrl.Result, error) {
+func (r *RegistryReconciler) holdDelete(ctx context.Context, reg *registryv1.Registry, out result) (ctrl.Result, error) {
 	if err := r.writeStatus(ctx, reg, facts{projectName: reg.Status.ProjectName, projectID: reg.Status.ProjectID}, out); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: out.requeue}, nil
 }
 
-func (r *RegistryReconciler) removeProject(ctx context.Context, reg *v1alpha1.Registry, hc *harbor.Client, name string) (result, bool, error) {
+func (r *RegistryReconciler) removeProject(ctx context.Context, reg *registryv1.Registry, hc *harbor.Client, name string) (result, bool, error) {
 	_, total, err := hc.ListRepositories(ctx, name, 1, purgePageSize)
 	if errors.Is(err, harbor.ErrNotFound) {
 		return result{}, true, nil
@@ -385,7 +386,7 @@ func (r *RegistryReconciler) removeProject(ctx context.Context, reg *v1alpha1.Re
 		return result{}, false, err
 	}
 	if total > 0 && !r.forced(ctx, reg) {
-		if err := r.mutateStatus(ctx, reg, func(status *v1alpha1.RegistryStatus) { status.RepositoryCount = total }); err != nil {
+		if err := r.mutateStatus(ctx, reg, func(status *registryv1.RegistryStatus) { status.RepositoryCount = total }); err != nil {
 			return result{}, false, err
 		}
 		return result{reason: reasonNotEmpty, message: fmt.Sprintf("the project %s holds %d repositories; set forceDestroy to delete them", name, total), requeue: terminatingRequeue}, false, nil
@@ -403,7 +404,7 @@ func (r *RegistryReconciler) removeProject(ctx context.Context, reg *v1alpha1.Re
 	return result{}, true, hc.DeleteProject(ctx, name)
 }
 
-func (r *RegistryReconciler) forced(ctx context.Context, reg *v1alpha1.Registry) bool {
+func (r *RegistryReconciler) forced(ctx context.Context, reg *registryv1.Registry) bool {
 	if reg.Spec.ForceDestroy {
 		return true
 	}
@@ -462,24 +463,24 @@ func repositoryPath(project, repository string) string {
 	return repository
 }
 
-func (r *RegistryReconciler) addFinalizer(ctx context.Context, reg *v1alpha1.Registry) error {
+func (r *RegistryReconciler) addFinalizer(ctx context.Context, reg *registryv1.Registry) error {
 	return r.updateFinalizers(ctx, reg, controllerutil.AddFinalizer)
 }
 
-func (r *RegistryReconciler) removeFinalizer(ctx context.Context, reg *v1alpha1.Registry) error {
+func (r *RegistryReconciler) removeFinalizer(ctx context.Context, reg *registryv1.Registry) error {
 	return r.updateFinalizers(ctx, reg, controllerutil.RemoveFinalizer)
 }
 
-func (r *RegistryReconciler) updateFinalizers(ctx context.Context, reg *v1alpha1.Registry, change func(client.Object, string) bool) error {
+func (r *RegistryReconciler) updateFinalizers(ctx context.Context, reg *registryv1.Registry, change func(client.Object, string) bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var latest v1alpha1.Registry
+		var latest registryv1.Registry
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(reg), &latest); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		if !change(&latest, platform.Finalizer("Registry")) {
 			return nil
 		}
-		if err := r.Client.Update(ctx, &latest, client.FieldOwner(v1alpha1.RegistryFieldManager)); err != nil {
+		if err := r.Client.Update(ctx, &latest, client.FieldOwner(registryv1.RegistryFieldManager)); err != nil {
 			return err
 		}
 		reg.ResourceVersion = latest.ResourceVersion
@@ -488,23 +489,23 @@ func (r *RegistryReconciler) updateFinalizers(ctx context.Context, reg *v1alpha1
 	})
 }
 
-func (r *RegistryReconciler) mutateStatus(ctx context.Context, reg *v1alpha1.Registry, mutate func(*v1alpha1.RegistryStatus)) error {
+func (r *RegistryReconciler) mutateStatus(ctx context.Context, reg *registryv1.Registry, mutate func(*registryv1.RegistryStatus)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var latest v1alpha1.Registry
+		var latest registryv1.Registry
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(reg), &latest); err != nil {
 			return err
 		}
 		mutate(&latest.Status)
-		return r.Client.Status().Update(ctx, &latest, client.FieldOwner(v1alpha1.RegistryFieldManager))
+		return r.Client.Status().Update(ctx, &latest, client.FieldOwner(registryv1.RegistryFieldManager))
 	})
 }
 
-func (r *RegistryReconciler) writeStatus(ctx context.Context, reg *v1alpha1.Registry, got facts, out result) error {
+func (r *RegistryReconciler) writeStatus(ctx context.Context, reg *registryv1.Registry, got facts, out result) error {
 	status := metav1.ConditionFalse
 	if out.ready {
 		status = metav1.ConditionTrue
 	}
-	return r.mutateStatus(ctx, reg, func(current *v1alpha1.RegistryStatus) {
+	return r.mutateStatus(ctx, reg, func(current *registryv1.RegistryStatus) {
 		current.ObservedGeneration = reg.Generation
 		if got.host != "" {
 			current.Host = got.host
@@ -524,7 +525,7 @@ func (r *RegistryReconciler) writeStatus(ctx context.Context, reg *v1alpha1.Regi
 
 func registriesOfSetting(c client.Client) handler.MapFunc {
 	return func(ctx context.Context, _ client.Object) []reconcile.Request {
-		var list v1alpha1.RegistryList
+		var list registryv1.RegistryList
 		if err := c.List(ctx, &list); err != nil {
 			return nil
 		}
@@ -547,9 +548,9 @@ func registrySetting(obj client.Object) bool {
 func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	changed := predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, deletionStarted())
 	return ctrl.NewControllerManagedBy(mgr).Named("registry").
-		For(&v1alpha1.Registry{}, builder.WithPredicates(changed)).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(registriesOfSetting(r.Client)), builder.WithPredicates(predicate.NewPredicateFuncs(registrySetting))).
-		Watches(&v1alpha1.Addon{}, handler.EnqueueRequestsFromMapFunc(registriesOfSetting(r.Client)), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&registryv1.Registry{}, builder.WithPredicates(changed)).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(registriesOfSetting(r.Client)), builder.WithPredicates(predicate.NewPredicateFuncs(registrySetting))).
+		Watches(&platformv1.Addon{}, handler.EnqueueRequestsFromMapFunc(registriesOfSetting(r.Client)), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Complete(r)
 }
 

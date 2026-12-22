@@ -20,7 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -108,7 +109,7 @@ func ovnScheme(t *testing.T) *runtime.Scheme {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return scheme
@@ -131,7 +132,7 @@ func ovnWorkloads() []client.Object {
 		ObjectMeta: metav1.ObjectMeta{Namespace: OVNTLSSecretNamespace, Name: "ovs-ovn"},
 		Status:     appsv1.DaemonSetStatus{DesiredNumberScheduled: 3, NumberReady: 3},
 	}
-	objects := []client.Object{central, controller, ovs, &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}}}
+	objects := []client.Object{central, controller, ovs, &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}}}
 	for name, app := range ovnPods {
 		objects = append(objects, &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Namespace: OVNTLSSecretNamespace, Name: name, Labels: map[string]string{"app": app}},
@@ -318,7 +319,7 @@ func TestTheRotationResumesWithANewOperatorAndPausesWithTheSetting(t *testing.T)
 	w.tick()
 	w.tick()
 	w.sync()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: settings.OVNTLSAutoRenew}, Spec: v1alpha1.SettingSpec{Value: "false"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: settings.OVNTLSAutoRenew}, Spec: platformv1.SettingSpec{Value: "false"}}
 	if err := w.c.Create(context.Background(), setting); err != nil {
 		t.Fatal(err)
 	}
@@ -399,8 +400,8 @@ func TestAKeptCARenewsTheCertificateAndItsOwnCertificate(t *testing.T) {
 
 func TestOVNTLSRenewalWaitsForANewerRelease(t *testing.T) {
 	w := newOVNWorld(t)
-	var cluster v1alpha1.Cluster
-	if err := w.c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := w.c.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	cluster.Status.Version = "v0.1.0"

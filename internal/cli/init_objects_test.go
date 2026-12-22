@@ -22,7 +22,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -34,7 +37,7 @@ type clusterCreateClient struct {
 }
 
 func (c clusterCreateClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	if _, ok := obj.(*v1alpha1.Cluster); ok {
+	if _, ok := obj.(*platformv1.Cluster); ok {
 		c.beforeCluster(ctx)
 	}
 	return c.Client.Create(ctx, obj, opts...)
@@ -66,23 +69,23 @@ func TestCreateObjectsStoresOVNTLSBeforeStartingTheOperatorInstall(t *testing.T)
 	}
 }
 
-func hostWithRoles(roles ...string) *v1alpha1.Host {
-	return &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Spec: v1alpha1.HostSpec{Roles: roles}}
+func hostWithRoles(roles ...string) *platformv1.Host {
+	return &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Spec: platformv1.HostSpec{Roles: roles}}
 }
 
 func existingHostClient(t *testing.T, funcs interceptor.Funcs) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(hostWithRoles(v1alpha1.RoleWorkload)).WithStatusSubresource(&v1alpha1.Host{}).Build()
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(hostWithRoles(platformv1.RoleWorkload)).WithStatusSubresource(&platformv1.Host{}).Build()
 	return interceptor.NewClient(base, funcs)
 }
 
 func storedRoles(t *testing.T, c client.Client) []string {
 	t.Helper()
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "node-a"}, &host); err != nil {
 		t.Fatal(err)
 	}
@@ -91,11 +94,11 @@ func storedRoles(t *testing.T, c client.Client) []string {
 
 func TestCreateOrUpdateSpecSetsTheDesiredSpecOnAnExistingObject(t *testing.T) {
 	c := existingHostClient(t, interceptor.Funcs{})
-	desired := hostWithRoles(v1alpha1.RoleControlPlane, v1alpha1.RoleWorkload)
-	if err := createOrUpdateSpec(context.Background(), c, desired, func(existing *v1alpha1.Host) { existing.Spec = desired.Spec }); err != nil {
+	desired := hostWithRoles(platformv1.RoleControlPlane, platformv1.RoleWorkload)
+	if err := createOrUpdateSpec(context.Background(), c, desired, func(existing *platformv1.Host) { existing.Spec = desired.Spec }); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedRoles(t, c); !slices.Equal(got, []string{v1alpha1.RoleControlPlane, v1alpha1.RoleWorkload}) {
+	if got := storedRoles(t, c); !slices.Equal(got, []string{platformv1.RoleControlPlane, platformv1.RoleWorkload}) {
 		t.Fatalf("stored roles %v", got)
 	}
 }
@@ -106,21 +109,21 @@ func TestCreateOrUpdateSpecRetriesWhenTheAgentWritesInBetween(t *testing.T) {
 		if err := inner.Get(ctx, key, obj, opts...); err != nil {
 			return err
 		}
-		if _, ok := obj.(*v1alpha1.Host); !ok || gets.Add(1) != 1 {
+		if _, ok := obj.(*platformv1.Host); !ok || gets.Add(1) != 1 {
 			return nil
 		}
-		var agent v1alpha1.Host
+		var agent platformv1.Host
 		if err := inner.Get(ctx, key, &agent); err != nil {
 			return err
 		}
 		agent.Status.KubernetesVersion = "v1.36.3+k0s"
 		return inner.Status().Update(ctx, &agent)
 	}})
-	desired := hostWithRoles(v1alpha1.RoleControlPlane)
-	if err := createOrUpdateSpec(context.Background(), c, desired, func(existing *v1alpha1.Host) { existing.Spec = desired.Spec }); err != nil {
+	desired := hostWithRoles(platformv1.RoleControlPlane)
+	if err := createOrUpdateSpec(context.Background(), c, desired, func(existing *platformv1.Host) { existing.Spec = desired.Spec }); err != nil {
 		t.Fatal(err)
 	}
-	if got := storedRoles(t, c); !slices.Equal(got, []string{v1alpha1.RoleControlPlane}) {
+	if got := storedRoles(t, c); !slices.Equal(got, []string{platformv1.RoleControlPlane}) {
 		t.Fatalf("stored roles %v", got)
 	}
 }
@@ -128,8 +131,8 @@ func TestCreateOrUpdateSpecRetriesWhenTheAgentWritesInBetween(t *testing.T) {
 func storedPasswordHash(t *testing.T, c client.Client, user string) string {
 	t.Helper()
 	ctx := context.Background()
-	var credential v1alpha1.Credential
-	if err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: v1alpha1.CredentialName(user, v1alpha1.MethodPassword)}, &credential); err != nil {
+	var credential iamv1.Credential
+	if err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: iamv1.CredentialName(user, iamv1.MethodPassword)}, &credential); err != nil {
 		t.Fatal(err)
 	}
 	var stored corev1.Secret
@@ -149,7 +152,7 @@ func TestCreateAdminOnce(t *testing.T) {
 	if err != nil || len(password) != 20 {
 		t.Fatalf("password length %d err %v", len(password), err)
 	}
-	var admin v1alpha1.User
+	var admin iamv1.User
 	if err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: "admin"}, &admin); err != nil {
 		t.Fatal(err)
 	}
@@ -175,10 +178,10 @@ func TestCreateAdminRepairsAMissingCredential(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	name := v1alpha1.UserObjectName(v1alpha1.UserAdmin)
-	half := &v1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{v1alpha1.LabelKind: "User", v1alpha1.LabelName: name}},
-		Spec:       v1alpha1.UserSpec{Username: v1alpha1.UserAdmin, DisplayName: "Administrator", Groups: []string{v1alpha1.GroupAdmins}, Methods: []string{v1alpha1.MethodPassword}},
+	name := iamv1.UserObjectName(iamv1.UserAdmin)
+	half := &iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, Labels: map[string]string{commonv1.LabelKind: "User", commonv1.LabelName: name}},
+		Spec:       iamv1.UserSpec{Username: iamv1.UserAdmin, DisplayName: "Administrator", Groups: []string{iamv1.GroupAdmins}, Methods: []string{iamv1.MethodPassword}},
 	}
 	if err := c.Create(ctx, half); err != nil {
 		t.Fatal(err)
@@ -206,7 +209,7 @@ func TestAdminsBindingNamesTheGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	decoder := apimachineryyaml.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
-	var group v1alpha1.Group
+	var group iamv1.Group
 	var binding rbacv1.ClusterRoleBinding
 	for {
 		var doc map[string]any
@@ -231,13 +234,13 @@ func TestAdminsBindingNamesTheGroup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if group.Name != v1alpha1.GroupAdmins || group.Namespace != release.SystemNamespace || group.Spec.Description == "" {
+	if group.Name != iamv1.GroupAdmins || group.Namespace != release.SystemNamespace || group.Spec.Description == "" {
 		t.Fatalf("group %+v", group.ObjectMeta)
 	}
 	if binding.Name != "bedrock-admins" || binding.RoleRef.Kind != "ClusterRole" || binding.RoleRef.Name != "cluster-admin" {
 		t.Fatalf("binding %+v", binding)
 	}
-	if len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "Group" || binding.Subjects[0].Name != v1alpha1.AuthnPrefix+v1alpha1.GroupAdmins || binding.Subjects[0].APIGroup != rbacv1.GroupName {
+	if len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "Group" || binding.Subjects[0].Name != iamv1.AuthnPrefix+iamv1.GroupAdmins || binding.Subjects[0].APIGroup != rbacv1.GroupName {
 		t.Fatalf("subjects %+v", binding.Subjects)
 	}
 }

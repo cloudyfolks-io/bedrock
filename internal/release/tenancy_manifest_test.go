@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -66,68 +67,68 @@ func roleAllows(rules []roleRule, group, resource, verb string) bool {
 }
 
 func TestProjectRolesGrantTheMatrix(t *testing.T) {
-	const bedrock = "bedrock.cloudyfolks.io"
+
 	cases := []struct {
 		role, group, resource, verb string
 		want                        bool
 	}{
-		{"viewer", bedrock, "virtualmachines", "get", true},
-		{"viewer", bedrock, "virtualmachines", "create", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines", "get", true},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines", "create", false},
 		{"viewer", "", "secrets", "get", false},
 		{"viewer", "", "pods/log", "get", true},
-		{"viewer", bedrock, "virtualmachines/start", "update", false},
-		{"viewer", bedrock, "virtualmachines/stop", "update", false},
-		{"viewer", bedrock, "virtualmachines/restart", "update", false},
-		{"viewer", bedrock, "virtualmachines/snapshot", "update", false},
-		{"viewer", bedrock, "virtualmachines/snapshot", "get", false},
-		{"viewer", bedrock, "virtualmachines/console/vnc", "get", false},
-		{"viewer", bedrock, "virtualmachines/console/serial", "get", false},
-		{"viewer", bedrock, "virtualmachines/migrate", "update", false},
-		{"viewer", bedrock, "virtualmachines/migrate", "get", false},
-		{"viewer", bedrock, "images/upload", "create", false},
-		{"viewer", bedrock, "images/upload", "get", false},
-		{"editor", bedrock, "virtualmachines/start", "update", true},
-		{"editor", bedrock, "virtualmachines/stop", "update", true},
-		{"editor", bedrock, "virtualmachines/restart", "update", true},
-		{"editor", bedrock, "virtualmachines/snapshot", "update", true},
-		{"editor", bedrock, "virtualmachines/snapshot", "get", true},
-		{"editor", bedrock, "virtualmachines/console/vnc", "get", true},
-		{"editor", bedrock, "virtualmachines/console/serial", "get", true},
-		{"editor", bedrock, "virtualmachines/migrate", "update", false},
-		{"editor", bedrock, "virtualmachines/migrate", "get", false},
-		{"editor", bedrock, "images/upload", "create", true},
-		{"editor", bedrock, "images/upload", "get", false},
-		{"owner", bedrock, "virtualmachines/start", "update", true},
-		{"owner", bedrock, "virtualmachines/stop", "update", true},
-		{"owner", bedrock, "virtualmachines/restart", "update", true},
-		{"owner", bedrock, "virtualmachines/snapshot", "update", true},
-		{"owner", bedrock, "virtualmachines/snapshot", "get", true},
-		{"owner", bedrock, "virtualmachines/console/vnc", "get", true},
-		{"owner", bedrock, "virtualmachines/console/serial", "get", true},
-		{"owner", bedrock, "virtualmachines/migrate", "update", false},
-		{"owner", bedrock, "virtualmachines/migrate", "get", false},
-		{"owner", bedrock, "images/upload", "create", true},
-		{"owner", bedrock, "images/upload", "get", false},
-		{"viewer", bedrock, "virtualmachines/start", "update", false},
-		{"viewer", bedrock, "virtualmachines/console/vnc", "get", false},
-		{"viewer", bedrock, "images/upload", "create", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/start", "update", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/stop", "update", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/restart", "update", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/snapshot", "update", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/snapshot", "get", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/console/vnc", "get", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/console/serial", "get", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/migrate", "update", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/migrate", "get", false},
+		{"viewer", "compute.cloudyfolks.io", "images/upload", "create", false},
+		{"viewer", "compute.cloudyfolks.io", "images/upload", "get", false},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/start", "update", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/stop", "update", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/restart", "update", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/snapshot", "update", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/snapshot", "get", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/console/vnc", "get", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/console/serial", "get", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/migrate", "update", false},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/migrate", "get", false},
+		{"editor", "compute.cloudyfolks.io", "images/upload", "create", true},
+		{"editor", "compute.cloudyfolks.io", "images/upload", "get", false},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/start", "update", true},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/stop", "update", true},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/restart", "update", true},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/snapshot", "update", true},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/snapshot", "get", true},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/console/vnc", "get", true},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/console/serial", "get", true},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/migrate", "update", false},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/migrate", "get", false},
+		{"owner", "compute.cloudyfolks.io", "images/upload", "create", true},
+		{"owner", "compute.cloudyfolks.io", "images/upload", "get", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/start", "update", false},
+		{"viewer", "compute.cloudyfolks.io", "virtualmachines/console/vnc", "get", false},
+		{"viewer", "compute.cloudyfolks.io", "images/upload", "create", false},
 		{"editor", "apps", "deployments", "create", true},
 		{"editor", "", "secrets", "get", true},
 		{"editor", "", "secrets", "create", true},
 		{"editor", "", "pods/exec", "create", true},
-		{"editor", bedrock, "virtualmachines/start", "update", true},
-		{"editor", bedrock, "images/upload", "create", true},
-		{"editor", bedrock, "virtualmachines/console/vnc", "get", true},
-		{"editor", bedrock, "virtualmachines/console/serial", "get", true},
-		{"editor", bedrock, "virtualmachines/snapshot", "get", true},
-		{"editor", bedrock, "virtualmachines/console/vnc", "update", false},
-		{"editor", bedrock, "virtualmachines/migrate", "update", false},
-		{"owner", bedrock, "virtualmachines/migrate", "update", false},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/start", "update", true},
+		{"editor", "compute.cloudyfolks.io", "images/upload", "create", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/console/vnc", "get", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/console/serial", "get", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/snapshot", "get", true},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/console/vnc", "update", false},
+		{"editor", "compute.cloudyfolks.io", "virtualmachines/migrate", "update", false},
+		{"owner", "compute.cloudyfolks.io", "virtualmachines/migrate", "update", false},
 		{"editor", "", "pods", "deletecollection", false},
 		{"editor", "networking.k8s.io", "networkpolicies", "create", false},
 		{"owner", "", "pods", "deletecollection", true},
 		{"owner", "networking.k8s.io", "networkpolicies", "create", true},
-		{"owner", bedrock, "volumes", "delete", true},
+		{"owner", "storage.cloudyfolks.io", "volumes", "delete", true},
 	}
 	roles := projectRoles(t)
 	for _, c := range cases {
@@ -138,7 +139,7 @@ func TestProjectRolesGrantTheMatrix(t *testing.T) {
 }
 
 func TestProjectRolesUseOnlyTheAllowedGroups(t *testing.T) {
-	allowed := []string{"", "apps", "networking.k8s.io", "aaq.kubevirt.io", "bedrock.cloudyfolks.io"}
+	allowed := append(bedrockapi.Groups(), "", "apps", "networking.k8s.io", "aaq.kubevirt.io")
 	for name, rules := range projectRoles(t) {
 		for _, rule := range rules {
 			if len(rule.names) != 0 {
@@ -173,7 +174,7 @@ func TestProjectRolesGrantNothingOnVirtualizationGroups(t *testing.T) {
 
 func namespacedBedrockPlurals(t *testing.T) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "..", "manifests", "00-crds", "bedrock.cloudyfolks.io_*.yaml"))
+	files, err := filepath.Glob(filepath.Join("..", "..", "manifests", "00-crds", "*.cloudyfolks.io_*.yaml"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no CRD files: %v", err)
 	}
@@ -197,7 +198,7 @@ func namespacedBedrockPlurals(t *testing.T) []string {
 }
 
 func TestProjectRolesCoverEveryTenantKind(t *testing.T) {
-	const bedrock = "bedrock.cloudyfolks.io"
+
 	roles := projectRoles(t)
 	for _, plural := range namespacedBedrockPlurals(t) {
 		if slices.Contains(platformPlurals, plural) {
@@ -209,7 +210,7 @@ func TestProjectRolesCoverEveryTenantKind(t *testing.T) {
 			{"owner", "deletecollection"},
 		}
 		for _, w := range wanted {
-			if !roleAllows(roles["bedrock-project-"+w.role], bedrock, plural, w.verb) {
+			if !roleAllows(roles["bedrock-project-"+w.role], bedrockapi.GroupVersionOfResource(plural).Group, plural, w.verb) {
 				t.Errorf("%s lacks %s on %s: add %s to the project roles or to platformPlurals", w.role, w.verb, plural, plural)
 			}
 		}

@@ -38,7 +38,7 @@ addons_no_legacy_runtime() {
   for crd in clusters.postgresql.cnpg.io objectstores.barmancloud.cnpg.io perconaservermysqls.ps.percona.com; do
     expect_refused NotFound kubectl get crd "$crd"
   done
-  versions=$(kubectl get databaseversions.bedrock.cloudyfolks.io -o name) || return 1
+  versions=$(kubectl get databaseversions.database.cloudyfolks.io -o name) || return 1
   expect_equal "" "$versions" "database version seeds"
 }
 

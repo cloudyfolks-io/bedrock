@@ -15,7 +15,7 @@ const windowsFirmware: Firmware = { uefi: true, secureBoot: false, tpm: true };
 export function IsoStep({ values, set, data, errors }: StepProps<IsoValues>) {
   const { t } = useLingui();
   const [uploading, setUploading] = useState(false);
-  const check = { group: "bedrock.cloudyfolks.io", resource: "images", namespace: data.namespace };
+  const check = { group: "compute.cloudyfolks.io", resource: "images", namespace: data.namespace };
   const permissions = useCans([{ ...check, verb: "create" }, { ...check, verb: "create", subresource: "upload" }, { ...check, verb: "get" }]);
   const canUpload = permissions.every((permission) => permission === "allowed");
   const isos = readyIsos(data.images);

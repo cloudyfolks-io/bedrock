@@ -11,27 +11,27 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-func storageInput(hosts []v1alpha1.Host, replicas string) AddonInput {
+func storageInput(hosts []platformv1.Host, replicas string) AddonInput {
 	bundle := release.Bundle{}
 	bundle.Spec.Version = "v0.1.0-test"
-	bundle.Spec.Components = []v1alpha1.ReleaseComponent{{Name: "rook", Version: "1.21.0", Image: "quay.io/ceph/ceph:v20.2.4"}}
+	bundle.Spec.Components = []platformv1.ReleaseComponent{{Name: "rook", Version: "1.21.0", Image: "quay.io/ceph/ceph:v20.2.4"}}
 	return AddonInput{Hosts: hosts, Settings: map[string]string{"storage.replicas": replicas}, Bundle: bundle}
 }
 
 // osdHost is a host whose agent found every device clean.
-func osdHost(name string, devices ...string) v1alpha1.Host {
-	host := v1alpha1.Host{}
+func osdHost(name string, devices ...string) platformv1.Host {
+	host := platformv1.Host{}
 	host.Name = name
-	host.Spec.Roles = []string{v1alpha1.RoleControlPlane, v1alpha1.RoleCephOSD}
+	host.Spec.Roles = []string{platformv1.RoleControlPlane, platformv1.RoleCephOSD}
 	host.Spec.Storage.Devices = devices
 	if len(devices) > 0 {
-		host.Status.Storage = &v1alpha1.HostStorageStatus{}
+		host.Status.Storage = &platformv1.HostStorageStatus{}
 		for _, device := range devices {
-			host.Status.Storage.Devices = append(host.Status.Storage.Devices, v1alpha1.DeviceProbe{Path: device, Block: true, ProbedAt: metav1.NewTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))})
+			host.Status.Storage.Devices = append(host.Status.Storage.Devices, platformv1.DeviceProbe{Path: device, Block: true, ProbedAt: metav1.NewTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))})
 		}
 	}
 	return host
@@ -49,8 +49,8 @@ func findObject(objects []*unstructured.Unstructured, kind, name string) *unstru
 func TestRenderStorageSkipsWithoutDevices(t *testing.T) {
 	plain := osdHost("a")
 	worker := osdHost("b", "/dev/sdb")
-	worker.Spec.Roles = []string{v1alpha1.RoleWorkload}
-	out, err := RenderStorage(storageInput([]v1alpha1.Host{plain, worker}, "1"))
+	worker.Spec.Roles = []string{platformv1.RoleWorkload}
+	out, err := RenderStorage(storageInput([]platformv1.Host{plain, worker}, "1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestRenderStorageSkipsWithoutDevices(t *testing.T) {
 }
 
 func TestRenderStorageSingleNode(t *testing.T) {
-	out, err := RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb", "/dev/sdc")}, "1"))
+	out, err := RenderStorage(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb", "/dev/sdc")}, "1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestRenderStorageSingleNode(t *testing.T) {
 }
 
 func TestRenderStorageThreeNodes(t *testing.T) {
-	hosts := []v1alpha1.Host{osdHost("c", "/dev/sdb"), osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb")}
+	hosts := []platformv1.Host{osdHost("c", "/dev/sdb"), osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb")}
 	out, err := RenderStorage(storageInput(hosts, "3"))
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestRenderStorageThreeNodes(t *testing.T) {
 }
 
 func TestRenderStorageSingleNodeManagesNoPodBudgets(t *testing.T) {
-	out, err := RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"))
+	out, err := RenderStorage(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestRenderStorageSingleNodeManagesNoPodBudgets(t *testing.T) {
 
 func TestStorageWaitsForObjectGatewayReplicas(t *testing.T) {
 	fresh := storageInput(adoptHosts(), "3")
-	adopted := adoptInput(v1alpha1.ReasonAdopted)
+	adopted := adoptInput(platformv1.ReasonAdopted)
 	for _, input := range []AddonInput{fresh, adopted} {
 		out, err := RenderStorage(input)
 		if err != nil {
@@ -206,7 +206,7 @@ func TestStorageWaitsForObjectGatewayReplicas(t *testing.T) {
 }
 
 func TestRenderStorageKeepsHostFailureDomain(t *testing.T) {
-	out, err := RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb")}, "3"))
+	out, err := RenderStorage(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb")}, "3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestRenderStorageKeepsHostFailureDomain(t *testing.T) {
 }
 
 func TestRenderStorageTopologyDoesNotShrink(t *testing.T) {
-	hosts := []v1alpha1.Host{osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb"), osdHost("c", "/dev/sdb")}
+	hosts := []platformv1.Host{osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb"), osdHost("c", "/dev/sdb")}
 	grown, err := RenderStorage(storageInput(hosts, "3"))
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +250,7 @@ func TestRenderStorageTopologyDoesNotShrink(t *testing.T) {
 }
 
 func TestRenderStorageRequiresCephImage(t *testing.T) {
-	in := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1")
+	in := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1")
 	in.Bundle.Spec.Components = nil
 	if _, err := RenderStorage(in); err == nil {
 		t.Fatal("missing ceph image must fail")
@@ -258,14 +258,14 @@ func TestRenderStorageRequiresCephImage(t *testing.T) {
 }
 
 func TestRenderStorageRejectsInvalidReplicas(t *testing.T) {
-	in := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "not-a-number")
+	in := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "not-a-number")
 	if _, err := RenderStorage(in); err == nil {
 		t.Fatal("invalid storage.replicas must fail")
 	}
 }
 
 func TestRenderStorageIsPure(t *testing.T) {
-	in := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1")
+	in := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1")
 	first, _ := RenderStorage(in)
 	findObject(first.Objects, "CephCluster", "rook-ceph").Object["spec"] = "changed"
 	second, _ := RenderStorage(in)
@@ -339,8 +339,8 @@ func TestCephGateCountsOSDsOfEveryVersion(t *testing.T) {
 
 func TestRenderStorageGateWantsAnOSDPerDevice(t *testing.T) {
 	storageOnly := osdHost("c", "/dev/sdb")
-	storageOnly.Spec.Roles = []string{v1alpha1.RoleWorkload}
-	hosts := []v1alpha1.Host{osdHost("a", "/dev/sdb", "/dev/sdc"), osdHost("b", "/dev/sdb"), storageOnly, osdHost("d")}
+	storageOnly.Spec.Roles = []string{platformv1.RoleWorkload}
+	hosts := []platformv1.Host{osdHost("a", "/dev/sdb", "/dev/sdc"), osdHost("b", "/dev/sdb"), storageOnly, osdHost("d")}
 	out, err := RenderStorage(storageInput(hosts, "3"))
 	if err != nil {
 		t.Fatal(err)
@@ -357,14 +357,14 @@ func TestRenderStorageGateWantsAnOSDPerDevice(t *testing.T) {
 func TestRenderStorageIncludesTheObjectStore(t *testing.T) {
 	cases := []struct {
 		name      string
-		hosts     []v1alpha1.Host
+		hosts     []platformv1.Host
 		replicas  string
 		size      int64
 		safe      bool
 		instances int64
 	}{
-		{"single", []v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1", 1, false, 1},
-		{"pair", []v1alpha1.Host{osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb")}, "3", 3, true, 2},
+		{"single", []platformv1.Host{osdHost("a", "/dev/sdb")}, "1", 1, false, 1},
+		{"pair", []platformv1.Host{osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb")}, "3", 3, true, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -409,8 +409,8 @@ func TestRenderStorageIncludesTheObjectStore(t *testing.T) {
 // on different hosts; with two it is a preference, so a drain of one host
 // does not leave one Pending.
 func TestRenderStorageSpreadsTheMetadataServersAndTheGateways(t *testing.T) {
-	hostList := func(n int) []v1alpha1.Host {
-		var hosts []v1alpha1.Host
+	hostList := func(n int) []platformv1.Host {
+		var hosts []platformv1.Host
 		for i := range n {
 			hosts = append(hosts, osdHost(string(rune('a'+i)), "/dev/sdb"))
 		}
@@ -461,7 +461,7 @@ func TestRenderStorageSpreadsTheMetadataServersAndTheGateways(t *testing.T) {
 }
 
 func TestRenderStorageIncludesTheBucketClass(t *testing.T) {
-	out, err := RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"))
+	out, err := RenderStorage(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestRenderStorageIncludesTheBucketClass(t *testing.T) {
 }
 
 func TestRenderStorageKeepsTheOtherObjects(t *testing.T) {
-	out, err := RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"))
+	out, err := RenderStorage(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -558,7 +558,7 @@ func withCipher(in AddonInput, cipher string) AddonInput {
 
 func TestRenderStorageMutesOnlyWarningsThatReplicasExplain(t *testing.T) {
 	policies := func(replicas string) map[string]string {
-		return authPolicies(t, withCipher(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, replicas), "aes256k"))
+		return authPolicies(t, withCipher(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, replicas), "aes256k"))
 	}
 	want := map[string]string{
 		"AUTH_EMERGENCY_CIPHERS_SET":    "unmute",
@@ -578,7 +578,7 @@ func TestRenderStorageMutesOnlyWarningsThatReplicasExplain(t *testing.T) {
 }
 
 func TestRenderStorageAesModeKeepsTheKeysOfRook120(t *testing.T) {
-	in := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "3")
+	in := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "3")
 	out, err := RenderStorage(in)
 	if err != nil {
 		t.Fatal(err)
@@ -595,7 +595,7 @@ func TestRenderStorageAesModeKeepsTheKeysOfRook120(t *testing.T) {
 }
 
 func TestRenderStorageGivesTheAes256kCephxBlockToANewCluster(t *testing.T) {
-	out, err := RenderStorage(withCipher(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"), "aes256k"))
+	out, err := RenderStorage(withCipher(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"), "aes256k"))
 	if err != nil {
 		t.Fatal(err)
 	}

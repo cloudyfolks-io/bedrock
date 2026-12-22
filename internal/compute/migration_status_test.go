@@ -7,7 +7,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func migrationObject(namespace, name, vmi, phase, failure string, created time.Time) unstructured.Unstructured {
@@ -25,11 +25,11 @@ func migrationObject(namespace, name, vmi, phase, failure string, created time.T
 }
 
 func TestLatestMigration(t *testing.T) {
-	vm := v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-web", Name: "web-1"}}
+	vm := computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-web", Name: "web-1"}}
 	base := time.Date(2026, 10, 19, 10, 0, 0, 0, time.UTC)
 	cases := map[string]struct {
 		items []unstructured.Unstructured
-		want  *v1alpha1.VMMigration
+		want  *computev1.VMMigration
 	}{
 		"none": {},
 		"newest of the VM wins": {
@@ -37,39 +37,39 @@ func TestLatestMigration(t *testing.T) {
 				migrationObject("acme-web", "old", "web-1", "Succeeded", "", base),
 				migrationObject("acme-web", "new", "web-1", "Running", "", base.Add(time.Minute)),
 			},
-			want: &v1alpha1.VMMigration{Name: "new", Phase: "Running", StartedAt: &metav1.Time{Time: base.Add(time.Minute)}},
+			want: &computev1.VMMigration{Name: "new", Phase: "Running", StartedAt: &metav1.Time{Time: base.Add(time.Minute)}},
 		},
 		"another VM is ignored": {
 			items: []unstructured.Unstructured{
 				migrationObject("acme-web", "mine", "web-1", "Succeeded", "", base),
 				migrationObject("acme-web", "theirs", "web-2", "Running", "", base.Add(time.Hour)),
 			},
-			want: &v1alpha1.VMMigration{Name: "mine", Phase: "Succeeded", StartedAt: &metav1.Time{Time: base}},
+			want: &computev1.VMMigration{Name: "mine", Phase: "Succeeded", StartedAt: &metav1.Time{Time: base}},
 		},
 		"another namespace is ignored": {
 			items: []unstructured.Unstructured{
 				migrationObject("acme-web", "mine", "web-1", "Succeeded", "", base),
 				migrationObject("acme-db", "theirs", "web-1", "Running", "", base.Add(time.Hour)),
 			},
-			want: &v1alpha1.VMMigration{Name: "mine", Phase: "Succeeded", StartedAt: &metav1.Time{Time: base}},
+			want: &computev1.VMMigration{Name: "mine", Phase: "Succeeded", StartedAt: &metav1.Time{Time: base}},
 		},
 		"only a foreign one gives nothing": {
 			items: []unstructured.Unstructured{migrationObject("acme-db", "theirs", "web-1", "Running", "", base)},
 		},
 		"failure carries the reason": {
 			items: []unstructured.Unstructured{migrationObject("acme-web", "bad", "web-1", "Failed", "no space on the target", base)},
-			want:  &v1alpha1.VMMigration{Name: "bad", Phase: "Failed", StartedAt: &metav1.Time{Time: base}, Message: "no space on the target"},
+			want:  &computev1.VMMigration{Name: "bad", Phase: "Failed", StartedAt: &metav1.Time{Time: base}, Message: "no space on the target"},
 		},
 		"empty phase is pending": {
 			items: []unstructured.Unstructured{migrationObject("acme-web", "fresh", "web-1", "", "", base)},
-			want:  &v1alpha1.VMMigration{Name: "fresh", Phase: "Pending", StartedAt: &metav1.Time{Time: base}},
+			want:  &computev1.VMMigration{Name: "fresh", Phase: "Pending", StartedAt: &metav1.Time{Time: base}},
 		},
 		"same time picks the later name": {
 			items: []unstructured.Unstructured{
 				migrationObject("acme-web", "a", "web-1", "Succeeded", "", base),
 				migrationObject("acme-web", "b", "web-1", "Failed", "", base),
 			},
-			want: &v1alpha1.VMMigration{Name: "b", Phase: "Failed", StartedAt: &metav1.Time{Time: base}},
+			want: &computev1.VMMigration{Name: "b", Phase: "Failed", StartedAt: &metav1.Time{Time: base}},
 		},
 	}
 	for label, tc := range cases {

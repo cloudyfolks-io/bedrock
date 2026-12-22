@@ -18,7 +18,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/target"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -167,7 +168,7 @@ func (r *OffsiteReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl
 	spec := OffsiteSpec{Image: image, Schedule: schedule, Source: cfg.BackupBucket, Target: tgt, HasCA: len(creds.Data["ca.crt"]) > 0}
 	objects := append([]runtime.Object{OffsiteSecret(creds.Data["access-key-id"], creds.Data["secret-access-key"], creds.Data["ca.crt"])}, OffsiteObjects(spec)...)
 	for _, obj := range objects {
-		if err := ssa.Apply(ctx, r.Client, obj, v1alpha1.DatabaseFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, obj, databasev1.DatabaseFieldManager); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -196,7 +197,7 @@ func rcloneImage(images []string) (string, bool) {
 }
 
 func offsiteSetting(ctx context.Context, c client.Reader, key string) (string, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := c.Get(ctx, client.ObjectKey{Name: key}, &setting)
 	if client.IgnoreNotFound(err) != nil {
 		return "", err
@@ -221,6 +222,6 @@ var offsiteRequest = []reconcile.Request{{NamespacedName: types.NamespacedName{N
 func (r *OffsiteReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("database-offsite").
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request { return offsiteRequest }), builder.WithPredicates(predicate.NewPredicateFuncs(offsiteSettingName))).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request { return offsiteRequest }), builder.WithPredicates(predicate.NewPredicateFuncs(offsiteSettingName))).
 		Complete(r)
 }

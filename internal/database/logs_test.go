@@ -15,7 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/proxy"
 )
 
@@ -54,10 +55,10 @@ func logsClient(t *testing.T, engineName string, objects ...client.Object) clien
 	t.Helper()
 	scheme := runtime.NewScheme()
 	must(t, corev1.AddToScheme(scheme))
-	must(t, v1alpha1.AddToScheme(scheme))
-	db := &v1alpha1.Database{
+	must(t, bedrockapi.AddToScheme(scheme))
+	db := &databasev1.Database{
 		ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: "acme-web", UID: types.UID("uid-1")},
-		Spec:       v1alpha1.DatabaseSpec{Engine: engineName, Version: "17", Class: "small", StorageGi: 10},
+		Spec:       databasev1.DatabaseSpec{Engine: engineName, Version: "17", Class: "small", StorageGi: 10},
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, db)...).Build()
 }
@@ -71,14 +72,14 @@ func callLogs(handler proxy.SubresourceHandler, c client.Client, name, method, q
 
 func TestLogsReadTheEngineContainerOfThePrimaryPod(t *testing.T) {
 	cases := map[string]string{
-		v1alpha1.DatabaseEnginePostgreSQL: "postgres",
-		v1alpha1.DatabaseEngineMySQL:      "mysql",
-		v1alpha1.DatabaseEngineValkey:     "valkey",
+		databasev1.DatabaseEnginePostgreSQL: "postgres",
+		databasev1.DatabaseEngineMySQL:      "mysql",
+		databasev1.DatabaseEngineValkey:     "valkey",
 	}
 	for kind, container := range cases {
 		recorder := &logRecorder{body: "line one\nline two\n"}
 		pod := logPod("uid-1-1", "db-uid-1", true)
-		if kind == v1alpha1.DatabaseEngineMySQL {
+		if kind == databasev1.DatabaseEngineMySQL {
 			pod.Labels = map[string]string{"app.kubernetes.io/instance": "db-uid-1", "app.kubernetes.io/component": "database", "mysql.percona.com/primary": "true"}
 		}
 		response := callLogs(Logs(recorder.source), logsClient(t, kind, pod), "orders", http.MethodGet, "")
@@ -185,7 +186,7 @@ func TestRegisterLogsAddsTheLogsSubresourceOfDatabases(t *testing.T) {
 
 func TestProxyRulesReadDatabases(t *testing.T) {
 	rules := ProxyRules()
-	if len(rules) != 1 || rules[0].APIGroups[0] != "bedrock.cloudyfolks.io" || rules[0].Resources[0] != "databases" || len(rules[0].Verbs) != 1 || rules[0].Verbs[0] != "get" {
+	if len(rules) != 1 || rules[0].APIGroups[0] != "database.cloudyfolks.io" || rules[0].Resources[0] != "databases" || len(rules[0].Verbs) != 1 || rules[0].Verbs[0] != "get" {
 		t.Fatalf("rules %+v", rules)
 	}
 }

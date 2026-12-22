@@ -4,19 +4,19 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
-func group(name string, members []string, requireSecondFactor bool) v1alpha1.Group {
-	g := v1alpha1.Group{Spec: v1alpha1.GroupSpec{Members: members, RequireSecondFactor: requireSecondFactor}}
+func group(name string, members []string, requireSecondFactor bool) iamv1.Group {
+	g := iamv1.Group{Spec: iamv1.GroupSpec{Members: members, RequireSecondFactor: requireSecondFactor}}
 	g.Name = name
 	return g
 }
 
 func TestEffectiveGroups(t *testing.T) {
-	user := v1alpha1.User{Spec: v1alpha1.UserSpec{Groups: []string{"editors", "editors"}}}
+	user := iamv1.User{Spec: iamv1.UserSpec{Groups: []string{"editors", "editors"}}}
 	user.Name = "alice"
-	groups := []v1alpha1.Group{
+	groups := []iamv1.Group{
 		group("editors", nil, false),
 		group("viewers", []string{"alice"}, false),
 		group("billing", []string{"bob"}, false),
@@ -29,17 +29,17 @@ func TestEffectiveGroups(t *testing.T) {
 }
 
 func TestSecondFactorRequired(t *testing.T) {
-	user := v1alpha1.User{Spec: v1alpha1.UserSpec{Groups: []string{"staff"}}}
+	user := iamv1.User{Spec: iamv1.UserSpec{Groups: []string{"staff"}}}
 	user.Name = "alice"
-	requiringGroups := []v1alpha1.Group{group("staff", nil, true)}
-	plainGroups := []v1alpha1.Group{group("staff", nil, false)}
-	requiringClient := v1alpha1.OAuthClient{Spec: v1alpha1.OAuthClientSpec{RequireSecondFactor: true}}
-	plainClient := v1alpha1.OAuthClient{}
+	requiringGroups := []iamv1.Group{group("staff", nil, true)}
+	plainGroups := []iamv1.Group{group("staff", nil, false)}
+	requiringClient := iamv1.OAuthClient{Spec: iamv1.OAuthClientSpec{RequireSecondFactor: true}}
+	plainClient := iamv1.OAuthClient{}
 	cases := []struct {
 		name     string
 		settings Settings
-		groups   []v1alpha1.Group
-		client   v1alpha1.OAuthClient
+		groups   []iamv1.Group
+		client   iamv1.OAuthClient
 		want     bool
 	}{
 		{"setting forces it", Settings{RequireSecondFactor: true}, plainGroups, plainClient, true},
@@ -78,7 +78,7 @@ func TestSecondFactorSatisfied(t *testing.T) {
 }
 
 func TestMapGroups(t *testing.T) {
-	mapping := []v1alpha1.GroupMapping{
+	mapping := []iamv1.GroupMapping{
 		{External: "CN=Ops", Group: "operators"},
 		{External: "CN=Dev", Group: "developers"},
 		{External: "CN=QA", Group: "developers"},

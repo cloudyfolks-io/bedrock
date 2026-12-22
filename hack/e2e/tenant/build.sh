@@ -4,7 +4,7 @@ build_git_secret=build-git
 build_manifest() {
   local name=$1 type=$2 push=$3 size=${4:-} subnet=${5-default}
   cat <<BUILD
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Build
 metadata:
   name: $name
@@ -115,7 +115,7 @@ build_managed_egress() {
 }
 
 build_logs_url() {
-  echo "https://api.$HOST/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/builds/$1/logs"
+  echo "https://api.$HOST/apis/compute.cloudyfolks.io/v1alpha1/namespaces/$NS/builds/$1/logs"
 }
 
 build_logs_through_proxy() {
@@ -168,7 +168,7 @@ build_immutable() {
 
 build_cleanup() {
   kubectl -n "$NS" delete build --all
-  wait_empty 120 -n "$NS" get builds.bedrock.cloudyfolks.io
+  wait_empty 120 -n "$NS" get builds.compute.cloudyfolks.io
   wait_empty 120 -n "$NS" get jobs,configmaps,pods -l bedrock.cloudyfolks.io/kind=Build
   expect_equal "" "$(kubectl -n "$NS" get secrets -l bedrock.cloudyfolks.io/kind=Build -o name)" "no secret made for a build"
   kubectl -n "$NS" get secret "$build_push_secret" "$build_git_secret" build-wrong-type

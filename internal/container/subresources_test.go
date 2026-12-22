@@ -20,7 +20,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func podNamed(name string, ready bool) corev1.Pod {
@@ -526,7 +526,7 @@ func TestRestartStampsTheContainer(t *testing.T) {
 		t.Fatalf("%d %s", resp.StatusCode, body)
 	}
 	got := getContainer(t, c, ns, "web")
-	if got.Annotations[v1alpha1.AnnotationRestartedAt] != "2026-10-19T12:00:00Z" {
+	if got.Annotations[computev1.AnnotationRestartedAt] != "2026-10-19T12:00:00Z" {
 		t.Fatalf("annotations %v", got.Annotations)
 	}
 	if code, _ := get(t, server.URL); code != http.StatusMethodNotAllowed {

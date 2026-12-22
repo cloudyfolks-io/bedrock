@@ -24,7 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -35,7 +36,7 @@ const (
 	launcherPodLabel  = "vm.kubevirt.io/name"
 )
 
-type GuestInfoFunc func(ctx context.Context, namespace, name string) (v1alpha1.VMGuestAgent, error)
+type GuestInfoFunc func(ctx context.Context, namespace, name string) (computev1.VMGuestAgent, error)
 
 type VirtualMachineReconciler struct {
 	Client    client.Client
@@ -52,7 +53,7 @@ type outcome struct {
 }
 
 func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var vm v1alpha1.VirtualMachine
+	var vm computev1.VirtualMachine
 	if err := r.Client.Get(ctx, req.NamespacedName, &vm); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -68,7 +69,7 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 	expiring := false
-	if _, held := v1alpha1.RestoreHolder(&vm); !held {
+	if _, held := commonv1.RestoreHolder(&vm); !held {
 		expiring, err = r.pruneSnapshots(ctx, vm)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -86,20 +87,20 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{RequeueAfter: requeueAfter(vm, done, obs, expiring)}, nil
 }
 
-func requeueAfter(vm v1alpha1.VirtualMachine, done outcome, obs observation, expiring bool) time.Duration {
+func requeueAfter(vm computev1.VirtualMachine, done outcome, obs observation, expiring bool) time.Duration {
 	if done.RequeueAfter > 0 {
 		return done.RequeueAfter
 	}
-	if awaitsPinnedAddress(vm, obs) || obs.Gated && obs.KubeVirt.Unplaced == nil && obs.Phase == v1alpha1.VMPhaseStarting {
+	if awaitsPinnedAddress(vm, obs) || obs.Gated && obs.KubeVirt.Unplaced == nil && obs.Phase == computev1.VMPhaseStarting {
 		return applyFailureRetry
 	}
-	if expiring || obs.Phase == v1alpha1.VMPhaseRunning || obs.Phase == v1alpha1.VMPhaseMigrating {
+	if expiring || obs.Phase == computev1.VMPhaseRunning || obs.Phase == computev1.VMPhaseMigrating {
 		return observeInterval
 	}
 	return 0
 }
 
-func (r *VirtualMachineReconciler) converge(ctx context.Context, vm v1alpha1.VirtualMachine) (outcome, error) {
+func (r *VirtualMachineReconciler) converge(ctx context.Context, vm computev1.VirtualMachine) (outcome, error) {
 	var ns corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: vm.Namespace}, &ns); err != nil {
 		return outcome{}, err
@@ -108,7 +109,7 @@ func (r *VirtualMachineReconciler) converge(ctx context.Context, vm v1alpha1.Vir
 	if !ok {
 		return outcome{Gate: gateOf(ReasonNotInProject, "the namespace is not a project namespace")}, nil
 	}
-	if holder, held := v1alpha1.RestoreHolder(&vm); held {
+	if holder, held := commonv1.RestoreHolder(&vm); held {
 		return outcome{Gate: gateOf(ReasonRestoreInProgress, "the restore %q holds the virtual machine", holder)}, nil
 	}
 	if issues := ValidateVirtualMachine(vm); len(issues) > 0 {
@@ -166,7 +167,7 @@ func (r *VirtualMachineReconciler) applyRendered(ctx context.Context, in RenderI
 	if err := guardOwnership(ctx, r.Client, schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, rendered.Secret); err != nil {
 		return err
 	}
-	if err := ssa.Apply(ctx, r.Client, rendered.Secret, v1alpha1.ComputeFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, rendered.Secret, computev1.ComputeFieldManager); err != nil {
 		return fmt.Errorf("apply the cloud-init secret: %w", err)
 	}
 	claims := slices.Clone(rendered.CDROMClaims)
@@ -186,7 +187,7 @@ func (r *VirtualMachineReconciler) applyRendered(ctx context.Context, in RenderI
 	if err := guardOwnership(ctx, r.Client, kubeVirtVMGVK, rendered.VirtualMachine); err != nil {
 		return err
 	}
-	if err := ssa.Apply(ctx, r.Client, rendered.VirtualMachine, v1alpha1.ComputeFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, rendered.VirtualMachine, computev1.ComputeFieldManager); err != nil {
 		return fmt.Errorf("apply the KubeVirt virtual machine: %w", err)
 	}
 	for _, claim := range claims {
@@ -210,11 +211,11 @@ func controllerUID(obj metav1.Object) types.UID {
 	return ""
 }
 
-var identityLabels = []string{v1alpha1.LabelKind, v1alpha1.LabelName, v1alpha1.LabelTenant, v1alpha1.LabelProject}
+var identityLabels = []string{commonv1.LabelKind, commonv1.LabelName, commonv1.LabelTenant, commonv1.LabelProject}
 
 func isOrphanOf(existing, desired metav1.Object) bool {
 	want := desired.GetLabels()
-	if want[v1alpha1.LabelKind] == "" || controllerUID(existing) != "" {
+	if want[commonv1.LabelKind] == "" || controllerUID(existing) != "" {
 		return false
 	}
 	for _, key := range identityLabels {
@@ -241,7 +242,7 @@ func adoptOrphan(ctx context.Context, c client.Client, existing, desired *unstru
 	if err != nil {
 		return err
 	}
-	return c.Patch(ctx, existing, patch, client.FieldOwner(v1alpha1.ComputeFieldManager))
+	return c.Patch(ctx, existing, patch, client.FieldOwner(computev1.ComputeFieldManager))
 }
 
 func guardOwnership(ctx context.Context, c client.Client, gvk schema.GroupVersionKind, desired metav1.Object) error {
@@ -268,7 +269,7 @@ func createIfAbsent(ctx context.Context, c client.Client, obj *unstructured.Unst
 	if !apierrors.IsNotFound(err) {
 		return err
 	}
-	err = c.Create(ctx, obj.DeepCopy(), client.FieldOwner(v1alpha1.ComputeFieldManager))
+	err = c.Create(ctx, obj.DeepCopy(), client.FieldOwner(computev1.ComputeFieldManager))
 	if !apierrors.IsAlreadyExists(err) {
 		return err
 	}
@@ -304,7 +305,7 @@ func growClaim(ctx context.Context, c client.Client, namespace, name string, siz
 	if err != nil {
 		return err
 	}
-	return c.Patch(ctx, &pvc, patch, client.FieldOwner(v1alpha1.ComputeFieldManager))
+	return c.Patch(ctx, &pvc, patch, client.FieldOwner(computev1.ComputeFieldManager))
 }
 
 func missingLabels(have, want map[string]string) map[string]any {
@@ -330,10 +331,10 @@ func labelClaim(ctx context.Context, c client.Client, namespace, name string, la
 	if err != nil {
 		return err
 	}
-	return c.Patch(ctx, &pvc, patch, client.FieldOwner(v1alpha1.ComputeFieldManager))
+	return c.Patch(ctx, &pvc, patch, client.FieldOwner(computev1.ComputeFieldManager))
 }
 
-func (r *VirtualMachineReconciler) syncLauncherPods(ctx context.Context, vm v1alpha1.VirtualMachine, nics []NIC) error {
+func (r *VirtualMachineReconciler) syncLauncherPods(ctx context.Context, vm computev1.VirtualMachine, nics []NIC) error {
 	var pods corev1.PodList
 	if err := r.Client.List(ctx, &pods, client.InNamespace(vm.Namespace), client.MatchingLabels{launcherPodLabel: vm.Name}); err != nil {
 		return err
@@ -353,7 +354,7 @@ func (r *VirtualMachineReconciler) syncLauncherPods(ctx context.Context, vm v1al
 		if err != nil {
 			return err
 		}
-		if err := r.Client.Patch(ctx, pod, patch, client.FieldOwner(v1alpha1.ComputeFieldManager)); client.IgnoreNotFound(err) != nil {
+		if err := r.Client.Patch(ctx, pod, patch, client.FieldOwner(computev1.ComputeFieldManager)); client.IgnoreNotFound(err) != nil {
 			return err
 		}
 	}
@@ -402,9 +403,9 @@ func mergeConditions(old, desired []metav1.Condition, now time.Time) []metav1.Co
 	return out
 }
 
-func (r *VirtualMachineReconciler) writeStatus(ctx context.Context, vm v1alpha1.VirtualMachine, gate *Gate, obs observation) error {
+func (r *VirtualMachineReconciler) writeStatus(ctx context.Context, vm computev1.VirtualMachine, gate *Gate, obs observation) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.VirtualMachine
+		var current computev1.VirtualMachine
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -413,13 +414,13 @@ func (r *VirtualMachineReconciler) writeStatus(ctx context.Context, vm v1alpha1.
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
-		return r.Client.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.ComputeFieldManager))
+		return r.Client.Status().Update(ctx, desired, client.FieldOwner(computev1.ComputeFieldManager))
 	})
 }
 
-func statusOf(vm v1alpha1.VirtualMachine, gate *Gate, obs observation, now time.Time) v1alpha1.VirtualMachineStatus {
-	status := v1alpha1.VirtualMachineStatus{
-		CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: vm.Generation},
+func statusOf(vm computev1.VirtualMachine, gate *Gate, obs observation, now time.Time) computev1.VirtualMachineStatus {
+	status := computev1.VirtualMachineStatus{
+		CommonStatus: commonv1.CommonStatus{ObservedGeneration: vm.Generation},
 		Phase:        obs.Phase,
 		Node:         obs.Node,
 		Addresses:    obs.Addresses,

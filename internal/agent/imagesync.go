@@ -17,7 +17,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -250,7 +250,7 @@ func importsCondition(deps Deps, generation int64) []metav1.Condition {
 	if state.LastError == "" {
 		return joinImagesCondition(deps, generation)
 	}
-	return []metav1.Condition{condition(v1alpha1.ConditionImagesImported, metav1.ConditionFalse, "ImportFailed", state.LastError, generation)}
+	return []metav1.Condition{condition(platformv1.ConditionImagesImported, metav1.ConditionFalse, "ImportFailed", state.LastError, generation)}
 }
 
 func readImportState(root string) importState {

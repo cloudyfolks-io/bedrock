@@ -7,20 +7,20 @@ import type { FakeRoute } from "../test/fakeApi";
 import { axeViolations } from "../test/axe";
 import { renderPanel } from "../test/renderPanel";
 import type { Locale } from "../i18n";
+import { apiRoot } from "../api/groups";
 
 const fixtures = import.meta.glob("../fixtures/*.json", { eager: true, import: "default" }) as Record<string, KubeList>;
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1";
 
 function apiRoutes(): Record<string, FakeRoute> {
   const routes: Record<string, FakeRoute> = {
     "GET /proxy/v1/projects": { body: projects },
     "GET /proxy/v1/projects/web/networks": { body: fixtures["../fixtures/networks.json"] },
-    [`GET ${base}/virtualmachines`]: { body: fixtures["../fixtures/virtualmachines.json"] },
+    [`GET /apis/compute.cloudyfolks.io/v1alpha1/virtualmachines`]: { body: fixtures["../fixtures/virtualmachines.json"] },
   };
   for (const def of definitions) {
     const list = fixtures[`../fixtures/${def.plural}.json`];
-    const path = def.scope === "Namespaced" ? `${base}/namespaces/acme-web/${def.plural}` : `${base}/${def.plural}`;
+    const path = def.scope === "Namespaced" ? `${apiRoot(def.plural)}/namespaces/acme-web/${def.plural}` : `${apiRoot(def.plural)}/${def.plural}`;
     routes[`GET ${path}`] = { body: list };
   }
   return routes;

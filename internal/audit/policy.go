@@ -2,18 +2,19 @@ package audit
 
 import (
 	"fmt"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 
 	auditpolicy "k8s.io/apiserver/pkg/audit/policy"
 	sigyaml "sigs.k8s.io/yaml"
 )
 
-const bedrockGroup = "bedrock.cloudyfolks.io"
-
 var readVerbs = []string{"get", "list", "watch"}
 
 var writeVerbs = []string{"create", "update", "patch", "delete", "deletecollection"}
 
-var secretBearingKinds = []string{"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "refreshtokens", "sessions", "signingkeys", "*/status"}
+var secretBearingKinds = []string{"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "refreshtokens", "sessions", "signingkeys"}
 
 func Policy(readLevel string) ([]byte, error) {
 	if readLevel != "Metadata" && readLevel != "RequestResponse" {
@@ -39,13 +40,28 @@ func rules(readLevel string) []map[string]any {
 		{"level": "Metadata", "resources": []map[string]any{
 			{"group": "", "resources": []string{"secrets", "configmaps", "serviceaccounts/token"}},
 			{"group": "authentication.k8s.io", "resources": []string{"tokenreviews"}},
-			{"group": bedrockGroup, "resources": secretBearingKinds},
+			{"group": iamv1.GroupVersion.Group, "resources": secretBearingKinds},
 		}},
-		{"level": "Metadata", "resources": []map[string]any{{"group": bedrockGroup, "resources": []string{"settings", "settings/status"}}}},
-		{"level": "RequestResponse", "resources": []map[string]any{{"group": bedrockGroup}}, "verbs": writeVerbs},
+		{"level": "Metadata", "resources": bedrockResources("*/status")},
+		{"level": "Metadata", "resources": []map[string]any{{"group": platformv1.GroupVersion.Group, "resources": []string{"settings", "settings/status"}}}},
+		{"level": "RequestResponse", "resources": bedrockResources(), "verbs": writeVerbs},
 		{"level": readLevel, "verbs": readVerbs},
 		{"level": "Metadata"},
 	}
+}
+
+// bedrockResources matches the resources in every group of Bedrock, all of them
+// when none is named.
+func bedrockResources(resources ...string) []map[string]any {
+	var out []map[string]any
+	for _, group := range bedrockapi.Groups() {
+		entry := map[string]any{"group": group}
+		if len(resources) > 0 {
+			entry["resources"] = resources
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func Validate(policy []byte) error {

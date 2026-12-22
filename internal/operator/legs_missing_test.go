@@ -7,16 +7,16 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func hostWithLegCondition(name string, status metav1.ConditionStatus, reason, message string) *v1alpha1.Host {
-	return &v1alpha1.Host{
+func hostWithLegCondition(name string, status metav1.ConditionStatus, reason, message string) *platformv1.Host {
+	return &platformv1.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.HostSpec{Management: v1alpha1.ManagementSpec{Enabled: true}},
-		Status: v1alpha1.HostStatus{Conditions: []metav1.Condition{
-			{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r", LastTransitionTime: metav1.Now()},
-			{Type: v1alpha1.ConditionTenantLegsPresent, Status: status, Reason: reason, Message: message, LastTransitionTime: metav1.Now()},
+		Spec:       platformv1.HostSpec{Management: platformv1.ManagementSpec{Enabled: true}},
+		Status: platformv1.HostStatus{Conditions: []metav1.Condition{
+			{Type: platformv1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r", LastTransitionTime: metav1.Now()},
+			{Type: platformv1.ConditionTenantLegsPresent, Status: status, Reason: reason, Message: message, LastTransitionTime: metav1.Now()},
 		}},
 	}
 }
@@ -27,7 +27,7 @@ func TestTenantLegsGuardedIsFalseWhenAHostLacksALegInterface(t *testing.T) {
 		hostWithLegCondition("host-02", metav1.ConditionFalse, "LegInterfaceMissing", "br-public.30"),
 	)
 	r.Recorder = nil
-	setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+	setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 	if err := r.reconcileTenantLegs(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestTenantLegsGuardedIsFalseWhenAHostLacksALegInterface(t *testing.T) {
 
 func TestTenantLegsGuardedIsTrueWhenEveryHostHasTheLegs(t *testing.T) {
 	r, c := nodePortReconciler(t, "", hostWithLegCondition("host-01", metav1.ConditionTrue, "Present", ""))
-	setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+	setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 	if err := r.reconcileTenantLegs(context.Background()); err != nil {
 		t.Fatal(err)
 	}

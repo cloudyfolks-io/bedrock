@@ -15,7 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const publicNetworks = `[{"name":"public","interface":"bond0","vlan":100,"cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.31.2..91.246.31.10"]}]`
@@ -315,13 +316,13 @@ func TestMissingBGPSettings(t *testing.T) {
 
 func TestLoadConfigOverlaysSettingsOnDefaults(t *testing.T) {
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.eip-mode"}, Spec: v1alpha1.SettingSpec{Value: "bgp"}},
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.dns-servers"}, Spec: v1alpha1.SettingSpec{Value: "9.9.9.9"}},
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: v1alpha1.SettingSpec{Value: "cloud.example.com"}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.eip-mode"}, Spec: platformv1.SettingSpec{Value: "bgp"}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.dns-servers"}, Spec: platformv1.SettingSpec{Value: "9.9.9.9"}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: platformv1.SettingSpec{Value: "cloud.example.com"}},
 	).Build()
 	cfg, err := LoadConfig(context.Background(), c)
 	if err != nil {

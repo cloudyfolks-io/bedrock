@@ -202,7 +202,7 @@ fi
 apply_settings "${single_vm_sizing_settings[@]}"
 
 egress_vrf_id() {
-  kubectl get networks.bedrock.cloudyfolks.io,vpcs.fabric.cloudyfolks.io,settings.bedrock.cloudyfolks.io -o json |
+  kubectl get networks.network.cloudyfolks.io,vpcs.fabric.cloudyfolks.io,settings.platform.cloudyfolks.io -o json |
     jq -er '
       [.items[] |
         if .kind == "Network" then .spec.vrfId // .metadata.annotations["network.bedrock.cloudyfolks.io/vrf-id"]

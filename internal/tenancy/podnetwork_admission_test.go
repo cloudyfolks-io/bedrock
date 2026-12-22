@@ -22,7 +22,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -132,7 +133,7 @@ func newPodNetworkWorld(t *testing.T) podNetworkWorld {
 			},
 		},
 	)
-	defaultGroup := fabric.SecurityGroup(fabric.Meta{Name: "default-acme-shop", Labels: map[string]string{v1alpha1.LabelKind: "Namespace", v1alpha1.LabelName: "acme-shop"}}, nil, nil)
+	defaultGroup := fabric.SecurityGroup(fabric.Meta{Name: "default-acme-shop", Labels: map[string]string{commonv1.LabelKind: "Namespace", commonv1.LabelName: "acme-shop"}}, nil, nil)
 	mustCreate(t, admin, defaultGroup)
 	return podNetworkWorld{
 		admin: admin, cfg: cfg,
@@ -145,7 +146,7 @@ func newPodNetworkWorld(t *testing.T) podNetworkWorld {
 func (w podNetworkWorld) setMode(t *testing.T, mode string) {
 	t.Helper()
 	ctx := context.Background()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: SettingPodNetworkAdmission}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: SettingPodNetworkAdmission}}
 	err := w.admin.Get(ctx, client.ObjectKeyFromObject(setting), setting)
 	setting.Spec.Value = mode
 	if apierrors.IsNotFound(err) {
@@ -414,7 +415,7 @@ func TestPodNetworkDenyAllowsOnlyBuildJobsOnManagedEgress(t *testing.T) {
 	w.waitDenying(t)
 	buildPod := func(name string, changes ...podChange) *corev1.Pod {
 		defaults := []podChange{
-			withLabel(v1alpha1.LabelKind, "Build"),
+			withLabel(commonv1.LabelKind, "Build"),
 			withAnnotation(netOneDomain+"logical_switch", network.EgressManagedSubnetName),
 			withoutAnnotation(netOneDomain + "security_groups"),
 		}
@@ -427,8 +428,8 @@ func TestPodNetworkDenyAllowsOnlyBuildJobsOnManagedEgress(t *testing.T) {
 	}), message)
 	mustCreate(t, jobs, buildPod("build"), buildPod("empty-groups", withAnnotation(netOneDomain+"security_groups", "")))
 	requireDenied(t, w.replicaset.Create(ctx, buildPod("replicaset")), message)
-	requireDenied(t, jobs.Create(ctx, buildPod("no-kind", func(p *corev1.Pod) { delete(p.Labels, v1alpha1.LabelKind) })), message)
-	requireDenied(t, jobs.Create(ctx, buildPod("other-kind", withLabel(v1alpha1.LabelKind, "Container"))), message)
+	requireDenied(t, jobs.Create(ctx, buildPod("no-kind", func(p *corev1.Pod) { delete(p.Labels, commonv1.LabelKind) })), message)
+	requireDenied(t, jobs.Create(ctx, buildPod("other-kind", withLabel(commonv1.LabelKind, "Container"))), message)
 	requireDenied(t, jobs.Create(ctx, buildPod("groups", withAnnotation(netOneDomain+"security_groups", podNetworkGroup))), message)
 	requireDenied(t, jobs.Create(ctx, buildPod("other-underlay", withAnnotation(netOneDomain+"logical_switch", other.GetName()))), message)
 	subnet.SetLabels(nil)

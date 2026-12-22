@@ -105,7 +105,7 @@ jsonpath_not_empty() {
 apply_settings() {
   local pair
   for pair in "$@"; do
-    jq -nc --arg name "${pair%%=*}" --arg value "${pair#*=}" '{apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "Setting", metadata: {name: $name}, spec: {value: $value}}' | kubectl apply -f -
+    jq -nc --arg name "${pair%%=*}" --arg value "${pair#*=}" '{apiVersion: "platform.cloudyfolks.io/v1alpha1", kind: "Setting", metadata: {name: $name}, spec: {value: $value}}' | kubectl apply -f -
   done
 }
 

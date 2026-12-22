@@ -16,16 +16,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
 const tenantNamespace = "t-acme"
 
-func registryFor(name, projectName string) *v1alpha1.Registry {
-	return &v1alpha1.Registry{
+func registryFor(name, projectName string) *registryv1.Registry {
+	return &registryv1.Registry{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: tenantNamespace},
-		Spec:       v1alpha1.RegistryProjectSpec{Name: projectName},
+		Spec:       registryv1.RegistryProjectSpec{Name: projectName},
 	}
 }
 
@@ -52,16 +53,16 @@ func reconcileRegistry(t *testing.T, r *RegistryReconciler, name string) ctrl.Re
 	return got
 }
 
-func fetchRegistry(t *testing.T, c client.Client, name string) *v1alpha1.Registry {
+func fetchRegistry(t *testing.T, c client.Client, name string) *registryv1.Registry {
 	t.Helper()
-	var reg v1alpha1.Registry
+	var reg registryv1.Registry
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: tenantNamespace, Name: name}, &reg); err != nil {
 		t.Fatal(err)
 	}
 	return &reg
 }
 
-func readyCondition(reg *v1alpha1.Registry) metav1.Condition {
+func readyCondition(reg *registryv1.Registry) metav1.Condition {
 	condition := meta.FindStatusCondition(reg.Status.Conditions, "Ready")
 	if condition == nil {
 		return metav1.Condition{}
@@ -146,7 +147,7 @@ func TestRegistryRefusesAnInternalWebhookURL(t *testing.T) {
 	} {
 		state := newHarborState(t)
 		reg := registryFor("images", "acme-images")
-		reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: url}
+		reg.Spec.Webhook = &registryv1.RegistryWebhook{URL: url}
 		harborService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "harbor-redis"}}
 		r, c := registryWorld(t, state, reg, namespaceObject("default"), namespaceObject("tenant-ns"), harborService)
 		reconcileRegistry(t, r, "images")
@@ -167,7 +168,7 @@ func TestRegistryRefusesAnInternalWebhookURL(t *testing.T) {
 func TestRegistryAcceptsAPublicWebhookHostNextToClusterNames(t *testing.T) {
 	state := newHarborState(t)
 	reg := registryFor("images", "acme-images")
-	reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.slack.com/services/x"}
+	reg.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.slack.com/services/x"}
 	harborService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "harbor-redis"}}
 	r, c := registryWorld(t, state, reg, namespaceObject("default"), namespaceObject("tenant-ns"), harborService)
 	reconcileRegistry(t, r, "images")
@@ -179,7 +180,7 @@ func TestRegistryAcceptsAPublicWebhookHostNextToClusterNames(t *testing.T) {
 func TestRegistryKeepsTheWebhookOfARecreatedProject(t *testing.T) {
 	state := newHarborState(t)
 	reg := registryFor("images", "acme-images")
-	reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x"}
+	reg.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.example.test/x"}
 	r, c := registryWorld(t, state, reg)
 	reconcileRegistry(t, r, "images")
 	hooks := state.project("acme-images").webhooks
@@ -204,7 +205,7 @@ func TestRegistryKeepsTheWebhookOfARecreatedProject(t *testing.T) {
 func TestRegistryRemovesALiveWebhookWhoseURLBecameInvalid(t *testing.T) {
 	state := newHarborState(t)
 	reg := registryFor("images", "acme-images")
-	reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x"}
+	reg.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.example.test/x"}
 	reg.Spec.QuotaGB = ptr.To(int64(10))
 	r, c := registryWorld(t, state, reg)
 	reconcileRegistry(t, r, "images")
@@ -403,7 +404,7 @@ func retentionOf(state *harborState, project string) map[string]any {
 func TestRegistrySetsAndClearsTheRetentionPolicy(t *testing.T) {
 	state := newHarborState(t)
 	reg := registryFor("images", "acme-images")
-	reg.Spec.Retention = &v1alpha1.RegistryRetention{KeepLastN: ptr.To(int32(5)), RetainDays: ptr.To(int32(30)), Schedule: "daily"}
+	reg.Spec.Retention = &registryv1.RegistryRetention{KeepLastN: ptr.To(int32(5)), RetainDays: ptr.To(int32(30)), Schedule: "daily"}
 	r, c := registryWorld(t, state, reg)
 	reconcileRegistry(t, r, "images")
 	policy := retentionOf(state, "acme-images")
@@ -446,7 +447,7 @@ func hookSecret() *corev1.Secret {
 func TestRegistrySetsAndRemovesTheWebhook(t *testing.T) {
 	state := newHarborState(t)
 	reg := registryFor("images", "acme-images")
-	reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x", AuthHeaderSecretRef: &v1alpha1.RegistrySecretKeyRef{Name: "hook", Key: "token"}}
+	reg.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.example.test/x", AuthHeaderSecretRef: &registryv1.RegistrySecretKeyRef{Name: "hook", Key: "token"}}
 	r, c := registryWorld(t, state, reg, hookSecret())
 	reconcileRegistry(t, r, "images")
 	hooks := state.project("acme-images").webhooks
@@ -475,7 +476,7 @@ func TestRegistrySetsAndRemovesTheWebhook(t *testing.T) {
 func TestRegistryReportsAMissingWebhookSecretWithoutLeakingValues(t *testing.T) {
 	state := newHarborState(t)
 	reg := registryFor("images", "acme-images")
-	reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x", AuthHeaderSecretRef: &v1alpha1.RegistrySecretKeyRef{Name: "hook", Key: "token"}}
+	reg.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.example.test/x", AuthHeaderSecretRef: &registryv1.RegistrySecretKeyRef{Name: "hook", Key: "token"}}
 	r, c := registryWorld(t, state, reg)
 	reconcileRegistry(t, r, "images")
 	got := readyCondition(fetchRegistry(t, c, "images"))
@@ -495,7 +496,7 @@ func deleteRegistry(t *testing.T, c client.Client, name string) {
 }
 
 func registryGone(c client.Client, name string) bool {
-	var reg v1alpha1.Registry
+	var reg registryv1.Registry
 	err := c.Get(context.Background(), client.ObjectKey{Namespace: tenantNamespace, Name: name}, &reg)
 	return apierrors.IsNotFound(err)
 }
@@ -603,7 +604,7 @@ func TestRegistryDeleteWaitsWhenTheAddonIsOff(t *testing.T) {
 	state := newHarborState(t)
 	r, c := registryWorld(t, state, registryFor("images", "acme-images"))
 	reconcileRegistry(t, r, "images")
-	addon := &v1alpha1.Addon{}
+	addon := &platformv1.Addon{}
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "registry"}, addon); err != nil {
 		t.Fatal(err)
 	}

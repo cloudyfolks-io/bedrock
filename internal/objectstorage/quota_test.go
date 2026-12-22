@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/admin"
 )
 
@@ -72,8 +72,8 @@ func TestBucketAppliesTheQuotaAfterCreate(t *testing.T) {
 	r := quotaReconciler(url, startClock())
 	accountReady(t, "acme-prod")
 	adminReady(t)
-	quota := v1alpha1.ObjectStorageBucketQuota{Bytes: ptr.To(resource.MustParse("1Gi")), Objects: ptr.To(int64(500))}
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Quota: quota})
+	quota := storagev1.BucketQuota{Bytes: ptr.To(resource.MustParse("1Gi")), Objects: ptr.To(int64(500))}
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Quota: quota})
 	settle(t, r, "acme-prod", "data")
 	got, found := store.quota("acme-prod-data")
 	if !found || got.Get("max-size") != "1073741824" || got.Get("max-objects") != "500" || got.Get("enabled") != "true" {
@@ -94,7 +94,7 @@ func TestBucketChangesAndRemovesTheQuota(t *testing.T) {
 	r := quotaReconciler(url, startClock())
 	accountReady(t, "acme-prod")
 	adminReady(t)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Quota: v1alpha1.ObjectStorageBucketQuota{Bytes: ptr.To(resource.MustParse("1Gi"))}})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Quota: storagev1.BucketQuota{Bytes: ptr.To(resource.MustParse("1Gi"))}})
 	settle(t, r, "acme-prod", "data")
 	bucket := readBucket(t, "acme-prod", "data")
 	bucket.Spec.Quota.Bytes = ptr.To(resource.MustParse("2Gi"))
@@ -106,7 +106,7 @@ func TestBucketChangesAndRemovesTheQuota(t *testing.T) {
 		t.Fatalf("quota %v", got)
 	}
 	bucket = readBucket(t, "acme-prod", "data")
-	bucket.Spec.Quota = v1alpha1.ObjectStorageBucketQuota{}
+	bucket.Spec.Quota = storagev1.BucketQuota{}
 	if err := testClient.Update(context.Background(), bucket); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestBucketWithoutAQuotaMakesNoQuotaCall(t *testing.T) {
 	r := quotaReconciler(url, startClock())
 	accountReady(t, "acme-prod")
 	adminReady(t)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	if store.countCalls("ADMIN PUT /admin/bucket") != 0 {
 		t.Fatal("a quota call was made")
@@ -139,7 +139,7 @@ func TestBucketReportsAPendingAdminUserWithoutLosingReady(t *testing.T) {
 	_, url := newFakeS3(t)
 	r := quotaReconciler(url, startClock())
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Quota: v1alpha1.ObjectStorageBucketQuota{Objects: ptr.To(int64(10))}})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Quota: storagev1.BucketQuota{Objects: ptr.To(int64(10))}})
 	settle(t, r, "acme-prod", "data")
 	requireQuota(t, "acme-prod", "data", metav1.ConditionFalse, "AdminPending")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionTrue, "Bound")
@@ -151,7 +151,7 @@ func TestBucketRefusesANegativeQuota(t *testing.T) {
 	r := quotaReconciler(url, startClock())
 	accountReady(t, "acme-prod")
 	adminReady(t)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Quota: v1alpha1.ObjectStorageBucketQuota{Bytes: ptr.To(resource.MustParse("-5"))}})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Quota: storagev1.BucketQuota{Bytes: ptr.To(resource.MustParse("-5"))}})
 	settle(t, r, "acme-prod", "data")
 	requireQuota(t, "acme-prod", "data", metav1.ConditionFalse, "QuotaInvalid")
 	if store.countCalls("ADMIN PUT /admin/bucket") != 0 {
@@ -165,7 +165,7 @@ func TestBucketReportsAFailedQuotaCall(t *testing.T) {
 	r := quotaReconciler(url, startClock())
 	accountReady(t, "acme-prod")
 	adminReady(t)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Quota: v1alpha1.ObjectStorageBucketQuota{Objects: ptr.To(int64(10))}})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Quota: storagev1.BucketQuota{Objects: ptr.To(int64(10))}})
 	reconcileBucket(t, r, "acme-prod", "data")
 	store.mu.Lock()
 	store.failAdmin = 403
@@ -186,7 +186,7 @@ func TestBucketReportsUsageAndRefreshesEveryFiveMinutes(t *testing.T) {
 	r := quotaReconciler(url, clock)
 	accountReady(t, "acme-prod")
 	adminReady(t)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	store.stats["acme-prod-data"] = [2]int64{4096, 7}
 	settle(t, r, "acme-prod", "data")
 	usage := readBucket(t, "acme-prod", "data").Status.Usage
@@ -213,7 +213,7 @@ func TestBucketKeepsTheLastUsageWhenStatsFail(t *testing.T) {
 	r := quotaReconciler(url, clock)
 	accountReady(t, "acme-prod")
 	adminReady(t)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	store.stats["acme-prod-data"] = [2]int64{100, 1}
 	settle(t, r, "acme-prod", "data")
 	clock.now = clock.now.Add(time.Hour)

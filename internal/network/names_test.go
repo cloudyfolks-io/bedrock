@@ -8,7 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
@@ -121,17 +121,17 @@ func TestOwnerOfWithoutAnnotations(t *testing.T) {
 
 func TestObjectLabelsOmitEmptyProject(t *testing.T) {
 	labels := ObjectLabels("Subnet", "default", "t1", "")
-	if _, found := labels[v1alpha1.LabelProject]; found {
+	if _, found := labels[commonv1.LabelProject]; found {
 		t.Fatal("empty project must not be labeled")
 	}
-	if labels[LabelManaged] != "true" || labels[v1alpha1.LabelTenant] != "t1" {
+	if labels[LabelManaged] != "true" || labels[commonv1.LabelTenant] != "t1" {
 		t.Fatalf("unexpected labels %v", labels)
 	}
 }
 
 func TestObjectLabelsWithoutTenant(t *testing.T) {
 	labels := ObjectLabels("Vlan", "public", "", "")
-	if _, found := labels[v1alpha1.LabelTenant]; found || len(labels) != 3 {
+	if _, found := labels[commonv1.LabelTenant]; found || len(labels) != 3 {
 		t.Fatalf("unexpected labels %v", labels)
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 func egressValues() map[string]string {
@@ -91,7 +91,7 @@ func TestEgressObjectsBGP(t *testing.T) {
 	}
 	for _, obj := range objects {
 		labels := obj.GetLabels()
-		if labels[LabelComponent] != ComponentUnderlay || labels[LabelManaged] != "true" || labels[v1alpha1.LabelKind] != obj.GetKind() || labels[v1alpha1.LabelName] != obj.GetName() {
+		if labels[LabelComponent] != ComponentUnderlay || labels[LabelManaged] != "true" || labels[commonv1.LabelKind] != obj.GetKind() || labels[commonv1.LabelName] != obj.GetName() {
 			t.Errorf("%s labels %v", identity(obj), labels)
 		}
 	}

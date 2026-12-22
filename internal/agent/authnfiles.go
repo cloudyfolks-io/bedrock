@@ -14,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -26,8 +26,8 @@ const (
 	startTimeField      = 19
 )
 
-func syncAuthnFiles(ctx context.Context, c client.Client, deps Deps, current v1alpha1.Host) *v1alpha1.AuthnFilesStatus {
-	if !v1alpha1.HostHasRole(current, v1alpha1.RoleControlPlane) {
+func syncAuthnFiles(ctx context.Context, c client.Client, deps Deps, current platformv1.Host) *platformv1.AuthnFilesStatus {
+	if !platformv1.HostHasRole(current, platformv1.RoleControlPlane) {
 		return nil
 	}
 	previous := previousAuthn(current.Status.Authn)
@@ -40,7 +40,7 @@ func syncAuthnFiles(ctx context.Context, c client.Client, deps Deps, current v1a
 	if err != nil {
 		return keptAuthn(previous, deps.Root, service, err.Error())
 	}
-	next := v1alpha1.AuthnFilesStatus{
+	next := platformv1.AuthnFilesStatus{
 		Hash:                  apiserver.Hash(files),
 		WrittenAt:             previous.WrittenAt,
 		WebhookRestartPending: pendingOf(previous, deps.Root, service),
@@ -52,19 +52,19 @@ func syncAuthnFiles(ctx context.Context, c client.Client, deps Deps, current v1a
 	return &next
 }
 
-func pendingOf(previous v1alpha1.AuthnFilesStatus, root string, service k0sService) bool {
+func pendingOf(previous platformv1.AuthnFilesStatus, root string, service k0sService) bool {
 	wanted, known := authnRestartWanted(root, service)
 	return restartPendingStatus(wanted, known, previous.WebhookRestartPending)
 }
 
-func previousAuthn(status *v1alpha1.AuthnFilesStatus) v1alpha1.AuthnFilesStatus {
+func previousAuthn(status *platformv1.AuthnFilesStatus) platformv1.AuthnFilesStatus {
 	if status == nil {
-		return v1alpha1.AuthnFilesStatus{}
+		return platformv1.AuthnFilesStatus{}
 	}
 	return *status.DeepCopy()
 }
 
-func keptAuthn(previous v1alpha1.AuthnFilesStatus, root string, service k0sService, message string) *v1alpha1.AuthnFilesStatus {
+func keptAuthn(previous platformv1.AuthnFilesStatus, root string, service k0sService, message string) *platformv1.AuthnFilesStatus {
 	previous.Message = message
 	previous.WebhookRestartPending = pendingOf(previous, root, service)
 	return &previous

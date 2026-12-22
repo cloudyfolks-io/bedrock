@@ -21,7 +21,8 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
 
@@ -86,7 +87,7 @@ func TestNothingIsDueBeforeSixtyDays(t *testing.T) {
 func TestADueClusterFirstRecordsTheRenewalAndActsLater(t *testing.T) {
 	in := haInputAt(dueAt())
 	step := nextRenewal(in)
-	if step.Renewal == nil || step.Renewal.Phase != v1alpha1.KubernetesRenewalSecrets || !step.Renewal.StartedAt.Time.Equal(in.Now) {
+	if step.Renewal == nil || step.Renewal.Phase != computev1.KubernetesRenewalSecrets || !step.Renewal.StartedAt.Time.Equal(in.Now) {
 		t.Fatalf("step %+v", step)
 	}
 	if len(step.Delete) > 0 || step.Evict != "" || step.Poke || !step.changed(nil) {
@@ -118,14 +119,14 @@ func TestTheRenewalWaitsForItsGates(t *testing.T) {
 	}
 }
 
-func running(phase string, started time.Time) *v1alpha1.KubernetesCertificateRenewal {
+func running(phase string, started time.Time) *computev1.KubernetesCertificateRenewal {
 	at := metav1.NewTime(started)
-	return &v1alpha1.KubernetesCertificateRenewal{Phase: phase, StartedAt: at, PhaseStartedAt: &at}
+	return &computev1.KubernetesCertificateRenewal{Phase: phase, StartedAt: at, PhaseStartedAt: &at}
 }
 
 func TestRenewSecretsDeletesTheDueSecretsAndAsksK0smotron(t *testing.T) {
 	in := haInputAt(dueAt())
-	in.Current = running(v1alpha1.KubernetesRenewalSecrets, in.Now)
+	in.Current = running(computev1.KubernetesRenewalSecrets, in.Now)
 	in.View.Leaf[1].Owned = false
 	step := nextRenewal(in)
 	if !slices.Equal(step.Delete, []string{"prod-apiserver-etcd-client", "prod-etcd-server"}) || !step.Poke || step.changed(in.Current) {
@@ -135,7 +136,7 @@ func TestRenewSecretsDeletesTheDueSecretsAndAsksK0smotron(t *testing.T) {
 
 func TestRenewSecretsAsksK0smotronOncePerMinuteUntilTheSecretsAreBack(t *testing.T) {
 	in := haInputAt(dueAt())
-	in.Current = running(v1alpha1.KubernetesRenewalSecrets, in.Now)
+	in.Current = running(computev1.KubernetesRenewalSecrets, in.Now)
 	for index := range in.View.Leaf {
 		in.View.Leaf[index].Exists = false
 	}
@@ -153,7 +154,7 @@ func TestRenewSecretsAsksK0smotronOncePerMinuteUntilTheSecretsAreBack(t *testing
 	}
 	in.Now = renewed
 	step := nextRenewal(in)
-	if step.Renewal.Phase != v1alpha1.KubernetesRenewalEtcd || !step.changed(in.Current) || step.Evict != "" {
+	if step.Renewal.Phase != computev1.KubernetesRenewalEtcd || !step.changed(in.Current) || step.Evict != "" {
 		t.Fatalf("the fresh Secrets move it to the etcd roll: %+v", step)
 	}
 }
@@ -161,7 +162,7 @@ func TestRenewSecretsAsksK0smotronOncePerMinuteUntilTheSecretsAreBack(t *testing
 func renewedEtcdInput() renewalInput {
 	in := haInputAt(dueAt())
 	renewed := in.Now.Add(2 * time.Minute)
-	in.Current = running(v1alpha1.KubernetesRenewalEtcd, in.Now)
+	in.Current = running(computev1.KubernetesRenewalEtcd, in.Now)
 	in.Current.Pods = uidsOf(in.View.Etcd, allPods)
 	for index := range in.View.Leaf {
 		in.View.Leaf[index] = leaf(in.View.Leaf[index].Name, renewed, renewed.Add(K0sCertificateLifetime))
@@ -202,7 +203,7 @@ func TestRollEtcdReplacesEachOldMemberThenMovesToTheControlPlane(t *testing.T) {
 		in.View.Etcd[ordinal] = podState{Name: in.View.Etcd[ordinal].Name, UID: "new-" + in.View.Etcd[ordinal].Name, Exists: true, Ready: true, Created: in.Now, Started: in.Now}
 	}
 	step := nextRenewal(in)
-	if step.Renewal.Phase != v1alpha1.KubernetesRenewalControlPlane || step.Evict != "" {
+	if step.Renewal.Phase != computev1.KubernetesRenewalControlPlane || step.Evict != "" {
 		t.Fatalf("step %+v", step)
 	}
 	if want := uidsOf(in.View.ControlPlane, allPods); !slices.Equal(step.Renewal.Pods, want) || len(want) != 3 {
@@ -211,7 +212,7 @@ func TestRollEtcdReplacesEachOldMemberThenMovesToTheControlPlane(t *testing.T) {
 }
 
 func TestTheRollPhasesWaitForARolloutOfEitherStatefulSet(t *testing.T) {
-	for _, phase := range []string{v1alpha1.KubernetesRenewalEtcd, v1alpha1.KubernetesRenewalControlPlane} {
+	for _, phase := range []string{computev1.KubernetesRenewalEtcd, computev1.KubernetesRenewalControlPlane} {
 		for _, set := range []string{"etcd", "control plane"} {
 			in := renewedEtcdInput()
 			in.Current = running(phase, in.Now)
@@ -226,7 +227,7 @@ func TestTheRollPhasesWaitForARolloutOfEitherStatefulSet(t *testing.T) {
 
 func TestRollControlPlaneWaitsForEtcdAndFinishes(t *testing.T) {
 	in := renewedEtcdInput()
-	in.Current.Phase = v1alpha1.KubernetesRenewalControlPlane
+	in.Current.Phase = computev1.KubernetesRenewalControlPlane
 	in.Current.Pods = uidsOf(in.View.ControlPlane, allPods)
 	in.View.Etcd = pods("kmc-prod-etcd", in.Now, true, false, true)
 	if step := nextRenewal(in); step.Evict != "" || !strings.Contains(step.Waiting, "etcd members") {
@@ -247,7 +248,7 @@ func TestATurnedOffSettingPausesARunningRenewal(t *testing.T) {
 	in := renewedEtcdInput()
 	in.Enabled = false
 	step := nextRenewal(in)
-	if step.Evict != "" || step.Renewal == nil || step.Renewal.Phase != v1alpha1.KubernetesRenewalEtcd || step.changed(in.Current) {
+	if step.Evict != "" || step.Renewal == nil || step.Renewal.Phase != computev1.KubernetesRenewalEtcd || step.changed(in.Current) {
 		t.Fatalf("step %+v", step)
 	}
 }
@@ -257,7 +258,7 @@ func TestASingleReplicaRenewsByReplacingItsPod(t *testing.T) {
 	in := renewalInput{Now: started.Add(K0sCertificateLifetime - CertificateRenewBefore + time.Minute), Enabled: true, Replicas: 1, Healthy: true,
 		View: certificateView{ControlPlane: pods("kmc-dev", started, true)}}
 	step := nextRenewal(in)
-	if step.Renewal == nil || step.Renewal.Phase != v1alpha1.KubernetesRenewalControlPlane {
+	if step.Renewal == nil || step.Renewal.Phase != computev1.KubernetesRenewalControlPlane {
 		t.Fatalf("one replica has no etcd Secrets: %+v", step)
 	}
 	in.Current = step.Renewal
@@ -272,7 +273,7 @@ func TestASingleReplicaRenewsByReplacingItsPod(t *testing.T) {
 
 func TestTheEtcdPhaseReplacesOnlyMembersOlderThanTheSecrets(t *testing.T) {
 	in := haInputAt(dueAt())
-	in.Current = running(v1alpha1.KubernetesRenewalSecrets, in.Now)
+	in.Current = running(computev1.KubernetesRenewalSecrets, in.Now)
 	renewed := in.Now.Add(time.Minute)
 	for index := range in.View.Leaf {
 		in.View.Leaf[index] = leaf(in.View.Leaf[index].Name, renewed, renewed.Add(K0sCertificateLifetime))
@@ -370,7 +371,7 @@ func (h *harness) replacePods(set string, names []string) {
 	}
 }
 
-func (h *harness) renewal(name string) *v1alpha1.KubernetesCertificateRenewal {
+func (h *harness) renewal(name string) *computev1.KubernetesCertificateRenewal {
 	return h.cluster(name).Status.CertificateRenewal
 }
 
@@ -389,7 +390,7 @@ func readyHACluster(t *testing.T) *harness {
 	h.makeHAPods("prod", []int{0, 1, 2}, []int{0, 1, 2})
 	h.signEtcd("prod")
 	h.reconcile("prod")
-	if status := h.cluster("prod").Status; status.Phase != v1alpha1.KubernetesClusterPhaseReady || len(status.Certificates) != 6 {
+	if status := h.cluster("prod").Status; status.Phase != computev1.KubernetesClusterPhaseReady || len(status.Certificates) != 6 {
 		t.Fatalf("status %+v", status)
 	}
 	return h
@@ -403,7 +404,7 @@ func TestReconcileReportsTheCertificatesOfAHighlyAvailableCluster(t *testing.T) 
 			t.Errorf("%s/%s ends at %s", cert.Kind, cert.Name, cert.NotAfter)
 		}
 	}
-	if status.CertificateRenewal != nil || slices.ContainsFunc(status.Conditions, func(c metav1.Condition) bool { return c.Type == v1alpha1.ConditionCertificatesRenewing }) {
+	if status.CertificateRenewal != nil || slices.ContainsFunc(status.Conditions, func(c metav1.Condition) bool { return c.Type == computev1.ConditionCertificatesRenewing }) {
 		t.Fatalf("nothing is due: %+v", status)
 	}
 }
@@ -436,7 +437,7 @@ func TestReconcileRenewsAHighlyAvailableClusterAndResumesAfterARestart(t *testin
 	h.now = dueAt()
 	mark := len(*h.events)
 	h.reconcile("prod")
-	if renewal := h.renewal("prod"); renewal == nil || renewal.Phase != v1alpha1.KubernetesRenewalSecrets {
+	if renewal := h.renewal("prod"); renewal == nil || renewal.Phase != computev1.KubernetesRenewalSecrets {
 		t.Fatalf("renewal %+v", renewal)
 	}
 	if slices.ContainsFunc(h.eventsSince(mark), func(e string) bool { return strings.HasPrefix(e, "delete:") }) {
@@ -460,7 +461,7 @@ func TestReconcileRenewsAHighlyAvailableClusterAndResumesAfterARestart(t *testin
 	h.now = h.now.Add(90 * time.Second)
 	h.reconcile("prod")
 	if cond := h.cluster("prod").Status.Conditions; !slices.ContainsFunc(cond, func(c metav1.Condition) bool {
-		return c.Type == v1alpha1.ConditionCertificatesRenewing && c.Status == metav1.ConditionTrue && strings.Contains(c.Message, "has not signed")
+		return c.Type == computev1.ConditionCertificatesRenewing && c.Status == metav1.ConditionTrue && strings.Contains(c.Message, "has not signed")
 	}) {
 		t.Fatalf("conditions %+v", cond)
 	}
@@ -469,7 +470,7 @@ func TestReconcileRenewsAHighlyAvailableClusterAndResumesAfterARestart(t *testin
 	}
 	h.signEtcd("prod")
 	h.reconcile("prod")
-	if renewal := h.renewal("prod"); renewal.Phase != v1alpha1.KubernetesRenewalEtcd {
+	if renewal := h.renewal("prod"); renewal.Phase != computev1.KubernetesRenewalEtcd {
 		t.Fatalf("renewal %+v", renewal)
 	}
 	evicted := func() []string {
@@ -496,7 +497,7 @@ func TestReconcileRenewsAHighlyAvailableClusterAndResumesAfterARestart(t *testin
 		h.replacePods(EtcdStatefulSetName("prod"), EtcdPodNames("prod", 3))
 	}
 	h.reconcile("prod")
-	if renewal := h.renewal("prod"); renewal.Phase != v1alpha1.KubernetesRenewalControlPlane {
+	if renewal := h.renewal("prod"); renewal.Phase != computev1.KubernetesRenewalControlPlane {
 		t.Fatalf("renewal %+v", renewal)
 	}
 	for range 3 {
@@ -510,7 +511,7 @@ func TestReconcileRenewsAHighlyAvailableClusterAndResumesAfterARestart(t *testin
 		t.Fatalf("status %+v", status)
 	}
 	for _, cert := range status.Certificates {
-		if cert.Kind == v1alpha1.KubernetesCertificateSecret && strings.Contains(cert.Name, "etcd-") && cert.NotAfter.Time.Before(h.now.Add(300*day)) {
+		if cert.Kind == computev1.KubernetesCertificateSecret && strings.Contains(cert.Name, "etcd-") && cert.NotAfter.Time.Before(h.now.Add(300*day)) {
 			t.Errorf("%s was not renewed: %s", cert.Name, cert.NotAfter)
 		}
 	}
@@ -546,7 +547,7 @@ func TestTheRollPhasesEvictNothingWhileAStatefulSetRollsOut(t *testing.T) {
 	h.reconcile("prod")
 	h.signEtcd("prod")
 	h.reconcile("prod")
-	if renewal := h.renewal("prod"); renewal.Phase != v1alpha1.KubernetesRenewalEtcd {
+	if renewal := h.renewal("prod"); renewal.Phase != computev1.KubernetesRenewalEtcd {
 		t.Fatalf("renewal %+v", renewal)
 	}
 	missing := func(names []string) []string {
@@ -588,7 +589,7 @@ func TestOnlyOneClusterRenewsAtATime(t *testing.T) {
 	h.now = epoch.Add(K0sCertificateLifetime - CertificateRenewBefore + time.Hour)
 	h.reconcile("one")
 	h.reconcile("two")
-	if renewal := h.renewal("one"); renewal == nil || renewal.Phase != v1alpha1.KubernetesRenewalControlPlane {
+	if renewal := h.renewal("one"); renewal == nil || renewal.Phase != computev1.KubernetesRenewalControlPlane {
 		t.Fatalf("one: %+v", renewal)
 	}
 	if renewal := h.renewal("two"); renewal != nil {
@@ -596,7 +597,7 @@ func TestOnlyOneClusterRenewsAtATime(t *testing.T) {
 	}
 	conditions := h.cluster("two").Status.Conditions
 	if !slices.ContainsFunc(conditions, func(c metav1.Condition) bool {
-		return c.Type == v1alpha1.ConditionCertificatesRenewing && c.Reason == ReasonRenewalWaiting && strings.Contains(c.Message, "the cluster "+fixtureNamespace+"/one renews")
+		return c.Type == computev1.ConditionCertificatesRenewing && c.Reason == ReasonRenewalWaiting && strings.Contains(c.Message, "the cluster "+fixtureNamespace+"/one renews")
 	}) {
 		t.Fatalf("conditions %+v", conditions)
 	}
@@ -607,7 +608,7 @@ func TestOnlyOneClusterRenewsAtATime(t *testing.T) {
 }
 
 func TestTheSettingStopsTheRenewalOfAChildCluster(t *testing.T) {
-	h := newHarness(t, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: certificateSettingKey}, Spec: v1alpha1.SettingSpec{Value: "false"}})
+	h := newHarness(t, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: certificateSettingKey}, Spec: platformv1.SettingSpec{Value: "false"}})
 	cluster := testCluster2("dev")
 	cluster.Spec.Workers = nil
 	h.create(cluster)

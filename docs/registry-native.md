@@ -75,14 +75,14 @@ The S3 key is in a Secret of the namespace `bedrock-oci-registry` and reaches th
 ## Create a registry and a login
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
 metadata:
   name: images
   namespace: acme-prod
 spec: {}
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: RegistryCredential
 metadata:
   name: ci

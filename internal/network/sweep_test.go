@@ -13,7 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -25,7 +26,7 @@ func ownedObject(u *unstructured.Unstructured, ownerKind, namespace, name, uid s
 		labels = map[string]string{}
 	}
 	labels[LabelManaged] = "true"
-	labels[v1alpha1.LabelKind] = ownerKind
+	labels[commonv1.LabelKind] = ownerKind
 	u.SetLabels(labels)
 	u.SetAnnotations(map[string]string{AnnotationOwnerNamespace: namespace, AnnotationOwnerName: name, AnnotationOwnerUID: uid})
 	u.SetCreationTimestamp(metav1.NewTime(created))
@@ -248,7 +249,7 @@ func TestSweeperDeletesNothingWhenAListFails(t *testing.T) {
 	c := cleanEnv(t)
 	eip, fip := orphanFixture(t, c, "deleted", "old-uid")
 	failing := watchingClient(t, interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-		if _, isGroups := list.(*v1alpha1.SecurityGroupList); isGroups {
+		if _, isGroups := list.(*networkv1.SecurityGroupList); isGroups {
 			return errors.New("the API server is unavailable")
 		}
 		return cl.List(ctx, list, opts...)
@@ -275,7 +276,7 @@ func TestSweeperConfirmsTheOwnerWithALiveRead(t *testing.T) {
 	}
 	dropped, _ := orphanFixture(t, c, "deleted", "old-uid")
 	stale := watchingClient(t, interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-		if _, isEIPs := list.(*v1alpha1.ElasticIPList); isEIPs {
+		if _, isEIPs := list.(*networkv1.ElasticIPList); isEIPs {
 			return nil
 		}
 		return cl.List(ctx, list, opts...)

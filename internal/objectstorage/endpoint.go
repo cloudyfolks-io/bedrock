@@ -15,7 +15,9 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -157,7 +159,7 @@ func endpointObject(apiVersion, kind, name string, spec map[string]any) *unstruc
 		"metadata": map[string]any{
 			"name":      name,
 			"namespace": StoreNamespace,
-			"labels":    map[string]any{v1alpha1.LabelKind: kind, v1alpha1.LabelName: name},
+			"labels":    map[string]any{commonv1.LabelKind: kind, commonv1.LabelName: name},
 		},
 		"spec": spec,
 	}}
@@ -193,7 +195,7 @@ func (r *EndpointReconciler) converge(ctx context.Context, rules Rules, tlsMode 
 		return r.remove(ctx)
 	}
 	for _, obj := range desired {
-		if err := ssa.Apply(ctx, r.Client, obj, v1alpha1.ObjectStorageFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, obj, storagev1.ObjectStorageFieldManager); err != nil {
 			return err
 		}
 	}
@@ -232,7 +234,7 @@ func (r *EndpointReconciler) removeOwned(ctx context.Context, apiVersion, kind, 
 	if err != nil {
 		return err
 	}
-	if live.GetLabels()[v1alpha1.LabelName] != name {
+	if live.GetLabels()[commonv1.LabelName] != name {
 		return nil
 	}
 	return client.IgnoreNotFound(r.Client.Delete(ctx, live))
@@ -253,6 +255,6 @@ func publicEndpointSetting(obj client.Object) bool {
 
 func (r *EndpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("objectstorage-endpoint").
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(toRulesRequest), builder.WithPredicates(predicate.NewPredicateFuncs(publicEndpointSetting))).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(toRulesRequest), builder.WithPredicates(predicate.NewPredicateFuncs(publicEndpointSetting))).
 		Complete(r)
 }

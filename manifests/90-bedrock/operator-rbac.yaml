@@ -197,133 +197,6 @@ rules:
   - list
   - watch
 - apiGroups:
-  - bedrock.cloudyfolks.io
-  resources:
-  - addons
-  - addons/finalizers
-  - addons/status
-  - apitokens
-  - apitokens/status
-  - authcodes
-  - authcodes/status
-  - authrequests
-  - authrequests/status
-  - buildconfigs
-  - builds
-  - builds/status
-  - clusterconfigs
-  - clusterimages
-  - clusterimages/status
-  - clusters
-  - clusters/status
-  - containers
-  - containers/status
-  - credentials
-  - credentials/status
-  - databaseclasses
-  - databases
-  - databases/status
-  - databaseschemas
-  - databaseschemas/status
-  - databaseusers
-  - databaseusers/status
-  - databaseversions
-  - devicerequests
-  - devicerequests/status
-  - dnszones
-  - dnszones/status
-  - elasticips
-  - elasticips/status
-  - groups
-  - groups/status
-  - hosts
-  - hosts/status
-  - identityproviders
-  - identityproviders/status
-  - images
-  - images/status
-  - internetgateways
-  - internetgateways/status
-  - kubernetesclusters
-  - kubernetesclusters/status
-  - loadbalancers
-  - loadbalancers/status
-  - networkpeerings
-  - networkpeerings/status
-  - networks
-  - networks/status
-  - oauthclients
-  - oauthclients/status
-  - objectstoragebuckets
-  - objectstoragebuckets/status
-  - objectstorageusers
-  - objectstorageusers/status
-  - projects
-  - projects/status
-  - refreshtokens
-  - refreshtokens/status
-  - registries
-  - registries/finalizers
-  - registries/status
-  - registrycredentials
-  - registrycredentials/finalizers
-  - registrycredentials/status
-  - securitygroups
-  - securitygroups/status
-  - sessions
-  - sessions/status
-  - settings
-  - settings/status
-  - signingkeys
-  - signingkeys/status
-  - sshkeys
-  - sshkeys/status
-  - subnets
-  - subnets/status
-  - tenants
-  - tenants/status
-  - users
-  - users/status
-  - virtualmachinebackups
-  - virtualmachinebackups/status
-  - virtualmachinerestores
-  - virtualmachinerestores/status
-  - virtualmachines
-  - virtualmachines/status
-  - volumes
-  - volumes/status
-  - volumesnapshots
-  - volumesnapshots/status
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - bedrock.cloudyfolks.io
-  resources:
-  - elasticips
-  verbs:
-  - get
-  - list
-  - watch
-- apiGroups:
-  - bedrock.cloudyfolks.io
-  resources:
-  - builds/finalizers
-  - containers/finalizers
-  - kubernetesclusters/finalizers
-  - securitygroups/finalizers
-  - subnets/finalizers
-  - virtualmachines/finalizers
-  - volumes/finalizers
-  - volumesnapshots/finalizers
-  verbs:
-  - update
-- apiGroups:
   - bootstrap.cluster.x-k8s.io
   resources:
   - k0scontrollerconfigs
@@ -458,6 +331,41 @@ rules:
   verbs:
   - list
 - apiGroups:
+  - compute.cloudyfolks.io
+  resources:
+  - buildconfigs
+  - builds
+  - builds/status
+  - clusterimages
+  - clusterimages/status
+  - containers
+  - containers/status
+  - images
+  - images/status
+  - kubernetesclusters
+  - kubernetesclusters/status
+  - sshkeys
+  - sshkeys/status
+  - virtualmachines
+  - virtualmachines/status
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - compute.cloudyfolks.io
+  resources:
+  - builds/finalizers
+  - containers/finalizers
+  - kubernetesclusters/finalizers
+  - virtualmachines/finalizers
+  verbs:
+  - update
+- apiGroups:
   - controlplane.cluster.x-k8s.io
   resources:
   - k0scontrolplanes
@@ -498,6 +406,25 @@ rules:
   - operatorconfigs
   verbs:
   - list
+- apiGroups:
+  - database.cloudyfolks.io
+  resources:
+  - databaseclasses
+  - databases
+  - databases/status
+  - databaseschemas
+  - databaseschemas/status
+  - databaseusers
+  - databaseusers/status
+  - databaseversions
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - etcd.k0sproject.io
   resources:
@@ -606,6 +533,45 @@ rules:
   - uplinks
   verbs:
   - list
+- apiGroups:
+  - iam.cloudyfolks.io
+  resources:
+  - apitokens
+  - apitokens/status
+  - authcodes
+  - authcodes/status
+  - authrequests
+  - authrequests/status
+  - credentials
+  - credentials/status
+  - devicerequests
+  - devicerequests/status
+  - groups
+  - groups/status
+  - identityproviders
+  - identityproviders/status
+  - oauthclients
+  - oauthclients/status
+  - projects
+  - projects/status
+  - refreshtokens
+  - refreshtokens/status
+  - sessions
+  - sessions/status
+  - signingkeys
+  - signingkeys/status
+  - tenants
+  - tenants/status
+  - users
+  - users/status
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - infrastructure.cluster.x-k8s.io
   resources:
@@ -806,6 +772,48 @@ rules:
   verbs:
   - list
 - apiGroups:
+  - network.cloudyfolks.io
+  resources:
+  - dnszones
+  - dnszones/status
+  - elasticips
+  - elasticips/status
+  - internetgateways
+  - internetgateways/status
+  - loadbalancers
+  - loadbalancers/status
+  - networkpeerings
+  - networkpeerings/status
+  - networks
+  - networks/status
+  - securitygroups
+  - securitygroups/status
+  - subnets
+  - subnets/status
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - network.cloudyfolks.io
+  resources:
+  - elasticips
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - network.cloudyfolks.io
+  resources:
+  - securitygroups/finalizers
+  - subnets/finalizers
+  verbs:
+  - update
+- apiGroups:
   - networking.k8s.io
   resources:
   - ingressclasses
@@ -853,6 +861,27 @@ rules:
   - objectbuckets
   verbs:
   - list
+- apiGroups:
+  - platform.cloudyfolks.io
+  resources:
+  - addons
+  - addons/finalizers
+  - addons/status
+  - clusterconfigs
+  - clusters
+  - clusters/status
+  - hosts
+  - hosts/status
+  - settings
+  - settings/status
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - plugin.kubevirt.io
   resources:
@@ -971,6 +1000,23 @@ rules:
   verbs:
   - patch
 - apiGroups:
+  - registry.cloudyfolks.io
+  resources:
+  - registries
+  - registries/finalizers
+  - registries/status
+  - registrycredentials
+  - registrycredentials/finalizers
+  - registrycredentials/status
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - scheduling.k8s.io
   resources:
   - priorityclasses
@@ -1043,6 +1089,36 @@ rules:
   - volumesnapshots
   verbs:
   - list
+- apiGroups:
+  - storage.cloudyfolks.io
+  resources:
+  - buckets
+  - buckets/status
+  - bucketusers
+  - bucketusers/status
+  - virtualmachinebackups
+  - virtualmachinebackups/status
+  - virtualmachinerestores
+  - virtualmachinerestores/status
+  - volumes
+  - volumes/status
+  - volumesnapshots
+  - volumesnapshots/status
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - storage.cloudyfolks.io
+  resources:
+  - volumes/finalizers
+  - volumesnapshots/finalizers
+  verbs:
+  - update
 - apiGroups:
   - storage.k8s.io
   resources:

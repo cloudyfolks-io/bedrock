@@ -7,13 +7,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
 func cnbBuildInput(change func(*BuildInput)) BuildInput {
 	in := baseBuildInput()
-	in.Build.Spec.Type = v1alpha1.BuildTypeBuildpacks
+	in.Build.Spec.Type = computev1.BuildTypeBuildpacks
 	change(&in)
 	return in
 }

@@ -213,7 +213,7 @@ clusters_proof() {
 clusters_cluster() {
   local name=$1 address=${2:-}
   cat <<CLUSTER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: KubernetesCluster
 metadata:
   name: $name
@@ -392,7 +392,7 @@ clusters_ha_name=kha
 
 clusters_ha_cluster() {
   cat <<CLUSTER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: KubernetesCluster
 metadata:
   name: $clusters_ha_name

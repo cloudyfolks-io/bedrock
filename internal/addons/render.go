@@ -8,7 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -42,8 +42,8 @@ func withAddonLabels(obj *unstructured.Unstructured, addon string) *unstructured
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	labels[v1alpha1.LabelKind] = "Addon"
-	labels[v1alpha1.LabelName] = addon
+	labels[commonv1.LabelKind] = "Addon"
+	labels[commonv1.LabelName] = addon
 	obj.SetLabels(labels)
 	return obj
 }

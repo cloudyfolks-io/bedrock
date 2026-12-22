@@ -12,7 +12,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/store"
@@ -21,7 +21,7 @@ import (
 
 const (
 	AnswerSAxessStart = "saxess-start"
-	ChallengeSAxess   = v1alpha1.MethodSAxess
+	ChallengeSAxess   = iamv1.MethodSAxess
 	saxessTTL         = 2 * time.Minute
 )
 
@@ -41,10 +41,10 @@ type SAxessConfig struct {
 	RedirectURI string
 }
 
-func (s SAxessConfig) eligible(spec v1alpha1.AuthRequestSpec, oauth v1alpha1.OAuthClientSpec) bool {
+func (s SAxessConfig) eligible(spec iamv1.AuthRequestSpec, oauth iamv1.OAuthClientSpec) bool {
 	if s.ClientID == "" || s.RedirectURI == "" || spec.ClientID != s.ClientID || oauth.ClientID != s.ClientID ||
 		spec.RedirectURI != s.RedirectURI || !slices.Contains(oauth.RedirectURIs, s.RedirectURI) ||
-		!slices.Contains(oauth.GrantTypes, v1alpha1.GrantAuthorizationCode) ||
+		!slices.Contains(oauth.GrantTypes, iamv1.GrantAuthorizationCode) ||
 		spec.DeviceRequest != "" || spec.ResponseType != "code" || spec.CodeChallengeMethod != "S256" {
 		return false
 	}
@@ -52,12 +52,12 @@ func (s SAxessConfig) eligible(spec v1alpha1.AuthRequestSpec, oauth v1alpha1.OAu
 	return err == nil && len(raw) == sha256.Size && base64.RawURLEncoding.EncodeToString(raw) == spec.CodeChallenge
 }
 
-func checkSAxessScope(ctx context.Context, deps Deps, request v1alpha1.AuthRequest) error {
+func checkSAxessScope(ctx context.Context, deps Deps, request iamv1.AuthRequest) error {
 	cfg := deps.SAxess
 	if cfg == nil || cfg.Backend == nil || request.Spec.ClientID != cfg.ClientID {
 		return errUnexpectedAnswer
 	}
-	var oauth v1alpha1.OAuthClient
+	var oauth iamv1.OAuthClient
 	if err := deps.Client.Get(ctx, objectKey(request.Spec.ClientID), &oauth); err != nil {
 		if apierrors.IsNotFound(err) {
 			return errUnexpectedAnswer
@@ -70,7 +70,7 @@ func checkSAxessScope(ctx context.Context, deps Deps, request v1alpha1.AuthReque
 	return nil
 }
 
-func checkSAxessLogin(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, state v1alpha1.LoginState) error {
+func checkSAxessLogin(ctx context.Context, deps Deps, request iamv1.AuthRequest, state iamv1.LoginState) error {
 	if state.Primary != ChallengeSAxess {
 		return nil
 	}
@@ -90,7 +90,7 @@ func checkSAxessLogin(ctx context.Context, deps Deps, request v1alpha1.AuthReque
 	return checkSAxessUser(state, subject.User)
 }
 
-func dispatchSAxess(r *http.Request, deps Deps, request v1alpha1.AuthRequest, given methods.Answer) (Step, v1alpha1.AuthRequest, error) {
+func dispatchSAxess(r *http.Request, deps Deps, request iamv1.AuthRequest, given methods.Answer) (Step, iamv1.AuthRequest, error) {
 	cfg := deps.SAxess
 	state := request.Status.Login
 	start := given.Type == AnswerSAxessStart
@@ -162,7 +162,7 @@ func dispatchSAxess(r *http.Request, deps Deps, request v1alpha1.AuthRequest, gi
 			return failed(state, errorExpired), request, nil
 		}
 		// The mobile app gets the nonce from its backend, never from browser input.
-		next := v1alpha1.LoginState{
+		next := iamv1.LoginState{
 			Step: ChallengeSAxess, Primary: ChallengeSAxess, Username: username, Provider: operator,
 			Upstream: challenge.Nonce + "|" + deadline.UTC().Format(time.RFC3339Nano),
 		}
@@ -203,19 +203,19 @@ func saxessAdminSubject(ctx context.Context, deps Deps, username string) (method
 	if username == "" {
 		return methods.Subject{}, errSAxessUser
 	}
-	subject, err := deps.Store.Subject(ctx, v1alpha1.UserObjectName(username))
+	subject, err := deps.Store.Subject(ctx, iamv1.UserObjectName(username))
 	switch {
 	case apierrors.IsNotFound(err), errors.Is(err, store.ErrUserDisabled):
 		return methods.Subject{}, errSAxessUser
 	case err != nil:
 		return methods.Subject{}, err
-	case subject.User.UID == "", subject.User.Spec.Username != username, !slices.Contains(subject.Groups, v1alpha1.GroupAdmins):
+	case subject.User.UID == "", subject.User.Spec.Username != username, !slices.Contains(subject.Groups, iamv1.GroupAdmins):
 		return methods.Subject{}, errSAxessUser
 	}
 	return subject, nil
 }
 
-func claimSAxessAnswer(ctx context.Context, deps Deps, request v1alpha1.AuthRequest) (string, error) {
+func claimSAxessAnswer(ctx context.Context, deps Deps, request iamv1.AuthRequest) (string, error) {
 	_, hash, err := NewCSRF(deps.Random)
 	if err != nil {
 		return "", err
@@ -227,7 +227,7 @@ func claimSAxessAnswer(ctx context.Context, deps Deps, request v1alpha1.AuthRequ
 	return hash, savedWith(saved, hash)
 }
 
-func saxessStartRejected(ctx context.Context, deps Deps, request v1alpha1.AuthRequest) (Step, v1alpha1.AuthRequest, error) {
+func saxessStartRejected(ctx context.Context, deps Deps, request iamv1.AuthRequest) (Step, iamv1.AuthRequest, error) {
 	facts, err := loadFacts(ctx, deps, request, nil)
 	if err != nil {
 		return Step{}, request, err
@@ -237,7 +237,7 @@ func saxessStartRejected(ctx context.Context, deps Deps, request v1alpha1.AuthRe
 	return step, request, errSAxessPending
 }
 
-func saxessPending(state v1alpha1.LoginState) (string, time.Time) {
+func saxessPending(state iamv1.LoginState) (string, time.Time) {
 	nonce, raw, _ := strings.Cut(state.Upstream, "|")
 	deadline, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
@@ -253,7 +253,7 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func checkSAxessUser(state v1alpha1.LoginState, user v1alpha1.User) error {
+func checkSAxessUser(state iamv1.LoginState, user iamv1.User) error {
 	if state.Primary == ChallengeSAxess &&
 		(user.UID == "" || string(user.UID) != state.Provider || user.Spec.Username != state.Username || user.Spec.Disabled) {
 		return errSAxessUser

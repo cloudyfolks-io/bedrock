@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/harbor"
@@ -60,14 +60,14 @@ func (r *CredentialReconciler) random() io.Reader {
 	return rand.Reader
 }
 
-func robotNameOf(credential *v1alpha1.RegistryCredential) string {
+func robotNameOf(credential *registryv1.RegistryCredential) string {
 	if credential.Spec.RobotName != "" {
 		return credential.Spec.RobotName
 	}
 	return credential.Name
 }
 
-func SecretName(credential *v1alpha1.RegistryCredential) string {
+func SecretName(credential *registryv1.RegistryCredential) string {
 	return credential.Name + "-docker"
 }
 
@@ -81,7 +81,7 @@ type robotFacts struct {
 }
 
 func (r *CredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var credential v1alpha1.RegistryCredential
+	var credential registryv1.RegistryCredential
 	if err := r.Client.Get(ctx, req.NamespacedName, &credential); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -101,9 +101,9 @@ func (r *CredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: out.requeue}, nil
 }
 
-func (r *CredentialReconciler) reconcileRobot(ctx context.Context, credential *v1alpha1.RegistryCredential) (robotFacts, result, error) {
+func (r *CredentialReconciler) reconcileRobot(ctx context.Context, credential *registryv1.RegistryCredential) (robotFacts, result, error) {
 	none := statusFacts(credential)
-	var registry v1alpha1.Registry
+	var registry registryv1.Registry
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: credential.Namespace, Name: credential.Spec.RegistryRef.Name}, &registry)
 	if apierrors.IsNotFound(err) {
 		return none, result{reason: reasonRegistryMissing, message: "the Registry " + credential.Spec.RegistryRef.Name + " does not exist", requeue: unavailableRequeue}, nil
@@ -126,7 +126,7 @@ func (r *CredentialReconciler) reconcileRobot(ctx context.Context, credential *v
 	return got, harborOutcome(out, err), harborError(err)
 }
 
-func (r *CredentialReconciler) ensureRobot(ctx context.Context, credential *v1alpha1.RegistryCredential, registry *v1alpha1.Registry, hc *harbor.Client, project string) (robotFacts, result, error) {
+func (r *CredentialReconciler) ensureRobot(ctx context.Context, credential *registryv1.RegistryCredential, registry *registryv1.Registry, hc *harbor.Client, project string) (robotFacts, result, error) {
 	got := robotFacts{robotID: credential.Status.RobotID, robotName: credential.Status.RobotName, username: credential.Status.Username, secretReset: credential.Status.SecretReset, secretName: credential.Status.SecretName, secretKept: meta.IsStatusConditionTrue(credential.Status.Conditions, conditionSecretKept)}
 	owned := credential.Status.RobotName == robotNameOf(credential)
 	robot, found, err := hc.FindRobot(ctx, project, robotNameOf(credential))
@@ -147,7 +147,7 @@ func (r *CredentialReconciler) ensureRobot(ctx context.Context, credential *v1al
 	return r.createRobot(ctx, credential, registry, hc, got, project, owned)
 }
 
-func (r *CredentialReconciler) createRobot(ctx context.Context, credential *v1alpha1.RegistryCredential, registry *v1alpha1.Registry, hc *harbor.Client, got robotFacts, project string, owned bool) (robotFacts, result, error) {
+func (r *CredentialReconciler) createRobot(ctx context.Context, credential *registryv1.RegistryCredential, registry *registryv1.Registry, hc *harbor.Client, got robotFacts, project string, owned bool) (robotFacts, result, error) {
 	if !owned {
 		if err := r.recordRobot(ctx, credential, robotNameOf(credential), 0); err != nil {
 			return got, result{}, err
@@ -168,15 +168,15 @@ func (r *CredentialReconciler) createRobot(ctx context.Context, credential *v1al
 	return r.writeSecret(ctx, credential, registry, got, secret)
 }
 
-func (r *CredentialReconciler) forgetUnlessOwned(ctx context.Context, credential *v1alpha1.RegistryCredential, owned bool) error {
+func (r *CredentialReconciler) forgetUnlessOwned(ctx context.Context, credential *registryv1.RegistryCredential, owned bool) error {
 	if owned {
 		return nil
 	}
 	return r.recordRobot(ctx, credential, "", 0)
 }
 
-func (r *CredentialReconciler) holderOf(ctx context.Context, credential *v1alpha1.RegistryCredential, robotID int64) (string, error) {
-	var all v1alpha1.RegistryCredentialList
+func (r *CredentialReconciler) holderOf(ctx context.Context, credential *registryv1.RegistryCredential, robotID int64) (string, error) {
+	var all registryv1.RegistryCredentialList
 	if err := r.Client.List(ctx, &all); err != nil {
 		return "", err
 	}
@@ -189,7 +189,7 @@ func (r *CredentialReconciler) holderOf(ctx context.Context, credential *v1alpha
 	return "", nil
 }
 
-func (r *CredentialReconciler) takeOver(ctx context.Context, credential *v1alpha1.RegistryCredential, registry *v1alpha1.Registry, hc *harbor.Client, got robotFacts, robot harbor.Robot) (robotFacts, result, error) {
+func (r *CredentialReconciler) takeOver(ctx context.Context, credential *registryv1.RegistryCredential, registry *registryv1.Registry, hc *harbor.Client, got robotFacts, robot harbor.Robot) (robotFacts, result, error) {
 	sameRobot := credential.Status.RobotID == robot.ID
 	if err := r.recordRobot(ctx, credential, robotNameOf(credential), robot.ID); err != nil {
 		return got, result{}, err
@@ -204,7 +204,7 @@ func (r *CredentialReconciler) takeOver(ctx context.Context, credential *v1alpha
 	return r.keepSecret(ctx, credential, registry, got)
 }
 
-func (r *CredentialReconciler) healRobot(ctx context.Context, credential *v1alpha1.RegistryCredential, registry *v1alpha1.Registry, hc *harbor.Client, got robotFacts, robot harbor.Robot) (robotFacts, result, error) {
+func (r *CredentialReconciler) healRobot(ctx context.Context, credential *registryv1.RegistryCredential, registry *registryv1.Registry, hc *harbor.Client, got robotFacts, robot harbor.Robot) (robotFacts, result, error) {
 	got.robotName, got.robotID, got.username = robotNameOf(credential), robot.ID, robot.Name
 	requested := credential.Annotations[AnnotationResetSecret]
 	if requested == credential.Status.SecretReset && got.secretKept {
@@ -216,7 +216,7 @@ func (r *CredentialReconciler) healRobot(ctx context.Context, credential *v1alph
 	return got, readyRobot(credential), nil
 }
 
-func (r *CredentialReconciler) resetRobot(ctx context.Context, credential *v1alpha1.RegistryCredential, registry *v1alpha1.Registry, hc *harbor.Client, got robotFacts, robot harbor.Robot) (robotFacts, result, error) {
+func (r *CredentialReconciler) resetRobot(ctx context.Context, credential *registryv1.RegistryCredential, registry *registryv1.Registry, hc *harbor.Client, got robotFacts, robot harbor.Robot) (robotFacts, result, error) {
 	secret, err := randomString(r.random(), robotSecretLength, true)
 	if err != nil {
 		return got, result{}, err
@@ -229,11 +229,11 @@ func (r *CredentialReconciler) resetRobot(ctx context.Context, credential *v1alp
 	return r.writeSecret(ctx, credential, registry, got, secret)
 }
 
-func readyRobot(credential *v1alpha1.RegistryCredential) result {
+func readyRobot(credential *registryv1.RegistryCredential) result {
 	return result{ready: true, reason: reasonReady, message: "the robot of " + credential.Name + " is ready", requeue: credentialRequeue}
 }
 
-func (r *CredentialReconciler) writeSecret(ctx context.Context, credential *v1alpha1.RegistryCredential, registry *v1alpha1.Registry, got robotFacts, password string) (robotFacts, result, error) {
+func (r *CredentialReconciler) writeSecret(ctx context.Context, credential *registryv1.RegistryCredential, registry *registryv1.Registry, got robotFacts, password string) (robotFacts, result, error) {
 	secret, err := r.dockerSecret(ctx, credential, registry.Status.Host, got.username, password)
 	if err != nil {
 		return got, result{}, err
@@ -242,7 +242,7 @@ func (r *CredentialReconciler) writeSecret(ctx context.Context, credential *v1al
 	return r.applySecret(ctx, credential, got, secret)
 }
 
-func (r *CredentialReconciler) keepSecret(ctx context.Context, credential *v1alpha1.RegistryCredential, registry *v1alpha1.Registry, got robotFacts) (robotFacts, result, error) {
+func (r *CredentialReconciler) keepSecret(ctx context.Context, credential *registryv1.RegistryCredential, registry *registryv1.Registry, got robotFacts) (robotFacts, result, error) {
 	secret, err := r.keptSecret(ctx, credential, registry.Status.Host, got.username)
 	if err != nil {
 		return got, result{}, err
@@ -251,7 +251,7 @@ func (r *CredentialReconciler) keepSecret(ctx context.Context, credential *v1alp
 	return r.applySecret(ctx, credential, got, secret)
 }
 
-func (r *CredentialReconciler) applySecret(ctx context.Context, credential *v1alpha1.RegistryCredential, got robotFacts, secret *corev1.Secret) (robotFacts, result, error) {
+func (r *CredentialReconciler) applySecret(ctx context.Context, credential *registryv1.RegistryCredential, got robotFacts, secret *corev1.Secret) (robotFacts, result, error) {
 	foreign, err := r.dropSecretOfOtherType(ctx, credential, secret)
 	if err != nil {
 		return got, result{}, err
@@ -259,14 +259,14 @@ func (r *CredentialReconciler) applySecret(ctx context.Context, credential *v1al
 	if foreign {
 		return got, result{reason: reasonSecretNameTaken, message: "the Secret " + secret.Name + " exists and is not owned by this credential", requeue: credentialRequeue}, nil
 	}
-	if err := ssa.Apply(ctx, r.Client, secret, v1alpha1.RegistryFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, secret, registryv1.RegistryFieldManager); err != nil {
 		return got, result{}, err
 	}
 	got.secretName = secret.Name
 	return got, readyRobot(credential), nil
 }
 
-func (r *CredentialReconciler) dropSecretOfOtherType(ctx context.Context, credential *v1alpha1.RegistryCredential, want *corev1.Secret) (bool, error) {
+func (r *CredentialReconciler) dropSecretOfOtherType(ctx context.Context, credential *registryv1.RegistryCredential, want *corev1.Secret) (bool, error) {
 	var current corev1.Secret
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(want), &current)
 	if apierrors.IsNotFound(err) {
@@ -284,7 +284,7 @@ func (r *CredentialReconciler) dropSecretOfOtherType(ctx context.Context, creden
 	return false, client.IgnoreNotFound(r.Client.Delete(ctx, &current))
 }
 
-func (r *CredentialReconciler) dockerSecret(ctx context.Context, credential *v1alpha1.RegistryCredential, host, username, password string) (*corev1.Secret, error) {
+func (r *CredentialReconciler) dockerSecret(ctx context.Context, credential *registryv1.RegistryCredential, host, username, password string) (*corev1.Secret, error) {
 	config, err := dockerConfig(host, username, password)
 	if err != nil {
 		return nil, err
@@ -293,16 +293,16 @@ func (r *CredentialReconciler) dockerSecret(ctx context.Context, credential *v1a
 	return r.credentialSecret(ctx, credential, corev1.SecretTypeDockerConfigJson, data)
 }
 
-func (r *CredentialReconciler) keptSecret(ctx context.Context, credential *v1alpha1.RegistryCredential, host, username string) (*corev1.Secret, error) {
+func (r *CredentialReconciler) keptSecret(ctx context.Context, credential *registryv1.RegistryCredential, host, username string) (*corev1.Secret, error) {
 	return r.credentialSecret(ctx, credential, corev1.SecretTypeOpaque, map[string][]byte{"host": []byte(host), "username": []byte(username)})
 }
 
-func (r *CredentialReconciler) credentialSecret(ctx context.Context, credential *v1alpha1.RegistryCredential, secretType corev1.SecretType, data map[string][]byte) (*corev1.Secret, error) {
+func (r *CredentialReconciler) credentialSecret(ctx context.Context, credential *registryv1.RegistryCredential, secretType corev1.SecretType, data map[string][]byte) (*corev1.Secret, error) {
 	project, _, err := objectstorage.LoadProject(ctx, r.Client, credential.Namespace)
 	if err != nil {
 		return nil, err
 	}
-	owner := metav1.NewControllerRef(credential, v1alpha1.GroupVersion.WithKind("RegistryCredential"))
+	owner := metav1.NewControllerRef(credential, registryv1.GroupVersion.WithKind("RegistryCredential"))
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -321,7 +321,7 @@ func dockerConfig(host, username, password string) ([]byte, error) {
 	return json.Marshal(map[string]any{"auths": map[string]any{host: map[string]string{"username": username, "password": password, "auth": auth}}})
 }
 
-func (r *CredentialReconciler) secretIsValid(ctx context.Context, credential *v1alpha1.RegistryCredential, username, host string) bool {
+func (r *CredentialReconciler) secretIsValid(ctx context.Context, credential *registryv1.RegistryCredential, username, host string) bool {
 	var secret corev1.Secret
 	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: credential.Namespace, Name: SecretName(credential)}, &secret); err != nil {
 		return false
@@ -331,7 +331,7 @@ func (r *CredentialReconciler) secretIsValid(ctx context.Context, credential *v1
 	return err == nil && password != "" && string(secret.Data["username"]) == username && string(secret.Data["host"]) == host && string(secret.Data[dockerConfigKey]) == string(config)
 }
 
-func (r *CredentialReconciler) finalize(ctx context.Context, credential *v1alpha1.RegistryCredential) (ctrl.Result, error) {
+func (r *CredentialReconciler) finalize(ctx context.Context, credential *registryv1.RegistryCredential) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(credential, platform.Finalizer("RegistryCredential")) {
 		return ctrl.Result{}, nil
 	}
@@ -355,10 +355,10 @@ func (r *CredentialReconciler) finalize(ctx context.Context, credential *v1alpha
 	return ctrl.Result{}, r.updateFinalizers(ctx, credential, controllerutil.RemoveFinalizer)
 }
 
-func (r *CredentialReconciler) deleteOwnRobot(ctx context.Context, credential *v1alpha1.RegistryCredential, hc *harbor.Client) error {
+func (r *CredentialReconciler) deleteOwnRobot(ctx context.Context, credential *registryv1.RegistryCredential, hc *harbor.Client) error {
 	id := credential.Status.RobotID
 	if id == 0 {
-		var registry v1alpha1.Registry
+		var registry registryv1.Registry
 		err := r.Client.Get(ctx, client.ObjectKey{Namespace: credential.Namespace, Name: credential.Spec.RegistryRef.Name}, &registry)
 		if apierrors.IsNotFound(err) || (err == nil && registry.Status.ProjectName == "") {
 			return nil
@@ -378,18 +378,18 @@ func (r *CredentialReconciler) deleteOwnRobot(ctx context.Context, credential *v
 	return hc.DeleteRobot(ctx, id)
 }
 
-func statusFacts(credential *v1alpha1.RegistryCredential) robotFacts {
+func statusFacts(credential *registryv1.RegistryCredential) robotFacts {
 	status := credential.Status
 	return robotFacts{robotID: status.RobotID, robotName: status.RobotName, username: status.Username, secretReset: status.SecretReset, secretName: status.SecretName, secretKept: meta.IsStatusConditionTrue(status.Conditions, conditionSecretKept)}
 }
 
-func (r *CredentialReconciler) recordRobot(ctx context.Context, credential *v1alpha1.RegistryCredential, name string, id int64) error {
+func (r *CredentialReconciler) recordRobot(ctx context.Context, credential *registryv1.RegistryCredential, name string, id int64) error {
 	var marked *metav1.Time
 	if name != "" {
 		now := metav1.Now()
 		marked = &now
 	}
-	mutate := func(status *v1alpha1.RegistryCredentialStatus) {
+	mutate := func(status *registryv1.RegistryCredentialStatus) {
 		status.RobotName, status.RobotID, status.RobotMarkedAt = name, id, marked
 	}
 	if err := r.mutateStatus(ctx, credential, mutate); err != nil {
@@ -399,16 +399,16 @@ func (r *CredentialReconciler) recordRobot(ctx context.Context, credential *v1al
 	return nil
 }
 
-func (r *CredentialReconciler) updateFinalizers(ctx context.Context, credential *v1alpha1.RegistryCredential, change func(client.Object, string) bool) error {
+func (r *CredentialReconciler) updateFinalizers(ctx context.Context, credential *registryv1.RegistryCredential, change func(client.Object, string) bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var latest v1alpha1.RegistryCredential
+		var latest registryv1.RegistryCredential
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(credential), &latest); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		if !change(&latest, platform.Finalizer("RegistryCredential")) {
 			return nil
 		}
-		if err := r.Client.Update(ctx, &latest, client.FieldOwner(v1alpha1.RegistryFieldManager)); err != nil {
+		if err := r.Client.Update(ctx, &latest, client.FieldOwner(registryv1.RegistryFieldManager)); err != nil {
 			return err
 		}
 		credential.ResourceVersion = latest.ResourceVersion
@@ -417,23 +417,23 @@ func (r *CredentialReconciler) updateFinalizers(ctx context.Context, credential 
 	})
 }
 
-func (r *CredentialReconciler) mutateStatus(ctx context.Context, credential *v1alpha1.RegistryCredential, mutate func(*v1alpha1.RegistryCredentialStatus)) error {
+func (r *CredentialReconciler) mutateStatus(ctx context.Context, credential *registryv1.RegistryCredential, mutate func(*registryv1.RegistryCredentialStatus)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var latest v1alpha1.RegistryCredential
+		var latest registryv1.RegistryCredential
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(credential), &latest); err != nil {
 			return err
 		}
 		mutate(&latest.Status)
-		return r.Client.Status().Update(ctx, &latest, client.FieldOwner(v1alpha1.RegistryFieldManager))
+		return r.Client.Status().Update(ctx, &latest, client.FieldOwner(registryv1.RegistryFieldManager))
 	})
 }
 
-func (r *CredentialReconciler) writeStatus(ctx context.Context, credential *v1alpha1.RegistryCredential, got robotFacts, out result) error {
+func (r *CredentialReconciler) writeStatus(ctx context.Context, credential *registryv1.RegistryCredential, got robotFacts, out result) error {
 	status := metav1.ConditionFalse
 	if out.ready {
 		status = metav1.ConditionTrue
 	}
-	return r.mutateStatus(ctx, credential, func(current *v1alpha1.RegistryCredentialStatus) {
+	return r.mutateStatus(ctx, credential, func(current *registryv1.RegistryCredentialStatus) {
 		current.ObservedGeneration = credential.Generation
 		current.RobotID, current.RobotName, current.Username = got.robotID, got.robotName, got.username
 		current.SecretReset, current.SecretName = got.secretReset, got.secretName
@@ -452,7 +452,7 @@ func setSecretKept(conditions *[]metav1.Condition, kept bool, generation int64) 
 
 func credentialsOfRegistry(c client.Client) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		var list v1alpha1.RegistryCredentialList
+		var list registryv1.RegistryCredentialList
 		if err := c.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 			return nil
 		}
@@ -469,7 +469,7 @@ func credentialsOfRegistry(c client.Client) handler.MapFunc {
 func (r *CredentialReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	changed := predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, deletionStarted())
 	return ctrl.NewControllerManagedBy(mgr).Named("registrycredential").
-		For(&v1alpha1.RegistryCredential{}, builder.WithPredicates(changed)).
-		Watches(&v1alpha1.Registry{}, handler.EnqueueRequestsFromMapFunc(credentialsOfRegistry(r.Client))).
+		For(&registryv1.RegistryCredential{}, builder.WithPredicates(changed)).
+		Watches(&registryv1.Registry{}, handler.EnqueueRequestsFromMapFunc(credentialsOfRegistry(r.Client))).
 		Complete(r)
 }

@@ -13,7 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type fakeClock struct {
@@ -47,10 +48,10 @@ func (c *countingReader) Get(ctx context.Context, key client.ObjectKey, obj clie
 	return c.Reader.Get(ctx, key, obj, opts...)
 }
 
-func hostSetting(value string) *v1alpha1.Setting {
-	return &v1alpha1.Setting{
+func hostSetting(value string) *platformv1.Setting {
+	return &platformv1.Setting{
 		ObjectMeta: metav1.ObjectMeta{Name: "platform.host"},
-		Spec:       v1alpha1.SettingSpec{Value: value},
+		Spec:       platformv1.SettingSpec{Value: value},
 	}
 }
 
@@ -60,7 +61,7 @@ func fakeReader(t *testing.T, objects ...client.Object) client.WithWatch {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
@@ -97,7 +98,7 @@ func TestHostSourceCachesForTenSeconds(t *testing.T) {
 	if reader.reads != 1 {
 		t.Fatalf("reads after 5 seconds = %d, want 1", reader.reads)
 	}
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := inner.Get(ctx, client.ObjectKey{Name: "platform.host"}, &setting); err != nil {
 		t.Fatal(err)
 	}

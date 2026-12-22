@@ -14,7 +14,7 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 )
 
@@ -50,7 +50,7 @@ var errBadTime = errors.New("time is not RFC 3339 or unix seconds")
 
 func getOf(resource string, namespaced bool) func(namespace, name string) authorizationv1.ResourceAttributes {
 	return func(namespace, name string) authorizationv1.ResourceAttributes {
-		attributes := authorizationv1.ResourceAttributes{Verb: "get", Group: v1alpha1.GroupVersion.Group, Resource: resource, Name: name}
+		attributes := authorizationv1.ResourceAttributes{Verb: "get", Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Name: name}
 		if namespaced {
 			attributes.Namespace = namespace
 		}

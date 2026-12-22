@@ -10,7 +10,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestParseRulesUsesTheDefaults(t *testing.T) {
@@ -82,7 +82,7 @@ func TestParseRulesRefusesABadValue(t *testing.T) {
 
 func putSetting(t *testing.T, key, value string) {
 	t.Helper()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: v1alpha1.SettingSpec{Value: value}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: platformv1.SettingSpec{Value: value}}
 	if err := testClient.Create(context.Background(), setting); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestRulesConfigMapKeepsTheLastGoodValueForABadSetting(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{}); err != nil {
 		t.Fatal(err)
 	}
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := testClient.Get(context.Background(), client.ObjectKey{Name: "objectstorage.reserved-bucket-prefixes"}, &setting); err != nil {
 		t.Fatal(err)
 	}

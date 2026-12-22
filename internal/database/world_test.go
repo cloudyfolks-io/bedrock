@@ -17,7 +17,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 )
 
@@ -29,7 +31,7 @@ type world struct {
 	engine    *fakeEngine
 	events    *record.FakeRecorder
 	r         *Reconciler
-	db        *v1alpha1.Database
+	db        *databasev1.Database
 	namespace string
 	class     string
 	clock     time.Time
@@ -37,7 +39,7 @@ type world struct {
 
 const worldPostgresImage = "ghcr.io/cloudnative-pg/postgresql:17.9-minimal-trixie@sha256:3c9f2df53e15f3fff0aee630beffe73936590333b7fd80f2239bf59b22a9852e"
 
-func newWorld(t *testing.T, edit func(*v1alpha1.DatabaseSpec)) *world {
+func newWorld(t *testing.T, edit func(*databasev1.DatabaseSpec)) *world {
 	t.Helper()
 	c := startEnv(t)
 	ctx := context.Background()
@@ -70,7 +72,7 @@ func newWorld(t *testing.T, edit func(*v1alpha1.DatabaseSpec)) *world {
 	if edit != nil {
 		edit(&spec)
 	}
-	w.db = &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: w.namespace}, Spec: spec}
+	w.db = &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: w.namespace}, Spec: spec}
 	create(t, c, w.db)
 	must(t, c.Get(ctx, client.ObjectKeyFromObject(w.db), w.db))
 	return w
@@ -102,9 +104,9 @@ func setQuotaStatus(t *testing.T, c client.Client, hardCPU, usedCPU, hardMemory,
 func (w *world) ensureCatalog() {
 	w.t.Helper()
 	ctx := context.Background()
-	version := &v1alpha1.DatabaseVersion{
+	version := &databasev1.DatabaseVersion{
 		ObjectMeta: metav1.ObjectMeta{Name: "postgresql-17"},
-		Spec:       v1alpha1.DatabaseVersionSpec{Engine: "postgresql", Major: "17", Image: worldPostgresImage, Port: 5432, Enabled: true},
+		Spec:       databasev1.DatabaseVersionSpec{Engine: "postgresql", Major: "17", Image: worldPostgresImage, Port: 5432, Enabled: true},
 	}
 	if err := w.c.Create(ctx, version); err != nil && !apierrors.IsAlreadyExists(err) {
 		w.t.Fatal(err)
@@ -114,9 +116,9 @@ func (w *world) ensureCatalog() {
 	if err := w.c.Create(ctx, block); err != nil && !apierrors.IsAlreadyExists(err) {
 		w.t.Fatal(err)
 	}
-	class := &v1alpha1.DatabaseClass{
+	class := &databasev1.DatabaseClass{
 		ObjectMeta: metav1.ObjectMeta{Name: w.class},
-		Spec:       v1alpha1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"), MinStorageGi: 5, MaxStorageGi: 100, Enabled: true},
+		Spec:       databasev1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"), MinStorageGi: 5, MaxStorageGi: 100, Enabled: true},
 	}
 	create(w.t, w.c, class)
 }
@@ -124,9 +126,9 @@ func (w *world) ensureCatalog() {
 func (w *world) ensureSubnet() {
 	w.t.Helper()
 	ctx := context.Background()
-	subnet := &v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: w.namespace}, Spec: v1alpha1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.0.0/24"}}
+	subnet := &networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: w.namespace}, Spec: networkv1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.0.0/24"}}
 	create(w.t, w.c, subnet)
-	subnet.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test", LastTransitionTime: metav1.Now()}}
+	subnet.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test", LastTransitionTime: metav1.Now()}}
 	must(w.t, w.c.Status().Update(ctx, subnet))
 }
 
@@ -166,9 +168,9 @@ func (w *world) setDeploymentReady(namespace, name string, ready int32) {
 func (w *world) setSecurityGroupReady() {
 	w.t.Helper()
 	ctx := context.Background()
-	var group v1alpha1.SecurityGroup
+	var group networkv1.SecurityGroup
 	must(w.t, w.c.Get(ctx, client.ObjectKey{Namespace: w.namespace, Name: SecurityGroupName(w.db.UID)}, &group))
-	group.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test", LastTransitionTime: metav1.Now()}}
+	group.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test", LastTransitionTime: metav1.Now()}}
 	must(w.t, w.c.Status().Update(ctx, &group))
 }
 

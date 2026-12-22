@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	goyaml "sigs.k8s.io/yaml/goyaml.v3"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -144,7 +144,7 @@ func invalidYAML(err error) error {
 	return errors.New("the user data is not valid YAML")
 }
 
-func CloudInitSources(ci *v1alpha1.VMCloudInit, referenced *corev1.Secret) (string, string, error) {
+func CloudInitSources(ci *computev1.VMCloudInit, referenced *corev1.Secret) (string, string, error) {
 	if ci == nil {
 		return "", "", nil
 	}
@@ -167,7 +167,7 @@ func CloudInitSources(ci *v1alpha1.VMCloudInit, referenced *corev1.Secret) (stri
 // CloudInitSecret is the NoCloud source of the VM. KubeVirt refuses a source
 // without user data and network data, and the VM then never starts, so a VM
 // without cloud-init gets an empty #cloud-config document.
-func CloudInitSecret(vm v1alpha1.VirtualMachine, labels map[string]string, userData, networkData string) corev1.Secret {
+func CloudInitSecret(vm computev1.VirtualMachine, labels map[string]string, userData, networkData string) corev1.Secret {
 	if strings.TrimSpace(userData) == "" && networkData == "" {
 		userData = cloudConfigHeader + "\n"
 	}

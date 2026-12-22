@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -19,7 +19,7 @@ const (
 	keyEvictionStrategy = "virt.eviction-strategy"
 )
 
-var virtualizationAddon = Addon{Name: "virtualization", Condition: v1alpha1.ConditionVirtualizationReady, Render: RenderVirtualization}
+var virtualizationAddon = Addon{Name: "virtualization", Condition: platformv1.ConditionVirtualizationReady, Render: RenderVirtualization}
 
 var (
 	kubeVirtGVK = schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "KubeVirt"}
@@ -54,7 +54,7 @@ func RenderVirtualization(in AddonInput) (Rendered, error) {
 	if err := validateSettings(in.Settings, keyEgressProxy, keyEgressNoProxy); err != nil {
 		return Rendered{}, err
 	}
-	objects := append([]*unstructured.Unstructured{kubeVirt(emulation, tuning, migration, smbios, eviction), cdi(in.Settings[keyEgressProxy], release.NoProxy(in.Settings[keyEgressNoProxy], in.Cluster.Spec.API.VIP, bedrockconfig.ClusterNetworksOf(in.Cluster.Spec)), len(hostsWithRole(in.Hosts, v1alpha1.RoleControlPlane)))}, policies...)
+	objects := append([]*unstructured.Unstructured{kubeVirt(emulation, tuning, migration, smbios, eviction), cdi(in.Settings[keyEgressProxy], release.NoProxy(in.Settings[keyEgressNoProxy], in.Cluster.Spec.API.VIP, bedrockconfig.ClusterNetworksOf(in.Cluster.Spec)), len(hostsWithRole(in.Hosts, platformv1.RoleControlPlane)))}, policies...)
 	probes := []Probe{
 		{GVK: kubeVirtGVK, Key: client.ObjectKey{Namespace: kubevirtNamespace, Name: "kubevirt"}, Gate: release.PhaseGate("Deployed")},
 		{GVK: cdiGVK, Key: client.ObjectKey{Name: "cdi"}, Gate: release.PhaseGate("Deployed")},

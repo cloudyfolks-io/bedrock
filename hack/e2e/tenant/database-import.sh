@@ -57,7 +57,7 @@ database_import_material() {
     kubectl -n "$database_namespace" create secret generic "$admin_secret" \
       --dry-run=client -o json --from-file="password=$certificate_dir/password"
   } | jq -s --arg project "$NS" --arg database "$database" --arg uid "$uid" '{apiVersion:"v1", kind:"List", items: map(.metadata.annotations = {
-    "dadehat.cloudyfolks.com/source": ("databases/" + $database),
+    "database.cloudyfolks.io/source": ("databases/" + $database),
     "bedrock.cloudyfolks.io/import-project": $project,
     "bedrock.cloudyfolks.io/import-target": $database,
     "bedrock.cloudyfolks.io/import-target-uid": $uid

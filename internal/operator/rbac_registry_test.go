@@ -28,8 +28,8 @@ func TestOperatorRoleCoversTheRegistry(t *testing.T) {
 			[3]string{"traefik.io", "middlewares", verb},
 			[3]string{"traefik.io", "ingressroutes", verb},
 			[3]string{"cert-manager.io", "certificates", verb},
-			[3]string{"bedrock.cloudyfolks.io", "registries", verb},
-			[3]string{"bedrock.cloudyfolks.io", "registrycredentials", verb},
+			[3]string{"registry.cloudyfolks.io", "registries", verb},
+			[3]string{"registry.cloudyfolks.io", "registrycredentials", verb},
 		)
 	}
 	allowed = append(allowed,
@@ -41,11 +41,11 @@ func TestOperatorRoleCoversTheRegistry(t *testing.T) {
 		[3]string{"", "namespaces", "patch"},
 		[3]string{"apps", "deployments", "list"},
 		[3]string{"apps", "deployments", "watch"},
-		[3]string{"bedrock.cloudyfolks.io", "registries/status", "update"},
-		[3]string{"bedrock.cloudyfolks.io", "registries/status", "patch"},
-		[3]string{"bedrock.cloudyfolks.io", "registries/finalizers", "update"},
-		[3]string{"bedrock.cloudyfolks.io", "registrycredentials/status", "update"},
-		[3]string{"bedrock.cloudyfolks.io", "registrycredentials/finalizers", "update"},
+		[3]string{"registry.cloudyfolks.io", "registries/status", "update"},
+		[3]string{"registry.cloudyfolks.io", "registries/status", "patch"},
+		[3]string{"registry.cloudyfolks.io", "registries/finalizers", "update"},
+		[3]string{"registry.cloudyfolks.io", "registrycredentials/status", "update"},
+		[3]string{"registry.cloudyfolks.io", "registrycredentials/finalizers", "update"},
 	)
 	for _, candidate := range []rbacv1.ClusterRole{role, committed} {
 		for _, rule := range allowed {

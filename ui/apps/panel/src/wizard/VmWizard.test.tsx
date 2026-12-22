@@ -7,7 +7,7 @@ import { axeViolations } from "../test/axe";
 import type { FakeReply } from "../test/fakeApi";
 import { buildDiskVirtualMachine } from "./buildVirtualMachine";
 import { instanceTypes } from "./instanceTypes";
-import { choose, ns, renderWizard } from "./testSupport";
+import { choose, renderWizard } from "./testSupport";
 import VmWizard from "./VmWizard";
 
 const path = "/p/:project/vms/new";
@@ -121,7 +121,7 @@ describe("VmWizard", () => {
     const user = userEvent.setup();
     let resolve!: (reply: FakeReply) => void;
     const pending = new Promise<FakeReply>((reply) => { resolve = reply; });
-    const { api } = renderWizard(<VmWizard />, path, { api: { [`POST ${ns}/virtualmachines`]: () => pending } });
+    const { api } = renderWizard(<VmWizard />, path, { api: { [`POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`]: () => pending } });
     await toReview(user);
     expect(screen.getByText("ubuntu-24-04")).toBeTruthy();
     expect(screen.getByText("20 GiB")).toBeTruthy();
@@ -165,9 +165,9 @@ describe("VmWizard", () => {
       { metadata: { namespace: "another-project", name: "foreign-vm" }, spec: { disks: [{ volumeRef: "scratch" }] } },
     ];
     const { api } = renderWizard(<VmWizard />, path, { api: {
-      [`GET ${ns}/volumes`]: { body: { ...volumes, items: [...volumes.items, foreign, reserved] } },
-      [`GET ${ns}/virtualmachines`]: { body: { ...virtualmachines, items: [...virtualmachines.items, ...claims] } },
-      [`POST ${ns}/virtualmachines`]: { status: 201, body: {} },
+      [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumes`]: { body: { ...volumes, items: [...volumes.items, foreign, reserved] } },
+      [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`]: { body: { ...virtualmachines, items: [...virtualmachines.items, ...claims] } },
+      [`POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`]: { status: 201, body: {} },
     } });
     await toDisks(user);
     const used = await screen.findByRole("checkbox", { name: "data-1 · Attached to web-1" });
@@ -183,7 +183,7 @@ describe("VmWizard", () => {
     expect(screen.getByText("scratch")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Create virtual machine" }));
     await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/p/web/vms/new-vm"));
-    expect(api.calls.find((call) => call.method === "POST" && call.path === `${ns}/virtualmachines`)?.body).toMatchObject({
+    expect(api.calls.find((call) => call.method === "POST" && call.path === `/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`)?.body).toMatchObject({
       spec: { disks: [{ volumeRef: "scratch", bus: "virtio" }] },
     });
   });
@@ -192,7 +192,7 @@ describe("VmWizard", () => {
     const user = userEvent.setup();
     let resolve!: (reply: FakeReply) => void;
     const pending = new Promise<FakeReply>((reply) => { resolve = reply; });
-    renderWizard(<VmWizard />, path, { api: { [`GET ${ns}/volumes`]: () => pending } });
+    renderWizard(<VmWizard />, path, { api: { [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumes`]: () => pending } });
     await toDisks(user);
     expect(screen.getByText("Loading project volumes…")).toBeTruthy();
     resolve({ status: 403, body: { error: "forbidden" } });
@@ -226,8 +226,8 @@ describe("VmWizard", () => {
       : virtualmachines;
     const unavailable = { status: 503, body: { error: "unavailable" } };
     const { api } = renderWizard(<VmWizard />, path, { api: {
-      [`GET ${ns}/volumes`]: () => !changed ? { body: volumes } : outcome === "volume list failure" ? unavailable : { body: currentVolumes },
-      [`GET ${ns}/virtualmachines`]: () => !changed ? { body: virtualmachines } : outcome === "VM list failure" ? unavailable : { body: currentVms },
+      [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumes`]: () => !changed ? { body: volumes } : outcome === "volume list failure" ? unavailable : { body: currentVolumes },
+      [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`]: () => !changed ? { body: virtualmachines } : outcome === "VM list failure" ? unavailable : { body: currentVms },
     } });
     await toDisks(user);
     await user.click(await screen.findByRole("checkbox", { name: "scratch" }));
@@ -245,7 +245,7 @@ describe("VmWizard", () => {
       expect(screen.queryByText(/Attached to/)).toBeNull();
     }
     expect(document.activeElement).toBe(error);
-    expect(api.calls.some((call) => call.method === "POST" && call.path === `${ns}/virtualmachines`)).toBe(false);
+    expect(api.calls.some((call) => call.method === "POST" && call.path === `/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`)).toBe(false);
     await user.click(screen.getByRole("button", { name: "Remove scratch" }));
     await next(user);
     expect(await screen.findByRole("heading", { name: "Network", level: 2 })).toBeTruthy();
@@ -254,7 +254,7 @@ describe("VmWizard", () => {
   it("TestSubmitErrorsMapToSteps", async () => {
     const user = userEvent.setup();
     renderWizard(<VmWizard />, path, {
-      api: { [`POST ${ns}/virtualmachines`]: { status: 422, body: { kind: "Status", reason: "Invalid", message: "bad", details: { causes: [{ field: "spec.rootDisk.sizeGi", message: "too small for the image" }] } } } },
+      api: { [`POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`]: { status: 422, body: { kind: "Status", reason: "Invalid", message: "bad", details: { causes: [{ field: "spec.rootDisk.sizeGi", message: "too small for the image" }] } } } },
     });
     await toReview(user);
     await user.click(screen.getByRole("button", { name: "Create virtual machine" }));
@@ -264,7 +264,7 @@ describe("VmWizard", () => {
 
   it("returns to Basics when the name exists", async () => {
     const user = userEvent.setup();
-    renderWizard(<VmWizard />, path, { api: { [`POST ${ns}/virtualmachines`]: { status: 409, body: { kind: "Status", reason: "AlreadyExists", message: "exists" } } } });
+    renderWizard(<VmWizard />, path, { api: { [`POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`]: { status: 409, body: { kind: "Status", reason: "AlreadyExists", message: "exists" } } } });
     await toReview(user);
     await user.click(screen.getByRole("button", { name: "Create virtual machine" }));
     expect(await screen.findByRole("heading", { level: 2, name: "Basics" })).toBeTruthy();
@@ -285,7 +285,7 @@ describe("VmWizard", () => {
   it("leaves without warning when only the subnet default changes", async () => {
     const user = userEvent.setup();
     const { queryClient } = renderWizard(<VmWizard />, path, {
-      api: { [`GET ${ns}/subnets`]: { body: { items: [{ metadata: { name: "default" } }, { metadata: { name: "other" } }] } } },
+      api: { [`GET /apis/network.cloudyfolks.io/v1alpha1/namespaces/acme-web/subnets`]: { body: { items: [{ metadata: { name: "default" } }, { metadata: { name: "other" } }] } } },
     });
     await screen.findByLabelText("Name");
     await act(() => {

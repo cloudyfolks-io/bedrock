@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -30,8 +30,8 @@ const (
 var k0sClusterConfigGVK = schema.GroupVersionKind{Group: "k0s.k0sproject.io", Version: "v1beta1", Kind: "ClusterConfig"}
 
 func (r *ClusterReconciler) reconcileNodePorts(ctx context.Context) error {
-	var cluster v1alpha1.Cluster
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	reason, message, err := r.scopeNodePorts(ctx, cluster.Spec.ManagementCIDR)
@@ -39,8 +39,8 @@ func (r *ClusterReconciler) reconcileNodePorts(ctx context.Context) error {
 	if reason != reasonNodePortsScoped {
 		status = metav1.ConditionFalse
 	}
-	if writeErr := r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
-		setCondition(s, v1alpha1.ConditionNodePortsScoped, status, reason, message, cluster.Generation)
+	if writeErr := r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
+		setCondition(s, platformv1.ConditionNodePortsScoped, status, reason, message, cluster.Generation)
 	}); writeErr != nil && err == nil {
 		return writeErr
 	}

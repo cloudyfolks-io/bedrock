@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 func TestSeedDatabaseVersionsPassTheCRD(t *testing.T) {
@@ -44,7 +44,7 @@ func TestPerconaSeedVersionsPassTheCRD(t *testing.T) {
 		t.Fatalf("seed objects %v", names)
 	}
 	for _, name := range want {
-		var version v1alpha1.DatabaseVersion
+		var version databasev1.DatabaseVersion
 		decoded := decodeSeed(t, raw, name)
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(decoded.Object, &version); err != nil {
 			t.Fatal(err)
@@ -69,7 +69,7 @@ func TestValkeySeedVersionsPassTheCRD(t *testing.T) {
 		t.Fatalf("seed objects %v", names)
 	}
 	for _, name := range want {
-		var version v1alpha1.DatabaseVersion
+		var version databasev1.DatabaseVersion
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(decodeSeed(t, raw, name).Object, &version); err != nil {
 			t.Fatal(err)
 		}

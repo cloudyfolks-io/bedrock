@@ -6,7 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -35,7 +35,7 @@ func corefileOf(t *testing.T, rendered Rendered) string {
 
 func replicasOf(t *testing.T, hosts int) any {
 	t.Helper()
-	list := make([]v1alpha1.Host, hosts)
+	list := make([]platformv1.Host, hosts)
 	rendered, err := RenderDNS(AddonInput{Bundle: dnsBundle(), Hosts: list, Settings: map[string]string{}})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestRenderDNSRunsOneReplicaForEachHostUpToTwo(t *testing.T) {
 }
 
 func TestRenderDNSSetsOnlyTheReplicasOfTheDeployment(t *testing.T) {
-	rendered, err := RenderDNS(AddonInput{Bundle: dnsBundle(), Hosts: make([]v1alpha1.Host, 2), Settings: map[string]string{}})
+	rendered, err := RenderDNS(AddonInput{Bundle: dnsBundle(), Hosts: make([]platformv1.Host, 2), Settings: map[string]string{}})
 	if err != nil {
 		t.Fatal(err)
 	}

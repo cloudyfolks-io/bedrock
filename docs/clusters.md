@@ -15,7 +15,7 @@ Without the addon, a `KubernetesCluster` shows `Ready=False` with the reason `Ad
 ## Example
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: KubernetesCluster
 metadata:
   name: prod
@@ -287,7 +287,7 @@ After you remove a worker, delete its stale Node with `kubectl delete node <clus
 
 ## Quota and roles
 
-The quota key `kubernetesClusters` of a project sets the count `count/kubernetesclusters.bedrock.cloudyfolks.io`.
+The quota key `kubernetesClusters` of a project sets the count `count/kubernetesclusters.compute.cloudyfolks.io`.
 The worker VMs count as VMs in the quota `vms`.
 The control plane pods count their requests as pods, and their volumes count in `requests.storage`:
 

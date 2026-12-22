@@ -13,19 +13,19 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
 func ApplyEncryption(ctx context.Context, c client.Client, deps Deps, report func() error) error {
-	var own v1alpha1.Host
+	var own platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: deps.Node}, &own); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	grant := own.Annotations[v1alpha1.AnnotationEncryptionApply]
-	if grant == "" || !v1alpha1.HostHasRole(own, v1alpha1.RoleControlPlane) {
+	grant := own.Annotations[platformv1.AnnotationEncryptionApply]
+	if grant == "" || !platformv1.HostHasRole(own, platformv1.RoleControlPlane) {
 		return nil
 	}
 	if readEncryptionFailure(deps.Root) == grant {

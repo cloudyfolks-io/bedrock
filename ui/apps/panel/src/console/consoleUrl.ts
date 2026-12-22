@@ -1,7 +1,8 @@
 import type { KubeObject } from "../api/types";
 import { textAt } from "../resources/path";
+import { groupOf } from "../api/groups";
 
-const allowedPrefix = "/apis/bedrock.cloudyfolks.io/";
+const allowedPrefix = `/apis/${groupOf("virtualmachines")}/`;
 
 type Place = Pick<Location, "protocol" | "host">;
 

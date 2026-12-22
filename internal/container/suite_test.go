@@ -27,7 +27,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
@@ -53,7 +58,7 @@ func testScheme(t testing.TB) *runtime.Scheme {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return scheme
@@ -133,7 +138,7 @@ func updateStatus[T client.Object](t testing.TB, c client.Client, obj T, mutate 
 }
 
 func readyConditions(status metav1.ConditionStatus) []metav1.Condition {
-	return []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: status, Reason: "Test", LastTransitionTime: metav1.Now()}}
+	return []metav1.Condition{{Type: commonv1.ConditionReady, Status: status, Reason: "Test", LastTransitionTime: metav1.Now()}}
 }
 
 func uniqueNamespaceSuffix() string {
@@ -148,36 +153,36 @@ func uniqueNamespace(t testing.TB, c client.Client) string {
 	name := "acme-web-" + uniqueNamespaceSuffix()
 	createObject(t, c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   name,
-		Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"},
+		Labels: map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "web"},
 	}})
 	return name
 }
 
 func ensureNetwork(t testing.TB, c client.Client) {
 	t.Helper()
-	err := c.Create(context.Background(), &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}}})
+	err := c.Create(context.Background(), &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}}})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
-	network := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
-	updateStatus(t, c, network, func(n *v1alpha1.Network) { n.Status.VPC = "acme" })
+	network := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	updateStatus(t, c, network, func(n *networkv1.Network) { n.Status.VPC = "acme" })
 }
 
 func createSubnet(t testing.TB, c client.Client, namespace, name string, ready metav1.ConditionStatus) {
 	t.Helper()
-	subnet := &v1alpha1.Subnet{
+	subnet := &networkv1.Subnet{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.0.0/24"},
+		Spec:       networkv1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.0.0/24"},
 	}
 	createObject(t, c, subnet)
-	updateStatus(t, c, subnet, func(s *v1alpha1.Subnet) { s.Status.Conditions = readyConditions(ready) })
+	updateStatus(t, c, subnet, func(s *networkv1.Subnet) { s.Status.Conditions = readyConditions(ready) })
 }
 
 func createSecurityGroup(t testing.TB, c client.Client, namespace, name string, ready metav1.ConditionStatus) {
 	t.Helper()
-	group := &v1alpha1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+	group := &networkv1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 	createObject(t, c, group)
-	updateStatus(t, c, group, func(g *v1alpha1.SecurityGroup) { g.Status.Conditions = readyConditions(ready) })
+	updateStatus(t, c, group, func(g *networkv1.SecurityGroup) { g.Status.Conditions = readyConditions(ready) })
 }
 
 func ensureDefaultGroup(t testing.TB, c client.Client, namespace string) {
@@ -200,7 +205,7 @@ func ensureRuntimeClass(t testing.TB, c client.Client, name string) {
 func setRuntimeSetting(t testing.TB, c client.Client, value string) {
 	t.Helper()
 	ctx := context.Background()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: RuntimeSetting}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: RuntimeSetting}}
 	err := c.Get(ctx, client.ObjectKeyFromObject(setting), setting)
 	setting.Spec.Value = value
 	if apierrors.IsNotFound(err) {
@@ -209,14 +214,14 @@ func setRuntimeSetting(t testing.TB, c client.Client, value string) {
 		must(t, err)
 		must(t, c.Update(ctx, setting))
 	}
-	t.Cleanup(func() { _ = c.Delete(ctx, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: RuntimeSetting}}) })
+	t.Cleanup(func() { _ = c.Delete(ctx, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: RuntimeSetting}}) })
 }
 
 func createVolume(t testing.TB, c client.Client, namespace, name, class string) {
 	t.Helper()
-	createObject(t, c, &v1alpha1.Volume{
+	createObject(t, c, &storagev1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.VolumeSpec{SizeGi: 10, StorageClass: class},
+		Spec:       storagev1.VolumeSpec{SizeGi: 10, StorageClass: class},
 	})
 }
 
@@ -241,14 +246,14 @@ func seedPlatformIn(t testing.TB, c client.Client, ns string) {
 	ensureRuntimeClass(t, c, "kata")
 }
 
-func fixtureContainer(namespace, name string) v1alpha1.Container {
-	return v1alpha1.Container{
+func fixtureContainer(namespace, name string) computev1.Container {
+	return computev1.Container{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.ContainerSpec{Image: "registry.test/web:1", Network: v1alpha1.ContainerNetwork{SubnetRef: "default"}},
+		Spec:       computev1.ContainerSpec{Image: "registry.test/web:1", Network: computev1.ContainerNetwork{SubnetRef: "default"}},
 	}
 }
 
-func createContainer(t testing.TB, c client.Client, namespace, name string, mutate func(*v1alpha1.ContainerSpec)) v1alpha1.Container {
+func createContainer(t testing.TB, c client.Client, namespace, name string, mutate func(*computev1.ContainerSpec)) computev1.Container {
 	t.Helper()
 	container := fixtureContainer(namespace, name)
 	mutate(&container.Spec)
@@ -256,7 +261,7 @@ func createContainer(t testing.TB, c client.Client, namespace, name string, muta
 	return container
 }
 
-func noMutation(*v1alpha1.ContainerSpec) {}
+func noMutation(*computev1.ContainerSpec) {}
 
 func createFabricIP(t testing.TB, c client.Client, name, namespace, pod, subnet, address string) {
 	t.Helper()
@@ -301,7 +306,7 @@ func podOf(namespace, name, container string) corev1.Pod {
 func ensureOwnerChain(t testing.TB, c client.Client, namespace, container string) *appsv1.ReplicaSet {
 	t.Helper()
 	ctx := context.Background()
-	var owner v1alpha1.Container
+	var owner computev1.Container
 	must(t, c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: container}, &owner))
 	labels := map[string]string{"app": container}
 	template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "registry.test/web:1"}}}}
@@ -323,7 +328,7 @@ func ensureOwnerChain(t testing.TB, c client.Client, namespace, container string
 	err = c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: container + "-rs"}, &set)
 	if apierrors.IsNotFound(err) {
 		set = appsv1.ReplicaSet{
-			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: container + "-rs", Labels: map[string]string{v1alpha1.LabelKind: "Container", v1alpha1.LabelName: container}, OwnerReferences: controlled("Deployment", deployment.UID, deployment.Name)},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: container + "-rs", Labels: map[string]string{commonv1.LabelKind: "Container", commonv1.LabelName: container}, OwnerReferences: controlled("Deployment", deployment.UID, deployment.Name)},
 			Spec:       appsv1.ReplicaSetSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template},
 		}
 		must(t, c.Create(ctx, &set))

@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
@@ -30,8 +30,8 @@ func (r *ClusterReconciler) reconcileFabricMasters(ctx context.Context) error {
 	if !release.Uses(r.Bundle, release.VarMasterIPs) {
 		return nil
 	}
-	var cluster v1alpha1.Cluster
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	vars, err := release.Vars(ctx, r.Client, cluster.Spec.API.VIP)
@@ -77,7 +77,7 @@ func (r *ClusterReconciler) reconcileFabricMasters(ctx context.Context) error {
 		if r.Recorder != nil {
 			r.Recorder.Event(&cluster, corev1.EventTypeWarning, "FabricMastersFailed", err.Error())
 		}
-		if writeErr := r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
+		if writeErr := r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
 			setCondition(s, conditionFabricMastersApplied, metav1.ConditionFalse, "ApplyFailed", err.Error(), cluster.Generation)
 		}); writeErr != nil {
 			return writeErr
@@ -160,7 +160,7 @@ func subset(part, whole []string) bool {
 	return true
 }
 
-func (r *ClusterReconciler) recordFabricMasters(ctx context.Context, cluster v1alpha1.Cluster, desired string) error {
+func (r *ClusterReconciler) recordFabricMasters(ctx context.Context, cluster platformv1.Cluster, desired string) error {
 	marked := cluster.DeepCopy()
 	if marked.Annotations == nil {
 		marked.Annotations = map[string]string{}
@@ -169,7 +169,7 @@ func (r *ClusterReconciler) recordFabricMasters(ctx context.Context, cluster v1a
 	if err := r.Client.Patch(ctx, marked, client.MergeFrom(&cluster)); err != nil {
 		return err
 	}
-	return r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
+	return r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
 		setCondition(s, conditionFabricMastersApplied, metav1.ConditionTrue, "Applied", desired, cluster.Generation)
 	})
 }

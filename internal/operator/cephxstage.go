@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/cephx"
 )
 
@@ -64,8 +64,8 @@ func restrictsCiphers(in AddonInput, adoptCephx map[string]any) bool {
 	return live.Restricted || live.Rotated || adoptRestricts || newCluster
 }
 
-func hostsWithKernel(hosts []v1alpha1.Host) []v1alpha1.Host {
-	return slices.DeleteFunc(slices.Clone(hosts), func(host v1alpha1.Host) bool {
+func hostsWithKernel(hosts []platformv1.Host) []platformv1.Host {
+	return slices.DeleteFunc(slices.Clone(hosts), func(host platformv1.Host) bool {
 		return host.Status.Inventory.Firmware.Kernel == ""
 	})
 }
@@ -120,7 +120,7 @@ func restrictedPlan() cephxPlan {
 }
 
 func restrictedCondition(status metav1.ConditionStatus, reason, message string) metav1.Condition {
-	return metav1.Condition{Type: v1alpha1.ConditionStorageCephxRestricted, Status: status, Reason: reason, Message: message}
+	return metav1.Condition{Type: platformv1.ConditionStorageCephxRestricted, Status: status, Reason: reason, Message: message}
 }
 
 func authWarnings(policy string) map[string]any {

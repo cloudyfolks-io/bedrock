@@ -102,7 +102,7 @@ network_subnet_rules() {
 
 subnet_manifest() {
   cat <<SUBNET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Subnet
 metadata:
   name: $1
@@ -136,7 +136,7 @@ SCRIPT
 
 parity_subnet_manifest() {
   cat <<SUBNET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Subnet
 metadata:
   name: parity
@@ -150,7 +150,7 @@ SUBNET
 
 parity_vm_manifest() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: $1
@@ -327,7 +327,7 @@ elastic_ip_address() {
 network_elastic_ip() {
   local address
   kubectl -n "$NS" apply -f - <<ELASTICIP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: ip1
@@ -415,7 +415,7 @@ network_elastic_ip_quota() {
 
 elastic_ip_manifest() {
   cat <<ELASTICIP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: $1
@@ -426,7 +426,7 @@ ELASTICIP
 network_load_balancer_and_dns() {
   local address
   kubectl -n "$NS" apply -f - <<BALANCER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: LoadBalancer
 metadata:
   name: lb1
@@ -439,7 +439,7 @@ spec:
         - vmRef: vm1
           port: 8080
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: lbip
@@ -456,7 +456,7 @@ BALANCER
   wait_empty 180 get router-lb-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=lb1
   kubectl -n "$NS" delete elasticip lbip
   kubectl -n "$NS" apply -f - <<ZONE
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: DNSZone
 metadata:
   name: internal
@@ -523,7 +523,7 @@ probe_vm_manifest() {
   local name=$1 subnet=$2 script=$3
   shift 3
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: $name
@@ -575,7 +575,7 @@ probe_vm_cleanup() {
 
 internet_gateway_ip_manifest() {
   cat <<GATEWAY
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: igw-ip
@@ -589,7 +589,7 @@ GATEWAY
 
 internet_gateway_route_manifest() {
   cat <<GATEWAY
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: InternetGateway
 metadata:
   name: igw1
@@ -645,7 +645,7 @@ network_internet_gateway() {
 
 peer_network_manifest() {
   cat <<NETWORK
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Network
 metadata:
   name: peer
@@ -653,7 +653,7 @@ spec:
   tenantRef: $TENANT
   cidrs: ["10.101.0.0/16"]
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: NetworkPeering
 metadata:
   name: $TENANT-peer
@@ -664,7 +664,7 @@ NETWORK
 
 peer_subnet_manifest() {
   cat <<SUBNET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Subnet
 metadata:
   name: peer
@@ -725,7 +725,7 @@ internal_load_balancer_cleanup() {
 internal_load_balancer_checks() {
   local address
   kubectl -n "$NS" apply -f - <<BALANCER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: LoadBalancer
 metadata:
   name: ilb1
@@ -1114,7 +1114,7 @@ SCRIPT
 
 guard_probe_manifest() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: guard-probe

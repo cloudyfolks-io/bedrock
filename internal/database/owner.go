@@ -15,7 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
@@ -58,15 +59,15 @@ func ProjectOf(ctx context.Context, c client.Reader, namespace string) (Project,
 		return Project{}, false, client.IgnoreNotFound(err)
 	}
 	labels := ns.GetLabels()
-	project := Project{Namespace: namespace, Tenant: labels[v1alpha1.LabelTenant], Name: labels[v1alpha1.LabelProject]}
+	project := Project{Namespace: namespace, Tenant: labels[commonv1.LabelTenant], Name: labels[commonv1.LabelProject]}
 	return project, project.Tenant != "" && project.Name != "", nil
 }
 
-func OwnerOf(db v1alpha1.Database, project Project) platform.Owner {
+func OwnerOf(db databasev1.Database, project Project) platform.Owner {
 	return platform.Owner{Kind: Kind, Name: db.Name, Namespace: db.Namespace, UID: db.UID, Tenant: project.Tenant, Project: project.Name}
 }
 
-func Adopt(obj *unstructured.Unstructured, db v1alpha1.Database, project Project) *unstructured.Unstructured {
+func Adopt(obj *unstructured.Unstructured, db databasev1.Database, project Project) *unstructured.Unstructured {
 	adopted := platform.Adopt(obj, OwnerOf(db, project))
 	labels := adopted.GetLabels()
 	labels[LabelManagedBy] = ManagedBy
@@ -75,16 +76,16 @@ func Adopt(obj *unstructured.Unstructured, db v1alpha1.Database, project Project
 	return adopted
 }
 
-func OwnedMetadata(db v1alpha1.Database, project Project) (map[string]string, map[string]string) {
+func OwnedMetadata(db databasev1.Database, project Project) (map[string]string, map[string]string) {
 	probe := Adopt(&unstructured.Unstructured{Object: map[string]any{}}, db, project)
 	return probe.GetLabels(), probe.GetAnnotations()
 }
 
-func InstanceSelector(db v1alpha1.Database) client.MatchingLabels {
+func InstanceSelector(db databasev1.Database) client.MatchingLabels {
 	return client.MatchingLabels{LabelManagedBy: ManagedBy, LabelInstance: Name(db.UID)}
 }
 
-func engineSelector(db v1alpha1.Database, gvk schema.GroupVersionKind) client.MatchingLabels {
+func engineSelector(db databasev1.Database, gvk schema.GroupVersionKind) client.MatchingLabels {
 	if gvk == SecretGVK {
 		return client.MatchingLabels{LabelInstance: Name(db.UID)}
 	}
@@ -96,7 +97,7 @@ func OwnerExists(c client.Reader) func(context.Context, platform.Owner) (bool, e
 		if owner.Kind != Kind || owner.UID == "" {
 			return true, nil
 		}
-		var db v1alpha1.Database
+		var db databasev1.Database
 		err := c.Get(ctx, client.ObjectKey{Namespace: owner.Namespace, Name: owner.Name}, &db)
 		if apierrors.IsNotFound(err) {
 			return false, nil
@@ -108,15 +109,15 @@ func OwnerExists(c client.Reader) func(context.Context, platform.Owner) (bool, e
 	}
 }
 
-func EnsureFinalizer(ctx context.Context, c client.Client, db *v1alpha1.Database) error {
+func EnsureFinalizer(ctx context.Context, c client.Client, db *databasev1.Database) error {
 	return patchFinalizer(ctx, c, db, controllerutil.AddFinalizer)
 }
 
-func ReleaseFinalizer(ctx context.Context, c client.Client, db *v1alpha1.Database) error {
+func ReleaseFinalizer(ctx context.Context, c client.Client, db *databasev1.Database) error {
 	return patchFinalizer(ctx, c, db, controllerutil.RemoveFinalizer)
 }
 
-func patchFinalizer(ctx context.Context, c client.Client, db *v1alpha1.Database, change func(client.Object, string) bool) error {
+func patchFinalizer(ctx context.Context, c client.Client, db *databasev1.Database, change func(client.Object, string) bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(db), db); err != nil {
 			return client.IgnoreNotFound(err)
@@ -125,11 +126,11 @@ func patchFinalizer(ctx context.Context, c client.Client, db *v1alpha1.Database,
 		if !change(db, Finalizer) {
 			return nil
 		}
-		return c.Patch(ctx, db, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Patch(ctx, db, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }
 
-func EngineObjects(ctx context.Context, c client.Reader, db v1alpha1.Database) ([]*unstructured.Unstructured, error) {
+func EngineObjects(ctx context.Context, c client.Reader, db databasev1.Database) ([]*unstructured.Unstructured, error) {
 	var found []*unstructured.Unstructured
 	for _, gvk := range EngineGVKs() {
 		list := &unstructured.UnstructuredList{}
@@ -148,7 +149,7 @@ func EngineObjects(ctx context.Context, c client.Reader, db v1alpha1.Database) (
 	return found, nil
 }
 
-func DeleteProxySecret(ctx context.Context, c client.Client, db v1alpha1.Database) error {
+func DeleteProxySecret(ctx context.Context, c client.Client, db databasev1.Database) error {
 	certificate := &unstructured.Unstructured{}
 	certificate.SetGroupVersionKind(CertificateGVK)
 	certificate.SetNamespace(db.Namespace)
@@ -167,7 +168,7 @@ func DeleteProxySecret(ctx context.Context, c client.Client, db v1alpha1.Databas
 	return client.IgnoreNotFound(c.Delete(ctx, &secret))
 }
 
-func DeleteEngineObjects(ctx context.Context, c client.Client, db v1alpha1.Database) (bool, error) {
+func DeleteEngineObjects(ctx context.Context, c client.Client, db databasev1.Database) (bool, error) {
 	found, err := EngineObjects(ctx, c, db)
 	if err != nil {
 		return false, err
@@ -193,7 +194,7 @@ func DeleteEngineObjects(ctx context.Context, c client.Client, db v1alpha1.Datab
 // delete them under UID and resource-version preconditions. Objects with an
 // owner are left to the garbage collector. Report gone only when no pod or
 // claim of the instance remains, and log what the delete still waits for.
-func RetireOrphanedEngineWorkloads(ctx context.Context, c client.Client, db v1alpha1.Database) (bool, error) {
+func RetireOrphanedEngineWorkloads(ctx context.Context, c client.Client, db databasev1.Database) (bool, error) {
 	selector := client.MatchingLabels{LabelInstance: Name(db.UID)}
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods, client.InNamespace(PlatformNamespace), selector); err != nil {

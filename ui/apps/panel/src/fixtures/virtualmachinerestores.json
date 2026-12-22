@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "storage.cloudyfolks.io/v1alpha1",
   "kind": "VirtualMachineRestoreList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "storage.cloudyfolks.io/v1alpha1",
       "kind": "VirtualMachineRestore",
       "metadata": {
         "name": "web-1-restore",

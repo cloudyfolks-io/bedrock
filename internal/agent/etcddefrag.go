@@ -19,7 +19,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -62,10 +62,10 @@ func inDefragSlot(now time.Time, index int) bool {
 	return now.UTC().Sub(defragSlotStart(now, index)) < defragSlotMinutes*time.Minute
 }
 
-func controllerIndex(hosts []v1alpha1.Host, node string) (int, bool) {
+func controllerIndex(hosts []platformv1.Host, node string) (int, bool) {
 	names := make([]string, 0, len(hosts))
 	for _, h := range hosts {
-		if v1alpha1.HostHasRole(h, v1alpha1.RoleControlPlane) {
+		if platformv1.HostHasRole(h, platformv1.RoleControlPlane) {
 			names = append(names, h.Name)
 		}
 	}
@@ -247,7 +247,7 @@ func writeDefragStamp(root string, at time.Time) error {
 }
 
 func RunEtcdDefrag(ctx context.Context, c client.Client, deps Deps) error {
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := c.List(ctx, &hosts); err != nil {
 		return err
 	}

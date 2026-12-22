@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 )
 
 func manifest(apiVersion, kind, namespace, name string) *unstructured.Unstructured {
@@ -85,7 +85,7 @@ func TestClusterScopedKindsMatchAPIServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if gv.Group == v1alpha1.GroupVersion.Group {
+		if bedrockapi.Serves(gv.Group) {
 			continue
 		}
 		for _, resource := range list.APIResources {

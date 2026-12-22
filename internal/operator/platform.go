@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -23,7 +23,7 @@ const (
 	acmeServer        = "https://acme-v02.api.letsencrypt.org/directory"
 )
 
-var platformAddon = Addon{Name: "platform", Condition: v1alpha1.ConditionPlatformReady, Render: RenderPlatform}
+var platformAddon = Addon{Name: "platform", Condition: platformv1.ConditionPlatformReady, Render: RenderPlatform}
 
 var (
 	certificateGVK = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}

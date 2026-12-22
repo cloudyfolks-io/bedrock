@@ -5,16 +5,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func TestCheckPassword(t *testing.T) {
-	alice := v1alpha1.User{Spec: v1alpha1.UserSpec{Username: "alice", Email: "A.Smith@example.com"}}
-	byEmail := v1alpha1.User{Spec: v1alpha1.UserSpec{Username: "bob.jones@example.com"}}
-	nameless := v1alpha1.User{}
+	alice := iamv1.User{Spec: iamv1.UserSpec{Username: "alice", Email: "A.Smith@example.com"}}
+	byEmail := iamv1.User{Spec: iamv1.UserSpec{Username: "bob.jones@example.com"}}
+	nameless := iamv1.User{}
 	cases := []struct {
 		name     string
-		user     v1alpha1.User
+		user     iamv1.User
 		password string
 		want     error
 	}{

@@ -13,7 +13,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 )
 
@@ -71,7 +71,7 @@ func reconcileOnce(t *testing.T, r *AddonReconciler) ctrl.Result {
 
 func runtimeCondition(t *testing.T, c client.Client) *metav1.Condition {
 	t.Helper()
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "registry"}, &addon); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestRemovingAnAliasRemovesItsRoute(t *testing.T) {
 	if !exists(c, "traefik.io/v1alpha1", "IngressRoute", "harbor-public-mirror-example-com") || !exists(c, "traefik.io/v1alpha1", "Middleware", "harbor-realm-mirror-example-com") {
 		t.Fatal("the alias route was not made")
 	}
-	var aliases v1alpha1.Setting
+	var aliases platformv1.Setting
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "registry.aliases"}, &aliases); err != nil {
 		t.Fatal(err)
 	}

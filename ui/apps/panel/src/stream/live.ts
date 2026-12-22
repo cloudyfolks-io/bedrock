@@ -7,7 +7,8 @@ import { findPendingWrite, sameResource, usePendingWrites, type PendingWrite } f
 import type { KubeList, KubeObject } from "../api/types";
 import { useMultiplexer } from "./StreamProvider";
 import type { Multiplexer } from "./multiplexer";
-import { bedrockGroup, type BookmarkFrame, type EventFrame, type Subscription } from "./protocol";
+import { bedrockGroups } from "../api/groups";
+import { type BookmarkFrame, type EventFrame, type Subscription } from "./protocol";
 
 export type LiveState = "connecting" | "live" | "paused";
 
@@ -170,7 +171,7 @@ export function useLiveList<T extends KubeObject = KubeObject>(
     queryFn: ({ signal }) => listPath ? http.request<KubeList<T>>("GET", listPath, { signal }) : client.list<T>(ref, scope, signal),
     staleTime: listStaleMs,
   });
-  const streamed = !listPath && ref.group === bedrockGroup;
+  const streamed = !listPath && bedrockGroups.includes(ref.group);
   const subscription: Subscription = {
     group: ref.group,
     version: ref.version,
@@ -211,7 +212,7 @@ export function useLiveObject<T extends KubeObject = KubeObject>(
   const source = () => queryClient.getQueryCache().find({ queryKey: key, exact: true });
   const fieldSelector = `metadata.name=${name}`;
   const subscriptionNamespace = namespace === undefined ? {} : { namespace };
-  const streamed = ref.group === bedrockGroup;
+  const streamed = bedrockGroups.includes(ref.group);
   const query = useQuery({
     queryKey: key,
     queryFn: async ({ signal }) => {

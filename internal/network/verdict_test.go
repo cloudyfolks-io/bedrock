@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 var epoch = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -164,7 +164,7 @@ func TestCheckExcludeIPs(t *testing.T) {
 }
 
 func TestNetworkAllowed(t *testing.T) {
-	network := v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme"}}
+	network := networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme"}}
 	if NetworkAllowed("acme", network) != nil {
 		t.Fatal("same tenant must be allowed")
 	}
@@ -204,7 +204,7 @@ func TestVerdictsKeepOverlapAcrossRanges(t *testing.T) {
 }
 
 func TestVerdictsReadAnOldNetworkAsOneRange(t *testing.T) {
-	ranges := v1alpha1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16"}.Ranges()
+	ranges := networkv1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16"}.Ranges()
 	verdicts := VerdictsFor(ranges, []SubnetFacts{facts("a", "inside", "10.100.1.0/24", 1), facts("a", "outside", "10.200.1.0/24", 2)})
 	if verdicts[key("a", "inside")] != nil || reason(verdicts[key("a", "outside")]) != ReasonCIDROutsideNetwork {
 		t.Fatalf("unexpected verdicts %v", verdicts)

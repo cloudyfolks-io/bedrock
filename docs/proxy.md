@@ -110,13 +110,14 @@ A browser page on another origin cannot read the answers.
 Other areas register handlers for paths like these:
 
 ```
-/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/<ns>/<plural>/<name>/<sub>
+/apis/<group>/v1alpha1/namespaces/<ns>/<plural>/<name>/<sub>
 ```
 
+`<group>` is the API group of `<plural>`, for example `compute.cloudyfolks.io` for `virtualmachines`.
 The proxy takes `<plural>` from the path.
 It looks up the handler with `<plural>` and `<sub>`.
 `<sub>` can hold one slash, for example `console/vnc`.
-A path with no handler goes to the API server.
+A path with no handler, or below another group, goes to the API server.
 
 Before a handler runs, the proxy asks the API server if the caller may do the action.
 The verb comes from the method:
@@ -181,7 +182,8 @@ The server sends these frames:
 - `error` with a code.
 - `pong`.
 
-The proxy streams only the API group `bedrock.cloudyfolks.io`.
+The proxy streams only the API groups of Bedrock:
+`platform.cloudyfolks.io`, `iam.cloudyfolks.io`, `compute.cloudyfolks.io`, `network.cloudyfolks.io`, `storage.cloudyfolks.io`, `database.cloudyfolks.io` and `registry.cloudyfolks.io`.
 Secrets never travel over the stream.
 The proxy opens each watch with the token of the user.
 It never shares a watch between users.

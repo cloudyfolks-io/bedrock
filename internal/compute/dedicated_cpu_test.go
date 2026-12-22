@@ -8,15 +8,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func TestDedicatedCPUsWithoutAHostThatOffersThemShowTheReason(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	ensureUnstructured(t, c, instanceTypeGVK, "cx1.dedicated-test", map[string]any{"cpu": map[string]any{"guest": int64(1), "dedicatedCPUPlacement": true}, "memory": map[string]any{"guest": "1Gi"}})
-	createVM(t, c, ns, "by-field", func(vm *v1alpha1.VirtualMachine) { vm.Spec.CPU = &v1alpha1.VMCPU{Dedicated: true} })
-	createVM(t, c, ns, "by-type", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "by-field", func(vm *computev1.VirtualMachine) { vm.Spec.CPU = &computev1.VMCPU{Dedicated: true} })
+	createVM(t, c, ns, "by-type", func(vm *computev1.VirtualMachine) {
 		vm.Spec.InstanceType, vm.Spec.Compute = "cx1.dedicated-test", nil
 		vm.Spec.Networks, vm.Spec.Disks = nil, nil
 	})

@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -49,7 +49,7 @@ type outcome struct {
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var c v1alpha1.Container
+	var c computev1.Container
 	if err := r.Client.Get(ctx, req.NamespacedName, &c); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -74,7 +74,7 @@ func requeueAfter(done outcome, decided Status) time.Duration {
 	if done.RequeueAfter > 0 {
 		return done.RequeueAfter
 	}
-	if decided.Phase == v1alpha1.ContainerPhasePending {
+	if decided.Phase == computev1.ContainerPhasePending {
 		return applyFailureRetry
 	}
 	return observeInterval
@@ -84,7 +84,7 @@ func (r *Reconciler) resolver() Resolver {
 	return Resolver{Client: r.Client, Secrets: r.Secrets, FabricIPs: r.FabricIPs}
 }
 
-func (r *Reconciler) converge(ctx context.Context, c v1alpha1.Container) (outcome, error) {
+func (r *Reconciler) converge(ctx context.Context, c computev1.Container) (outcome, error) {
 	var ns corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: c.Namespace}, &ns); err != nil {
 		return outcome{}, err
@@ -164,7 +164,7 @@ func (r *Reconciler) applyOwned(ctx context.Context, desired *unstructured.Unstr
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	return ssa.Apply(ctx, r.Client, desired, v1alpha1.ContainerFieldManager)
+	return ssa.Apply(ctx, r.Client, desired, computev1.ContainerFieldManager)
 }
 
 func controlledBy(existing, desired *unstructured.Unstructured) bool {
@@ -173,7 +173,7 @@ func controlledBy(existing, desired *unstructured.Unstructured) bool {
 	return want != nil && have != nil && want.UID == have.UID
 }
 
-func (r *Reconciler) deleteAutoscaler(ctx context.Context, c v1alpha1.Container) error {
+func (r *Reconciler) deleteAutoscaler(ctx context.Context, c computev1.Container) error {
 	existing := &autoscalingv2.HorizontalPodAutoscaler{}
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name}, existing)
 	if apierrors.IsNotFound(err) {
@@ -188,7 +188,7 @@ func (r *Reconciler) deleteAutoscaler(ctx context.Context, c v1alpha1.Container)
 	return client.IgnoreNotFound(r.Client.Delete(ctx, existing))
 }
 
-func (r *Reconciler) observe(ctx context.Context, c v1alpha1.Container) (Status, error) {
+func (r *Reconciler) observe(ctx context.Context, c computev1.Container) (Status, error) {
 	var deployment appsv1.Deployment
 	var observed *appsv1.Deployment
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name}, &deployment)
@@ -216,9 +216,9 @@ func (r *Reconciler) now() time.Time {
 	return time.Now()
 }
 
-func (r *Reconciler) writeStatus(ctx context.Context, c v1alpha1.Container, gate *Gate, decided Status) error {
+func (r *Reconciler) writeStatus(ctx context.Context, c computev1.Container, gate *Gate, decided Status) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.Container
+		var current computev1.Container
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&c), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -227,6 +227,6 @@ func (r *Reconciler) writeStatus(ctx context.Context, c v1alpha1.Container, gate
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
-		return r.Client.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.ContainerFieldManager))
+		return r.Client.Status().Update(ctx, desired, client.FieldOwner(computev1.ContainerFieldManager))
 	})
 }

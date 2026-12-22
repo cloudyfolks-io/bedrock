@@ -14,7 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -41,7 +43,7 @@ func referencedGroups(rules ...[]Rule) []string {
 }
 
 func (r *SecurityGroupReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	var group v1alpha1.SecurityGroup
+	var group networkv1.SecurityGroup
 	if err := r.Client.Get(ctx, req.NamespacedName, &group); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
@@ -55,9 +57,9 @@ func (r *SecurityGroupReconciler) Reconcile(ctx context.Context, req reconcile.R
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: group.Namespace}, &namespace); err != nil {
 		return reconcile.Result{}, err
 	}
-	tenant, project := namespace.Labels[v1alpha1.LabelTenant], namespace.Labels[v1alpha1.LabelProject]
+	tenant, project := namespace.Labels[commonv1.LabelTenant], namespace.Labels[commonv1.LabelProject]
 	if tenant == "" || project == "" {
-		return r.publish(ctx, group, falseCondition(v1alpha1.ConditionReady, group.Generation, ReasonNamespaceNotLabeled, "the namespace has no tenant and project labels; only project namespaces hold security groups"), 0)
+		return r.publish(ctx, group, falseCondition(commonv1.ConditionReady, group.Generation, ReasonNamespaceNotLabeled, "the namespace has no tenant and project labels; only project namespaces hold security groups"), 0)
 	}
 	ingress, egress := NormalizeRules(group.Spec.Ingress), NormalizeRules(group.Spec.Egress)
 	fabricIngress, violation := FabricRules(group.Namespace, ingress)
@@ -68,21 +70,21 @@ func (r *SecurityGroupReconciler) Reconcile(ctx context.Context, req reconcile.R
 			return r.program(ctx, group, tenant, project, ingress, egress, fabricIngress, EgressOrDefault(fabricEgress))
 		}
 	}
-	return r.publish(ctx, group, violationCondition(v1alpha1.ConditionReady, group.Generation, violation), 0)
+	return r.publish(ctx, group, violationCondition(commonv1.ConditionReady, group.Generation, violation), 0)
 }
 
-func (r *SecurityGroupReconciler) program(ctx context.Context, group v1alpha1.SecurityGroup, tenant, project string, ingress, egress []Rule, fabricIngress, fabricEgress []fabric.SGRule) (reconcile.Result, error) {
+func (r *SecurityGroupReconciler) program(ctx context.Context, group networkv1.SecurityGroup, tenant, project string, ingress, egress []Rule, fabricIngress, fabricEgress []fabric.SGRule) (reconcile.Result, error) {
 	owners, missing, err := r.referenced(ctx, group, referencedGroups(ingress, egress))
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	if missing != "" {
-		return r.publish(ctx, group, falseCondition(v1alpha1.ConditionReady, group.Generation, ReasonRefNotFound, fmt.Sprintf("the security group %q does not exist in this namespace", missing)), 0)
+		return r.publish(ctx, group, falseCondition(commonv1.ConditionReady, group.Generation, ReasonRefNotFound, fmt.Sprintf("the security group %q does not exist in this namespace", missing)), 0)
 	}
 	name := FabricName(group.Namespace, group.Name)
 	existing, err := getObject(ctx, r.Client, fabric.SecurityGroupGVK, name)
 	if err == nil && !ownedBy(existing, &group) {
-		return r.publish(ctx, group, falseCondition(v1alpha1.ConditionReady, group.Generation, ReasonFabricConflict, fmt.Sprintf("a Fabric security group named %s belongs to another owner", name)), 0)
+		return r.publish(ctx, group, falseCondition(commonv1.ConditionReady, group.Generation, ReasonFabricConflict, fmt.Sprintf("a Fabric security group named %s belongs to another owner", name)), 0)
 	}
 	if err != nil && !apierrors.IsNotFound(err) {
 		return reconcile.Result{}, err
@@ -91,7 +93,7 @@ func (r *SecurityGroupReconciler) program(ctx context.Context, group v1alpha1.Se
 		return reconcile.Result{}, err
 	}
 	meta := fabric.Meta{Name: name, Labels: ObjectLabels("SecurityGroup", group.Name, tenant, project), Annotations: OwnerAnnotations(&group)}
-	if err := ssa.Apply(ctx, r.Client, fabric.SecurityGroup(meta, fabricIngress, fabricEgress), v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, fabric.SecurityGroup(meta, fabricIngress, fabricEgress), networkv1.NetworkFieldManager); err != nil {
 		return reconcile.Result{}, err
 	}
 	if err := r.applyPolicy(ctx, group, tenant, project, ingress, egress); err != nil {
@@ -102,15 +104,15 @@ func (r *SecurityGroupReconciler) program(ctx context.Context, group v1alpha1.Se
 		return reconcile.Result{}, err
 	}
 	if !fabric.SecurityGroupProgrammed(observed) {
-		return r.publish(ctx, group, falseCondition(v1alpha1.ConditionReady, group.Generation, ReasonFabricNotReady, "waiting for Fabric to program the security group"), waitRequeue)
+		return r.publish(ctx, group, falseCondition(commonv1.ConditionReady, group.Generation, ReasonFabricNotReady, "waiting for Fabric to program the security group"), waitRequeue)
 	}
-	return r.publish(ctx, group, trueCondition(v1alpha1.ConditionReady, group.Generation, ReasonProgrammed), 0)
+	return r.publish(ctx, group, trueCondition(commonv1.ConditionReady, group.Generation, ReasonProgrammed), 0)
 }
 
-func (r *SecurityGroupReconciler) referenced(ctx context.Context, group v1alpha1.SecurityGroup, refs []string) (map[string]v1alpha1.SecurityGroup, string, error) {
-	owners := make(map[string]v1alpha1.SecurityGroup, len(refs))
+func (r *SecurityGroupReconciler) referenced(ctx context.Context, group networkv1.SecurityGroup, refs []string) (map[string]networkv1.SecurityGroup, string, error) {
+	owners := make(map[string]networkv1.SecurityGroup, len(refs))
 	for _, ref := range refs {
-		var other v1alpha1.SecurityGroup
+		var other networkv1.SecurityGroup
 		err := r.Client.Get(ctx, client.ObjectKey{Namespace: group.Namespace, Name: ref}, &other)
 		if apierrors.IsNotFound(err) {
 			return nil, ref, nil
@@ -123,7 +125,7 @@ func (r *SecurityGroupReconciler) referenced(ctx context.Context, group v1alpha1
 	return owners, "", nil
 }
 
-func (r *SecurityGroupReconciler) applyShells(ctx context.Context, group v1alpha1.SecurityGroup, owners map[string]v1alpha1.SecurityGroup, tenant, project string) error {
+func (r *SecurityGroupReconciler) applyShells(ctx context.Context, group networkv1.SecurityGroup, owners map[string]networkv1.SecurityGroup, tenant, project string) error {
 	for ref, owner := range owners {
 		if ref == group.Name {
 			continue
@@ -137,15 +139,15 @@ func (r *SecurityGroupReconciler) applyShells(ctx context.Context, group v1alpha
 			continue
 		}
 		shell := fabric.SecurityGroup(fabric.Meta{Name: name, Labels: ObjectLabels("SecurityGroup", ref, tenant, project), Annotations: OwnerAnnotations(&owner)}, nil, nil)
-		if err := ssa.Apply(ctx, r.Client, shell, v1alpha1.NetworkFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, shell, networkv1.NetworkFieldManager); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *SecurityGroupReconciler) applyPolicy(ctx context.Context, group v1alpha1.SecurityGroup, tenant, project string, ingress, egress []Rule) error {
-	var subnets v1alpha1.SubnetList
+func (r *SecurityGroupReconciler) applyPolicy(ctx context.Context, group networkv1.SecurityGroup, tenant, project string, ingress, egress []Rule) error {
+	var subnets networkv1.SubnetList
 	if err := r.Client.List(ctx, &subnets, client.InNamespace(group.Namespace)); err != nil {
 		return err
 	}
@@ -156,17 +158,17 @@ func (r *SecurityGroupReconciler) applyPolicy(ctx context.Context, group v1alpha
 	np := PolicyFor(group.Namespace, group.Name, ingress, egress, names)
 	np.Labels = ObjectLabels("SecurityGroup", group.Name, tenant, project)
 	np.OwnerReferences = []metav1.OwnerReference{{
-		APIVersion: v1alpha1.GroupVersion.String(), Kind: "SecurityGroup", Name: group.Name, UID: group.UID,
+		APIVersion: networkv1.GroupVersion.String(), Kind: "SecurityGroup", Name: group.Name, UID: group.UID,
 		Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),
 	}}
-	return ssa.Apply(ctx, r.Client, np, v1alpha1.NetworkFieldManager)
+	return ssa.Apply(ctx, r.Client, np, networkv1.NetworkFieldManager)
 }
 
-func (r *SecurityGroupReconciler) publish(ctx context.Context, group v1alpha1.SecurityGroup, cond metav1.Condition, requeue time.Duration) (reconcile.Result, error) {
-	body := &v1alpha1.SecurityGroup{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "SecurityGroup"},
+func (r *SecurityGroupReconciler) publish(ctx context.Context, group networkv1.SecurityGroup, cond metav1.Condition, requeue time.Duration) (reconcile.Result, error) {
+	body := &networkv1.SecurityGroup{
+		TypeMeta:   metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "SecurityGroup"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: group.Namespace, Name: group.Name},
-		Status:     v1alpha1.SecurityGroupStatus{CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: group.Generation, Conditions: withCondition(group.Status.Conditions, cond)}},
+		Status:     networkv1.SecurityGroupStatus{CommonStatus: commonv1.CommonStatus{ObservedGeneration: group.Generation, Conditions: withCondition(group.Status.Conditions, cond)}},
 	}
 	if err := applyStatus(ctx, r.Client, body); err != nil && requeue == 0 {
 		return reconcile.Result{RequeueAfter: waitRequeue}, nil
@@ -174,8 +176,8 @@ func (r *SecurityGroupReconciler) publish(ctx context.Context, group v1alpha1.Se
 	return reconcile.Result{RequeueAfter: requeue}, nil
 }
 
-func (r *SecurityGroupReconciler) usedBy(ctx context.Context, group *v1alpha1.SecurityGroup) ([]string, error) {
-	var vms v1alpha1.VirtualMachineList
+func (r *SecurityGroupReconciler) usedBy(ctx context.Context, group *networkv1.SecurityGroup) ([]string, error) {
+	var vms computev1.VirtualMachineList
 	if err := r.Client.List(ctx, &vms, client.InNamespace(group.Namespace)); err != nil {
 		return nil, err
 	}
@@ -188,7 +190,7 @@ func (r *SecurityGroupReconciler) usedBy(ctx context.Context, group *v1alpha1.Se
 			}
 		}
 	}
-	var containers v1alpha1.ContainerList
+	var containers computev1.ContainerList
 	if err := r.Client.List(ctx, &containers, client.InNamespace(group.Namespace)); err != nil {
 		return nil, err
 	}
@@ -197,7 +199,7 @@ func (r *SecurityGroupReconciler) usedBy(ctx context.Context, group *v1alpha1.Se
 			users = append(users, "Container/"+container.Name)
 		}
 	}
-	var clusters v1alpha1.KubernetesClusterList
+	var clusters computev1.KubernetesClusterList
 	if err := r.Client.List(ctx, &clusters, client.InNamespace(group.Namespace)); err != nil {
 		return nil, err
 	}
@@ -209,23 +211,23 @@ func (r *SecurityGroupReconciler) usedBy(ctx context.Context, group *v1alpha1.Se
 	return users, nil
 }
 
-func kubernetesClusterUses(spec v1alpha1.KubernetesClusterSpec, group string) bool {
+func kubernetesClusterUses(spec computev1.KubernetesClusterSpec, group string) bool {
 	if slices.Contains(spec.ControlPlane.SecurityGroups, group) {
 		return true
 	}
-	return slices.ContainsFunc(spec.Workers, func(worker v1alpha1.KubernetesWorker) bool {
+	return slices.ContainsFunc(spec.Workers, func(worker computev1.KubernetesWorker) bool {
 		return slices.Contains(worker.SecurityGroups, group)
 	})
 }
 
-func (r *SecurityGroupReconciler) finalize(ctx context.Context, group *v1alpha1.SecurityGroup) (reconcile.Result, error) {
+func (r *SecurityGroupReconciler) finalize(ctx context.Context, group *networkv1.SecurityGroup) (reconcile.Result, error) {
 	users, err := r.usedBy(ctx, group)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	if len(users) > 0 {
 		message := fmt.Sprintf("%v use this security group; remove it from them first", users)
-		return r.publish(ctx, *group, falseCondition(v1alpha1.ConditionReady, group.Generation, ReasonInUse, message), terminatingRequeue)
+		return r.publish(ctx, *group, falseCondition(commonv1.ConditionReady, group.Generation, ReasonInUse, message), terminatingRequeue)
 	}
 	np := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: group.Namespace, Name: policyNamePrefix + group.Name}}
 	if err := client.IgnoreNotFound(r.Client.Delete(ctx, np)); err != nil {
@@ -238,7 +240,7 @@ func (r *SecurityGroupReconciler) finalize(ctx context.Context, group *v1alpha1.
 	return reconcile.Result{}, releaseFinalizer(ctx, r.Client, group)
 }
 
-func (r *SecurityGroupReconciler) deleteFabricGroup(ctx context.Context, group *v1alpha1.SecurityGroup) (bool, error) {
+func (r *SecurityGroupReconciler) deleteFabricGroup(ctx context.Context, group *networkv1.SecurityGroup) (bool, error) {
 	name := FabricName(group.Namespace, group.Name)
 	existing, err := getObject(ctx, r.Client, fabric.SecurityGroupGVK, name)
 	if apierrors.IsNotFound(err) {
@@ -263,12 +265,12 @@ func (r *DefaultGroupReconciler) Reconcile(ctx context.Context, req reconcile.Re
 	if err != nil && !apierrors.IsNotFound(err) {
 		return reconcile.Result{}, err
 	}
-	tenant := namespace.Labels[v1alpha1.LabelTenant]
+	tenant := namespace.Labels[commonv1.LabelTenant]
 	if apierrors.IsNotFound(err) || !namespace.DeletionTimestamp.IsZero() || tenant == "" {
 		return reconcile.Result{}, r.deleteDefault(ctx, req.Name)
 	}
-	labels := ObjectLabels("Namespace", namespace.Name, tenant, namespace.Labels[v1alpha1.LabelProject])
-	return reconcile.Result{}, ssa.Apply(ctx, r.Client, DefaultSecurityGroup(namespace.Name, labels), v1alpha1.NetworkFieldManager)
+	labels := ObjectLabels("Namespace", namespace.Name, tenant, namespace.Labels[commonv1.LabelProject])
+	return reconcile.Result{}, ssa.Apply(ctx, r.Client, DefaultSecurityGroup(namespace.Name, labels), networkv1.NetworkFieldManager)
 }
 
 func (r *DefaultGroupReconciler) deleteDefault(ctx context.Context, namespace string) error {

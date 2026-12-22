@@ -16,7 +16,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestDefragSlotStartIsSundayThreeUTCPlusFifteenMinutesPerIndex(t *testing.T) {
@@ -62,11 +62,11 @@ func TestInDefragSlotLastsFifteenMinutes(t *testing.T) {
 }
 
 func TestControllerIndexSortsControlPlaneHostsByName(t *testing.T) {
-	hosts := []v1alpha1.Host{
-		hostWithRoles("c", v1alpha1.RoleControlPlane),
-		hostWithRoles("w", v1alpha1.RoleWorkload),
-		hostWithRoles("a", v1alpha1.RoleControlPlane),
-		hostWithRoles("b", v1alpha1.RoleControlPlane),
+	hosts := []platformv1.Host{
+		hostWithRoles("c", platformv1.RoleControlPlane),
+		hostWithRoles("w", platformv1.RoleWorkload),
+		hostWithRoles("a", platformv1.RoleControlPlane),
+		hostWithRoles("b", platformv1.RoleControlPlane),
 	}
 	for name, want := range map[string]int{"a": 0, "b": 1, "c": 2} {
 		if got, ok := controllerIndex(hosts, name); !ok || got != want {
@@ -264,7 +264,7 @@ func (f *fakeEtcd) defragments() int {
 func controllers(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"defrag-a", "defrag-b", "defrag-c"} {
-		createControlPlaneHost(t, name, v1alpha1.RoleControlPlane)
+		createControlPlaneHost(t, name, platformv1.RoleControlPlane)
 	}
 }
 
@@ -403,7 +403,7 @@ func TestRunEtcdDefragIgnoresClockJumps(t *testing.T) {
 }
 
 func TestRunEtcdDefragIgnoresAHostWithoutTheControlPlaneRole(t *testing.T) {
-	createControlPlaneHost(t, "defrag-b", v1alpha1.RoleWorkload)
+	createControlPlaneHost(t, "defrag-b", platformv1.RoleWorkload)
 	etcd := &fakeEtcd{size: "1900000000", inUse: "77000000"}
 	deps := defragDeps(t, startEtcd(t, etcd), "defrag-b", sundayAt(3, 0))
 	if err := runAt(t, &deps, sundayAt(3, 16)); err != nil {
@@ -414,8 +414,8 @@ func TestRunEtcdDefragIgnoresAHostWithoutTheControlPlaneRole(t *testing.T) {
 	}
 }
 
-func hostWithRoles(name string, roles ...string) v1alpha1.Host {
-	return v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: roles}, ObjectMeta: metav1.ObjectMeta{Name: name}}
+func hostWithRoles(name string, roles ...string) platformv1.Host {
+	return platformv1.Host{Spec: platformv1.HostSpec{Roles: roles}, ObjectMeta: metav1.ObjectMeta{Name: name}}
 }
 
 func TestRunEtcdDefragSkipsTheWeekWhenAnotherMemberIsNotHealthy(t *testing.T) {

@@ -14,7 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/clusters"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
@@ -71,10 +72,10 @@ func conditionSamples(kind, name string, conditions []metav1.Condition) []sample
 	return samples
 }
 
-func clusterSamples(cluster v1alpha1.Cluster) []sample {
+func clusterSamples(cluster platformv1.Cluster) []sample {
 	conditions := make([]metav1.Condition, 0, len(cluster.Status.Conditions))
 	for _, condition := range cluster.Status.Conditions {
-		if condition.Type == v1alpha1.ConditionTenantLegsGuarded && len(cluster.Spec.TenantLegs) == 0 {
+		if condition.Type == platformv1.ConditionTenantLegsGuarded && len(cluster.Spec.TenantLegs) == 0 {
 			continue
 		}
 		conditions = append(conditions, condition)
@@ -85,13 +86,13 @@ func clusterSamples(cluster v1alpha1.Cluster) []sample {
 
 // kubernetesClusterSamples exports the control plane certificates of the
 // child clusters and the renewal that runs.
-func kubernetesClusterSamples(children []v1alpha1.KubernetesCluster) []sample {
+func kubernetesClusterSamples(children []computev1.KubernetesCluster) []sample {
 	var samples []sample
 	for _, cluster := range children {
 		cas := clusters.CASecretNames(cluster.Name, true)
 		for _, cert := range cluster.Status.Certificates {
 			kind := cert.Kind
-			if kind == v1alpha1.KubernetesCertificateSecret && slices.Contains(cas, cert.Name) {
+			if kind == computev1.KubernetesCertificateSecret && slices.Contains(cas, cert.Name) {
 				kind = "CA"
 			}
 			samples = append(samples, sample{childCertDesc, float64(cert.NotAfter.Unix()), []string{cluster.Namespace, cluster.Name, kind, cert.Name}})
@@ -107,7 +108,7 @@ func kubernetesClusterSamples(children []v1alpha1.KubernetesCluster) []sample {
 	return samples
 }
 
-func hostSamples(hosts []v1alpha1.Host) []sample {
+func hostSamples(hosts []platformv1.Host) []sample {
 	var samples []sample
 	controllers := 0
 	for _, host := range hosts {
@@ -121,7 +122,7 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 		if host.Status.Checks != nil && host.Status.Checks.CertificatesNotAfter != nil {
 			samples = append(samples, sample{notAfterDesc, float64(host.Status.Checks.CertificatesNotAfter.Unix()), []string{"Host", host.Name}})
 		}
-		if !v1alpha1.HostHasRole(host, v1alpha1.RoleControlPlane) {
+		if !platformv1.HostHasRole(host, platformv1.RoleControlPlane) {
 			continue
 		}
 		controllers++
@@ -140,11 +141,11 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 }
 
 // maintenancePhaseStart is when the current maintenance phase began.
-func maintenancePhaseStart(status v1alpha1.HostMaintenanceStatus) time.Time {
+func maintenancePhaseStart(status platformv1.HostMaintenanceStatus) time.Time {
 	switch {
-	case status.Phase == v1alpha1.MaintenancePhaseLeaving && status.LeavingAt != nil:
+	case status.Phase == platformv1.MaintenancePhaseLeaving && status.LeavingAt != nil:
 		return status.LeavingAt.Time
-	case status.Phase == v1alpha1.MaintenancePhaseInMaintenance && status.EnteredAt != nil:
+	case status.Phase == platformv1.MaintenancePhaseInMaintenance && status.EnteredAt != nil:
 		return status.EnteredAt.Time
 	}
 	return status.StartedAt.Time
@@ -182,13 +183,13 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var samples []sample
-	var clusters v1alpha1.ClusterList
+	var clusters platformv1.ClusterList
 	if c.reader.List(ctx, &clusters) == nil {
 		for _, cluster := range clusters.Items {
 			samples = append(samples, clusterSamples(cluster)...)
 		}
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if c.reader.List(ctx, &hosts) == nil {
 		samples = append(samples, hostSamples(hosts.Items)...)
 	}
@@ -196,7 +197,7 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 	if c.reader.List(ctx, &nodes) == nil {
 		samples = append(samples, uplinkSamples(nodes.Items)...)
 	}
-	var children v1alpha1.KubernetesClusterList
+	var children computev1.KubernetesClusterList
 	if c.reader.List(ctx, &children) == nil {
 		samples = append(samples, kubernetesClusterSamples(children.Items)...)
 	}
