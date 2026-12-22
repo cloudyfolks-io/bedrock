@@ -16,7 +16,6 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/flowcontrol"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
@@ -48,7 +47,7 @@ func run(m *testing.M) int {
 	if err := bedrockapi.AddToScheme(testScheme); err != nil {
 		panic(err)
 	}
-	env := &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
+	env := testenv.New(testenv.Options{CRDPaths: testenv.CRDPaths()})
 	cfg, err := env.Start()
 	if err != nil {
 		panic(err)

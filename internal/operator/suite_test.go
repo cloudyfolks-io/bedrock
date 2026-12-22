@@ -1,23 +1,23 @@
 package operator
 
 import (
-	"path/filepath"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/util/flowcontrol"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
+
+func TestMain(m *testing.M) { testenv.Main(m) }
 
 func StartTestEnv(t *testing.T) (client.Client, *rest.Config) {
 	t.Helper()
@@ -33,17 +33,7 @@ func startTestEnvWithCRDs(t *testing.T, dirs ...string) (client.Client, *rest.Co
 	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	env := &envtest.Environment{
-		CRDDirectoryPaths:     append([]string{filepath.Join("..", "..", "manifests", "00-crds")}, dirs...),
-		ErrorIfCRDPathMissing: true,
-	}
-	env.ControlPlane.GetAPIServer().Configure().Append("disable-admission-plugins", "TaintNodesByCondition")
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testenv.Start(t, testenv.Options{CRDPaths: append(testenv.CRDPaths()[:1:1], dirs...), DisableAdmission: []string{"TaintNodesByCondition"}})
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
