@@ -32,6 +32,10 @@ type User struct {
 
 type userKey struct{}
 
+func WithUser(ctx context.Context, user User) context.Context {
+	return context.WithValue(ctx, userKey{}, user)
+}
+
 func UserFromContext(ctx context.Context) (User, bool) {
 	user, ok := ctx.Value(userKey{}).(User)
 	return user, ok
@@ -95,7 +99,8 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 			subresourceReviewFailure(w, r, instantiate, "review the identity", err)
 			return
 		}
-		handler(r.Context(), privileged, target.key, w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
+		noteUser(r.Context(), user.Name)
+		handler(r.Context(), privileged, target.key, w, r.WithContext(WithUser(r.Context(), user)))
 	})
 }
 
