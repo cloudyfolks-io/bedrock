@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -133,7 +134,24 @@ func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespac
 	if cfg.Proxy != nil {
 		dialer.Proxy = cfg.Proxy
 	}
+	// gorilla does not end the wait for the upgrade answer with ctx: closing
+	// the connection does.
+	release := func() bool { return true }
+	dialer.NetDialContext = func(dialCtx context.Context, network, address string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(dialCtx, network, address)
+		if err == nil {
+			release = context.AfterFunc(ctx, func() { _ = conn.Close() })
+		}
+		return conn, err
+	}
 	conn, response, err := dialer.DialContext(ctx, target.String(), http.Header{"Authorization": {authorization}})
+	release()
+	if ctx.Err() != nil {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return nil, fmt.Errorf("interrupted before the console opened: %w", ctx.Err())
+	}
 	if err == nil {
 		return conn, nil
 	}

@@ -178,6 +178,30 @@ func TestConsoleRestoresTheTerminalOnASignal(t *testing.T) {
 	}
 }
 
+func TestConsoleEndsOnAnInterruptDuringTheConnect(t *testing.T) {
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(arrived)
+		<-release
+	}))
+	t.Cleanup(proxy.Close)
+	t.Cleanup(func() { close(release) })
+	deps := vmDeps(signedIn(t, proxy), vmClient(t, "Running", true, true), proxy, strings.NewReader(""), &terminal{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-arrived
+		cancel()
+	}()
+	var stderr bytes.Buffer
+	start := time.Now()
+	code := console(ctx, deps, []string{"web-1"}, io.Discard, &stderr)
+	if took := time.Since(start); code != 1 || took > 10*time.Second || !strings.HasPrefix(stderr.String(), "interrupted") {
+		t.Fatalf("code %d after %s, stderr %q", code, took, stderr.String())
+	}
+}
+
 func TestConsoleSaysWhatToDo(t *testing.T) {
 	for _, c := range []struct {
 		name    string
