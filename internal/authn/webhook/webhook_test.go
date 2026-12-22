@@ -178,15 +178,15 @@ func seed(t *testing.T, c client.Client) (v1alpha1.User, string) {
 	return *alice, token
 }
 
-func serve(t *testing.T, reader client.Reader, writer client.Client, clock func() time.Time, bearer func(context.Context) (string, error)) *httptest.Server {
+func serve(t *testing.T, reader client.Reader, writer client.Client, clock func() time.Time, bearers func(context.Context) ([]string, error)) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(Handler(reader, writer, clock, bearer))
+	server := httptest.NewServer(Handler(reader, writer, clock, bearers))
 	t.Cleanup(server.Close)
 	return server
 }
 
-func fixedBearer(context.Context) (string, error) {
-	return testBearer, nil
+func fixedBearer(context.Context) ([]string, error) {
+	return []string{testBearer}, nil
 }
 
 func review(t *testing.T, server *httptest.Server, authorization, token string) (int, authenticationv1.TokenReview) {
@@ -233,8 +233,8 @@ func TestWebhookNeedsBearer(t *testing.T) {
 	if status != http.StatusOK || !answer.Status.Authenticated || answer.APIVersion != "authentication.k8s.io/v1" || answer.Kind != "TokenReview" {
 		t.Fatalf("status %d, answer %+v", status, answer)
 	}
-	broken := serve(t, c, c, time.Now, func(context.Context) (string, error) {
-		return "", errors.New("secret bedrock-authn-webhook-token not found")
+	broken := serve(t, c, c, time.Now, func(context.Context) ([]string, error) {
+		return nil, errors.New("secret bedrock-authn-webhook-token not found")
 	})
 	if status, _ := review(t, broken, "Bearer "+testBearer, token); status != http.StatusServiceUnavailable {
 		t.Fatalf("unreadable bearer: status %d, want 503", status)
@@ -357,13 +357,13 @@ func TestWebhookLogsWhyTheBearerIsUnavailable(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	c := startTestEnv(t)
 	_, token := seed(t, c)
-	broken := serve(t, c, c, time.Now, func(context.Context) (string, error) {
-		return "", errors.New("secret bedrock-authn-webhook-token not found")
+	broken := serve(t, c, c, time.Now, func(context.Context) ([]string, error) {
+		return nil, errors.New("secret bedrock-authn-webhook-token not found")
 	})
 	if status, _ := review(t, broken, "Bearer "+testBearer, token); status != http.StatusServiceUnavailable {
 		t.Fatalf("unreadable bearer: status %d, want 503", status)
 	}
-	empty := serve(t, c, c, time.Now, func(context.Context) (string, error) { return "", nil })
+	empty := serve(t, c, c, time.Now, func(context.Context) ([]string, error) { return []string{""}, nil })
 	if status, _ := review(t, empty, "Bearer "+testBearer, token); status != http.StatusServiceUnavailable {
 		t.Fatalf("empty bearer: status %d, want 503", status)
 	}
@@ -373,5 +373,21 @@ func TestWebhookLogsWhyTheBearerIsUnavailable(t *testing.T) {
 	}
 	if strings.Contains(written, testBearer) || strings.Contains(written, token) {
 		t.Fatal("a bearer or a token reached the log")
+	}
+}
+
+func TestWebhookAcceptsBothBearersDuringAChange(t *testing.T) {
+	c := startTestEnv(t)
+	_, token := seed(t, c)
+	server := serve(t, c, c, time.Now, func(context.Context) ([]string, error) { return []string{testBearer, "previous-bearer", ""}, nil })
+	for _, bearer := range []string{testBearer, "previous-bearer"} {
+		if status, answer := review(t, server, "Bearer "+bearer, token); status != http.StatusOK || !answer.Status.Authenticated {
+			t.Fatalf("%s: status %d %+v", bearer, status, answer.Status)
+		}
+	}
+	for _, authorization := range []string{"Bearer ", "Bearer older-bearer"} {
+		if status, _ := review(t, server, authorization, token); status != http.StatusUnauthorized {
+			t.Fatalf("%q: status %d, want 401", authorization, status)
+		}
 	}
 }

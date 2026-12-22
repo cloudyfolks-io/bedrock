@@ -124,7 +124,7 @@ func kubeVIPInterface(ctx context.Context, c client.Client) (string, error) {
 
 func readAuthnFiles(dir string) (map[string][]byte, error) {
 	files := map[string][]byte{}
-	for _, name := range []string{apiserver.AuthenticationFile, apiserver.WebhookFile} {
+	for _, name := range apiserver.FileNames() {
 		raw, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			return nil, fmt.Errorf("controller token needs %s: %w", name, err)

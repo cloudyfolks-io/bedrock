@@ -68,6 +68,7 @@ func newAuthnArgsFixture(t *testing.T, node, role string) authnArgsFixture {
 	old := time.Now().Add(-2 * time.Hour)
 	touch(t, filepath.Join(root, "etc/k0s/k0s.yaml"), old)
 	writeFixtureFile(t, filepath.Join(root, "etc/bedrock/authn/authentication.yaml"), "a")
+	writeFixtureFile(t, filepath.Join(root, "etc/bedrock/authn/webhook-token"), "t")
 	writeFixtureFile(t, filepath.Join(root, "etc/bedrock/authn/webhook.kubeconfig"), "w")
 	touch(t, filepath.Join(root, "etc/bedrock/authn/webhook.kubeconfig"), old)
 	fakeAPIServer(t, root, time.Now().Add(-time.Hour))

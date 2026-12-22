@@ -39,7 +39,11 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if renewRequeue > 0 && (result.RequeueAfter == 0 || renewRequeue < result.RequeueAfter) {
 		result.RequeueAfter = renewRequeue
 	}
-	return result, errors.Join(hostErr, grantErr, renewErr)
+	tokenRequeue, tokenErr := r.reconcileWebhookToken(ctx, now)
+	if tokenRequeue > 0 && (result.RequeueAfter == 0 || tokenRequeue < result.RequeueAfter) {
+		result.RequeueAfter = tokenRequeue
+	}
+	return result, errors.Join(hostErr, grantErr, renewErr, tokenErr)
 }
 
 func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

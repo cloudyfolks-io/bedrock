@@ -34,7 +34,6 @@ import (
 )
 
 const (
-	webhookTokenField = "token"
 	housekeepingEvery = time.Minute
 	drainTimeout      = 10 * time.Second
 	readHeaderTimeout = 10 * time.Second
@@ -109,12 +108,12 @@ func RunAuthnServe(ctx context.Context, args []string, deps AuthnDeps, stdout, s
 		saxessBackend = newSAxessBackend(c, options.saxessStateSecret)
 	}
 	handler, err := server.New(ctx, server.Config{
-		RestConfig:    tuned,
-		Random:        rand.Reader,
-		Clock:         time.Now,
-		UI:            ui,
-		WebhookSecret: webhookToken(c),
-		SAxess:        saxessBackend,
+		RestConfig:     tuned,
+		Random:         rand.Reader,
+		Clock:          time.Now,
+		UI:             ui,
+		WebhookBearers: webhookBearers(c),
+		SAxess:         saxessBackend,
 	})
 	if err != nil {
 		return fail(stderr, err)
@@ -214,13 +213,13 @@ func uiFiles(dir string) (fs.FS, error) {
 	return fs.Sub(server.UI, embeddedUIRoot)
 }
 
-func webhookToken(reader client.Reader) func(context.Context) (string, error) {
-	return func(ctx context.Context) (string, error) {
+func webhookBearers(reader client.Reader) func(context.Context) ([]string, error) {
+	return func(ctx context.Context) ([]string, error) {
 		var stored corev1.Secret
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: apiserver.TokenSecretName}, &stored); err != nil {
-			return "", err
+			return nil, err
 		}
-		return string(stored.Data[webhookTokenField]), nil
+		return []string{string(stored.Data[operator.WebhookTokenKey]), string(stored.Data[operator.WebhookPreviousTokenKey])}, nil
 	}
 }
 

@@ -131,7 +131,7 @@ func TestControllerTokenCarriesAuthnFiles(t *testing.T) {
 	if err := os.MkdirAll(authnDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range map[string]string{k0sConfig: "apiVersion: k0s.k0sproject.io/v1beta1\n", filepath.Join(authnDir, "authentication.yaml"): "a", filepath.Join(authnDir, "webhook.kubeconfig"): "w"} {
+	for name, content := range map[string]string{k0sConfig: "apiVersion: k0s.k0sproject.io/v1beta1\n", filepath.Join(authnDir, "authentication.yaml"): "a", filepath.Join(authnDir, "webhook.kubeconfig"): "w", filepath.Join(authnDir, "webhook-token"): "t"} {
 		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func TestControllerTokenCarriesAuthnFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(token.AuthnFiles["authentication.yaml"]) != "a" || string(token.AuthnFiles["webhook.kubeconfig"]) != "w" || len(token.AuthnFiles) != 2 {
+	if string(token.AuthnFiles["authentication.yaml"]) != "a" || string(token.AuthnFiles["webhook.kubeconfig"]) != "w" || string(token.AuthnFiles["webhook-token"]) != "t" || len(token.AuthnFiles) != 3 {
 		t.Fatalf("authn files %v", token.AuthnFiles)
 	}
 	worker, err := buildToken(context.Background(), c, k0sClient, []string{v1alpha1.RoleWorkload}, "1h", "", authnDir)
@@ -176,6 +176,7 @@ func TestControllerTokenHoldsNoEncryptionKey(t *testing.T) {
 		k0sConfigPath: k0sConfig,
 		filepath.Join(authnDir, "authentication.yaml"): []byte("authn-config"),
 		filepath.Join(authnDir, "webhook.kubeconfig"):  []byte("webhook-config"),
+		filepath.Join(authnDir, "webhook-token"):       []byte("webhook-bearer"),
 	} {
 		if err := os.WriteFile(path, file, 0o600); err != nil {
 			t.Fatal(err)
@@ -224,7 +225,7 @@ func TestControllerTokenCarriesTheKubeVIPInterface(t *testing.T) {
 	if err := os.MkdirAll(authnDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range map[string]string{k0sConfig: "apiVersion: k0s.k0sproject.io/v1beta1\n", filepath.Join(authnDir, "authentication.yaml"): "a", filepath.Join(authnDir, "webhook.kubeconfig"): "w"} {
+	for name, content := range map[string]string{k0sConfig: "apiVersion: k0s.k0sproject.io/v1beta1\n", filepath.Join(authnDir, "authentication.yaml"): "a", filepath.Join(authnDir, "webhook.kubeconfig"): "w", filepath.Join(authnDir, "webhook-token"): "t"} {
 		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}

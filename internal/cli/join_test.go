@@ -125,7 +125,7 @@ func controlPlaneJoinToken(t *testing.T) string {
 	token, err := k0s.EncodeToken(k0s.Token{
 		Version: "v0.1.0-test", Roles: []string{"control-plane"}, K0sToken: "tok",
 		K0sConfig:  []byte("apiVersion: k0s.k0sproject.io/v1beta1\nkind: ClusterConfig\n"),
-		AuthnFiles: map[string][]byte{"authentication.yaml": []byte("authn-config"), "webhook.kubeconfig": []byte("webhook-config")},
+		AuthnFiles: map[string][]byte{"authentication.yaml": []byte("authn-config"), "webhook.kubeconfig": []byte("webhook-config"), "webhook-token": []byte("webhook-bearer")},
 		VIP:        "10.0.10.10", K0sVersion: "1.36.3+k0s.0", SupportedOS: []string{"ubuntu-24.04"},
 	})
 	if err != nil {
@@ -341,7 +341,7 @@ func allExist(paths []string) bool {
 }
 
 func authnPaths(root string) []string {
-	return []string{filepath.Join(root, "etc", "bedrock", "authn", "authentication.yaml"), filepath.Join(root, "etc", "bedrock", "authn", "webhook.kubeconfig")}
+	return []string{filepath.Join(root, "etc", "bedrock", "authn", "authentication.yaml"), filepath.Join(root, "etc", "bedrock", "authn", "webhook.kubeconfig"), filepath.Join(root, "etc", "bedrock", "authn", "webhook-token")}
 }
 
 func TestJoinWritesAuthnFiles(t *testing.T) {
@@ -453,17 +453,17 @@ func TestJoinRefusesControllerTokenWithoutAuthnFiles(t *testing.T) {
 }
 
 func TestCheckAuthnFilesRefusesOtherNames(t *testing.T) {
-	complete := map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": []byte("w")}
+	complete := map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": []byte("w"), "webhook-token": []byte("t")}
 	if err := checkAuthnFiles(complete); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"../../usr/local/bin/k0s", "ca.key"} {
-		files := map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": []byte("w"), name: []byte("x")}
+		files := map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": []byte("w"), "webhook-token": []byte("t"), name: []byte("x")}
 		if err := checkAuthnFiles(files); err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("a token file named %q must be refused: %v", name, err)
 		}
 	}
-	if err := checkAuthnFiles(map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": nil}); err == nil || !strings.Contains(err.Error(), "webhook.kubeconfig") {
+	if err := checkAuthnFiles(map[string][]byte{"authentication.yaml": []byte("a"), "webhook-token": []byte("t"), "webhook.kubeconfig": nil}); err == nil || !strings.Contains(err.Error(), "webhook.kubeconfig") {
 		t.Fatalf("an empty webhook file must be refused: %v", err)
 	}
 }
@@ -617,7 +617,7 @@ func encryptionJoinToken(t *testing.T, nodeRoles []string, k0sToken string, apiA
 	}
 	token, err := k0s.EncodeToken(k0s.Token{
 		Version: "v0.1.0-test", Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: config,
-		AuthnFiles: map[string][]byte{"authentication.yaml": []byte("authn-config"), "webhook.kubeconfig": []byte("webhook-config")},
+		AuthnFiles: map[string][]byte{"authentication.yaml": []byte("authn-config"), "webhook.kubeconfig": []byte("webhook-config"), "webhook-token": []byte("webhook-bearer")},
 		VIP:        "10.0.10.10", K0sVersion: "1.36.3+k0s.0", SupportedOS: []string{"ubuntu-24.04"},
 	})
 	if err != nil {

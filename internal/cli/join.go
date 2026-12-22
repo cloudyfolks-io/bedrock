@@ -353,11 +353,11 @@ func requireOSDRole(adopt v1alpha1.AdoptSpec, hostname string, nodeRoles []strin
 
 func checkAuthnFiles(files map[string][]byte) error {
 	for name := range files {
-		if name != apiserver.AuthenticationFile && name != apiserver.WebhookFile {
+		if !slices.Contains(apiserver.FileNames(), name) {
 			return fmt.Errorf("join: token carries an unexpected authn file %q", name)
 		}
 	}
-	for _, name := range []string{apiserver.AuthenticationFile, apiserver.WebhookFile} {
+	for _, name := range apiserver.FileNames() {
 		if len(files[name]) == 0 {
 			return fmt.Errorf("join: token has no %s for a control-plane join, create a new one with bedrock token create", name)
 		}

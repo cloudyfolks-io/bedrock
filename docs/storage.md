@@ -124,7 +124,7 @@ Before this, `bedrock init` took over the authn CA and the Secrets key that it f
 | Path | What it is | Reset |
 |---|---|---|
 | `/var/lib/bedrock/authn` | The authn CA, its key and the webhook bearer token. | Copied, removed |
-| `/etc/bedrock/authn` | The authentication config and the webhook kubeconfig of the API server. | Copied, removed |
+| `/etc/bedrock/authn` | The authentication config, the webhook kubeconfig and the webhook bearer of the API server. | Copied, removed |
 | `/etc/bedrock/encryption` | The Secrets key, the retired keys and the markers of the agent. | Copied, removed |
 | `/etc/bedrock/backup` | The host key that seals the backups, and the retired host keys. | Copied, removed |
 | `/etc/bedrock/audit` | The audit policy. | Copied, removed |

@@ -466,7 +466,40 @@ restarts one at a time, and the agent on each controller restarts
 controllers, and `brk_` API tokens on those controllers keep using the
 previous webhook URL.
 
-Known limit: the webhook bearer token never rotates after `bedrock init`
-creates it. Changing `platform.host` changes only the webhook URL, not
-the bearer. Bedrock does not yet support rotating the bearer token
-itself.
+## The webhook bearer
+
+kube-apiserver sends a bearer with each token review. The Secret
+`bedrock-authn-webhook-token` in `bedrock-system` holds it under `token`.
+While it changes, the Secret also holds the old one under `previous`, and
+`bedrock-authn` accepts both.
+
+The agent on each controller writes the bearer to
+`/etc/bedrock/authn/webhook-token`. `webhook.kubeconfig` names that file,
+and kube-apiserver reads it again within a minute. A new bearer needs no
+restart of k0s. The operator removes `previous` when every controller has
+had the new file for 5 minutes. A controller that is down or waits for a
+restart keeps `previous` in place.
+
+The operator changes the bearer when it grants a
+[certificate renewal](runbooks/renew-certificates.md), at most once in 30
+days. With `certificates.auto-renew` `false`, it does not.
+
+To change the bearer at once, check that the Secret holds no `previous`,
+then run this on a controller:
+
+```sh
+old=$(kubectl -n bedrock-system get secret bedrock-authn-webhook-token -o jsonpath='{.data.token}')
+new=$(LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 32 | base64)
+kubectl -n bedrock-system patch secret bedrock-authn-webhook-token --type merge \
+  -p "{\"data\":{\"previous\":\"$old\",\"token\":\"$new\"}}"
+```
+
+The change is complete when this command prints nothing:
+
+```sh
+kubectl -n bedrock-system get secret bedrock-authn-webhook-token -o jsonpath='{.data.previous}'
+```
+
+A controller join token carries the bearer. A controller that joins with a
+token from before a change uses the old bearer until its agent writes the
+new one.
