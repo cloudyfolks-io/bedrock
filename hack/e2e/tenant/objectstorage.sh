@@ -157,6 +157,7 @@ objectstorage_quota() {
 }
 
 objectstorage_suspend() {
+  retry_until 120 s3_lists writer "s3://$NS-data"
   kubectl -n "$NS" patch objectstorageuser writer --type merge -p '{"spec":{"suspended":true}}'
   wait_jsonpath 300 '[]' -n rook-ceph get cephobjectstoreuser "$NS.writer" -o jsonpath='{.spec.opMask}'
   retry_until 180 objectstorage_scope_blocked writer
@@ -166,7 +167,7 @@ objectstorage_suspend() {
 }
 
 objectstorage_scope_blocked() {
-  ! s3_get "$1" "s3://$NS-data/hello.txt"
+  S3_DEBUG=1 expect_refused AccessDenied s3_lists "$1" "s3://$NS-data"
 }
 
 objectstorage_force_destroy() {
@@ -184,12 +185,16 @@ objectstorage_force_destroy() {
   wait_gone 300 objectstoragebucket guarded -n "$NS"
 }
 
+objectstorage_serves_host() {
+  [[ "$(kubectl -n rook-ceph get cephobjectstore bedrock-rgw -o jsonpath='{.spec.hosting.dnsNames}')" == *"\"$1\""* ]]
+}
+
 objectstorage_public_host() {
   kubectl patch setting objectstorage.public-host --type merge -p "{\"spec\":{\"value\":\"s3.$HOST\"}}"
   wait_jsonpath 300 "https://s3.$HOST" -n "$NS" get objectstoragebucket data -o jsonpath='{.status.endpoint}'
   wait_not_empty 300 -n rook-ceph get certificate objectstorage-public -o jsonpath='{.metadata.name}'
   wait_not_empty 300 -n rook-ceph get ingressroute objectstorage-public -o jsonpath='{.metadata.name}'
-  expect_contains "$(kubectl -n rook-ceph get cephobjectstore bedrock-rgw -o jsonpath='{.spec.hosting.dnsNames}')" "s3.$HOST" "store host names"
+  retry_until 120 objectstorage_serves_host "s3.$HOST"
   kubectl patch setting objectstorage.public-host --type merge -p '{"spec":{"value":""}}'
   wait_jsonpath 300 "$rgw_endpoint" -n "$NS" get objectstoragebucket data -o jsonpath='{.status.endpoint}'
   wait_gone 300 certificate objectstorage-public -n rook-ceph

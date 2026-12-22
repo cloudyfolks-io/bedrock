@@ -226,8 +226,16 @@ $([ -n "$address" ] && echo "    address: $address")
     - name: a
       image:
         name: $clusters_worker_image
+$(clusters_worker_compute)
       securityGroups: [web]
 CLUSTER
+}
+
+# clusters_worker_compute: the default worker of 4 GiB does not fit on the one
+# host of CI, and cirros needs no more than the minimum.
+clusters_worker_compute() {
+  [ "$clusters_worker_image" = cirros ] || return 0
+  printf '      compute:\n        cores: 1\n        memoryMiB: 1024\n'
 }
 
 clusters_status_address() {
