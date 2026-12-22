@@ -53,6 +53,10 @@ rules:
   - apiGroups: [iam.cloudyfolks.io]
     resources: [sessions, users]
     verbs: [get]
+  # An open port forward checks the groups of its user again.
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [groups]
+    verbs: [list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -85,6 +89,10 @@ rules:
   - apiGroups: [iam.cloudyfolks.io]
     resources: [projects]
     verbs: [list]
+  # And the right of its user.
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
   - apiGroups: [compute.cloudyfolks.io]
     resources: [virtualmachines]
     verbs: [get, patch]

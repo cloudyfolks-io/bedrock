@@ -236,6 +236,9 @@ func TestProxyBaseRoleHoldsNoAuthnKindsAndNoBroadWrites(t *testing.T) {
 			t.Errorf("Role bedrock-proxy must allow only get on %s", plural)
 		}
 	}
+	if !allows(local, groupOf("groups"), "groups", "list") || allows(local, groupOf("groups"), "groups", "get") {
+		t.Error("Role bedrock-proxy must allow only list on groups")
+	}
 	store := rulesOf(findObject(t, objects, "Role", "bedrock-proxy-store"))
 	if allows(store, "", "secrets", "patch") || !allows(store, "", "secrets", "update") {
 		t.Error("the store role must not patch Secrets and must update them")

@@ -109,7 +109,14 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 			return
 		}
 		noteUser(r.Context(), user.Name)
-		handler(r.Context(), privileged, target.key, w, r.WithContext(WithUser(r.Context(), user)))
+		ctx := WithUser(r.Context(), user)
+		if target.subresource == portForwardSubresource {
+			var cancel context.CancelFunc
+			allowedStill := accessLeft(privileged, reviews, caller.Token, user, subresourceAttributes(target, r.Method))
+			ctx, cancel = whileAllowed(ctx, accessCheckEvery, allowedStill, forwardAttributes(user, target, r))
+			defer cancel()
+		}
+		handler(ctx, privileged, target.key, w, r.WithContext(ctx))
 	})
 }
 
