@@ -363,3 +363,24 @@ func TestStatusKeepsTheConditionsOfOtherWriters(t *testing.T) {
 		t.Errorf("ready %+v", got)
 	}
 }
+
+func TestAFailedPreflightKeepsTheInstalledVersion(t *testing.T) {
+	r, c := enabledKataFixture(t)
+	markWorkloadsReady(t, c, Kata)
+	runReconcile(t, r, Kata)
+	installedVersion := getAddon(t, c, Kata).Status.Version
+	if installedVersion == "" {
+		t.Fatal("kata has no installed version")
+	}
+	setHostKVM(t, c, "w1", false)
+	runReconcile(t, r, Kata)
+	if exists(c, &appsv1.DaemonSet{}, "kube-system", "kata-deploy") {
+		t.Fatal("kata stayed")
+	}
+	if got := getAddon(t, c, Kata).Status.Version; got != installedVersion {
+		t.Errorf("version %q, want %q", got, installedVersion)
+	}
+	if hasCondition(t, c, Kata, ConditionVersionCurrent) {
+		t.Error("a removed addon has a version condition")
+	}
+}
