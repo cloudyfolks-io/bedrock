@@ -294,7 +294,8 @@ From a terminal, use `kubectl bedrock console` and `kubectl bedrock vnc`
 `portforward` carries one TCP connection to the VM. Each binary WebSocket
 message is a piece of the stream. `kubectl bedrock ssh` and
 `kubectl bedrock port-forward` use it. It needs a Running or Migrating VM
-with an IPv4 address on the first network in `spec.networks`.
+with an IPv4 address on its first network: the first of `spec.networks`, or
+the `default` Subnet without `spec.networks`.
 
 The proxy has no route into a Network. The `portforward` subresource of
 KubeVirt has none either: `virt-api` dials the address of the VM from its
