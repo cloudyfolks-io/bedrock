@@ -113,7 +113,8 @@ The policy `bedrock-tenant-storage-classes` refuses a closed class in these plac
 - A generic ephemeral volume of a Pod or of a pod template.
 - A PersistentVolumeClaim and a DataVolume, for a user who has the right to create them.
 
-A claim of a project also cannot set `volumeName`.
+A claim of a project also cannot set `volumeName`, also not the claim of a DataVolume.
+The annotation `volume.beta.kubernetes.io/storage-class` on a claim, a claim template or a DataVolume names a class too, and the same rule applies to it.
 
 A request that names no class gets the default class of the cluster.
 Keep the default class open.

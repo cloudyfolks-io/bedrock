@@ -238,3 +238,77 @@ func TestStorageRulesListTheOpenClasses(t *testing.T) {
 		return err == nil && rules.Data["openClasses"] == "alpha,zeta"
 	})
 }
+
+const classAnnotation = "volume.beta.kubernetes.io/storage-class"
+
+// The annotation wins over storageClassName, and the ephemeral volume controller copies it to the claim.
+func annotated(class string) func(*corev1.PodSpec) {
+	return func(s *corev1.PodSpec) {
+		scratch(ptr.To("block"))(s)
+		s.Volumes[0].Ephemeral.VolumeClaimTemplate.Annotations = map[string]string{classAnnotation: class}
+	}
+}
+
+func annotatedClaim(name, class string) *corev1.PersistentVolumeClaim {
+	claim := claimOn(name, nil)
+	claim.Annotations = map[string]string{classAnnotation: class}
+	return claim
+}
+
+func TestTenantCannotNameAClosedStorageClassByAnnotation(t *testing.T) {
+	admin, eddie, _, carol := startStorageRules(t)
+	ctx := context.Background()
+	claim := claimOn("template", ptr.To("block"))
+	claim.Namespace = ""
+	claim.Annotations = map[string]string{classAnnotation: "block-retain"}
+	set := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "set", Namespace: "acme-shop"},
+		Spec: appsv1.StatefulSetSpec{
+			ServiceName:          "x",
+			Selector:             &metav1.LabelSelector{MatchLabels: map[string]string{"app": "set"}},
+			Template:             corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "set"}}, Spec: podSpecWith(keep)},
+			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{*claim},
+		},
+	}
+	volume := dataVolumeOn("dv", "storage", "block")
+	volume.SetAnnotations(map[string]string{classAnnotation: "block-retain"})
+	attempts := map[string]struct {
+		actor client.Client
+		obj   client.Object
+	}{
+		"ephemeral volume of a pod": {eddie, plainPod("pod", "acme-shop", annotated("block-retain"))},
+		"deployment":                {eddie, deploymentWith("deploy", "acme-shop", annotated("block-retain"))},
+		"statefulset template":      {carol, set},
+		"claim":                     {carol, annotatedClaim("claim", "block-retain")},
+		"datavolume":                {carol, volume},
+	}
+	for name, attempt := range attempts {
+		t.Run(name, func(t *testing.T) {
+			requireDenied(t, attempt.actor.Create(ctx, attempt.obj, client.DryRunAll), closedRefusal)
+		})
+	}
+
+	mustCreate(t, eddie, plainPod("open", "acme-shop", annotated("block")))
+	kept := annotatedClaim("kept", "block-retain")
+	mustCreate(t, admin, kept)
+	kept.Labels = map[string]string{"app": "kept"}
+	if err := carol.Update(ctx, kept); err != nil {
+		t.Fatalf("update a claim that had the annotation: %v", err)
+	}
+}
+
+func TestTenantCannotBindADataVolumeToAnExistingVolume(t *testing.T) {
+	_, _, _, carol := startStorageRules(t)
+	ctx := context.Background()
+	for _, field := range []string{"pvc", "storage"} {
+		t.Run(field, func(t *testing.T) {
+			requireDenied(t, carol.Create(ctx, dataVolumeOn("classless", field, ""), client.DryRunAll), `storage class "" is not open to projects`)
+			pinned := dataVolumeOn("pinned", field, "block")
+			if err := unstructured.SetNestedField(pinned.Object, "pv-of-another", "spec", field, "volumeName"); err != nil {
+				t.Fatal(err)
+			}
+			requireDenied(t, carol.Create(ctx, pinned, client.DryRunAll), "must not name a PersistentVolume")
+			mustCreate(t, carol, dataVolumeOn("open-"+field, field, "block"))
+		})
+	}
+}
