@@ -241,6 +241,14 @@ func TestAuthnEndToEnd(t *testing.T) {
 		}
 		testDisabledUser(t, e, svcToken)
 	})
+
+	t.Run("the check at the provider rotates the Dex grant", func(t *testing.T) {
+		testDexGrantRotation(t, e)
+	})
+
+	t.Run("an unreachable LDAP cuts nobody and a deleted LDAP user loses everything", func(t *testing.T) {
+		testLDAPLeaver(t, e)
+	})
 }
 
 func requireAdmin(t *testing.T, admin adminLogin) {

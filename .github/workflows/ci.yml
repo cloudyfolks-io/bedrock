@@ -150,7 +150,7 @@ jobs:
           ENVTEST_SHARD: ${{ matrix.shard }}
   test:
     runs-on: blacksmith-4vcpu-ubuntu-2604
-    needs: [source-tree, plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant]
+    needs: [source-tree, plan, fast-checks, envtest, registry-integration, e2e-kind, e2e-authn, e2e-tenant]
     if: always()
     steps:
       - env:
@@ -174,8 +174,8 @@ jobs:
           allowed = ([], ["kind"], full) if pull_request else (full,)
           if selected not in allowed:
               raise SystemExit("Unexpected qualification plan")
-          for name in ("e2e-kind", "e2e-authn", "e2e-tenant"):
-              tier = name.removeprefix("e2e-")
+          tiers = {"registry-integration": "kind", "e2e-kind": "kind", "e2e-authn": "authn", "e2e-tenant": "tenant"}
+          for name, tier in tiers.items():
               expected = "success" if tier in selected else "skipped"
               result = jobs[name]["result"]
               if result != expected:
@@ -307,3 +307,18 @@ jobs:
       - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-tenant-amd64.test hack/e2e-tenant.sh
         env:
           E2E_HOSTED_TENANT: "1"
+  registry-integration:
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    needs: [fast-checks, plan]
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'kind')
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      # The test starts the registry image that the addon ships, on this S3 store.
+      - run: go test -tags registryintegration -run Integration -count=1 -v ./internal/registry/native
+        env:
+          REGTEST_S3_IMAGE: docker.io/chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d

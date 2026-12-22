@@ -5,7 +5,7 @@
 The addon `registry-native` runs an OCI image registry without Harbor.
 It is optional and off by default. The published release ships it: the release workflow adds `release/optional/registry-native.yaml`, so the release and the offline bundle carry the addon and its images.
 
-The registry is CNCF Distribution 3.1.2.
+The registry is CNCF Distribution 3.1.5.
 The image blobs are in one bucket of the Bedrock object store.
 Bedrock issues the tokens that the registry accepts. No anonymous request passes.
 
@@ -197,6 +197,23 @@ It fetches an image from the upstream on the first pull and drops it after `regi
 Every login can pull from the cache. Nobody can push to it.
 The `<name>-docker` Secret also holds the login for the cache host.
 
+The cache checks the digest of a whole blob before it sends the first byte of it.
+So the first pull of a large layer starts late.
+The cache has one hour to fetch and store a blob (`cachewritetimeout: 1h`). It goes on when the client gives up, so a later pull finds a slow blob.
+
+An upstream download that stalls and keeps its connection open holds every later pull of that blob on the same cache replica.
+The hold stays when the upstream works again. It can last the whole hour. Then the held pulls fail, and the next pull fetches the blob again.
+To end the hold at once, restart the cache:
+
+```sh
+kubectl -n bedrock-oci-registry rollout restart deployment registry-cache
+```
+
+The upstream must meet these rules of Distribution:
+
+- Its token service has the same host and port as the upstream. Docker Hub is the one exception, as `https://registry-1.docker.io`. An upstream with its token service on another host does not work, for example `registry.gitlab.com`.
+- When it redirects a download to another host, port or scheme, the DNS of the cluster gives the target host a public address. A DNS service that answers with a private or `100.64.0.0/10` address makes the pull fail. The log of the cache then says `refusing non-public upstream redirect destination`.
+
 One cache has one upstream. This is a limit of Distribution.
 For an upstream that needs a login, create the Secret `registry-cache-upstream` in `bedrock-oci-registry` with the keys `username` and `password`.
 
@@ -243,10 +260,11 @@ The token service reads the new key without a restart.
 
 ## Test against a real registry
 
-The integration test starts Distribution containers and an S3 server. It uses the manifests of the addon. It needs Docker.
+The integration test starts Distribution containers and an S3 server. It uses the manifests and the registry image of the addon. It needs Docker.
+CI runs it on every change to the code.
 
 ```sh
-REGTEST_REGISTRY_IMAGE=registry:3.1.2 REGTEST_S3_IMAGE=chrislusf/seaweedfs:latest \
+REGTEST_S3_IMAGE=chrislusf/seaweedfs:4.48 \
   go test -tags registryintegration -run Integration ./internal/registry/native -count=1
 ```
 

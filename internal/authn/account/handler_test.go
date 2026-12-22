@@ -138,6 +138,14 @@ func TestChangePassword(t *testing.T) {
 func TestChangePasswordRefusedForLDAP(t *testing.T) {
 	h := newHarness(t)
 	ldapUser := createUser(t, h, "t.farahani", "corp")
+	create(t, h.client, &iamv1.IdentityProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "corp", Namespace: release.SystemNamespace},
+		Spec:       iamv1.IdentityProviderSpec{Type: iamv1.IdentityProviderTypeLDAP, LDAP: &iamv1.LDAPProvider{URL: "ldaps://directory.example.test"}},
+	})
+	ldapUser.Status = methods.UpstreamConfirmed(ldapUser.Status, time.Now())
+	if err := h.client.Status().Update(context.Background(), ldapUser); err != nil {
+		t.Fatal(err)
+	}
 	cookie := loginAs(t, h, ldapUser)
 	csrf := accountOf(t, h, cookie).CSRF
 	resp := call(t, h, http.MethodPost, "/api/v1/account/password", cookie, csrf, map[string]string{"current": testPassword, "new": "a much longer passphrase"})
