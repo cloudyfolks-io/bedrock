@@ -194,7 +194,8 @@ func podSpecOf(in RenderInput) corev1.PodSpec {
 }
 
 // groupOf is the fsGroup of the pod. The first mount of a share gives its empty
-// root to the group of the shares, and later mounts change nothing.
+// root to the group of the shares, and later mounts change nothing while the
+// root keeps that group and its mode.
 func groupOf(spec computev1.ContainerSpec) *int64 {
 	if len(spec.Shares) > 0 {
 		return ptr.To(storagev1.FileShareGroup)
