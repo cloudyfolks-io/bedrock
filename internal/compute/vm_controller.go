@@ -74,6 +74,12 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, err
 		}
 	}
+	if done.Gate == nil {
+		done, err = r.awaitDedicatedCPUHost(ctx, vm, obs.Phase)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if err := r.writeStatus(ctx, vm, done.Gate, obs); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the virtual machine status: %w", err)
 	}

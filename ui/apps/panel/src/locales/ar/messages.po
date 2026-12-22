@@ -1075,12 +1075,6 @@ msgstr "عنوان وجهة النسخ الاحتياطي، s3:// أو nfs://."
 msgid "settings.desc.customTls"
 msgstr "اسم Secret في bedrock-system الذي يحمل الشهادة المخصصة."
 
-msgid "settings.desc.imagesKeep"
-msgstr "عدد إصدارات صور الفهرس المحتفظ بها."
-
-msgid "settings.desc.imagesRefresh"
-msgstr "جدول cron لتحديث صور الفهرس."
-
 msgid "settings.desc.kataEnabled"
 msgstr "إضافة Kata runtime."
 
@@ -1095,9 +1089,6 @@ msgstr "إضافة Loki وAlloy."
 
 msgid "settings.desc.lokiRetention"
 msgstr "مدة الاحتفاظ بالسجلات بالأيام عند تفعيل Loki."
-
-msgid "settings.desc.migrationNetwork"
-msgstr "معرّف VLAN لشبكة الترحيل المباشر المخصصة."
 
 msgid "settings.desc.migrationParallel"
 msgstr "عدد عمليات الترحيل المباشر المتوازية لكل عنقود."
@@ -1885,9 +1876,6 @@ msgstr "DNS"
 msgid "settings.group.egress"
 msgstr "حركة المرور الصادرة"
 
-msgid "settings.group.images"
-msgstr "فهرس الصور"
-
 msgid "settings.group.kata"
 msgstr "بيئة تشغيل Kata"
 
@@ -1963,12 +1951,6 @@ msgstr "وجهة النسخ الاحتياطي"
 msgid "settings.label.customTls"
 msgstr "مورد Secret لشهادة TLS المخصصة"
 
-msgid "settings.label.imagesKeep"
-msgstr "عدد إصدارات الصور المحتفَظ بها"
-
-msgid "settings.label.imagesRefresh"
-msgstr "جدول تحديث الصور"
-
 msgid "settings.label.kataEnabled"
 msgstr "تفعيل Kata عند التثبيت"
 
@@ -1983,9 +1965,6 @@ msgstr "تفعيل Loki عند التثبيت"
 
 msgid "settings.label.lokiRetention"
 msgstr "مدة الاحتفاظ بالسجلات (بالأيام)"
-
-msgid "settings.label.migrationNetwork"
-msgstr "معرّف VLAN لشبكة الترحيل"
 
 msgid "settings.label.migrationParallel"
 msgstr "عدد عمليات الترحيل المباشر المتوازية"

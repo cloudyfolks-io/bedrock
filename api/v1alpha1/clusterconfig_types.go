@@ -80,8 +80,6 @@ type ClusterNetworkSpec struct {
 	// +optional
 	StorageVlan int32 `json:"storageVlan,omitempty"`
 	// +optional
-	MigrationVlan int32 `json:"migrationVlan,omitempty"`
-	// +optional
 	Fabric FabricSpec `json:"fabric,omitempty"`
 	// +kubebuilder:validation:Minimum=576
 	// +kubebuilder:validation:Maximum=9000

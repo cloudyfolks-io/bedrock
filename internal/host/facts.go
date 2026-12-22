@@ -19,6 +19,7 @@ type Facts struct {
 	OSID             string
 	OSVersionID      string
 	Arch             string
+	CPUs             int
 	Kernel           string
 	Root             bool
 	Systemd          bool
@@ -94,6 +95,7 @@ func Gather(ctx context.Context, e Exec, root string, freeBytes func(string) (ui
 		OSID:             id,
 		OSVersionID:      version,
 		Arch:             runtime.GOARCH,
+		CPUs:             runtime.NumCPU(),
 		Kernel:           kernelRelease(root),
 		Root:             uid == 0,
 		Systemd:          exists(filepath.Join(root, "run", "systemd", "system")),

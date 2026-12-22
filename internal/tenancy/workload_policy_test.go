@@ -99,6 +99,7 @@ func workloadsWith(name string, change func(*corev1.PodSpec)) []client.Object {
 		&appsv1.ReplicaSet{ObjectMeta: meta, Spec: appsv1.ReplicaSetSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template(corev1.RestartPolicyAlways)}},
 		&appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{ServiceName: "x", Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template(corev1.RestartPolicyAlways)}},
 		&appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template(corev1.RestartPolicyAlways)}},
+		&corev1.ReplicationController{ObjectMeta: meta, Spec: corev1.ReplicationControllerSpec{Selector: labels, Template: ptr.To(template(corev1.RestartPolicyAlways))}},
 		&batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Template: template(corev1.RestartPolicyNever)}},
 		&batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{Schedule: "* * * * *", JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: template(corev1.RestartPolicyNever)}}}},
 	}
@@ -113,6 +114,8 @@ func templateOf(obj client.Object) *corev1.PodSpec {
 	case *appsv1.StatefulSet:
 		return &typed.Spec.Template.Spec
 	case *appsv1.DaemonSet:
+		return &typed.Spec.Template.Spec
+	case *corev1.ReplicationController:
 		return &typed.Spec.Template.Spec
 	case *batchv1.Job:
 		return &typed.Spec.Template.Spec
@@ -140,7 +143,7 @@ func TestEditorPodWithHostPathIsDenied(t *testing.T) {
 		pod := plainPod("hostpath", "acme-shop", func(s *corev1.PodSpec) {
 			s.Volumes = []corev1.Volume{{Name: "host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: path}}}}
 		})
-		requireDenied(t, w.eddie.Create(context.Background(), pod), "hostPath volumes are not allowed")
+		requireDenied(t, w.eddie.Create(context.Background(), pod), "volumes in a project must be")
 	}
 }
 
@@ -199,7 +202,7 @@ func TestEditorDeploymentWithHostPathIsDenied(t *testing.T) {
 	deployment := deploymentWith("hostpath", "acme-shop", func(s *corev1.PodSpec) {
 		s.Volumes = []corev1.Volume{{Name: "host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
 	})
-	requireDenied(t, w.eddie.Create(context.Background(), deployment), "hostPath volumes are not allowed")
+	requireDenied(t, w.eddie.Create(context.Background(), deployment), "volumes in a project must be")
 }
 
 func TestEditorDeploymentWithHostNetworkIsDenied(t *testing.T) {
@@ -213,7 +216,7 @@ func TestEditorDeploymentUpdateCannotAddHostPath(t *testing.T) {
 	deployment := deploymentWith("grow", "acme-shop", keep)
 	mustCreate(t, w.eddie, deployment)
 	deployment.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
-	requireDenied(t, w.eddie.Update(context.Background(), deployment), "hostPath volumes are not allowed")
+	requireDenied(t, w.eddie.Update(context.Background(), deployment), "volumes in a project must be")
 }
 
 func TestPolicyIgnoresNamespacesWithoutTheTenantLabel(t *testing.T) {
@@ -293,7 +296,7 @@ func TestOtherWorkloadKindsAreHardenedToo(t *testing.T) {
 	}{
 		{"caps", withCapabilities("SYS_ADMIN"), "added capabilities other than NET_BIND_SERVICE"},
 		{"proc", withUnmaskedProc, "unmasked procMount"},
-		{"hostpath", hostPathVolume, "hostPath volumes are not allowed"},
+		{"hostpath", hostPathVolume, "volumes in a project must be"},
 	}
 	for _, c := range cases {
 		for _, obj := range workloadsWith(c.name, c.change) {
@@ -311,7 +314,7 @@ func TestOtherWorkloadKindsCannotBeUpdatedIntoHostAccess(t *testing.T) {
 	}{
 		{"caps", withCapabilities("SYS_ADMIN"), "added capabilities other than NET_BIND_SERVICE"},
 		{"proc", withUnmaskedProc, "unmasked procMount"},
-		{"hostpath", hostPathVolume, "hostPath volumes are not allowed"},
+		{"hostpath", hostPathVolume, "volumes in a project must be"},
 	}
 	for _, obj := range workloadsWith("grow", keep) {
 		if _, isJob := obj.(*batchv1.Job); isJob {
@@ -370,7 +373,7 @@ func TestTenantServiceAccountIsCheckedLikeAUser(t *testing.T) {
 		change  func(*corev1.PodSpec)
 		message string
 	}{
-		"hostPath":    {hostPath, "hostPath volumes are not allowed"},
+		"hostPath":    {hostPath, "volumes in a project must be"},
 		"privileged":  {privileged, "privileged containers are not allowed"},
 		"hostNetwork": {hostNetwork, "host namespaces are not allowed"},
 	}
@@ -435,4 +438,42 @@ func TestTenantWorkloadsMustUseTheConfiguredRuntimeClass(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return denyCreate(w.admin, w.eddie, plainPod("runc-again", "acme-shop", keep))() == nil })
+}
+
+func TestProjectVolumesAreOnAnAllowList(t *testing.T) {
+	w := newWorkloadWorld(t)
+	ctx := context.Background()
+	volume := func(source corev1.VolumeSource) func(*corev1.PodSpec) {
+		return func(s *corev1.PodSpec) { s.Volumes = []corev1.Volume{{Name: "v", VolumeSource: source}} }
+	}
+	refused := map[string]corev1.VolumeSource{
+		"nfs":      {NFS: &corev1.NFSVolumeSource{Server: "10.0.0.1", Path: "/"}},
+		"iscsi":    {ISCSI: &corev1.ISCSIVolumeSource{TargetPortal: "10.0.0.1:3260", IQN: "iqn.2001-04.com.example:disk", Lun: 0}},
+		"fc":       {FC: &corev1.FCVolumeSource{WWIDs: []string{"3600508b400105e210000900000490000"}}},
+		"rbd":      {RBD: &corev1.RBDVolumeSource{CephMonitors: []string{"10.0.0.1:6789"}, RBDImage: "image"}},
+		"cephfs":   {CephFS: &corev1.CephFSVolumeSource{Monitors: []string{"10.0.0.1:6789"}}},
+		"csi":      {CSI: &corev1.CSIVolumeSource{Driver: "example.com"}},
+		"flex":     {FlexVolume: &corev1.FlexVolumeSource{Driver: "example.com/driver"}},
+		"git":      {GitRepo: &corev1.GitRepoVolumeSource{Repository: "https://example.com/repo.git"}},
+		"image":    {Image: &corev1.ImageVolumeSource{Reference: pauseImage}},
+		"hostpath": {HostPath: &corev1.HostPathVolumeSource{Path: "/"}},
+	}
+	for name, source := range refused {
+		t.Run(name, func(t *testing.T) {
+			for _, obj := range workloadsWith(name, volume(source)) {
+				requireDenied(t, w.root.Create(ctx, obj, client.DryRunAll), "volumes in a project must be")
+			}
+		})
+	}
+	mustCreate(t, w.eddie, plainPod("allowed", "acme-shop", func(s *corev1.PodSpec) {
+		s.Volumes = []corev1.Volume{
+			{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "c"}}}},
+			{Name: "secret", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "s"}}},
+			{Name: "empty", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: "claim", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "c"}}},
+			{Name: "ephemeral", VolumeSource: corev1.VolumeSource{Ephemeral: &corev1.EphemeralVolumeSource{VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{Spec: claimSpec(nil)}}}},
+			{Name: "projected", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "c"}}}}}}},
+			{Name: "downward", VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{Items: []corev1.DownwardAPIVolumeFile{{Path: "name", FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}}}},
+		}
+	}))
 }

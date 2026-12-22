@@ -33,6 +33,7 @@ type KubeletConfig struct {
 	EvictImagefs string
 	MaxPods      int64
 	ResolverFile string
+	CPUManager   string
 }
 
 var KubeletSettingKeys = []string{
@@ -45,6 +46,7 @@ var KubeletSettingKeys = []string{
 	settings.KubeletEvictionImagefs,
 	settings.KubeletMaxPods,
 	settings.KubeletResolverFile,
+	settings.KubeletCPUManagerPolicy,
 }
 
 func KubeletConfigFrom(values map[string]string) KubeletConfig {
@@ -63,6 +65,7 @@ func KubeletConfigFrom(values map[string]string) KubeletConfig {
 		EvictImagefs: get(settings.KubeletEvictionImagefs),
 		MaxPods:      maxPods,
 		ResolverFile: get(settings.KubeletResolverFile),
+		CPUManager:   get(settings.KubeletCPUManagerPolicy),
 	}
 }
 
@@ -107,6 +110,9 @@ func KubeletArgs(r KubeletConfig, nodeMemory int64) []string {
 	}
 	if r.ResolverFile != "" {
 		args = append(args, "--resolv-conf="+r.ResolverFile)
+	}
+	if r.CPUManager != "" {
+		args = append(args, "--cpu-manager-policy="+r.CPUManager)
 	}
 	return args
 }

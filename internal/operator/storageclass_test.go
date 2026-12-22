@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 
@@ -214,5 +215,53 @@ func TestApplyNeverReplacesAForeignStorageClass(t *testing.T) {
 	}
 	if after.UID != before.UID || after.Parameters["imageFeatures"] != "layering" {
 		t.Fatalf("foreign class changed: %+v", after.Parameters)
+	}
+}
+
+func openLabels(t *testing.T, c client.Client) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, name := range []string{"block", "block-retain", "filesystem"} {
+		var live storagev1.StorageClass
+		if err := c.Get(context.Background(), client.ObjectKey{Name: name}, &live); err != nil {
+			t.Fatal(err)
+		}
+		out[name] = live.Labels["storage.bedrock.cloudyfolks.io/open-to-tenants"]
+	}
+	return out
+}
+
+func TestRenderedClassesOpenOnlyTheDefaultAndTheFilesystemAndKeepTheAdminChoice(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx := context.Background()
+	reconciler := &AddonReconciler{Client: c}
+	addon := Addon{Name: "storage", Condition: "StorageReady"}
+	apply := func() {
+		t.Helper()
+		if condition, applied := reconciler.applyRendered(ctx, addon, Rendered{Objects: renderedStorageClasses()}); !applied {
+			t.Fatalf("apply failed: %+v", condition)
+		}
+	}
+	apply()
+	want := map[string]string{"block": "true", "block-retain": "false", "filesystem": "true"}
+	if got := openLabels(t, c); !maps.Equal(got, want) {
+		t.Fatalf("labels %v, want %v", got, want)
+	}
+
+	for name, value := range map[string]string{"block": "false", "block-retain": "true"} {
+		var live storagev1.StorageClass
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, &live); err != nil {
+			t.Fatal(err)
+		}
+		live.Labels["storage.bedrock.cloudyfolks.io/open-to-tenants"] = value
+		if err := c.Update(ctx, &live, client.FieldOwner("kubectl-label")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply()
+	apply()
+	want = map[string]string{"block": "false", "block-retain": "true", "filesystem": "true"}
+	if got := openLabels(t, c); !maps.Equal(got, want) {
+		t.Fatalf("labels %v, want %v", got, want)
 	}
 }

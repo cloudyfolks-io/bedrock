@@ -201,6 +201,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 	results = append(results, vipNetworkResult(ctx, deps.Exec, &cfg))
+	results = append(results, cpuManagerResults(ctx, deps, k0sClient, facts, o.kubelet)...)
 	fmt.Fprint(stdout, preflight.Format(results))
 	if preflight.Blocked(results) {
 		return fail(stderr, fmt.Errorf("preflight failed"))

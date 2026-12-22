@@ -22,7 +22,7 @@ type ObservedVM struct {
 
 var (
 	reasonsBeforeNetwork = []string{ReasonSubnetNotReady, ReasonAddressOutsideSubnet, ReasonAddressReserved, ReasonAddressInUse, ReasonSecurityGroupNotReady, ReasonWaitingForDefaultGroup}
-	reasonsAfterNetwork  = []string{ReasonSSHKeyNotReady, ReasonInvalidUserData, ReasonVolumeNotFound, ReasonVolumeInUse, ReasonVolumeNotUsable, ReasonApplyFailed, ReasonNameConflict}
+	reasonsAfterNetwork  = []string{ReasonSSHKeyNotReady, ReasonInvalidUserData, ReasonVolumeNotFound, ReasonVolumeInUse, ReasonVolumeNotUsable, ReasonApplyFailed, ReasonNameConflict, ReasonNoDedicatedCPUHost}
 )
 
 func Phase(printableStatus string, desiredRunning bool) string {

@@ -52,7 +52,7 @@ func TestOperatorRules(t *testing.T) {
 		{"cdi.kubevirt.io", "datavolumes", "create"}, {"cdi.kubevirt.io", "datavolumes", "watch"},
 		{"", "persistentvolumeclaims", "patch"}, {"", "persistentvolumeclaims", "watch"},
 		{"", "secrets", "create"}, {"", "secrets", "patch"}, {"", "secrets", "get"},
-		{"", "pods", "patch"}, {"", "pods", "watch"},
+		{"", "pods", "patch"}, {"", "pods", "watch"}, {"", "nodes", "list"}, {"", "nodes", "watch"},
 		{"snapshot.storage.k8s.io", "volumesnapshots", "create"}, {"snapshot.storage.k8s.io", "volumesnapshots", "watch"},
 		{"snapshot.storage.k8s.io", "volumesnapshotclasses", "list"}, {"storage.k8s.io", "storageclasses", "watch"},
 		{"fabric.cloudyfolks.io", "security-groups", "get"}, {"fabric.cloudyfolks.io", "ips", "list"},

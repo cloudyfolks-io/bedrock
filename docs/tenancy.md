@@ -82,6 +82,54 @@ Without the quota component, the project has no member access.
 If the quota object or its CRD disappears later, the operator removes the RoleBindings.
 It creates them again when the quota is back.
 
+## Storage classes
+
+A project uses only the StorageClasses that are open to projects.
+A class is open when it has the label `storage.bedrock.cloudyfolks.io/open-to-tenants` with the value `true`.
+Every other class is closed, also a class that an administrator adds.
+
+Bedrock labels its own classes when it creates them.
+
+| Class | Open | Reason |
+|---|---|---|
+| `block` | yes | The default class. |
+| `filesystem` | yes | The Volumes of a Container need it. |
+| `block-retain` | no | The image stays in Ceph after the claim is deleted, so it leaves the quota. |
+| `bucket` | no | It is not a class for claims. |
+
+Open or close a class with the label.
+
+```
+kubectl label storageclass <name> storage.bedrock.cloudyfolks.io/open-to-tenants=true --overwrite
+kubectl label storageclass <name> storage.bedrock.cloudyfolks.io/open-to-tenants=false --overwrite
+```
+
+Bedrock keeps your value on its own classes.
+To close a Bedrock class, set `false`. Bedrock adds a removed label again with its default.
+
+The policy `bedrock-tenant-storage-classes` refuses a closed class in these places of a project:
+
+- `spec.storageClass` of a Volume and `spec.rootDisk.storageClass` of a VirtualMachine.
+- A generic ephemeral volume of a Pod or of a pod template.
+- A PersistentVolumeClaim and a DataVolume, for a user who has the right to create them.
+
+A claim of a project also cannot set `volumeName`, also not the claim of a DataVolume.
+The annotation `volume.beta.kubernetes.io/storage-class` on a claim, a claim template or a DataVolume names a class too, and the same rule applies to it.
+
+A request that names no class gets the default class of the cluster.
+Keep the default class open.
+
+The policy checks the users with the prefix `bedrock:`.
+It does not check the group `bedrock:bedrock-admins` or the platform components.
+So databases and Kubernetes clusters keep their class `block` when you close it.
+
+A class that you close does not break an object that exists.
+You can still change the object, and a restore creates it again.
+Only a new use of the class is refused.
+
+The operator writes the names of the open classes to the ConfigMap `bedrock-system/tenant-storage-rules`, the parameter of the policy.
+While the ConfigMap is missing, the policy refuses the requests of project users to these kinds.
+
 ## Services in a project
 
 Editors and owners can create and edit ordinary Kubernetes Services. A Service of type `LoadBalancer` can use the cluster's default Fabric address pool.
@@ -203,16 +251,17 @@ VM interfaces use security groups, not this policy.
 
 ## Pod restrictions
 
-A project user with the prefix `bedrock:` cannot create a Pod or Deployment with these fields:
+A project user with the prefix `bedrock:` cannot create a Pod, or an object with a pod template, with these fields:
 
 - `hostNetwork`, `hostPID` or `hostIPC`.
-- A `hostPath` volume.
+- A volume of another type than `configMap`, `secret`, `emptyDir`, `persistentVolumeClaim`, `ephemeral`, `projected` and `downwardAPI`. So `hostPath`, `nfs`, `iscsi`, `csi` and `image` volumes are refused.
 - A privileged container or init container.
 - Added capabilities other than `NET_BIND_SERVICE`.
 - A `procMount` other than `Default`.
 - Ephemeral containers with added capabilities or privileges.
 - A `hostPort`.
 - `spec.nodeName`.
+- A generic ephemeral volume of a closed StorageClass. See [Storage classes](#storage-classes).
 
 A project user also must set `runtimeClassName` to the RuntimeClass of the Setting `container.runtime-class`, `kata` by default.
 With the value `none`, any RuntimeClass or none is allowed.
