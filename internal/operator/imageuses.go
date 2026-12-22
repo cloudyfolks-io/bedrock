@@ -11,6 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/clusters"
+	"github.com/cloudyfolks-io/bedrock/internal/k0sversion"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -77,8 +79,11 @@ func (u imageUses) add(obj unstructured.Unstructured) {
 	repositories := versionedRepositories[kind.String()]
 	walkStrings(obj.Object, func(text string) {
 		u.addText(user, text)
-		if match := k0sVersionPattern.FindStringSubmatch(text); match != nil {
-			u.addVersion(user, match[1]+"-"+match[2], k0sImageRepository)
+		// A string can list versions, as the Setting clusters.versions does.
+		for _, token := range strings.FieldsFunc(text, isReferenceBreak) {
+			if match := k0sVersionPattern.FindStringSubmatch(token); match != nil {
+				u.addVersion(user, match[1]+"-"+match[2], k0sImageRepository)
+			}
 		}
 		if releaseVersionPattern.MatchString(text) {
 			for _, repository := range repositories {
@@ -86,12 +91,24 @@ func (u imageUses) add(obj unstructured.Unstructured) {
 			}
 		}
 	})
+	if allowsAnyK0sVersion(obj) {
+		u.addRepository(user, k0sImageRepository)
+	}
 	// k0smotron takes a version without the k0s suffix as its first build.
 	if kind.Group == "k0smotron.io" || kind.Group == "controlplane.cluster.x-k8s.io" {
 		if version, _, _ := unstructured.NestedString(obj.Object, "spec", "version"); releaseVersionPattern.MatchString(version) {
 			u.addVersion(user, version+"-k0s.0", k0sImageRepository)
 		}
 	}
+}
+
+// allowsAnyK0sVersion says that a tenant cluster can ask for any k0s version.
+func allowsAnyK0sVersion(obj unstructured.Unstructured) bool {
+	if obj.GroupVersionKind().GroupKind() != v1alpha1.GroupVersion.WithKind("Setting").GroupKind() || obj.GetName() != clusters.VersionsSetting {
+		return false
+	}
+	value, _, _ := unstructured.NestedString(obj.Object, "spec", "value")
+	return strings.TrimSpace(value) == k0sversion.Any
 }
 
 func walkStrings(node any, visit func(string)) {
@@ -158,6 +175,14 @@ func (u imageUses) addVersion(user, version, repository string) {
 	for candidate := range u.candidates {
 		name, tag := splitTag(candidate)
 		if tag == version && (name == repository || strings.HasSuffix(repository, "/") && strings.HasPrefix(name, repository)) {
+			u.mark(user, candidate)
+		}
+	}
+}
+
+func (u imageUses) addRepository(user, repository string) {
+	for candidate := range u.candidates {
+		if strings.HasPrefix(candidate, repository+":") || strings.HasPrefix(candidate, repository+"@") {
 			u.mark(user, candidate)
 		}
 	}

@@ -38,6 +38,8 @@ func TestImageUsesFindsEveryWayToNameAnImage(t *testing.T) {
 		"tag and digest":      {object("v1", "Pod", spec(map[string]any{"image": "ghcr.io/cloudnative-pg/postgresql:17.1@sha256:1111111111111111111111111111111111111111111111111111111111111111"})), []string{postgres}},
 		"repository and tag":  {object("bedrock.cloudyfolks.io/v1alpha1", "Addon", spec(map[string]any{"values": map[string]any{"image": map[string]any{"registry": "docker.io", "repository": "alpine/git", "tag": "v2.50.0"}}})), []string{git}},
 		"a tenant version":    {object("bedrock.cloudyfolks.io/v1alpha1", "KubernetesCluster", spec(map[string]any{"version": "v1.35.2+k0s.0"})), []string{k0s}},
+		"allowed versions":    {object("bedrock.cloudyfolks.io/v1alpha1", "Setting", spec(map[string]any{"value": "v1.35.2+k0s.0 v1.36.3+k0s.1"})), []string{k0s}},
+		"one per line":        {object("bedrock.cloudyfolks.io/v1alpha1", "Setting", spec(map[string]any{"value": "v1.36.3+k0s.1\nv1.35.2+k0s.0\n"})), []string{k0s}},
 		"a bare k0smotron":    {object("k0smotron.io/v1beta2", "Cluster", spec(map[string]any{"version": "v1.35.2"})), []string{k0s}},
 		"an operator version": {object("kubevirt.io/v1", "KubeVirt", map[string]any{"status": map[string]any{"observedKubeVirtVersion": "v1.8.0"}}), []string{cirros, launcher}},
 		"another version":     {object("example.io/v1", "Widget", spec(map[string]any{"version": "v1.8.0"})), nil},
@@ -69,5 +71,19 @@ func TestImageUsesNamesOnlyAFewUsers(t *testing.T) {
 	_, kept := uses.answer()
 	if len(kept) != 1 || len(kept[0].UsedBy) != maxImageUsers || kept[0].UsedBy[0] != "Container a" {
 		t.Fatalf("%+v", kept)
+	}
+}
+
+func TestImageUsesKeepsEveryK0sImageWhileAnyVersionIsAllowed(t *testing.T) {
+	const (
+		tagged = "quay.io/k0sproject/k0s:v1.34.1-k0s.0"
+		digest = "quay.io/k0sproject/k0s@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		other  = "quay.io/k0sproject/etcd:v3.6.0"
+	)
+	uses := newImageUses([]string{tagged, digest, other})
+	uses.add(unstructured.Unstructured{Object: map[string]any{"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Setting", "metadata": map[string]any{"name": "clusters.versions"}, "spec": map[string]any{"value": " any\n"}}})
+	removable, kept := uses.answer()
+	if len(kept) != 2 || !slices.Equal(removable, []string{other}) {
+		t.Fatalf("kept %+v removable %v", kept, removable)
 	}
 }
