@@ -239,7 +239,7 @@ is back and etcd is healthy.
 
    ```
    kubectl get hosts -o custom-columns=NAME:.metadata.name,ETCD:.status.checks.etcdHealthy
-   kubectl get cluster -o jsonpath='{.items[0].status.phase}{"\n"}'
+   kubectl get cluster.platform.cloudyfolks.io -o jsonpath='{.items[0].status.phase}{"\n"}'
    ```
 
 2. Restart k0s on the host. On a controller:
@@ -292,7 +292,7 @@ the cluster CA in the kubelet kubeconfig `/var/lib/k0s/kubelet.conf`.
    ```
    sudo openssl x509 -noout -enddate -in /var/lib/k0s/pki/ca.crt
    kubectl get hosts -o custom-columns=NAME:.metadata.name,ETCD:.status.checks.etcdHealthy
-   kubectl get cluster -o jsonpath='{.items[0].status.phase}{"\n"}'
+   kubectl get cluster.platform.cloudyfolks.io -o jsonpath='{.items[0].status.phase}{"\n"}'
    kubectl apply -f - <<YAML
    apiVersion: platform.cloudyfolks.io/v1alpha1
    kind: Setting

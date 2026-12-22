@@ -439,7 +439,7 @@ removed. The alert `BedrockBackupTargetUnavailable` fires after 15 minutes
 of `False`.
 
 ```
-kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="BackupTargetAvailable")]}'
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.conditions[?(@.type=="BackupTargetAvailable")]}'
 ```
 
 ### Off-cluster copy

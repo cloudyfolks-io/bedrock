@@ -118,7 +118,7 @@ spec:
   backupID: $id
   replace: true
 RESTORE
-  wait_jsonpath 1200 Completed -n "$NS" get virtualmachinerestore again -o jsonpath='{.status.phase}'
+  wait_jsonpath 1200 Completed -n "$NS" get virtualmachinerestore.storage.cloudyfolks.io again -o jsonpath='{.status.phase}'
   wait_jsonpath 600 Running -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.phase}'
   after=$(kubectl -n "$NS" get datavolume vm1-root -o jsonpath='{.metadata.uid}')
   test "$before" != "$after"
@@ -134,7 +134,7 @@ spec:
   backupID: not-a-backup
   replace: true
 REFUSED
-  wait_reason 120 virtualmachinerestore missing Ready BackupNotFound -n "$NS"
+  wait_reason 120 virtualmachinerestore.storage.cloudyfolks.io missing Ready BackupNotFound -n "$NS"
 }
 
 backup_restore_deleted() {
@@ -155,7 +155,7 @@ spec:
   backupID: $id
   targetName: vm1
 RESTORE
-  wait_jsonpath 1200 Completed -n "$NS" get virtualmachinerestore recover -o jsonpath='{.status.phase}'
+  wait_jsonpath 1200 Completed -n "$NS" get virtualmachinerestore.storage.cloudyfolks.io recover -o jsonpath='{.status.phase}'
   kubectl -n "$NS" get virtualmachines.compute.cloudyfolks.io vm1
   wait_jsonpath 600 Running -n "$NS" get virtualmachines.compute.cloudyfolks.io vm1 -o jsonpath='{.status.phase}'
   expect_equal "$spec" "$(kubectl -n "$NS" get virtualmachines.compute.cloudyfolks.io vm1 -o json | jq -cS .spec)" "spec of vm1"

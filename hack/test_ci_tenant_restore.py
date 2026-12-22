@@ -47,9 +47,9 @@ kubectl() {
       jq --argjson patch "$7" '.spec = $patch[0].value' "$STATE/setting-$3.json" >"$STATE/tmp" && mv "$STATE/tmp" "$STATE/setting-$3.json" ;;
     'patch setting '*' --type merge -p '*)
       jq --argjson patch "$7" '.spec = ((.spec // {}) + $patch.spec)' "$STATE/setting-$3.json" >"$STATE/tmp" && mv "$STATE/tmp" "$STATE/setting-$3.json" ;;
-    'get cluster cluster -o jsonpath={.spec.managementCIDR}')
+    'get cluster.platform.cloudyfolks.io cluster -o jsonpath={.spec.managementCIDR}')
       cat "$STATE/cidr" ;;
-    'patch cluster cluster --type merge -p '*)
+    'patch cluster.platform.cloudyfolks.io cluster --type merge -p '*)
       jq -r '.spec.managementCIDR // empty' <<<"$7" >"$STATE/cidr" ;;
     *) echo "unexpected kubectl $*" >&2; return 1 ;;
   esac
@@ -144,7 +144,7 @@ class TenantRestoreTest(unittest.TestCase):
     def test_the_management_network_is_removed_only_if_the_step_set_it(self):
         self.run_script("""
             record_management_cidr host-guard
-            kubectl patch cluster cluster --type merge -p '{"spec":{"managementCIDR":"10.0.0.0/24"}}'
+            kubectl patch cluster.platform.cloudyfolks.io cluster --type merge -p '{"spec":{"managementCIDR":"10.0.0.0/24"}}'
             restore_run host-guard/
         """)
         self.assertEqual((self.state / "cidr").read_text().strip(), "")

@@ -176,7 +176,7 @@ kubectl() {
         else
             printf '%s' "$GUEST_UID"
         fi ;;
-      *'get cluster cluster '*) printf '10.0.0.2' ;;
+      *'get cluster.platform.cloudyfolks.io cluster '*) printf '10.0.0.2' ;;
       *'get setting platform.host '*) printf 'fixture.test' ;;
       *'get --ignore-not-found '*)
         [[ $MODE != lookup_failed ]] || return 1

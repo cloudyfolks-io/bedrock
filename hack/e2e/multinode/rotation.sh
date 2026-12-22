@@ -7,12 +7,12 @@ rotation_supported() {
 }
 
 rotation_phase() {
-  kubectl get cluster cluster -o jsonpath='{.status.encryption.phase}'
+  kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.encryption.phase}'
 }
 
 rotation_rotated_epoch() {
   local rotated
-  rotated=$(kubectl get cluster cluster -o jsonpath='{.status.encryption.lastRotatedAt}')
+  rotated=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.encryption.lastRotatedAt}')
   if [ -n "$rotated" ]; then
     date -u -d "$rotated" +%s
   else
@@ -70,7 +70,7 @@ archive_digest() {
 }
 
 start_key_rotation() {
-  kubectl patch cluster cluster --type merge -p '{"spec":{"encryption":{"action":"rotate"}}}' >/dev/null
+  kubectl patch cluster.platform.cloudyfolks.io cluster --type merge -p '{"spec":{"encryption":{"action":"rotate"}}}' >/dev/null
   retry_until 300 rotation_started
 }
 
@@ -81,7 +81,7 @@ wait_rotation_phase() {
       return 3
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "phase $phase not reached, status: $(kubectl get cluster cluster -o jsonpath='{.status.encryption}')" >&2
+      echo "phase $phase not reached, status: $(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.encryption}')" >&2
       return 1
     fi
     sleep 1
@@ -90,7 +90,7 @@ wait_rotation_phase() {
 
 wait_rotation_done() {
   retry_until "$1" rotation_done_since "$2" || {
-    kubectl get cluster cluster -o jsonpath='{.status.encryption}' >&2
+    kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.encryption}' >&2
     return 1
   }
 }
@@ -107,7 +107,7 @@ verify_rotated_secrets() {
     echo "the sampled Secrets still use the old key $old" >&2
     return 1
   fi
-  echo "info: key rotation: $count sampled Secrets moved from $old to $distinct, the operator rewrote $(kubectl get cluster cluster -o jsonpath='{.status.encryption.rewrittenSecrets}') Secrets"
+  echo "info: key rotation: $count sampled Secrets moved from $old to $distinct, the operator rewrote $(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.encryption.rewrittenSecrets}') Secrets"
 }
 
 assert_old_key_gone() {

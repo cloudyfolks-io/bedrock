@@ -7,7 +7,7 @@ Each alert of Bedrock has a `runbook_url` that points to a section of this page.
 Alertmanager sends nothing until you set a receiver. With no receiver every alert goes to the receiver `null`. `bedrock init` prints a warning, and the Cluster has the condition `AlertReceiverConfigured` with the status `False` and the reason `NoReceiver` until a receiver is set:
 
 ```
-kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="AlertReceiverConfigured")]}'
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.conditions[?(@.type=="AlertReceiverConfigured")]}'
 ```
 
 Bedrock has two kinds of receivers. You can use both together.
@@ -121,7 +121,7 @@ The operator exports one series for each condition. The series `TenantLegsGuarde
 
 ### BedrockClusterConditionFalse
 
-Read the message of the condition in `kubectl get cluster cluster -o yaml`. Fix the part that the type names.
+Read the message of the condition in `kubectl get cluster.platform.cloudyfolks.io cluster -o yaml`. Fix the part that the type names.
 
 ### BedrockTenantLegsUnguarded
 

@@ -9,7 +9,7 @@ The administrator upgrades Bedrock node by node: controllers first, one at a tim
 - Check that the cluster is healthy, on a controller:
 
   ```sh
-  kubectl get cluster cluster -o jsonpath='{.status.version}{"\n"}{range .status.conditions[*]}{.type}={.status} {end}{"\n"}'
+  kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.version}{"\n"}{range .status.conditions[*]}{.type}={.status} {end}{"\n"}'
   kubectl get nodes
   kubectl get hosts
   kubectl -n rook-ceph exec deploy/rook-ceph-operator -- ceph --conf=/var/lib/rook/rook-ceph/rook-ceph.config status
@@ -47,8 +47,8 @@ Before the next host:
 One host completes "every controller and more than half of all hosts". After that host, stop and wait until the Cluster records the new version, before you start the next one:
 
 ```sh
-kubectl wait --for=jsonpath='{.status.version}'=<version> cluster/cluster --timeout=30m
-kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
+kubectl wait --for=jsonpath='{.status.version}'=<version> cluster.platform.cloudyfolks.io/cluster --timeout=30m
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
 ```
 
 Then upgrade the remaining workers.
@@ -164,7 +164,7 @@ After an upgrade, each agent removes from its host the images and tarballs of th
 To see what stays, and why:
 
 ```sh
-kubectl get cluster cluster -o jsonpath='{.status.oldImages.message}{"\n"}{range .status.oldImages.kept[*]}{.image}{" "}{.usedBy}{"\n"}{end}'
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.oldImages.message}{"\n"}{range .status.oldImages.kept[*]}{.image}{" "}{.usedBy}{"\n"}{end}'
 ```
 
 A host also keeps the images that its own containers use, for example the pause image of a pod that started before the restart. `kept` does not list them, the Hosts do:

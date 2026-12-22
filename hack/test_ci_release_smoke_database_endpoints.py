@@ -361,7 +361,7 @@ class Admission(unittest.TestCase):
         cluster = {"status": {"version": request["version"]}}
         setting = {"spec": {"value": "e2e.bedrock.test"}}
         with patch.multiple(guest, cluster_guard=Mock(return_value=(node, None)),
-                            get=Mock(side_effect=lambda kind, _: {"cluster": cluster, "release": release,
+                            get=Mock(side_effect=lambda kind, _: {"cluster.platform.cloudyfolks.io": cluster, "release": release,
                                                                   "setting": setting}[kind]),
                             invoke=invoke, kube=lambda _, ns, *args: json.dumps({"items": listing[ns]})):
             self.assertEqual(guest.live_runtime(request, set(), pins), runtime)

@@ -265,7 +265,7 @@ The table is in `internal/proxy/metrics.go`.
 Check the condition `ProxyReady` on the Cluster:
 
 ```
-kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="ProxyReady")]}'
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.conditions[?(@.type=="ProxyReady")]}'
 ```
 
 | Reason | Action |

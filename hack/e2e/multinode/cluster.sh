@@ -19,14 +19,14 @@ wait_install() {
   local condition
   kubectl wait --for=condition=Ready node --all --timeout=900s
   for condition in VirtualizationReady PlatformReady StorageReady; do
-    wait_condition 3600 cluster cluster "$condition" True || { diagnose_cluster; return 1; }
+    wait_condition 3600 cluster.platform.cloudyfolks.io cluster "$condition" True || { diagnose_cluster; return 1; }
   done
 }
 
 diagnose_cluster() {
   kubectl get nodes,hosts -o wide || true
   kubectl get pods -A -o wide || true
-  kubectl get cluster cluster -o yaml || true
+  kubectl get cluster.platform.cloudyfolks.io cluster -o yaml || true
   ceph_op status || true
   diagnose_ovn_central
 }

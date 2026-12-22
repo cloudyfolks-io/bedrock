@@ -120,7 +120,7 @@ def prerequisite():
     fixture = json.loads(kube("get", "databaseclass", "e2e-small", "-o", "json"))["spec"]
     require(fixture["enabled"] is True and fixture["highAvailability"] is False
             and fixture["minStorageGi"] <= 5 <= fixture["maxStorageGi"])
-    require(conditions(json.loads(kube("-n", PROJECT, "get", "subnet", "default", "-o", "json")), "Ready"))
+    require(conditions(json.loads(kube("-n", PROJECT, "get", "subnet.network.cloudyfolks.io", "default", "-o", "json")), "Ready"))
     for key, expected in (("database.enabled", "true"), ("database.vip-interface", "br-services"),
                           ("database.vip-range", None)):
         applied = json.loads(kube("get", "setting", key, "-o", "json"))["status"]["applied"]

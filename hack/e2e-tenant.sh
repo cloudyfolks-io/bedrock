@@ -199,7 +199,7 @@ test -x "$test_bin"
 command -v jq >/dev/null
 mkdir -p "$TOKEN_DIR"
 
-vip=$(kubectl get cluster cluster -o jsonpath='{.spec.api.vip}')
+vip=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.api.vip}')
 host=$(kubectl get setting platform.host -o jsonpath='{.spec.value}')
 test -n "$host"
 export VIP=$vip HOST=$host

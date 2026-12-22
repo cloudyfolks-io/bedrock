@@ -173,7 +173,7 @@ CONTAINER
 
 serve_security_group() {
   local cidr
-  cidr=$(kubectl -n "$ns" get subnet default -o jsonpath='{.spec.cidr}')
+  cidr=$(kubectl -n "$ns" get subnet.network.cloudyfolks.io default -o jsonpath='{.spec.cidr}')
   test -n "$cidr"
   # The default group of a project denies all ingress. The build pod reaches
   # the registry and the git server from the same Subnet.
@@ -291,7 +291,7 @@ build_logs() {
   local host vip
   : "${LAB_API_TOKEN:?LAB_API_TOKEN is required to read the logs through the proxy}"
   host=$(kubectl get setting platform.host -o jsonpath='{.spec.value}')
-  vip=$(kubectl get cluster cluster -o jsonpath='{.spec.api.vip}')
+  vip=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.api.vip}')
   kubectl -n cert-manager get secret bedrock-ca -o jsonpath='{.data.ca\.crt}' | base64 -d >"$work/platform-ca.crt"
   curl -fsS --cacert "$work/platform-ca.crt" --resolve "api.$host:443:$vip" -H "Authorization: Bearer $LAB_API_TOKEN" \
     "https://api.$host/apis/compute.cloudyfolks.io/v1alpha1/namespaces/$ns/builds/$1/logs"

@@ -234,7 +234,7 @@ When the command shows a failure, run it again.
 
 ```sh
 kubectl get nodes
-kubectl get cluster cluster
+kubectl get cluster.platform.cloudyfolks.io cluster
 ```
 
 All nodes are `Ready`, and `status.version` of the Cluster is the version of

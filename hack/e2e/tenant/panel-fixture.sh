@@ -68,7 +68,7 @@ panel_fresh_fixture() (
   [[ $(stat -c '%u:%a:%h' -- "$password") == 0:600:1 && ! -e $tokens && ! -L $tokens ]]
 
   local -x TENANT=acme PROJECT=web NS=acme-web VIP HOST TOKEN_DIR
-  VIP=$("${api[@]}" get cluster cluster -o jsonpath='{.spec.api.vip}')
+  VIP=$("${api[@]}" get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.api.vip}')
   HOST=$("${api[@]}" get setting platform.host -o jsonpath='{.spec.value}')
   [[ $VIP =~ ^[0-9]+(\.[0-9]+){3}$ && $HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]
   ip -j -4 address show | jq -e --arg vip "$VIP" 'any(.[].addr_info[]; .local == $vip)' >/dev/null

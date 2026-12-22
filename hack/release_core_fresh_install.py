@@ -33,9 +33,9 @@ HARNESS_ROOT = Path("source-harness")
 # k0s kubectl wrapper and follows the release components, and the shared egress e2e fixtures changed hack/e2e-init.sh, hack/e2e/lib.sh
 # and hack/e2e/cluster.yaml.tmpl. The test of c6685466 pins its own bytes.
 HARNESS = {
-    "hack/e2e-init.sh": ("100755", "4af592ff7ab341e621556a06943c4494562133a2f66d707e0b3f5e23682dc820"),
+    "hack/e2e-init.sh": ("100755", "aa2debebd30e4f73b91f7b92c3489a4335f436fe8432f89183f19bd6bbf7c2a8"),
     "hack/e2e/cluster.yaml.tmpl": ("100644", "8f7a63d52973bc0c153464e49bbc07db2074f622156a687f6b9c0f2aecd03db7"),
-    "hack/e2e/lib.sh": ("100644", "5637ddd0968581aa5a6981360f3e3ba85b13119efce9922c253bf883b13da960"),
+    "hack/e2e/lib.sh": ("100644", "a020ff81d3230bb4894e007fe5845646d2c7fab2a6633bc2c46f6b0b10d9f92b"),
 }
 LOG = "work-fresh-install.log"
 EXIT = "work-fresh-install-exit.json"

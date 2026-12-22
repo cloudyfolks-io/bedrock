@@ -273,7 +273,7 @@ transfer_cleanup() {
   kubectl --request-timeout=8s -n "$NS" delete container meter-trigger --ignore-not-found --wait=false || cleanup_failed=1
   # Finalizers keep the network while in use, including if workload deletion outlasts the wait.
   kubectl --request-timeout=8s -n "$NS" delete securitygroup metering-xfer --ignore-not-found --wait=false || cleanup_failed=1
-  kubectl --request-timeout=8s -n "$NS" delete subnet metering --ignore-not-found --wait=false || cleanup_failed=1
+  kubectl --request-timeout=8s -n "$NS" delete subnet.network.cloudyfolks.io metering --ignore-not-found --wait=false || cleanup_failed=1
   wait_empty 180 --request-timeout=8s -n "$NS" get --ignore-not-found \
       virtualmachines.compute.cloudyfolks.io/meter-client virtualmachines.compute.cloudyfolks.io/meter-server \
       virtualmachines.kubevirt.io/meter-client virtualmachines.kubevirt.io/meter-server \
@@ -293,7 +293,7 @@ transfer_checks() {
     "bedrock:project_vm_network_transmit_bytes:increase1h{tenant=\"$TENANT\",project=\"$PROJECT\"}"
   )
   transfer_subnet_manifest | kubectl -n "$NS" apply -f -
-  wait_reason 120 subnet metering Ready Applied -n "$NS"
+  wait_reason 120 subnet.network.cloudyfolks.io metering Ready Applied -n "$NS"
   transfer_security_group_manifest | kubectl -n "$NS" apply -f -
   wait_condition 180 securitygroup metering-xfer Ready True -n "$NS"
   transfer_vm_manifest meter-server "$metering_transfer_server" transfer_server_script | kubectl -n "$NS" apply -f -

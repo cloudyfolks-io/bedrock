@@ -109,7 +109,7 @@ database_import_valkey() (
   local certificate_dir certificate_secret= admin_secret= tls_session_pid= tls_session_input= restored= recovery_backup=
   local approved reservation_uid storage engine_uid connection_uri
 
-  management_before=$(kubectl get cluster cluster -o jsonpath='{.spec.managementCIDR}')
+  management_before=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.managementCIDR}')
   managed_before=$(kubectl get setting network.tenant-management.enabled -o json)
   managed_applied=$(jq -er '.status.applied | select(. == "false" or . == "true")' <<<"$managed_before")
   certificate_dir=$(mktemp -d)
@@ -122,9 +122,9 @@ database_import_valkey() (
   wait_not_empty 120 get net-attach-def vpc -n kube-system -o jsonpath='{.metadata.name}'
   wait_not_empty 120 get databaseversion valkey-9.1 -o jsonpath='{.spec.image}'
 
-  network=$(kubectl -n "$NS" get subnet default -o jsonpath='{.spec.networkRef}')
-  subnet_uid=$(kubectl -n "$NS" get subnet default -o jsonpath='{.metadata.uid}')
-  subnet_cidr=$(kubectl -n "$NS" get subnet default -o jsonpath='{.spec.cidr}')
+  network=$(kubectl -n "$NS" get subnet.network.cloudyfolks.io default -o jsonpath='{.spec.networkRef}')
+  subnet_uid=$(kubectl -n "$NS" get subnet.network.cloudyfolks.io default -o jsonpath='{.metadata.uid}')
+  subnet_cidr=$(kubectl -n "$NS" get subnet.network.cloudyfolks.io default -o jsonpath='{.spec.cidr}')
   vpc=$(kubectl get network "$network" -o jsonpath='{.status.vpc}')
   test -n "$subnet_uid"
   test -n "$vpc"

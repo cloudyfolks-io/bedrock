@@ -246,7 +246,7 @@ def live_runtime(request, local, pins):
     """Read CRI's running image config and match a live containerd task."""
     node, _ = cluster_guard(request, local)
     require_fixture_host()
-    require(get("cluster", "cluster")["status"]["version"] == request["version"]
+    require(get("cluster.platform.cloudyfolks.io", "cluster")["status"]["version"] == request["version"]
             and get("release", request["version"])["spec"]["image"] == pins["bedrock"]["reference"])
     tasks = [line.split() for line in invoke(*ctr("tasks", "ls")).splitlines()[1:]]
     listing = {

@@ -261,7 +261,7 @@ database_import_cleanup() {
   kubectl patch setting network.tenant-management.enabled --type merge -p "$(jq -c '{spec: {value: .spec.value}}' <<<"$managed_before")" || cleanup_failed=1
   wait_jsonpath 120 "$managed_applied" get setting network.tenant-management.enabled -o jsonpath='{.status.applied}' || cleanup_failed=1
   if [ -z "$management_before" ]; then
-    kubectl patch cluster cluster --type merge -p '{"spec":{"managementCIDR":null}}' || cleanup_failed=1
+    kubectl patch cluster.platform.cloudyfolks.io cluster --type merge -p '{"spec":{"managementCIDR":null}}' || cleanup_failed=1
   fi
   if [ "$status" -eq 0 ] && [ "$cleanup_failed" -ne 0 ]; then
     return 1
@@ -287,7 +287,7 @@ database_import_frontend() (
     recovery_backup=imported-orders-after-open
   fi
 
-  management_before=$(kubectl get cluster cluster -o jsonpath='{.spec.managementCIDR}')
+  management_before=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.managementCIDR}')
   managed_before=$(kubectl get setting network.tenant-management.enabled -o json)
   managed_applied=$(jq -er '.status.applied | select(. == "false" or . == "true")' <<<"$managed_before")
   certificate_dir=$(mktemp -d)
@@ -299,8 +299,8 @@ database_import_frontend() (
   wait_condition 180 subnets.fabric.cloudyfolks.io tenant-managed Ready True
   wait_not_empty 120 get net-attach-def vpc -n kube-system -o jsonpath='{.metadata.name}'
 
-  network=$(kubectl -n "$NS" get subnet default -o jsonpath='{.spec.networkRef}')
-  subnet_uid=$(kubectl -n "$NS" get subnet default -o jsonpath='{.metadata.uid}')
+  network=$(kubectl -n "$NS" get subnet.network.cloudyfolks.io default -o jsonpath='{.spec.networkRef}')
+  subnet_uid=$(kubectl -n "$NS" get subnet.network.cloudyfolks.io default -o jsonpath='{.metadata.uid}')
   vpc=$(kubectl get network "$network" -o jsonpath='{.status.vpc}')
   test -n "$subnet_uid"
   test -n "$vpc"

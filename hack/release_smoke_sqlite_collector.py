@@ -41,8 +41,8 @@ SQLITE_HARNESS = {
     "hack/e2e-managed-sqlite-copy.sh": ("100644", "a6d14355f71704d76ac1c06e18bea4087252cc5d9803e104ae6f19cdce0642e7"),
     "hack/e2e/grouped-sqlite-boot.sh": ("100644", "01517cee519e3c907f8c4b1b502234fdd58da2a47c37355c89ebfe19ca8e02e1"),
     "hack/e2e/grouped-sqlite-custody.sh": ("100644", "b5e88bab75e9caf2ebc7538b8f12878b1fa0cbb0b9643aed4e0d80f9932ea91a"),
-    "hack/e2e/lib.sh": ("100644", "5637ddd0968581aa5a6981360f3e3ba85b13119efce9922c253bf883b13da960"),
-    "hack/e2e/tenant/clusters.sh": ("100644", "fbb415a2bff8ed6251cb7e91c8ac8c879af12f21e34c8479743d8df57463b217"),
+    "hack/e2e/lib.sh": ("100644", "a020ff81d3230bb4894e007fe5845646d2c7fab2a6633bc2c46f6b0b10d9f92b"),
+    "hack/e2e/tenant/clusters.sh": ("100644", "aefafddbfa45abefee1a71e36cea90ebddc7d4d80bec11153874e58d8fca975d"),
 }
 STATIC_PINS = {
     **{HARNESS_ROOT / path: sha for path, (_, sha) in SQLITE_HARNESS.items()},

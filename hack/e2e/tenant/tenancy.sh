@@ -130,7 +130,7 @@ tenancy_projects() {
   expect_contains "$labels" "bedrock.cloudyfolks.io/tenant=$TENANT" "namespace labels"
   expect_contains "$labels" "bedrock.cloudyfolks.io/project=$PROJECT" "namespace labels"
   expect_contains "$labels" "application-aware-quota/enable-gating" "namespace labels"
-  expect_equal 10.100.0.0/24 "$(kubectl -n "$NS" get subnet default -o jsonpath='{.spec.cidr}')" "default subnet"
+  expect_equal 10.100.0.0/24 "$(kubectl -n "$NS" get subnet.network.cloudyfolks.io default -o jsonpath='{.spec.cidr}')" "default subnet"
   expect_equal 10.100.0.0/24 "$(kubectl get project "$PROJECT" -o jsonpath='{.status.subnet}')" "project status subnet"
   kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o jsonpath='{.spec.hard}' | grep -q 'requests.cpu'
   expect_equal 4 "$(kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o jsonpath='{.spec.hard.requests\.cpu}')" "aaq cpu"

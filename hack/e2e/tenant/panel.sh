@@ -6,7 +6,7 @@ panel_served() {
   local body entry headers
   kubectl -n bedrock-system rollout status deployment/bedrock-proxy --timeout=180s
   expect_equal 2 "$(kubectl -n bedrock-system get deployment bedrock-proxy -o jsonpath='{.status.readyReplicas}')" "proxy replicas"
-  wait_condition 120 cluster cluster ProxyReady True
+  wait_condition 120 cluster.platform.cloudyfolks.io cluster ProxyReady True
   expect_equal 32 "$(kubectl -n bedrock-system get secret bedrock-console-client -o jsonpath='{.data.clientSecret}' | base64 -d | wc -c | tr -d ' ')" "console client secret length"
   expect_equal "307 https://console.$HOST/x?y=1" "$(panel_curl -o /dev/null -w '%{http_code} %{redirect_url}' "https://$HOST/x?y=1")" "apex redirect"
   body=$(panel_curl -f "https://console.$HOST/")

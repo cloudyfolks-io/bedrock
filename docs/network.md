@@ -209,7 +209,7 @@ Set `podMTU` to 1500 on a cluster whose guests use `network.mtu` 1500, such as i
 To set the pod MTU on a cluster that runs already, patch the `Cluster` object:
 
 ```
-kubectl patch cluster cluster --type merge -p '{"spec":{"podMTU":1500}}'
+kubectl patch cluster.platform.cloudyfolks.io cluster --type merge -p '{"spec":{"podMTU":1500}}'
 ```
 
 The operator renders the value into the Fabric agent the next time it applies its component set.
@@ -295,11 +295,11 @@ A new Subnet or Network is refused as described above.
 Before you upgrade, list the ranges that exist and compare them with the two Settings:
 
 ```
-kubectl get subnets -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,CIDR:.spec.cidr
+kubectl get subnets.network.cloudyfolks.io -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,CIDR:.spec.cidr
 kubectl get networks -o custom-columns=NAME:.metadata.name,CIDR:.spec.cidr,CIDRS:.spec.cidrs
 ```
 
-After the upgrade, find the objects that the Settings do not allow with `kubectl get subnets,networks -A -o yaml` and look for the condition `RangePolicy`.
+After the upgrade, find the objects that the Settings do not allow with `kubectl get subnets.network.cloudyfolks.io,networks -A -o yaml` and look for the condition `RangePolicy`.
 To remove a mismatch, widen a Setting.
 For example, set `network.subnet-allowed-ranges` to `0.0.0.0/0`, or set `network.reserved-cidrs` to a range that no Network uses, such as `192.0.2.0/24`.
 
@@ -1383,14 +1383,14 @@ A cluster that ran with `lax` before must set `lax` to keep its enforcement.
 A Network whose name starts with a digit gets a Vpc named `v-<name>`, because Fabric builds OVN address set names from the Vpc name and they must start with a letter.
 A Network that never became ready under the old name left a Vpc and a Subnet named with the bare Network name, and Fabric cannot delete them.
 After the upgrade, Bedrock deletes the Network by the new names, and the sweep removes the old objects when Fabric can delete them.
-If a `Vpc` or `Subnet` with a digit-leading name stays in `kubectl get vpcs,subnets`, remove its finalizers once with `kubectl patch <kind> <name> --type merge -p {metadata:{finalizers:null}}`.
+If a `Vpc` or `Subnet` with a digit-leading name stays in `kubectl get vpcs,subnets.fabric.cloudyfolks.io`, remove its finalizers once with `kubectl patch <kind> <name> --type merge -p {metadata:{finalizers:null}}`.
 
 ## Inspect Fabric
 
 List the Fabric objects of Bedrock:
 
 ```
-kubectl get vpcs,subnets,ovn-eips,ovn-fips,ovn-snat-rules -l network.bedrock.cloudyfolks.io/managed=true
+kubectl get vpcs,subnets.fabric.cloudyfolks.io,ovn-eips,ovn-fips,ovn-snat-rules -l network.bedrock.cloudyfolks.io/managed=true
 ```
 
 Read the NAT rules of a Vpc:

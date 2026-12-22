@@ -49,7 +49,7 @@ Change the setting when every host runs kernel 7.0 or newer:
 kubectl patch setting storage.cephx-cipher --type=merge -p '{"spec":{"value":"aes256k"}}'
 ```
 
-Watch the stages with `kubectl get cluster bedrock -o jsonpath='{.status.conditions[?(@.type=="StorageCephxRestricted")]}'`.
+Watch the stages with `kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.conditions[?(@.type=="StorageCephxRestricted")]}'`.
 
 ## LVM on the hosts
 
