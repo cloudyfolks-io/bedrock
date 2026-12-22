@@ -309,7 +309,7 @@ type ContainerSpec struct {
 	// +kubebuilder:validation:Enum=Recreate;RollingUpdate
 	// +optional
 	Strategy string `json:"strategy,omitempty"`
-	// The group ID that owns the mounted volumes. A container with shares always uses the group 107.
+	// An additional group of the processes of the container. A container with shares always uses the group 107 instead.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	FSGroup *int64 `json:"fsGroup,omitempty"`

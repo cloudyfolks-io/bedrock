@@ -160,8 +160,8 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               fsGroup:
-                description: The group ID that owns the mounted volumes. A container
-                  with shares always uses the group 107.
+                description: An additional group of the processes of the container.
+                  A container with shares always uses the group 107 instead.
                 format: int64
                 minimum: 0
                 type: integer
