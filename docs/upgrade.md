@@ -24,7 +24,7 @@ The command reads the bundle before it changes anything, and refuses:
 - a release older than the installed `bedrock`, or an installed version that it cannot compare;
 - a k0s more than one minor version newer than the k0s that runs. When k0s is stopped, it compares with the installed k0s binary;
 - a bundle that lacks an image file that its `bundle.yaml` names;
-- a file system without room. It needs room to unpack the bundle in `/var/lib/bedrock`, for new images twice their size there and in `/var/lib/k0s`, and for the binaries in `/usr/local/bin`. 15% of each file system must stay free, also when the images are already on the host;
+- a file system without room. It needs room to unpack the bundle in `/var/lib/bedrock`, for new images twice their size there and in `/var/lib/k0s`, and for the binaries in `/usr/local/bin`. 15% of each file system that it writes to must stay free, also when the images are already on the host;
 - a second run while the first one still runs.
 
 Then it unpacks the bundle, verifies the checksums of k0s, `bedrock`, `kubectl-ko` and the k0s images, and puts the images into the [image archive](#image-archive). The agent imports and pins them, also while the old release runs. With `--images-only` it stops here, so an offline cluster can be prepared on every host first.
@@ -39,7 +39,7 @@ The command checks the bundle against itself only. Get the bundle with `bedrock 
 sudo bedrock restart-k0s [--timeout 10m] [--without-maintenance]
 ```
 
-The command refuses while the agent still imports images of the [image archive](#image-archive), with either form: k0s would import them before it starts the kubelet, and an offline host needs them to start pods. An import that keeps failing shows in the condition `ImagesImported` of the Host. When k0s does not run, the command cannot check the images and goes on.
+The command refuses while the agent still imports images of the [image archive](#image-archive), with either form: k0s would import them before it starts the kubelet, and an offline host needs them to start pods. An import that keeps failing shows in the condition `ImagesImported` of the Host. If an import cannot end, `systemctl restart` of the k0s service restarts without any check. When k0s does not run, the command cannot check the images and goes on.
 
 It also refuses a host that is not in [maintenance](maintenance.md#host-maintenance) and drained, or on which a VM pod still runs. `--without-maintenance` skips this check: VMs on the host can stop. A host that the operator refuses to take into maintenance, such as the only host of a cluster or a controller of two, needs it.
 

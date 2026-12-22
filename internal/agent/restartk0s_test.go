@@ -381,7 +381,7 @@ func TestRestartK0sWaitsForTheImagesOfTheArchive(t *testing.T) {
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), c.message) || len(f.systemctl()) != 0 || f.vipHolder() != "node-a" {
+			if err == nil || !strings.Contains(err.Error(), c.message) || !strings.Contains(err.Error(), "systemctl restart k0scontroller.service") || len(f.systemctl()) != 0 || f.vipHolder() != "node-a" {
 				t.Fatalf("err %v calls %v holder %s", err, f.systemctl(), f.vipHolder())
 			}
 		})

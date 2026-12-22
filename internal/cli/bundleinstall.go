@@ -112,7 +112,7 @@ func installBundle(ctx context.Context, o bundleInstallOptions, deps BundleInsta
 	if err := os.RemoveAll(unpacked); err != nil {
 		return err
 	}
-	if err := checkSpace(contents, deps); err != nil {
+	if err := checkSpace(contents, o.imagesOnly, deps); err != nil {
 		return err
 	}
 	defer os.RemoveAll(unpacked)
@@ -262,7 +262,7 @@ func checkK0sSkew(ctx context.Context, e host.Exec, bundle string) error {
 // checkSpace leaves the file systems above the eviction threshold of the
 // image file system (15%): under disk pressure the kubelet evicts pods, also
 // those of VMs. Unpacking alone can cause it, also with every image here.
-func checkSpace(contents release.BundleContents, deps BundleInstallDeps) error {
+func checkSpace(contents release.BundleContents, imagesOnly bool, deps BundleInstallDeps) error {
 	var newImages int64
 	for name, size := range contents.Sizes {
 		file, isImage := strings.CutPrefix(name, "images/")
@@ -280,6 +280,9 @@ func checkSpace(contents release.BundleContents, deps BundleInstallDeps) error {
 	// containerd keeps the content and the unpacked layers of an image.
 	imported := 2 * newImages
 	binaries := contents.Sizes["k0s/k0s"] + contents.Sizes["bedrock/bedrock"] + contents.Sizes[release.KubectlKoBundlePath]
+	if imagesOnly {
+		binaries = 0
+	}
 	for _, need := range []struct {
 		dir   string
 		bytes int64

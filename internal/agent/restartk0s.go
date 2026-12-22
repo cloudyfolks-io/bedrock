@@ -43,12 +43,14 @@ func RestartK0s(ctx context.Context, c client.Client, deps Deps, controller, wit
 	} else if err := requireDrained(ctx, c, deps.Node); err != nil {
 		return err
 	}
-	if err := requireImported(ctx, deps, out); err != nil {
-		return err
-	}
 	unit := k0sWorkerUnit
 	if controller {
 		unit = k0sControllerUnit
+	}
+	if err := requireImported(ctx, deps, unit, out); err != nil {
+		return err
+	}
+	if controller {
 		if err := handOffController(ctx, c, deps, out); err != nil {
 			return err
 		}
@@ -107,7 +109,7 @@ func requireDrained(ctx context.Context, c client.Client, node string) error {
 // k0s imports each linked tarball before it starts the kubelet, and without
 // the images of its release an offline host cannot start pods. When k0s is
 // down nothing can be read, and a restart may be the repair.
-func requireImported(ctx context.Context, deps Deps, out io.Writer) error {
+func requireImported(ctx context.Context, deps Deps, unit string, out io.Writer) error {
 	tarballs, err := archivedTarballs(deps.Root)
 	if err != nil || len(tarballs) == 0 {
 		return err
@@ -122,7 +124,7 @@ func requireImported(ctx context.Context, deps Deps, out io.Writer) error {
 		pending = appendMissing(pending, tarball.linkName())
 	}
 	if len(pending) > 0 {
-		return fmt.Errorf("bedrock-agent still imports %d image files, such as %s; try again when it is done, or see the condition %s of the Host", len(pending), pending[0], v1alpha1.ConditionImagesImported)
+		return fmt.Errorf("bedrock-agent still imports %d image files, such as %s; try again when it is done. If it does not end, see the condition %s of the Host; systemctl restart %s restarts without this check", len(pending), pending[0], v1alpha1.ConditionImagesImported, unit)
 	}
 	return nil
 }

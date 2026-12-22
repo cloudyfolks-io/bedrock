@@ -213,6 +213,14 @@ func TestBundleInstallImagesOnlyLeavesTheBinaries(t *testing.T) {
 	}
 }
 
+func TestBundleInstallImagesOnlyNeedsNoRoomForTheBinaries(t *testing.T) {
+	h := newInstallHost(t, true)
+	h.full = "usr/local/bin"
+	if code, _, stderr := h.install(t, buildInstallBundle(t, defaultInstallBundle()), true); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+}
+
 func TestBundleInstallTwiceChangesNothing(t *testing.T) {
 	h := newInstallHost(t, true)
 	bundle := buildInstallBundle(t, defaultInstallBundle())
