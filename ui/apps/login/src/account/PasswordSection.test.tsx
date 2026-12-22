@@ -60,4 +60,20 @@ describe("PasswordSection", () => {
       expectedMessage("en", "login.error.rate_limited"),
     );
   });
+
+  for (const locale of locales) {
+    for (const code of ["password_too_short", "password_has_username", "password_has_email"]) {
+      it(`shows ${code} at the new password field in ${locale}`, async () => {
+        vi.mocked(api.changePassword).mockRejectedValue(new api.ApiError(code));
+        renderWithLocale(<PasswordSection csrf="csrf-acct" onSessionExpired={() => {}} />, locale);
+        const field = screen.getByLabelText(expectedMessage(locale, "account.password.new"));
+        fireEvent.change(screen.getByLabelText(expectedMessage(locale, "account.password.current")), { target: { value: "old-pw" } });
+        fireEvent.change(field, { target: { value: "new-pw" } });
+        fireEvent.click(screen.getByText(expectedMessage(locale, "account.password.submit")));
+        const message = await screen.findByText(expectedMessage(locale, `account.password.error.${code}`));
+        expect(field.closest(".br-field")?.contains(message)).toBe(true);
+        expect(screen.queryByRole("alert")).toBeNull();
+      });
+    }
+  }
 });

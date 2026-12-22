@@ -149,6 +149,21 @@ An access token lives 10 minutes. `bedrock login` and the panel renew
 it with the refresh token. Each renewal checks that the user exists and
 is not disabled, and reads the groups again.
 
+A new password has these rules. They hold for the account page,
+`bedrock authn create-admin`, `bedrock authn reset-password` and
+`bedrock init`.
+
+- It has at least 12 characters. A character can take more than one byte.
+- It does not contain the username, in any case of the letters. For a
+  username that is an email address, it also does not contain the part
+  before the `@`.
+- It does not contain the part of the user's email address before the `@`.
+
+There are no rules about kinds of characters. argon2id reads the whole
+password, so there is no upper limit of its own. A request to
+`bedrock-authn` holds 64 KiB at most, and a larger one is refused. The
+rules apply when a password is set. An older password goes on working.
+
 ## Second-factor policy
 
 Bedrock requires a second sign-in factor in three cases. The Setting

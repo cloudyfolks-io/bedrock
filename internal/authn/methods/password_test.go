@@ -3,6 +3,7 @@ package methods
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -274,5 +275,17 @@ func TestPasswordUnknownUserSameFailure(t *testing.T) {
 	}
 	if result.Failure != FailureInvalidCredentials {
 		t.Fatalf("an unknown user must fail the same way as a wrong password: %+v", result)
+	}
+}
+
+func TestSetPasswordRefusesAWeakPassword(t *testing.T) {
+	c, _ := startTestEnv(t)
+	user := createUser(t, c, "carol")
+	if err := SetPassword(context.Background(), c, rand.Reader, user, "short"); !errors.Is(err, ErrPasswordTooShort) {
+		t.Fatalf("a short password: %v", err)
+	}
+	var credentials v1alpha1.CredentialList
+	if err := c.List(context.Background(), &credentials); err != nil || len(credentials.Items) != 0 {
+		t.Fatalf("a refused password must store nothing: %d, %v", len(credentials.Items), err)
 	}
 }

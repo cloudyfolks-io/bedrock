@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { Alert, Button, TextField } from "@bedrock/design";
 import * as api from "../api";
-import { errorDescriptor } from "../errorMessages";
+import { errorDescriptor, passwordErrorDescriptor } from "../errorMessages";
 import { handleAccountError } from "./session";
 
 interface PasswordSectionProps {
@@ -16,12 +16,13 @@ export function PasswordSection({ csrf, onSessionExpired }: PasswordSectionProps
   const [next, setNext] = useState("");
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const rejected = error ? passwordErrorDescriptor(error) : undefined;
 
   return (
     <section>
       <h3>{t({ id: "account.password.title", message: "Password" })}</h3>
       {done ? <Alert tone="info">{t({ id: "account.password.success", message: "Password changed" })}</Alert> : null}
-      {error ? <Alert tone="error">{t(errorDescriptor(error))}</Alert> : null}
+      {error && !rejected ? <Alert tone="error">{t(errorDescriptor(error))}</Alert> : null}
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -51,6 +52,7 @@ export function PasswordSection({ csrf, onSessionExpired }: PasswordSectionProps
           autoComplete="new-password"
           value={next}
           onChange={setNext}
+          {...(rejected ? { error: t(rejected) } : {})}
         />
         <Button variant="primary" type="submit">
           {t({ id: "account.password.submit", message: "Change password" })}

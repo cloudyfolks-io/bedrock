@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"time"
-	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,8 +26,7 @@ import (
 )
 
 const (
-	csrfContext       = "bedrock-account-csrf:"
-	minPasswordLength = 12
+	csrfContext = "bedrock-account-csrf:"
 )
 
 var errNoTOTPEnrollment = errors.New("account: the TOTP method enrolled nothing")
@@ -175,8 +173,9 @@ func changePassword(w http.ResponseWriter, r *http.Request, deps Deps, who calle
 		httpjson.WriteDecodeError(w, err)
 		return
 	}
-	if utf8.RuneCountInString(body.New) < minPasswordLength {
-		httpjson.WriteError(w, http.StatusBadRequest, "weak_password")
+	var weak *methods.PasswordError
+	if errors.As(methods.CheckPassword(who.user, body.New), &weak) {
+		httpjson.WriteError(w, http.StatusBadRequest, weak.Code)
 		return
 	}
 	result, err := complete(r, deps, who, v1alpha1.MethodPassword, methods.Answer{Type: methods.ChallengePassword, Username: who.user.Spec.Username, Password: body.Current})

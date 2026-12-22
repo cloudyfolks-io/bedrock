@@ -9,6 +9,19 @@ const catalog: Record<string, MessageDescriptor> = {
   disabled: { id: "login.error.disabled", message: "This account is disabled." },
 };
 
+const passwordCatalog: Record<string, MessageDescriptor> = {
+  password_too_short: { id: "account.password.error.password_too_short", message: "The password needs at least 12 characters." },
+  password_has_username: { id: "account.password.error.password_has_username", message: "The password must not contain the user name." },
+  password_has_email: {
+    id: "account.password.error.password_has_email",
+    message: "The password must not contain the part of the email address before the @.",
+  },
+};
+
+export function passwordErrorDescriptor(code: string): MessageDescriptor | undefined {
+  return passwordCatalog[code];
+}
+
 export function errorDescriptor(code: string): MessageDescriptor {
   return catalog[code] ?? { id: "login.error.unknown", message: "Something went wrong. Try again." };
 }
