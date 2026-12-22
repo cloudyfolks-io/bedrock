@@ -147,10 +147,11 @@ sets the login session cookie lifetime. The default is `12h`.
 
 An access token lives 10 minutes. `kubectl bedrock login` and the panel renew
 it with the refresh token. Each renewal checks that the user exists and
-is not disabled, and reads the groups again. It reads them from the
-`User` and `Group` objects and does not ask an LDAP or OIDC provider. A
-change at the provider takes effect at the next sign-in, not at a
-renewal. To end a user's access, set `spec.disabled` on the `User`.
+is not disabled, and reads the groups again from the `User` and `Group`
+objects. For an LDAP or OIDC user it also checks that the provider still
+confirms the account, see [LDAP and OIDC users after
+sign-in](#ldap-and-oidc-users-after-sign-in). To end a user's access at
+once, set `spec.disabled` on the `User`.
 
 A new password has these rules. They hold for the account page,
 `bedrock authn create-admin`, `bedrock authn reset-password` and
@@ -225,6 +226,18 @@ read access to the group entries. When `memberOfAttribute` is set
 instead, groups come from that attribute on the user's own entry.
 `groupMapping` turns an external group name into a Bedrock group. An
 LDAP group missing from `groupMapping` grants no Bedrock membership.
+
+`userSearch.filter` must leave out disabled accounts. Else a disabled
+account keeps its access. The default filter is `(objectClass=person)`,
+which does not do this. For Active Directory, use:
+
+```yaml
+    userSearch:
+      baseDN: ou=people,dc=example,dc=com
+      usernameAttribute: sAMAccountName
+      filter: "(&(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))"
+```
+
 Read `docs/runbooks/ldap-check.md` before you wire in the platform
 LDAP.
 
@@ -256,12 +269,68 @@ Bedrock checks that the provider is enabled before redirect and again
 when it receives the callback. If the provider changes during the token
 exchange, start the sign-in again with the current provider settings.
 
+Without `oidc.scopes`, Bedrock asks for `openid`, `profile`, `email` and
+`groups`, and for `offline_access` when the discovery document of the
+provider lists it. With `oidc.scopes`, Bedrock asks for exactly those
+scopes. Add `offline_access` to them. It brings the refresh token that
+Bedrock needs to see later that the account is still there.
+
 Bedrock keeps the upstream `sub` claim in `User.status.upstreamSubject`.
 Bedrock takes the username from a configured claim. The default is
 `preferred_username`. Upstream groups reach Bedrock the same way LDAP
 groups do: only `groupMapping` can turn an upstream group into a
 Bedrock group. An upstream group missing from `groupMapping` grants no
 Bedrock membership, for LDAP and for OIDC alike.
+
+## LDAP and OIDC users after sign-in
+
+A provider can remove or disable an account at any time. Every ten
+minutes, `bedrock-authn` asks the provider about each LDAP and OIDC user
+that has a session, a refresh token or an API token.
+
+- For LDAP it searches the user with `userSearch`. It updates the groups
+  of the user.
+- For OIDC it uses the refresh token of the provider. It keeps the token
+  in the `Secret` `<user>-upstream` and stores each new one. When the new
+  ID token names groups, it updates the groups of the user.
+
+The check writes the groups of the provider into `User.spec.groups`. Add
+a member of your own with a `Group` object.
+
+The condition `UpstreamActive` of the `User` says what the provider said.
+
+| Reason | Status | Meaning |
+| --- | --- | --- |
+| `Verified` | True | The provider has the account. |
+| `NotFoundAtProvider` | False | No LDAP entry matches the user filter. |
+| `GrantRevoked` | False | The OIDC provider answers `invalid_grant` for the refresh token. |
+| `ProviderDisabled` | False | The `IdentityProvider` is disabled or gone. |
+
+With the status False, Bedrock deletes the sessions and refresh tokens of
+the user and refuses the user. API tokens stay, but they are refused. They
+work again when the provider confirms the account again. A sign-in also
+confirms it.
+
+A network or server error changes nothing. `spec.maxUnverified` of the
+`IdentityProvider` limits how long a user keeps access while the provider
+does not confirm the account. The default is `24h`. The smallest value is
+`30m`, and `0s` sets no limit. After the limit, Bedrock refuses the user
+until the next good check or sign-in. It deletes nothing then.
+
+`User.status.upstreamVerifiedAt` shows the last confirmation. It can be
+behind by a twenty-fourth of the limit, one hour at most. The limit allows
+for this.
+
+Some OIDC providers give no refresh token, or answer a dead one with
+another error than `invalid_grant`. Dex answers `invalid_request`. For
+users of such a provider, the limit is what ends the access. Without a
+refresh token, they sign in again within each limit, and their API tokens
+work only for that long.
+
+A wrong `userSearch.filter`, a wrong `baseDN` that exists, or a bind
+account that may not read the users cuts every LDAP user at the next
+check. Sign in as `admin`, which is a local user, and correct the
+`IdentityProvider`.
 
 ## Experimental sAxess Pro sign-in
 
