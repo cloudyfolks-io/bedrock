@@ -134,6 +134,10 @@ func (m ldapMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, an
 	if err != nil {
 		return Result{}, err
 	}
+	provisioned, err = confirmUpstream(ctx, m.client, provisioned.Name, "", flow.Now)
+	if err != nil {
+		return Result{}, err
+	}
 	return Result{Subject: &Subject{User: provisioned, AMR: []string{"pwd"}}}, nil
 }
 
@@ -245,24 +249,58 @@ func LDAPProviderFor(ctx context.Context, c client.Client, dial LDAPDialer, user
 }
 
 func ldapHasOneEntry(ctx context.Context, c client.Client, dial LDAPDialer, provider iamv1.IdentityProvider, username string) (bool, error) {
-	caBundle, bindPassword, err := providerSecrets(ctx, c, provider)
-	if err != nil {
-		return false, err
-	}
-	conn, err := dial(ctx, provider, caBundle)
+	conn, err := ConnectLDAP(ctx, c, dial, provider)
 	if err != nil {
 		return false, err
 	}
 	defer conn.Close()
-	if err := conn.Bind(provider.Spec.LDAP.BindDN, bindPassword); err != nil {
-		return false, err
+	entries, err := searchUser(conn, provider, username)
+	return len(entries) == 1, err
+}
+
+// ConnectLDAP dials the directory and binds as the account that searches it.
+func ConnectLDAP(ctx context.Context, c client.Client, dial LDAPDialer, provider iamv1.IdentityProvider) (LDAPConn, error) {
+	caBundle, bindPassword, err := providerSecrets(ctx, c, provider)
+	if err != nil {
+		return nil, err
 	}
+	conn, err := dial(ctx, provider, caBundle)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.Bind(provider.Spec.LDAP.BindDN, bindPassword); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func searchUser(conn LDAPConn, provider iamv1.IdentityProvider, username string) ([]*ldap.Entry, error) {
 	result, err := conn.Search(ldap.NewSearchRequest(
 		provider.Spec.LDAP.UserSearch.BaseDN, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
 		UserFilter(provider.Spec.LDAP.UserSearch, username), nil, nil,
 	))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return len(result.Entries) == 1, nil
+	return result.Entries, nil
+}
+
+var ErrAmbiguousLDAPUser = errors.New("methods: the user filter matches more than one entry")
+
+// FindLDAPUser gives the Bedrock groups of the user. found is false when the
+// directory answers that no entry matches the user filter.
+func FindLDAPUser(conn LDAPConn, provider iamv1.IdentityProvider, username string) ([]string, bool, error) {
+	entries, err := searchUser(conn, provider, username)
+	if err != nil || len(entries) == 0 {
+		return nil, false, err
+	}
+	if len(entries) > 1 {
+		return nil, false, ErrAmbiguousLDAPUser
+	}
+	groups, err := ldapGroupsFor(conn, provider, entries[0])
+	if err != nil {
+		return nil, false, err
+	}
+	return policy.MapGroups(provider.Spec.GroupMapping, groups), true, nil
 }
