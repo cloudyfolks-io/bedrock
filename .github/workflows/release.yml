@@ -151,6 +151,20 @@ jobs:
           bin/bedrock release verify-fabric --release "$bundle_dir/release" --values release/values/fabric.yaml
       - run: cd dist && sha256sum "bedrock-$RELEASE_VERSION-linux-amd64" "bedrock-$RELEASE_VERSION-linux-arm64" "bedrock-$RELEASE_VERSION-bundle-amd64.tar.zst" > SHA256SUMS
       - run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      # The plugin has its own checksums and artifact: the staging attestation
+      # and the promotion checks name the host files exactly.
+      - name: Build the kubectl plugin and sign its checksums
+        run: |
+          make plugin-binaries VERSION="$RELEASE_VERSION"
+          cd dist
+          sha256sum "kubectl-bedrock-$RELEASE_VERSION"-* > "kubectl-bedrock-$RELEASE_VERSION-SHA256SUMS"
+          cosign sign-blob --yes --bundle "kubectl-bedrock-$RELEASE_VERSION-SHA256SUMS.sigstore.json" "kubectl-bedrock-$RELEASE_VERSION-SHA256SUMS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: kubectl-bedrock-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: ${{ env.STAGING_RETENTION_DAYS }}
+          path: dist/kubectl-bedrock-${{ env.RELEASE_VERSION }}-*
       - id: split
         run: |
           cd dist
