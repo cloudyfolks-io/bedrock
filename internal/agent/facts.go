@@ -17,12 +17,13 @@ import (
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
-var certificateDirs = []string{"var/lib/k0s/pki", "var/lib/k0s/pki/etcd"}
+var certificateDirs = []string{hostpaths.Rel(hostpaths.PKIDir(hostpaths.K0sDataDir)), hostpaths.Rel(hostpaths.EtcdPKIDir(hostpaths.K0sDataDir))}
 
-var kubeletCertificates = []string{"var/lib/kubelet/pki/kubelet-client-current.pem", "var/lib/kubelet/pki/kubelet-server-current.pem"}
+var kubeletCertificates = []string{hostpaths.Rel(hostpaths.KubeletPKIDir + "/kubelet-client-current.pem"), hostpaths.Rel(hostpaths.KubeletPKIDir + "/kubelet-server-current.pem")}
 
 func hostChecks(ctx context.Context, deps Deps) *platformv1.HostChecks {
 	space, _ := deps.DiskSpace(filepath.Join(deps.Root, "var", "lib"))
@@ -97,7 +98,7 @@ func timeSynced(ctx context.Context, e host.Exec) bool {
 }
 
 func hasEtcd(root string) bool {
-	_, err := os.Stat(filepath.Join(root, "var", "lib", "k0s", "pki", "etcd"))
+	_, err := os.Stat(filepath.Join(root, hostpaths.EtcdPKIDir(hostpaths.K0sDataDir)))
 	return err == nil
 }
 

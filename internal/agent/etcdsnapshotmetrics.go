@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
+var textfileDir = hostpaths.Rel(hostpaths.TextfileDir)
+
 const (
-	textfileDir          = "var/lib/node_exporter/textfile_collector"
 	etcdSnapshotTextfile = "bedrock_etcd_snapshot.prom"
 )
 

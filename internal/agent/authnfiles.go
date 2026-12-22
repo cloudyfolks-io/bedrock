@@ -16,6 +16,7 @@ import (
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -123,7 +124,7 @@ func apiserverStartTime(root string) (time.Time, bool) {
 }
 
 func apiserverProcessDir(root string) (string, bool) {
-	binary, err := os.Stat(filepath.Join(root, k0sDataDir, "bin", apiserverProcess))
+	binary, err := os.Stat(filepath.Join(root, hostpaths.K0sStagedBinDir(k0sDataDir), apiserverProcess))
 	if err != nil {
 		return "", false
 	}
