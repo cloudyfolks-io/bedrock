@@ -3,7 +3,6 @@ package native
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +16,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
-var pinnedDistribution = regexp.MustCompile(`^docker\.io/library/registry:3\.1\.2@sha256:[0-9a-f]{64}$`)
+const pinnedDistribution = "docker.io/library/registry:3.1.5@sha256:4462e9291b968e7103f505f94c7613450e6939a5e74809470b3984353f116e8e"
 
 func builtAddon(t *testing.T) release.Bundle {
 	t.Helper()
@@ -147,8 +146,8 @@ func TestOptionalReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T
 			distribution = append(distribution, image)
 		}
 	}
-	if len(distribution) != 1 || !pinnedDistribution.MatchString(distribution[0]) {
-		t.Fatalf("Distribution images %v must be one digest-pinned reference", distribution)
+	if len(distribution) != 1 || distribution[0] != pinnedDistribution {
+		t.Fatalf("Distribution images %v, want only %s", distribution, pinnedDistribution)
 	}
 	if slices.ContainsFunc(bundle.Images, func(image string) bool { return strings.Contains(image, "harbor") }) {
 		t.Fatalf("images %v", bundle.Images)
@@ -217,7 +216,7 @@ func TestOptionalReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T
 			t.Errorf("%s mounts an API token", name)
 		}
 		container := pod["containers"].([]any)[0].(map[string]any)
-		if !pinnedDistribution.MatchString(container["image"].(string)) {
+		if container["image"] != pinnedDistribution {
 			t.Errorf("%s: image %v", name, container["image"])
 		}
 		fromSecret := map[string]string{}
