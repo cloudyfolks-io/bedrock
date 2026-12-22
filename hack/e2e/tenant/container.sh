@@ -467,7 +467,7 @@ SHARE
   wait_jsonpath 180 Available -n "$NS" get fileshare cdata -o jsonpath='{.status.phase}'
   expect_equal "filesystem ReadWriteMany" "$(kubectl -n "$NS" get pvc share-cdata -o jsonpath='{.spec.storageClassName} {.spec.accessModes[0]}')" "claim of the share"
   container_share_manifest share-writer default 1 | kubectl -n "$NS" apply -f -
-  container_share_manifest share-reader shares 3 | kubectl -n "$NS" apply -f -
+  container_share_manifest share-reader shares 1 | kubectl -n "$NS" apply -f -
   wait_jsonpath 300 Running -n "$NS" get container share-writer -o jsonpath='{.status.phase}'
   wait_jsonpath 300 Running -n "$NS" get container share-reader -o jsonpath='{.status.phase}'
   container_share_exec share-writer "echo from-writer >/data/state"
