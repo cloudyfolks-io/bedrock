@@ -511,6 +511,14 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              olderImages:
+                description: |-
+                  OlderImages are the images that only older releases in the image
+                  archive of the host name.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               reportedAt:
                 format: date-time
                 type: string
