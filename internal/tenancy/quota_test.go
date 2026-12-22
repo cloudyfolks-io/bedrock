@@ -96,15 +96,16 @@ func TestDecideAllocationCeiling(t *testing.T) {
 }
 
 func TestDecideChecksEveryAllocatedResource(t *testing.T) {
-	ceiling := iamv1.TenantQuota{Memory: quantity("16Gi"), Storage: quantity("200Gi")}
+	ceiling := iamv1.TenantQuota{Memory: quantity("16Gi"), Storage: quantity("200Gi"), FileStorage: quantity("50Gi")}
 	cases := []struct {
 		name     string
 		first    iamv1.ProjectQuota
 		second   iamv1.ProjectQuota
 		resource string
 	}{
-		{"memory", iamv1.ProjectQuota{Memory: quantity("10Gi"), Storage: quantity("150Gi")}, iamv1.ProjectQuota{Memory: quantity("10Gi"), Storage: quantity("10Gi")}, "memory"},
-		{"storage", iamv1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("150Gi")}, iamv1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("60Gi")}, "storage"},
+		{"memory", iamv1.ProjectQuota{Memory: quantity("10Gi"), Storage: quantity("150Gi"), FileStorage: quantity("1Gi")}, iamv1.ProjectQuota{Memory: quantity("10Gi"), Storage: quantity("10Gi"), FileStorage: quantity("1Gi")}, "memory"},
+		{"storage", iamv1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("150Gi"), FileStorage: quantity("1Gi")}, iamv1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("60Gi"), FileStorage: quantity("1Gi")}, "storage"},
+		{"file storage", iamv1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("50Gi"), FileStorage: quantity("40Gi")}, iamv1.ProjectQuota{Memory: quantity("4Gi"), Storage: quantity("20Gi"), FileStorage: quantity("20Gi")}, "fileStorage"},
 	}
 	for _, c := range cases {
 		projects := []iamv1.Project{projectAt("a", 0, c.first, ""), projectAt("b", time.Second, c.second, "")}
@@ -160,16 +161,17 @@ func TestDecideUnknownProjectIsTheZeroDecision(t *testing.T) {
 }
 
 func TestQuotaHardMapsEveryResource(t *testing.T) {
-	got := QuotaHard(iamv1.ProjectQuota{CPU: quantity("8"), Memory: quantity("16Gi"), Storage: quantity("200Gi"), VMs: ptr.To(int32(5)), Containers: ptr.To(int32(12)), KubernetesClusters: ptr.To(int32(2)), Databases: ptr.To(int32(5)), Registries: ptr.To(int32(3))})
+	got := QuotaHard(iamv1.ProjectQuota{CPU: quantity("8"), Memory: quantity("16Gi"), Storage: quantity("200Gi"), FileStorage: quantity("50Gi"), VMs: ptr.To(int32(5)), Containers: ptr.To(int32(12)), KubernetesClusters: ptr.To(int32(2)), Databases: ptr.To(int32(5)), Registries: ptr.To(int32(3))})
 	want := map[corev1.ResourceName]string{
 		"requests.cpu":     "8",
 		"requests.memory":  "16Gi",
 		"requests.storage": "200Gi",
-		"count/virtualmachines.compute.cloudyfolks.io":    "5",
-		"count/containers.compute.cloudyfolks.io":         "12",
-		"count/kubernetesclusters.compute.cloudyfolks.io": "2",
-		"count/databases.database.cloudyfolks.io":         "5",
-		"count/registries.registry.cloudyfolks.io":        "3",
+		"filesystem.storageclass.storage.k8s.io/requests.storage": "50Gi",
+		"count/virtualmachines.compute.cloudyfolks.io":            "5",
+		"count/containers.compute.cloudyfolks.io":                 "12",
+		"count/kubernetesclusters.compute.cloudyfolks.io":         "2",
+		"count/databases.database.cloudyfolks.io":                 "5",
+		"count/registries.registry.cloudyfolks.io":                "3",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
@@ -196,19 +198,20 @@ func TestProjectUsageMapsBack(t *testing.T) {
 		"requests.cpu":     resource.MustParse("2"),
 		"requests.memory":  resource.MustParse("4Gi"),
 		"requests.storage": resource.MustParse("10Gi"),
-		"count/virtualmachines.compute.cloudyfolks.io":    resource.MustParse("3"),
-		"count/containers.compute.cloudyfolks.io":         resource.MustParse("4"),
-		"count/kubernetesclusters.compute.cloudyfolks.io": resource.MustParse("1"),
-		"count/databases.database.cloudyfolks.io":         resource.MustParse("2"),
-		"count/registries.registry.cloudyfolks.io":        resource.MustParse("2"),
+		"filesystem.storageclass.storage.k8s.io/requests.storage": resource.MustParse("6Gi"),
+		"count/virtualmachines.compute.cloudyfolks.io":            resource.MustParse("3"),
+		"count/containers.compute.cloudyfolks.io":                 resource.MustParse("4"),
+		"count/kubernetesclusters.compute.cloudyfolks.io":         resource.MustParse("1"),
+		"count/databases.database.cloudyfolks.io":                 resource.MustParse("2"),
+		"count/registries.registry.cloudyfolks.io":                resource.MustParse("2"),
 		"pods": resource.MustParse("9"),
 	}
 	got := ProjectUsage(used)
-	if got.CPU.String() != "2" || got.Memory.String() != "4Gi" || got.Storage.String() != "10Gi" || *got.VMs != 3 || *got.Containers != 4 || *got.KubernetesClusters != 1 || *got.Databases != 2 || *got.Registries != 2 {
+	if got.CPU.String() != "2" || got.Memory.String() != "4Gi" || got.Storage.String() != "10Gi" || got.FileStorage.String() != "6Gi" || *got.VMs != 3 || *got.Containers != 4 || *got.KubernetesClusters != 1 || *got.Databases != 2 || *got.Registries != 2 {
 		t.Fatalf("got %+v", got)
 	}
 	partial := ProjectUsage(corev1.ResourceList{"requests.cpu": resource.MustParse("1")})
-	if partial.Memory != nil || partial.Storage != nil || partial.VMs != nil || partial.Containers != nil || partial.KubernetesClusters != nil || partial.Databases != nil || partial.Registries != nil {
+	if partial.Memory != nil || partial.Storage != nil || partial.FileStorage != nil || partial.VMs != nil || partial.Containers != nil || partial.KubernetesClusters != nil || partial.Databases != nil || partial.Registries != nil {
 		t.Fatalf("partial %+v", partial)
 	}
 }
@@ -217,22 +220,22 @@ func TestTenantUsageSumsProjects(t *testing.T) {
 	first := projectAt("a", 0, iamv1.ProjectQuota{}, "")
 	first.Status.Usage = iamv1.ProjectQuota{CPU: quantity("2"), Memory: quantity("4Gi")}
 	second := projectAt("b", 0, iamv1.ProjectQuota{}, "")
-	second.Status.Usage = iamv1.ProjectQuota{CPU: quantity("3"), Storage: quantity("10Gi")}
+	second.Status.Usage = iamv1.ProjectQuota{CPU: quantity("3"), Storage: quantity("10Gi"), FileStorage: quantity("6Gi")}
 	got := TenantUsage([]iamv1.Project{first, second}, 2)
-	if fmt.Sprintf("%s %s %s %d %d", got.CPU, got.Memory, got.Storage, *got.Projects, *got.ElasticIPs) != "5 4Gi 10Gi 2 2" {
+	if fmt.Sprintf("%s %s %s %s %d %d", got.CPU, got.Memory, got.Storage, got.FileStorage, *got.Projects, *got.ElasticIPs) != "5 4Gi 10Gi 6Gi 2 2" {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestTenantUsageWithoutProjects(t *testing.T) {
 	got := TenantUsage(nil, 0)
-	if !got.CPU.IsZero() || !got.Memory.IsZero() || !got.Storage.IsZero() || *got.Projects != 0 || *got.ElasticIPs != 0 {
+	if !got.CPU.IsZero() || !got.Memory.IsZero() || !got.Storage.IsZero() || !got.FileStorage.IsZero() || *got.Projects != 0 || *got.ElasticIPs != 0 {
 		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestDecideRequiresEveryCeilingedResource(t *testing.T) {
-	full := iamv1.ProjectQuota{CPU: quantity("1"), Memory: quantity("1Gi"), Storage: quantity("1Gi")}
+	full := iamv1.ProjectQuota{CPU: quantity("1"), Memory: quantity("1Gi"), Storage: quantity("1Gi"), FileStorage: quantity("1Gi")}
 	cases := []struct {
 		name     string
 		ceiling  iamv1.TenantQuota
@@ -242,6 +245,7 @@ func TestDecideRequiresEveryCeilingedResource(t *testing.T) {
 		{"cpu", iamv1.TenantQuota{CPU: quantity("8")}, func(q iamv1.ProjectQuota) iamv1.ProjectQuota { q.CPU = nil; return q }, "cpu"},
 		{"memory", iamv1.TenantQuota{Memory: quantity("16Gi")}, func(q iamv1.ProjectQuota) iamv1.ProjectQuota { q.Memory = nil; return q }, "memory"},
 		{"storage", iamv1.TenantQuota{Storage: quantity("200Gi")}, func(q iamv1.ProjectQuota) iamv1.ProjectQuota { q.Storage = nil; return q }, "storage"},
+		{"file storage", iamv1.TenantQuota{FileStorage: quantity("50Gi")}, func(q iamv1.ProjectQuota) iamv1.ProjectQuota { q.FileStorage = nil; return q }, "fileStorage"},
 	}
 	for _, c := range cases {
 		missing := []iamv1.Project{projectAt("a", 0, c.without(full), "")}

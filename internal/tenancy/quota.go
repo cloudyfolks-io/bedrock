@@ -18,6 +18,7 @@ const (
 	resourceRequestsCPU     corev1.ResourceName = "requests.cpu"
 	resourceRequestsMemory  corev1.ResourceName = "requests.memory"
 	resourceRequestsStorage corev1.ResourceName = "requests.storage"
+	resourceFileStorage     corev1.ResourceName = "filesystem.storageclass.storage.k8s.io/requests.storage"
 	resourceCountVMs        corev1.ResourceName = "count/virtualmachines.compute.cloudyfolks.io"
 	resourceCountContainers corev1.ResourceName = "count/containers.compute.cloudyfolks.io"
 	resourceCountClusters   corev1.ResourceName = "count/kubernetesclusters.compute.cloudyfolks.io"
@@ -32,11 +33,41 @@ type Decision struct {
 	Message      string
 }
 
+// dimension is one quantity that a project quota allocates and that a tenant
+// may cap.
+type dimension struct {
+	name    string
+	key     corev1.ResourceName
+	project func(*iamv1.ProjectQuota) **resource.Quantity
+	tenant  func(*iamv1.TenantQuota) **resource.Quantity
+}
+
+var dimensions = []dimension{
+	{
+		"cpu", resourceRequestsCPU,
+		func(q *iamv1.ProjectQuota) **resource.Quantity { return &q.CPU },
+		func(q *iamv1.TenantQuota) **resource.Quantity { return &q.CPU },
+	},
+	{
+		"memory", resourceRequestsMemory,
+		func(q *iamv1.ProjectQuota) **resource.Quantity { return &q.Memory },
+		func(q *iamv1.TenantQuota) **resource.Quantity { return &q.Memory },
+	},
+	{
+		"storage", resourceRequestsStorage,
+		func(q *iamv1.ProjectQuota) **resource.Quantity { return &q.Storage },
+		func(q *iamv1.TenantQuota) **resource.Quantity { return &q.Storage },
+	},
+	{
+		"fileStorage", resourceFileStorage,
+		func(q *iamv1.ProjectQuota) **resource.Quantity { return &q.FileStorage },
+		func(q *iamv1.TenantQuota) **resource.Quantity { return &q.FileStorage },
+	},
+}
+
 type allocation struct {
-	count   int32
-	cpu     resource.Quantity
-	memory  resource.Quantity
-	storage resource.Quantity
+	count int32
+	total map[string]resource.Quantity
 }
 
 func Decide(ceiling iamv1.TenantQuota, projects []iamv1.Project, name string) Decision {
@@ -59,7 +90,7 @@ func advance(running, next allocation, project iamv1.Project, decision Decision)
 	case decision.Admitted && decision.QuotaAllowed:
 		return next
 	case decision.Admitted:
-		return allocation{count: running.count + 1, cpu: running.cpu, memory: running.memory, storage: running.storage}
+		return allocation{count: running.count + 1, total: running.total}
 	}
 	return running
 }
@@ -74,14 +105,10 @@ func holdsNoSlot(project iamv1.Project) bool {
 
 func QuotaHard(quota iamv1.ProjectQuota) corev1.ResourceList {
 	hard := corev1.ResourceList{}
-	if quota.CPU != nil {
-		hard[resourceRequestsCPU] = quota.CPU.DeepCopy()
-	}
-	if quota.Memory != nil {
-		hard[resourceRequestsMemory] = quota.Memory.DeepCopy()
-	}
-	if quota.Storage != nil {
-		hard[resourceRequestsStorage] = quota.Storage.DeepCopy()
+	for _, d := range dimensions {
+		if value := *d.project(&quota); value != nil {
+			hard[d.key] = value.DeepCopy()
+		}
 	}
 	if quota.VMs != nil {
 		hard[resourceCountVMs] = *resource.NewQuantity(int64(*quota.VMs), resource.DecimalSI)
@@ -103,14 +130,10 @@ func QuotaHard(quota iamv1.ProjectQuota) corev1.ResourceList {
 
 func ProjectUsage(used corev1.ResourceList) iamv1.ProjectQuota {
 	usage := iamv1.ProjectQuota{}
-	if value, found := used[resourceRequestsCPU]; found {
-		usage.CPU = ptr.To(value.DeepCopy())
-	}
-	if value, found := used[resourceRequestsMemory]; found {
-		usage.Memory = ptr.To(value.DeepCopy())
-	}
-	if value, found := used[resourceRequestsStorage]; found {
-		usage.Storage = ptr.To(value.DeepCopy())
+	for _, d := range dimensions {
+		if value, found := used[d.key]; found {
+			*d.project(&usage) = ptr.To(value.DeepCopy())
+		}
 	}
 	if value, found := used[resourceCountVMs]; found {
 		usage.VMs = ptr.To(int32(value.Value()))
@@ -133,30 +156,21 @@ func ProjectUsage(used corev1.ResourceList) iamv1.ProjectQuota {
 func TenantUsage(projects []iamv1.Project, elasticIPs int) iamv1.TenantQuota {
 	total := allocation{}
 	for _, project := range projects {
-		usage := project.Status.Usage
-		total = allocation{
-			count:   total.count + 1,
-			cpu:     sum(total.cpu, usage.CPU),
-			memory:  sum(total.memory, usage.Memory),
-			storage: sum(total.storage, usage.Storage),
-		}
+		total = total.with(project.Status.Usage)
 	}
-	return iamv1.TenantQuota{
-		CPU:        &total.cpu,
-		Memory:     &total.memory,
-		Storage:    &total.storage,
-		Projects:   ptr.To(total.count),
-		ElasticIPs: ptr.To(int32(elasticIPs)),
+	usage := iamv1.TenantQuota{Projects: ptr.To(total.count), ElasticIPs: ptr.To(int32(elasticIPs))}
+	for _, d := range dimensions {
+		*d.tenant(&usage) = ptr.To(total.total[d.name])
 	}
+	return usage
 }
 
 func (a allocation) with(quota iamv1.ProjectQuota) allocation {
-	return allocation{
-		count:   a.count + 1,
-		cpu:     sum(a.cpu, quota.CPU),
-		memory:  sum(a.memory, quota.Memory),
-		storage: sum(a.storage, quota.Storage),
+	next := allocation{count: a.count + 1, total: map[string]resource.Quantity{}}
+	for _, d := range dimensions {
+		next.total[d.name] = sum(a.total[d.name], *d.project(&quota))
 	}
+	return next
 }
 
 func sum(base resource.Quantity, extra *resource.Quantity) resource.Quantity {
@@ -221,25 +235,19 @@ func judge(ceiling iamv1.TenantQuota, next allocation, project iamv1.Project) De
 }
 
 func missingRequired(ceiling iamv1.TenantQuota, quota iamv1.ProjectQuota) string {
-	switch {
-	case ceiling.CPU != nil && quota.CPU == nil:
-		return "cpu"
-	case ceiling.Memory != nil && quota.Memory == nil:
-		return "memory"
-	case ceiling.Storage != nil && quota.Storage == nil:
-		return "storage"
+	for _, d := range dimensions {
+		if *d.tenant(&ceiling) != nil && *d.project(&quota) == nil {
+			return d.name
+		}
 	}
 	return ""
 }
 
 func overAllocated(ceiling iamv1.TenantQuota, next allocation) string {
-	switch {
-	case exceeds(ceiling.CPU, next.cpu):
-		return "cpu"
-	case exceeds(ceiling.Memory, next.memory):
-		return "memory"
-	case exceeds(ceiling.Storage, next.storage):
-		return "storage"
+	for _, d := range dimensions {
+		if exceeds(*d.tenant(&ceiling), next.total[d.name]) {
+			return d.name
+		}
 	}
 	return ""
 }

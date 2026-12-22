@@ -111,6 +111,13 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
+                  fileStorage:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Capacity of file shares. It counts in storage too.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
                   kubernetesClusters:
                     description: Kubernetes clusters.
                     format: int32
@@ -246,6 +253,13 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
+                  fileStorage:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Capacity of file shares. It counts in storage too.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
                   kubernetesClusters:
                     description: Kubernetes clusters.
                     format: int32
