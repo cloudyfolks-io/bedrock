@@ -142,32 +142,51 @@ components:
     namespace: velero
     values: release/values/velero.yaml
     crdsToGroup: crds
+  # An addon has versions. A version is the minor line of the upstream
+  # release, so patch releases arrive with the Bedrock release. Its parts say
+  # what it installs. The name of a part is the name of its Helm release.
   - name: kata
     addon: true
-    chart: charts/kata-deploy
-    version: 4.2.0
-    namespace: kube-system
-    values: release/values/kata.yaml
-    noHooks: true
+    versions:
+      - version: "4.2"
+        parts:
+          - name: kata
+            chart: charts/kata-deploy
+            version: 4.2.0
+            namespace: kube-system
+            values: release/values/kata.yaml
+            noHooks: true
   - name: descheduler
     addon: true
-    chart: charts/descheduler
-    version: 0.35.1
-    namespace: kube-system
-    values: release/values/descheduler.yaml
-    noHooks: true
+    versions:
+      - version: "0.35"
+        parts:
+          - name: descheduler
+            chart: charts/descheduler
+            version: 0.35.1
+            namespace: kube-system
+            values: release/values/descheduler.yaml
+            noHooks: true
   - name: loki
     addon: true
-    dirs: [manifests/addons/loki]
+    versions:
+      - version: "3.7"
+        parts:
+          - name: loki
+            dirs: [manifests/addons/loki]
   - name: clusters
     addon: true
-    version: v2.1.0
-    dirs: [manifests/addons/clusters]
-    crdsToGroup: crds
-    extraImages:
-      - quay.io/k0sproject/k0s:v1.36.3-k0s.1
-      # The etcd of a highly available KubernetesCluster (internal/clusters.EtcdImage).
-      - quay.io/k0sproject/etcd:v3.7.1
+    versions:
+      - version: "2.1"
+        parts:
+          - name: clusters
+            version: v2.1.0
+            dirs: [manifests/addons/clusters]
+            crdsToGroup: crds
+            extraImages:
+              - quay.io/k0sproject/k0s:v1.36.3-k0s.1
+              # The etcd of a highly available KubernetesCluster (internal/clusters.EtcdImage).
+              - quay.io/k0sproject/etcd:v3.7.1
   # The optional Build product. It has no manifests of its own: the component
   # carries the build images, and the operator starts the Build controllers
   # only when a release lists it. Delete this entry for a release without Build.

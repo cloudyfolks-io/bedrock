@@ -3,7 +3,6 @@ package clusters
 import (
 	"context"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +24,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 const testVIP = "100.69.0.7"
@@ -236,12 +236,24 @@ func TestRenderAPIAddressBalancesThePortsOverThePods(t *testing.T) {
 }
 
 func TestTheEtcdImageIsInTheOfflineBundle(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "release", "components.yaml"))
+	cfg, err := release.LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "      - "+EtcdImage+"\n") {
-		t.Fatalf("release/components.yaml must list %s as an extra image of the clusters component", EtcdImage)
+	versions := 0
+	for _, component := range cfg.Components {
+		if component.Name != "clusters" {
+			continue
+		}
+		for _, version := range component.Versions {
+			versions++
+			if !slices.ContainsFunc(version.Parts, func(part release.ComponentConfig) bool { return slices.Contains(part.ExtraImages, EtcdImage) }) {
+				t.Errorf("release/components.yaml must list %s as an extra image of clusters %s", EtcdImage, version.Version)
+			}
+		}
+	}
+	if versions == 0 {
+		t.Fatal("release/components.yaml has no clusters version")
 	}
 }
 
