@@ -237,3 +237,53 @@ kubectl -n rook-ceph rollout status deploy/rook-ceph-mon-<id>
 ```
 
 Bedrock owns the `config` key of this ConfigMap and writes it back on each reconcile.
+
+## File shares
+
+A FileShare is shared file storage of a project. Many Containers and many replicas read and write it at the same time.
+See [Containers](containers.md#file-shares).
+
+```yaml
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: FileShare
+metadata:
+  name: web-data
+spec:
+  sizeGi: 10
+```
+
+The name is a DNS label of at most 36 characters.
+`sizeGi` can only grow.
+
+Bedrock creates the claim `share-<name>` in the project: `ReadWriteMany`, mode `Filesystem`, class `filesystem`.
+Ceph CSI makes a CephFS subvolume with a quota of that size.
+The host mounts the subvolume, so the Subnet of a Container does not matter.
+A share belongs to one project, and another project cannot mount it.
+
+The share counts in the project quota `fileStorage` and in `storage`. See [Quota](tenancy.md#quota).
+
+A share has no I/O limits, no encryption and no snapshots.
+No backup holds its data.
+Deleting the FileShare deletes the data.
+The delete waits while a Container names the share.
+
+A Volume, or the disk of a VM, cannot take the name of the claim of a share.
+Such a Volume or VM reports `NameConflict`.
+A Volume cannot clone a claim that is not a block disk.
+
+| `status.phase` | Meaning |
+| --- | --- |
+| `Pending` | The claim is not bound yet. |
+| `Available` | The share is ready. |
+| `Resizing` | The share is ready and grows to `sizeGi`. `status.actualSizeGi` shows the size now. |
+| `Failed` | The claim lost its volume. |
+
+| Reason of `Ready` | Meaning |
+| --- | --- |
+| `Bound` | The share is ready. |
+| `Pending` | The claim is being created. |
+| `NameTaken` | A claim or a DataVolume with the name `share-<name>` exists and does not belong to the share. Remove it or use another name. |
+| `QuotaExceeded` | The project quota refuses the claim or its growth. A share that is bound stays ready. |
+| `InUse` | The share is being deleted and a Container names it. |
+| `ClaimLost` | The claim lost its volume. |
+| `NotInProject` | The namespace is not a project namespace. |

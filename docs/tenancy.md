@@ -93,7 +93,8 @@ Bedrock labels its own classes when it creates them.
 | Class | Open | Reason |
 |---|---|---|
 | `block` | yes | The default class. |
-| `filesystem` | yes | The Volumes of a Container need it. |
+| `filesystem` | yes | A claim or a Volume of the project can use shared CephFS storage. |
+| `vm-state` | no | KubeVirt keeps the state of a VM with a persistent TPM or EFI in it. |
 | `block-retain` | no | The image stays in Ceph after the claim is deleted, so it leaves the quota. |
 | `bucket` | no | It is not a class for claims. |
 
@@ -174,7 +175,7 @@ The operator creates these objects:
 - A RoleBinding for each role that has subjects.
 - A NetworkPolicy `default`.
 
-If the tenant limits `cpu`, `memory` or `storage`, the project must set that resource.
+If the tenant limits `cpu`, `memory`, `storage` or `fileStorage`, the project must set that resource.
 A project that leaves it out gets no namespace.
 The condition `Admitted` then shows the reason `QuotaRequired`.
 
@@ -191,10 +192,16 @@ The quota of a project becomes one ApplicationAwareResourceQuota.
 | cpu | requests.cpu |
 | memory | requests.memory |
 | storage | requests.storage |
+| fileStorage | filesystem.storageclass.storage.k8s.io/requests.storage |
 | vms | count/virtualmachines.compute.cloudyfolks.io |
 | containers | count/containers.compute.cloudyfolks.io |
 | kubernetesClusters | count/kubernetesclusters.compute.cloudyfolks.io |
 | registries | count/registries.registry.cloudyfolks.io |
+
+`fileStorage` limits the claims of the class `filesystem`, which are the claims of the [file shares](storage.md#file-shares) and every other claim of that class.
+These claims also count in `storage`.
+The images of a registry are not claims, so they do not count in `storage`.
+The state claim of a VM with a persistent TPM or EFI has the class `vm-state`, so it does not count in `fileStorage`.
 
 A VM counts its CPU and memory under the same keys as a Pod.
 A Container counts the requests of its pods under the same keys.
@@ -204,7 +211,7 @@ The pods of a Container run in Kata, so the quota also counts the overhead of th
 The quota of a tenant has three kinds of ceiling.
 
 - `projects` is the maximum count of projects.
-- `cpu`, `memory` and `storage` limit the sum of the project quotas.
+- `cpu`, `memory`, `storage` and `fileStorage` limit the sum of the project quotas.
 - `elasticIPs` limits the public addresses. The network controller enforces it. An ElasticIP over the limit reports `QuotaExceeded`. A lowered limit does not remove an ElasticIP that already has an address.
 
 The field `status.usage` shows measured use.

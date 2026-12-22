@@ -6,6 +6,9 @@ backs up a VM with `VirtualMachineBackup`. A tenant restores a VM with
 
 ## What is backed up
 
+The claim of a [file share](storage.md#file-shares) has the label `velero.io/exclude-from-backup: "true"`.
+No backup holds it.
+
 A backup of a VM contains these objects:
 
 - The Bedrock `Volume` objects that the VM uses.

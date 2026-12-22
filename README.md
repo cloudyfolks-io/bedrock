@@ -62,12 +62,12 @@ Read `docs/authn.md` for users, groups, LDAP and OIDC, API tokens,
 - [Tenancy](docs/tenancy.md): tenants, projects, roles and quota.
 - [Images](docs/images.md): images, uploads and the catalog.
 - [Compute](docs/compute.md): virtual machines, volumes, snapshots, SSH keys and consoles.
-- [Containers](docs/containers.md): project containers, images, volumes and networking.
+- [Containers](docs/containers.md): project containers, images, file shares and networking.
 - [Managed Kubernetes](docs/clusters.md): Kubernetes clusters and workers.
 - [Network](docs/network.md): Fabric networks, subnets, elastic IPs, load balancers, DNS zones and security groups.
 - [Backup](docs/backup.md): back up and restore VMs, etcd snapshots.
 - [Secrets at rest](docs/secrets-at-rest.md): Secret encryption, the key file and KMS v2.
-- [Storage keys](docs/storage.md): the cephx key type, its kernel rule and the rotation stages.
+- [Storage keys](docs/storage.md): the cephx key type, its kernel rule, the rotation stages and file shares.
 - [Object storage](docs/object-storage.md): S3 users and buckets on the shared Ceph object store.
 - [Legacy managed databases](docs/database.md): reference for older bundles and migration.
 - [Native registry](docs/registry-native.md): the optional OCI registry on CNCF Distribution, image seeding and the pull-through cache.
