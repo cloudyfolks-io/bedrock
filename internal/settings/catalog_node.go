@@ -19,6 +19,7 @@ const (
 	KubeletEvictionImagefs      = "kubelet.eviction-imagefs-available"
 	KubeletMaxPods              = "kubelet.max-pods"
 	KubeletResolverFile         = "kubelet.resolv-conf"
+	KubeletCPUManagerPolicy     = "kubelet.cpu-manager-policy"
 )
 
 var resolverPathPattern = regexp.MustCompile(`^/[a-zA-Z0-9._/-]+$`)
@@ -55,5 +56,6 @@ func nodeDefinitions() []Definition {
 		{KubeletEvictionImagefs, "15%", "Hard eviction threshold of imagefs.available, a quantity or a percentage.", evictionThreshold},
 		{KubeletMaxPods, "", "Maximum Pods per node. An empty value keeps the existing kubelet flag or the k0s default. Written into the k0s unit at init and join. On an existing host, edit the kubelet arguments of the unit, run systemctl daemon-reload, and restart k0s under host maintenance.", intBetween(1, 1<<31-1)},
 		{KubeletResolverFile, "", "Absolute path to the resolver file for Pods that use node DNS. The file must exist on each host. An empty value keeps the existing kubelet flag or k0s resolver selection.", resolverFileValue},
+		{KubeletCPUManagerPolicy, "", "CPU manager policy of the kubelet: none or static. static lets a host run VMs with dedicated CPUs. An empty value keeps the existing kubelet flag or the k0s default. It counts per host: pass it to bedrock init or bedrock join of each host that should have it. On an existing host, follow docs/compute.md.", oneOf("", "none", "static")},
 	}
 }

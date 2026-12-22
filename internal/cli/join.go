@@ -120,6 +120,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err != nil {
 		return fail(stderr, err)
 	}
+	results = append(results, cpuManagerResults(ctx, deps, k0sClient, facts, o.kubelet)...)
 	fmt.Fprint(stdout, preflight.Format(results))
 	if preflight.Blocked(results) {
 		return fail(stderr, fmt.Errorf("preflight failed"))

@@ -227,12 +227,13 @@ These settings control the values. Change them with `kubectl edit setting <key>`
 | `kubelet.eviction-imagefs-available` | `15%` | Hard eviction threshold of `imagefs.available`. |
 | `kubelet.max-pods` | empty | Maximum Pods per node. Empty keeps the existing host flag or the k0s default. |
 | `kubelet.resolv-conf` | empty | Absolute path to the resolver file for Pods that use node DNS. Empty keeps the existing host flag or k0s resolver selection. |
+| `kubelet.cpu-manager-policy` | empty | `none` or `static`. `static` lets the host run VMs with dedicated CPUs. It counts per host, see `docs/compute.md`. Empty keeps the existing host flag or the k0s default. |
 
 The defaults fit a 3-host hyperconverged cluster with 2 OSDs on each host and 128 GiB of memory. Bedrock also sets `nodefs.inodesFree<5%`.
 A memory value is never larger than one eighth of the memory of the node. This keeps small lab nodes usable.
 The OSD, mon, mgr, mds and rgw pods are not part of the reservation. They have their own requests, see `docs/storage.md`.
 
-`bedrock init` and `bedrock join` write the values as `--system-reserved`, `--kube-reserved`, `--eviction-hard` and, when set, `--max-pods` and `--resolv-conf` in `--kubelet-extra-args` of the k0s unit of the new host. Use `--kubelet-setting` to pass the supported Settings as `key=value` pairs during installation. Bedrock checks that a configured resolver file exists before it writes the flag.
+`bedrock init` and `bedrock join` write the values as `--system-reserved`, `--kube-reserved`, `--eviction-hard` and, when set, `--max-pods`, `--resolv-conf` and `--cpu-manager-policy` in `--kubelet-extra-args` of the k0s unit of the new host. Use `--kubelet-setting` to pass the supported Settings as `key=value` pairs during installation. Bedrock checks that a configured resolver file exists before it writes the flag.
 `bedrock init --kubelet-setting` creates cluster Settings. `bedrock join --kubelet-setting` applies to the joining host only and is not recorded anywhere else.
 A change of a Setting does not reach a host that is already installed, and no agent rewrites the unit. To apply it there, edit the kubelet arguments in the k0s unit by hand, run `systemctl daemon-reload`, and restart k0s under host maintenance, one host at a time. A plain restart of k0s does not read the edited unit: `systemctl daemon-reload` comes first. Flags that an administrator added to `--kubelet-extra-args` stay.
 

@@ -87,3 +87,10 @@ func TestInstallArgsEscapeThePercentSignForSystemd(t *testing.T) {
 		t.Fatalf("args %v", args)
 	}
 }
+
+func TestKubeletArgsSetTheCPUManagerPolicyOfTheHost(t *testing.T) {
+	got := KubeletArgs(KubeletConfigFrom(map[string]string{"kubelet.cpu-manager-policy": "static"}), 128<<30)
+	if !slices.Contains(got, "--cpu-manager-policy=static") {
+		t.Fatalf("args %v", got)
+	}
+}

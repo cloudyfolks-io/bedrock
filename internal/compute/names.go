@@ -45,6 +45,7 @@ const (
 	ReasonVolumeNotUsable        = "VolumeNotUsable"
 	ReasonRestoreInProgress      = "RestoreInProgress"
 	ReasonApplyFailed            = "ApplyFailed"
+	ReasonNoDedicatedCPUHost     = "NoDedicatedCPUHost"
 	ReasonNameConflict           = "NameConflict"
 	ReasonWaitingForDefaultGroup = "WaitingForDefaultSecurityGroup"
 	ReasonRunning                = "Running"
