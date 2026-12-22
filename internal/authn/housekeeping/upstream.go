@@ -261,9 +261,8 @@ func (u *Upstream) oidcProbe(provider iamv1.IdentityProvider) probe {
 			style = oauth2.AuthStyleInParams
 			fresh, err = refreshGrant(held, party, style, token)
 		}
-		var refused *oauth2.RetrieveError
-		if errors.As(err, &refused) && refused.ErrorCode == string(oidc.InvalidGrant) {
-			return verdict{reason: iamv1.ReasonGrantRevoked, deadGrant: &stored}, nil
+		if grantRevoked(err) {
+			return u.revoked(held, stored)
 		}
 		if err != nil {
 			return verdict{}, tokenError(err)
@@ -280,6 +279,25 @@ func (u *Upstream) oidcProbe(provider iamv1.IdentityProvider) probe {
 		}
 		return refreshedVerdict(held, party, provider, user, fresh)
 	}
+}
+
+// grantRevoked takes no server error for an answer about the user.
+func grantRevoked(err error) bool {
+	var refused *oauth2.RetrieveError
+	return errors.As(err, &refused) && refused.ErrorCode == string(oidc.InvalidGrant) && refused.Response.StatusCode < http.StatusInternalServerError
+}
+
+// revoked drops the refusal when the refused token is no longer the stored
+// one, for example because another replica rotated it meanwhile.
+func (u *Upstream) revoked(ctx context.Context, refused corev1.Secret) (verdict, error) {
+	var now corev1.Secret
+	if err := u.Client.Get(ctx, client.ObjectKeyFromObject(&refused), &now); err != nil {
+		return verdict{}, client.IgnoreNotFound(err)
+	}
+	if now.ResourceVersion != refused.ResourceVersion {
+		return verdict{}, nil
+	}
+	return verdict{reason: iamv1.ReasonGrantRevoked, deadGrant: &refused}, nil
 }
 
 // refreshGrant does not use rp.RefreshTokens: that checks the nonce of the ID
@@ -304,6 +322,10 @@ func tokenError(err error) error {
 	answered := fmt.Errorf("the token endpoint answered %d %q", refused.Response.StatusCode, refused.ErrorCode)
 	switch refused.Response.StatusCode {
 	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return fmt.Errorf("%w: %w", errUnreachable, answered)
+	}
+	// A refused client secret fails for every user alike.
+	if clientRefused(err) {
 		return fmt.Errorf("%w: %w", errUnreachable, answered)
 	}
 	return answered

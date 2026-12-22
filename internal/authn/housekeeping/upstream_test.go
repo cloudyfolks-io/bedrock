@@ -367,6 +367,7 @@ type issuer struct {
 	seen     []string
 	groups   []string
 	status   int
+	code     string
 	postOnly bool
 	during   func()
 }
@@ -417,7 +418,7 @@ func (f *issuer) token(w http.ResponseWriter, r *http.Request) {
 	sub, known := f.live[given]
 	switch {
 	case f.status != 0:
-		refuseToken(w, f.status, "server_error", "cannot serve "+given)
+		refuseToken(w, f.status, f.code, "cannot serve "+given)
 		return
 	case f.postOnly && basic:
 		refuseToken(w, http.StatusUnauthorized, "invalid_client", "use the form")
@@ -523,8 +524,12 @@ func TestUpstreamCheckOfOIDCUsers(t *testing.T) {
 	}
 	upstream.requests()
 
-	for _, status := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
-		upstream.set(func(f *issuer) { f.status, f.postOnly = status, false })
+	for status, code := range map[int]string{
+		http.StatusInternalServerError: "invalid_grant",
+		http.StatusBadGateway:          "server_error",
+		http.StatusServiceUnavailable:  "temporarily_unavailable",
+	} {
+		upstream.set(func(f *issuer) { f.status, f.code, f.postOnly = status, code, false })
 		before := userNamed(t, c, "olive").ResourceVersion
 		check(t, u, t0.Add(100*time.Hour))
 		if userNamed(t, c, "olive").ResourceVersion != before || stored() != "grant-a-next-next" {
@@ -558,6 +563,20 @@ func TestUpstreamCheckOfOIDCUsers(t *testing.T) {
 		t.Fatalf("stored %q, want the grant of the newer sign-in", stored())
 	}
 
+	// Another replica rotated the token meanwhile, and only the Secret shows it.
+	upstream.set(func(f *issuer) {
+		f.during = func() {
+			upstream.set(func(f *issuer) { delete(f.live, "grant-c") })
+			signIn("grant-d")
+		}
+	})
+	check(t, u, t0.Add(102*time.Hour+time.Minute))
+	requireUpstream(t, c, "olive", iamv1.ReasonVerified)
+	requireLogins(t, c, "olive", true)
+	if stored() != "grant-d" {
+		t.Fatalf("stored %q, want the newer grant", stored())
+	}
+
 	other := provider.DeepCopy()
 	other.Spec.OIDC.Issuer = "https://elsewhere.example.test"
 	if err := c.Update(ctx, other); err != nil {
@@ -573,11 +592,11 @@ func TestUpstreamCheckOfOIDCUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	upstream.set(func(f *issuer) { delete(f.live, "grant-c") })
+	upstream.set(func(f *issuer) { delete(f.live, "grant-d") })
 	check(t, u, t0.Add(104*time.Hour))
 	requireUpstream(t, c, "olive", iamv1.ReasonGrantRevoked)
 	requireLogins(t, c, "olive", false)
-	if got := upstream.requests(); !slices.Equal(got, []string{"grant-c"}) {
+	if got := upstream.requests(); !slices.Equal(got, []string{"grant-d"}) {
 		t.Fatalf("a refused grant is asked once, got %v", got)
 	}
 	if exists(t, c, "olive-upstream", &corev1.Secret{}) || !exists(t, c, "token-olive", &iamv1.APIToken{}) {
@@ -608,5 +627,84 @@ func TestRunChecksUpstreamAccounts(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func oidcFixture(t *testing.T, c client.Client, upstream *issuer, names ...string) iamv1.IdentityProvider {
+	t.Helper()
+	provider := &iamv1.IdentityProvider{
+		ObjectMeta: objectMeta("corp-oidc"),
+		Spec:       iamv1.IdentityProviderSpec{Type: iamv1.IdentityProviderTypeOIDC, OIDC: &iamv1.OIDCProvider{Issuer: upstream.server.URL, ClientID: "bedrock"}},
+	}
+	create(t, c, provider)
+	for _, name := range names {
+		create(t, c, federated(name, "corp-oidc"), apiTokenOf(name))
+		upstream.set(func(f *issuer) { f.live["grant-"+name] = "subject-" + name })
+		if err := methods.KeepUpstreamGrant(context.Background(), c, userNamed(t, c, name), *provider.Spec.OIDC, "grant-"+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return *provider
+}
+
+func testUpstream(c client.Client) *Upstream {
+	return &Upstream{Client: c, Clock: time.Now, RelyingParty: methods.DefaultRelyingParties(
+		func([]byte) *http.Client { return http.DefaultClient },
+		func(context.Context, iamv1.IdentityProvider) (string, error) { return "client-secret-value", nil },
+	)}
+}
+
+func TestUpstreamCheckGivesUpOnAProviderThatRefusesTheClient(t *testing.T) {
+	c, _ := startTestEnv(t)
+	upstream := newIssuer(t)
+	oidcFixture(t, c, upstream, "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8")
+	upstream.set(func(f *issuer) { f.status, f.code = http.StatusUnauthorized, "invalid_client" })
+
+	check(t, testUpstream(c), t0)
+	// The first user is tried with the secret in the header and in the form.
+	if got := upstream.requests(); len(got) != maxUnreachable+1 {
+		t.Fatalf("%d requests with a refused client, want %d", len(got), maxUnreachable+1)
+	}
+}
+
+func TestTheLeaseStaysUntilARotationIsStored(t *testing.T) {
+	c, cfg := startTestEnv(t)
+	upstream := newIssuer(t)
+	provider := oidcFixture(t, c, upstream, "olive")
+	entered, answer := make(chan struct{}), make(chan struct{})
+	upstream.set(func(f *issuer) {
+		f.during = func() {
+			close(entered)
+			<-answer
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, c, "replica-a", time.Minute, testUpstream(c)) }()
+	select {
+	case <-entered:
+	case <-time.After(time.Minute):
+		t.Fatal("the leader never asked the provider")
+	}
+	cancel()
+	time.Sleep(2 * time.Second)
+	if got := holder(c); got != "replica-a" {
+		close(answer)
+		t.Fatalf("the lease went to %q while the old leader still rotates", got)
+	}
+	close(answer)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var stored corev1.Secret
+	if err := c.Get(context.Background(), objectKey("olive-upstream"), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if got := methods.UpstreamRefreshToken(stored, userNamed(t, c, "olive"), *provider.Spec.OIDC); got != "grant-olive-next" {
+		t.Fatalf("the rotated token was lost: %q", got)
+	}
+	if got := holder(c); got != "" {
+		t.Fatalf("the lease must be released at the end, holder %q", got)
 	}
 }

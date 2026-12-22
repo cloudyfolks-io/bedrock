@@ -35,6 +35,17 @@ func Run(ctx context.Context, cfg *rest.Config, c client.Client, identity string
 		Client:     clientset.CoordinationV1(),
 		LockConfig: resourcelock.ResourceLockConfig{Identity: identity},
 	}
+	// The elector releases the lease when it stops, so it stops only after a
+	// rotation in flight is stored. Else the next leader could spend the old
+	// refresh token again.
+	electing, stopElecting := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopElecting()
+	defer context.AfterFunc(ctx, func() {
+		if upstream != nil {
+			upstream.wait()
+		}
+		stopElecting()
+	})()
 	for ctx.Err() == nil {
 		elector, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{
 			Lock:            lock,
@@ -45,10 +56,15 @@ func Run(ctx context.Context, cfg *rest.Config, c client.Client, identity string
 			Name:            LeaseName,
 			Callbacks: leaderelection.LeaderCallbacks{
 				OnStartedLeading: func(leading context.Context) {
+					// The work ends with the lead or with ctx. The lead itself
+					// outlasts ctx until the work in flight is done.
+					working, stop := context.WithCancel(ctx)
+					defer stop()
+					defer context.AfterFunc(leading, stop)()
 					if upstream != nil {
-						go upstream.run(leading)
+						go upstream.run(working)
 					}
-					lead(leading, c, interval)
+					lead(working, c, interval)
 				},
 				OnStoppedLeading: func() {},
 			},
@@ -56,7 +72,7 @@ func Run(ctx context.Context, cfg *rest.Config, c client.Client, identity string
 		if err != nil {
 			return err
 		}
-		elector.Run(ctx)
+		elector.Run(electing)
 	}
 	if upstream != nil {
 		upstream.wait()

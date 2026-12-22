@@ -129,19 +129,19 @@ func RunAuthnServe(ctx context.Context, args []string, deps AuthnDeps, stdout, s
 		return fail(stderr, err)
 	}
 	upstream := &housekeeping.Upstream{Client: checker, Dial: methods.DialLDAP, RelyingParty: server.RelyingParties(checker), Clock: time.Now}
+	working, stopWork := context.WithCancel(ctx)
+	defer stopWork()
 	background := make(chan error, 1)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		background <- housekeeping.Run(ctx, tuned, c, podIdentity(), housekeepingEvery, upstream)
+		background <- housekeeping.Run(working, tuned, c, podIdentity(), housekeepingEvery, upstream)
 	}()
 	fmt.Fprintf(stdout, "authn serving on %s\n", listener.Addr())
 	code := serveTLS(ctx, listener, handler, certificate, background, stderr)
 	// A rotation in flight stores its token before the process ends.
-	select {
-	case <-stopped:
-	case <-time.After(drainTimeout):
-	}
+	stopWork()
+	<-stopped
 	return code
 }
 
