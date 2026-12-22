@@ -209,7 +209,7 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	// under its data directory and keeps /var/lib/kubelet, with the kubelet
 	// serving certificate of the old cluster CA: on a new cluster the API
 	// server then refuses that kubelet for logs, exec and metrics.
-	resetArgs := []string{"reset"}
+	resetArgs := []string{"reset", "--data-dir", hostpaths.K0sDataDir}
 	if o.kubeletDir != "" {
 		resetArgs = append(resetArgs, "--kubelet-root-dir", o.kubeletDir)
 	}
