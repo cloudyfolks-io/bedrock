@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
@@ -654,16 +655,206 @@ func testUpstream(c client.Client) *Upstream {
 	)}
 }
 
-func TestUpstreamCheckGivesUpOnAProviderThatRefusesTheClient(t *testing.T) {
+func TestUpstreamCheckGivesUpOnAProviderThatDoesNotServe(t *testing.T) {
 	c, _ := startTestEnv(t)
 	upstream := newIssuer(t)
 	oidcFixture(t, c, upstream, "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8")
-	upstream.set(func(f *issuer) { f.status, f.code = http.StatusUnauthorized, "invalid_client" })
+	// Users without a stored grant stand between the others and say nothing
+	// about the provider.
+	for _, name := range []string{"a0", "a11", "a31", "a41"} {
+		create(t, c, federated(name, "corp-oidc"), apiTokenOf(name))
+	}
+	cases := []struct {
+		status   int
+		code     string
+		requests int
+	}{
+		// The first user is tried with the secret in the header and in the form.
+		{http.StatusUnauthorized, "invalid_client", maxUnreachable + 1},
+		{http.StatusInternalServerError, "server_error", maxUnreachable},
+		{http.StatusInternalServerError, "invalid_grant", maxUnreachable},
+		{http.StatusNotImplemented, "", maxUnreachable},
+		{http.StatusTooManyRequests, "", maxUnreachable},
+		{http.StatusForbidden, "", maxUnreachable},
+		{http.StatusNotFound, "", maxUnreachable},
+		// An OAuth error is about one user.
+		{http.StatusBadRequest, "invalid_request", 8},
+		{http.StatusForbidden, "access_denied", 8},
+	}
+	for _, tc := range cases {
+		upstream.set(func(f *issuer) { f.status, f.code = tc.status, tc.code })
+		check(t, testUpstream(c), t0)
+		if got := upstream.requests(); len(got) != tc.requests {
+			t.Errorf("%d %q: %d requests, want %d", tc.status, tc.code, len(got), tc.requests)
+		}
+	}
+}
 
-	check(t, testUpstream(c), t0)
-	// The first user is tried with the secret in the header and in the form.
-	if got := upstream.requests(); len(got) != maxUnreachable+1 {
-		t.Fatalf("%d requests with a refused client, want %d", len(got), maxUnreachable+1)
+// secretWrites refuses the writes of Secrets that refuse picks. rotations counts
+// the writes of a rotated token, and is 0 for any other write.
+type secretWrites struct {
+	client.Client
+	mu        sync.Mutex
+	rotations int
+	refuse    func(rotation int) bool
+}
+
+func (s *secretWrites) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if held, ok := obj.(*corev1.Secret); ok {
+		s.mu.Lock()
+		rotation := 0
+		if strings.HasSuffix(string(held.Data["refreshToken"]), "-next") {
+			s.rotations++
+			rotation = s.rotations
+		}
+		refused := s.refuse(rotation)
+		s.mu.Unlock()
+		if refused {
+			return errors.New("admission webhook denied the request")
+		}
+	}
+	return s.Client.Update(ctx, obj, opts...)
+}
+
+func storedGrant(t *testing.T, c client.Client, provider iamv1.IdentityProvider, user string) string {
+	t.Helper()
+	var held corev1.Secret
+	if err := c.Get(context.Background(), objectKey(methods.UpstreamSecretName(user)), &held); err != nil {
+		t.Fatal(err)
+	}
+	return methods.UpstreamRefreshToken(held, userNamed(t, c, user), *provider.Spec.OIDC)
+}
+
+func TestNoTokenIsSpentWhileSecretsCannotBeWritten(t *testing.T) {
+	c, _ := startTestEnv(t)
+	upstream := newIssuer(t)
+	oidcFixture(t, c, upstream, "a1", "a2", "a3")
+	u := testUpstream(&secretWrites{Client: c, refuse: func(int) bool { return true }})
+
+	check(t, u, t0)
+	check(t, u, t0.Add(10*time.Minute))
+	if got := upstream.requests(); len(got) != 0 {
+		t.Fatalf("tokens spent that could not be stored: %v", got)
+	}
+}
+
+func TestAFailedStoreEndsThePass(t *testing.T) {
+	c, _ := startTestEnv(t)
+	upstream := newIssuer(t)
+	oidcFixture(t, c, upstream, "a1", "a2", "a3")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	writes := &secretWrites{Client: c, refuse: func(rotation int) bool { return rotation > 0 }}
+	// The store is tried for a minute. A shorter one does for the test.
+	u := testUpstream(writes)
+	u.rotateTimeout = time.Second
+
+	if err := u.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := upstream.requests(); len(got) != 1 {
+		t.Fatalf("%d tokens spent after a failed store, want 1: %v", len(got), got)
+	}
+}
+
+func TestARotatedTokenOutlivesShortWriteFailures(t *testing.T) {
+	c, _ := startTestEnv(t)
+	upstream := newIssuer(t)
+	provider := oidcFixture(t, c, upstream, "olive")
+	u := testUpstream(&secretWrites{Client: c, refuse: func(rotation int) bool { return rotation > 0 && rotation <= 4 }})
+
+	check(t, u, t0)
+	if got := storedGrant(t, c, provider, "olive"); got != "grant-olive-next" {
+		t.Fatalf("the rotated token was lost: %q", got)
+	}
+	requireUpstream(t, c, "olive", iamv1.ReasonVerified)
+}
+
+func TestASlowProviderDelaysNoOther(t *testing.T) {
+	c, _ := startTestEnv(t)
+	upstream := newIssuer(t)
+	oidcFixture(t, c, upstream, "olive")
+	ldapProvider := &iamv1.IdentityProvider{
+		ObjectMeta: objectMeta("corp-ldap"),
+		Spec: iamv1.IdentityProviderSpec{Type: iamv1.IdentityProviderTypeLDAP, SecretRef: "bind", LDAP: &iamv1.LDAPProvider{
+			URL: "ldaps://directory.example.test", BindDN: "cn=reader", UserSearch: iamv1.LDAPUserSearch{BaseDN: "ou=people", UsernameAttribute: "uid"},
+		}},
+	}
+	bind := &corev1.Secret{ObjectMeta: objectMeta("bind"), Data: map[string][]byte{"bindPassword": []byte("reader")}}
+	create(t, c, ldapProvider, bind, federated("dave", "corp-ldap"), apiTokenOf("dave"))
+	entered, answer := make(chan struct{}), make(chan struct{})
+	upstream.set(func(f *issuer) {
+		f.during = func() {
+			close(entered)
+			<-answer
+		}
+	})
+	dir := &directory{people: map[string][]string{"dave": nil}}
+	u := testUpstream(c)
+	u.Dial = dir.dial
+	var checks sync.WaitGroup
+	release := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(func() {
+		release()
+		checks.Wait()
+	})
+	next := func() {
+		checks.Go(func() {
+			if err := u.Check(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	daveIs := func(status metav1.ConditionStatus) func() bool {
+		return func() bool {
+			condition := meta.FindStatusCondition(userNamed(t, c, "dave").Status.Conditions, iamv1.ConditionUpstreamActive)
+			return condition != nil && condition.Status == status
+		}
+	}
+
+	next()
+	<-entered
+	eventually(t, "the directory to confirm dave", daveIs(metav1.ConditionTrue))
+	dir.set(func(d *directory) { d.people = map[string][]string{} })
+	eventually(t, "the next check of the directory, while the other provider still hangs", func() bool {
+		next()
+		time.Sleep(100 * time.Millisecond)
+		return daveIs(metav1.ConditionFalse)()
+	})
+	if got := upstream.requests(); len(got) != 0 {
+		t.Fatalf("the directory was checked only after the other provider answered: %v", got)
+	}
+	release()
+	checks.Wait()
+	if got := upstream.requests(); !slices.Equal(got, []string{"grant-olive"}) {
+		t.Fatalf("one pass of a provider runs at a time, got requests %v", got)
+	}
+}
+
+func TestAPassLongerThanTheLimitIsLogged(t *testing.T) {
+	c, _ := startTestEnv(t)
+	upstream := newIssuer(t)
+	oidcFixture(t, c, upstream, "a1", "a2")
+	log := captureLog(t)
+	u := testUpstream(c)
+	const warning = "takes longer than its maxUnverified"
+
+	if err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(log.String(), warning) {
+		t.Fatalf("a short pass was called long:\n%s", log)
+	}
+	now := t0
+	u.Clock = func() time.Time {
+		now = now.Add(12 * time.Hour)
+		return now
+	}
+	if err := u.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), warning) {
+		t.Fatalf("the log says nothing of a pass of days:\n%s", log)
 	}
 }
 

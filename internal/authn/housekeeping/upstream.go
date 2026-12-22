@@ -1,6 +1,7 @@
 package housekeeping
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
@@ -31,10 +32,18 @@ const (
 	// After this many failures in a row the provider does not answer, and the
 	// rest of its users wait for the next pass.
 	maxUnreachable = 5
-	rotateTimeout  = 30 * time.Second
+	// Long enough for a restart of the API server.
+	defaultRotateTimeout = time.Minute
+	storeEvery           = time.Second
+	// annotationPass changes with the write that proves, before a pass spends a
+	// token, that the new one can be stored.
+	annotationPass = "bedrock.cloudyfolks.io/upstream-pass"
 )
 
-var errUnreachable = errors.New("the identity provider does not answer")
+var (
+	errUnreachable = errors.New("the identity provider does not answer")
+	errStore       = errors.New("the refresh token cannot be stored, no other token is spent in this pass")
+)
 
 // Upstream asks the identity providers whether the federated users who can
 // still reach the cluster are still there. It alone rotates the stored OIDC
@@ -45,7 +54,12 @@ type Upstream struct {
 	RelyingParty methods.RelyingParties
 	Clock        func() time.Time
 
-	pass      sync.Mutex
+	// rotateTimeout replaces the default in tests.
+	rotateTimeout time.Duration
+
+	mu sync.Mutex
+	// running has the pass in flight of each provider. It closes at the end.
+	running   map[string]chan struct{}
 	attempted sync.Map
 }
 
@@ -65,7 +79,7 @@ func (u *Upstream) run(ctx context.Context) {
 	ticker := time.NewTicker(checkUpstreamEvery)
 	defer ticker.Stop()
 	for {
-		if err := u.Check(ctx); err != nil && ctx.Err() == nil {
+		if err := u.start(ctx); err != nil && ctx.Err() == nil {
 			slog.ErrorContext(ctx, "check upstream accounts", "error", err)
 		}
 		select {
@@ -79,17 +93,33 @@ func (u *Upstream) run(ctx context.Context) {
 // wait returns when no pass runs, so that a rotated token is stored before the
 // process ends.
 func (u *Upstream) wait() {
-	u.pass.Lock()
-	defer u.pass.Unlock()
+	for {
+		var done chan struct{}
+		u.mu.Lock()
+		for _, done = range u.running {
+			break
+		}
+		u.mu.Unlock()
+		if done == nil {
+			return
+		}
+		<-done
+	}
 }
 
-// Check asks every provider once about its signed-in users.
+// Check asks every provider about its signed-in users and returns when no pass
+// runs.
 func (u *Upstream) Check(ctx context.Context) error {
-	u.pass.Lock()
-	defer u.pass.Unlock()
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := u.start(ctx); err != nil {
+		return err
 	}
+	u.wait()
+	return nil
+}
+
+// start begins a pass for every provider that has none in flight, so that a slow
+// provider delays no other.
+func (u *Upstream) start(ctx context.Context) error {
 	var users iamv1.UserList
 	if err := u.Client.List(ctx, &users, client.InNamespace(release.SystemNamespace)); err != nil {
 		return err
@@ -112,15 +142,35 @@ func (u *Upstream) Check(ctx context.Context) error {
 			bySource[user.Spec.Source] = append(bySource[user.Spec.Source], user)
 		}
 	}
-	var checks sync.WaitGroup
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	// Under the lock: no pass begins after wait saw none.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if u.running == nil {
+		u.running = map[string]chan struct{}{}
+	}
 	for source, group := range bySource {
+		if u.running[source] != nil {
+			continue
+		}
 		var provider *iamv1.IdentityProvider
 		if i := slices.IndexFunc(providers.Items, func(p iamv1.IdentityProvider) bool { return p.Name == source }); i >= 0 {
 			provider = &providers.Items[i]
 		}
-		checks.Go(func() { u.checkProvider(ctx, provider, group) })
+		done := make(chan struct{})
+		u.running[source] = done
+		go func() {
+			defer func() {
+				u.mu.Lock()
+				defer u.mu.Unlock()
+				delete(u.running, source)
+				close(done)
+			}()
+			u.checkProvider(ctx, provider, group)
+		}()
 	}
-	checks.Wait()
 	return nil
 }
 
@@ -158,6 +208,7 @@ func (u *Upstream) checkProvider(ctx context.Context, provider *iamv1.IdentityPr
 	slices.SortStableFunc(users, func(a, b iamv1.User) int { return u.lastAttempt(a.Name).Compare(u.lastAttempt(b.Name)) })
 	ask, done := u.probeFor(provider)
 	defer done()
+	defer u.warnSlowPass(ctx, provider, len(users), u.Clock())
 	unreachable := 0
 	for _, user := range users {
 		if ctx.Err() != nil {
@@ -165,11 +216,18 @@ func (u *Upstream) checkProvider(ctx context.Context, provider *iamv1.IdentityPr
 		}
 		u.attempted.Store(user.Name, u.Clock())
 		found, err := ask(ctx, user)
+		// A user that the provider was not asked about says nothing about it.
+		if err == nil && found.reason == "" {
+			continue
+		}
 		if err == nil {
 			err = u.apply(ctx, user, provider, found)
 		}
 		if err != nil {
 			slog.ErrorContext(ctx, "upstream check failed, nothing changes", "user", user.Name, "provider", user.Spec.Source, "error", err)
+		}
+		if errors.Is(err, errStore) {
+			return
 		}
 		if !errors.Is(err, errUnreachable) {
 			unreachable = 0
@@ -178,6 +236,18 @@ func (u *Upstream) checkProvider(ctx context.Context, provider *iamv1.IdentityPr
 		if unreachable++; unreachable == maxUnreachable {
 			return
 		}
+	}
+}
+
+// warnSlowPass tells that users go without a confirmation for longer than their
+// provider allows.
+func (u *Upstream) warnSlowPass(ctx context.Context, provider *iamv1.IdentityProvider, users int, started time.Time) {
+	if provider == nil {
+		return
+	}
+	limit, took := policy.MaxUnverified(*provider), u.Clock().Sub(started)
+	if limit > 0 && took >= limit {
+		slog.WarnContext(ctx, "a check of the provider takes longer than its maxUnverified, its users can be refused meanwhile", "provider", provider.Name, "users", users, "took", took, "maxUnverified", limit)
 	}
 }
 
@@ -230,6 +300,7 @@ func (u *Upstream) ldapProbe(provider iamv1.IdentityProvider) (probe, func()) {
 func (u *Upstream) oidcProbe(provider iamv1.IdentityProvider) probe {
 	var party rp.RelyingParty
 	style := oauth2.AuthStyleInHeader
+	writable := false
 	return func(ctx context.Context, user iamv1.User) (verdict, error) {
 		var stored corev1.Secret
 		err := u.Client.Get(ctx, objectName(methods.UpstreamSecretName(user.Name)), &stored)
@@ -250,9 +321,19 @@ func (u *Upstream) oidcProbe(provider iamv1.IdentityProvider) probe {
 			}
 			party = discovered
 		}
+		if !writable {
+			err := u.proveWritable(ctx, &stored)
+			if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+				return verdict{}, nil
+			}
+			if err != nil {
+				return verdict{}, fmt.Errorf("%w: %w", errStore, err)
+			}
+			writable = true
+		}
 		// The provider spends the old token when it answers, so the answer is
 		// read and stored even when this replica stops to lead meanwhile.
-		held, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
+		held, cancel := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(u.rotateTimeout, defaultRotateTimeout))
 		defer cancel()
 		fresh, err := refreshGrant(held, party, style, token)
 		if style == oauth2.AuthStyleInHeader && clientRefused(err) {
@@ -274,7 +355,7 @@ func (u *Upstream) oidcProbe(provider iamv1.IdentityProvider) probe {
 				return verdict{}, nil
 			}
 			if err != nil {
-				return verdict{}, fmt.Errorf("store the rotated refresh token: %w", err)
+				return verdict{}, fmt.Errorf("%w: %w", errStore, err)
 			}
 		}
 		return refreshedVerdict(held, party, provider, user, fresh)
@@ -320,23 +401,40 @@ func tokenError(err error) error {
 		return fmt.Errorf("%w: %w", errUnreachable, err)
 	}
 	answered := fmt.Errorf("the token endpoint answered %d %q", refused.Response.StatusCode, refused.ErrorCode)
-	switch refused.Response.StatusCode {
-	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return fmt.Errorf("%w: %w", errUnreachable, answered)
-	}
-	// A refused client secret fails for every user alike.
-	if clientRefused(err) {
+	status := refused.Response.StatusCode
+	// Without an OAuth error, 403 and 404 come from something in front of the
+	// endpoint. A refused client secret fails for every user alike.
+	if status >= http.StatusInternalServerError || status == http.StatusTooManyRequests || clientRefused(err) ||
+		refused.ErrorCode == "" && (status == http.StatusForbidden || status == http.StatusNotFound) {
 		return fmt.Errorf("%w: %w", errUnreachable, answered)
 	}
 	return answered
 }
 
+func (u *Upstream) proveWritable(ctx context.Context, stored *corev1.Secret) error {
+	if stored.Annotations == nil {
+		stored.Annotations = map[string]string{}
+	}
+	stored.Annotations[annotationPass] = u.Clock().UTC().Format(time.RFC3339Nano)
+	return u.Client.Update(ctx, stored, client.FieldOwner(iamv1.AuthnFieldManager))
+}
+
+// storeRotated tries for as long as ctx lasts: without the new token the
+// provider no longer knows the user.
 func (u *Upstream) storeRotated(ctx context.Context, stored corev1.Secret, token string) error {
-	retriable := func(err error) bool { return !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) }
-	return retry.OnError(retry.DefaultBackoff, retriable, func() error {
+	var failed error
+	err := wait.PollUntilContextCancel(ctx, storeEvery, true, func(ctx context.Context) (bool, error) {
 		next := methods.WithUpstreamRefreshToken(stored, token)
-		return u.Client.Update(ctx, &next, client.FieldOwner(iamv1.AuthnFieldManager))
+		failed = u.Client.Update(ctx, &next, client.FieldOwner(iamv1.AuthnFieldManager))
+		if apierrors.IsConflict(failed) || apierrors.IsNotFound(failed) {
+			return false, failed
+		}
+		return failed == nil, nil
 	})
+	if err != nil && failed != nil {
+		return failed
+	}
+	return err
 }
 
 // refreshedVerdict confirms the user, with the groups of the new ID token when
