@@ -1,4 +1,4 @@
-package cli
+package nodecmd
 
 import (
 	"bufio"
@@ -23,6 +23,7 @@ const nodeFenceUsage = `usage: bedrock node fence NAME [--confirm-powered-off] [
        bedrock node unfence NAME [--yes] [--wait 10m] [--kubeconfig FILE]`
 
 type nodeFenceOptions struct {
+	program    string
 	name       string
 	kubeconfig string
 	wait       time.Duration
@@ -42,13 +43,9 @@ type NodeFenceDeps struct {
 	Interval time.Duration
 }
 
-func defaultNodeFenceDeps() NodeFenceDeps {
-	return NodeFenceDeps{Client: newClusterClient, Now: time.Now, Who: whoAmI, Stdin: os.Stdin}
-}
-
-// whoAmI names the admin for the audit: the sudo user if there is one, and
-// the host.
-func whoAmI() string {
+// WhoAmI names the admin for the audit: the sudo user if there is one, and
+// the machine.
+func WhoAmI() string {
 	name := os.Getenv("SUDO_USER")
 	if name == "" {
 		if current, err := user.Current(); err == nil {
@@ -59,11 +56,11 @@ func whoAmI() string {
 	return strings.TrimSpace(name + "@" + host)
 }
 
-func parseNodeFenceFlags(command string, args []string, stderr io.Writer) (nodeFenceOptions, error) {
+func parseNodeFenceFlags(program, command string, args []string, stderr io.Writer) (nodeFenceOptions, error) {
 	flags := flag.NewFlagSet("node "+command, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	o := nodeFenceOptions{unfence: command == "unfence"}
-	flags.StringVar(&o.kubeconfig, "kubeconfig", "/var/lib/k0s/pki/admin.conf", "admin kubeconfig of this controller")
+	o := nodeFenceOptions{program: program, unfence: command == "unfence"}
+	kubeconfigFlag(flags, program, &o.kubeconfig)
 	flags.DurationVar(&o.wait, "wait", 10*time.Minute, "how long to follow the progress; 0 returns at once")
 	flags.BoolVar(&o.yes, "yes", false, "do not ask for confirmation")
 	if !o.unfence {
@@ -81,27 +78,20 @@ func parseNodeFenceFlags(command string, args []string, stderr io.Writer) (nodeF
 		}
 	}
 	if len(positional) != 1 {
-		fmt.Fprintln(stderr, nodeFenceUsage)
+		fmt.Fprintln(stderr, usageOf(program, nodeFenceUsage))
 		return o, errors.New("one host name is required")
 	}
 	o.name = strings.ToLower(positional[0])
 	return o, nil
 }
 
-func nodeFenceCommand(ctx context.Context, command string, args []string, stdout, stderr io.Writer) int {
-	o, err := parseNodeFenceFlags(command, args, stderr)
-	if err != nil {
-		return 2
-	}
-	return RunNodeFence(ctx, o, defaultNodeFenceDeps(), stdout, stderr)
-}
-
 // RunNodeFence writes the fence or unfence request on the Host and follows
 // the fencing status. The operator does the work.
 func RunNodeFence(ctx context.Context, o nodeFenceOptions, deps NodeFenceDeps, stdout, stderr io.Writer) int {
+	program := programOr(o.program)
 	c, err := deps.Client(o.kubeconfig)
 	if err != nil {
-		return fail(stderr, fmt.Errorf("run this on a controller with the admin kubeconfig: %w", err))
+		return fail(stderr, clientError(program, err))
 	}
 	var host v1alpha1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: o.name}, &host); err != nil {
@@ -127,18 +117,18 @@ func RunNodeFence(ctx context.Context, o nodeFenceOptions, deps NodeFenceDeps, s
 		annotations = map[string]string{v1alpha1.AnnotationUnfence: now}
 		prompt = fmt.Sprintf("Release %s although it did not report a new boot ID? Its Ceph blocklist and its out-of-service taint go, and pods start on it again. Do this only when you know that nothing of its old VMs and pods runs on it (it was restarted, or you stopped them). Type the host name to confirm: ", o.name)
 	case ready:
-		return fail(stderr, fmt.Errorf("%s is Ready: fencing is for a dead host. To take a working host out of service, drain it or use bedrock node remove", o.name))
+		return fail(stderr, fmt.Errorf("%s is Ready: fencing is for a dead host. To take a working host out of service, drain it or use %s node remove", o.name, program))
 	case o.confirmOff:
 		annotations = map[string]string{v1alpha1.AnnotationFenceConfirmedOff: now, v1alpha1.AnnotationFenceConfirmedBy: deps.Who()}
 		prompt = fmt.Sprintf("Confirm that %s is POWERED OFF (or cut from the network and the storage) and stays so until you start it again. Bedrock then restarts its VMs and pods on other hosts. If %s still runs, two copies of a VM write the same disk and corrupt it. Type the host name to confirm: ", o.name, o.name)
 	default:
 		if host.Spec.BMC == nil {
-			return fail(stderr, fmt.Errorf("%s has no BMC (spec.bmc). Make sure that it is powered off, then run bedrock node fence %s --confirm-powered-off", o.name, o.name))
+			return fail(stderr, fmt.Errorf("%s has no BMC (spec.bmc). Make sure that it is powered off, then run %s node fence %s --confirm-powered-off", o.name, program, o.name))
 		}
 		annotations = map[string]string{v1alpha1.AnnotationFenceRequested: now}
 		prompt = fmt.Sprintf("Power off %s now through its BMC (%s) and restart its VMs and pods on other hosts? Type the host name to confirm: ", o.name, host.Spec.BMC.Address)
 	}
-	if !o.yes && !confirmName(deps.Stdin, stdout, prompt, o.name) {
+	if !o.yes && !confirmName(ctx, deps.Stdin, stdout, prompt, o.name) {
 		fmt.Fprintln(stderr, "aborted")
 		return 1
 	}
@@ -184,10 +174,37 @@ func phaseOf(host v1alpha1.Host) string {
 	return host.Status.Fencing.Phase
 }
 
-func confirmName(stdin io.Reader, stdout io.Writer, prompt, name string) bool {
+// confirmName reads the answer in a goroutine: a signal ends ctx, it does
+// not end a read from the terminal.
+func confirmName(ctx context.Context, stdin io.Reader, stdout io.Writer, prompt, name string) bool {
 	fmt.Fprint(stdout, prompt)
-	line, _ := bufio.NewReader(stdin).ReadString('\n')
-	return strings.TrimSpace(line) == name
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(stdin).ReadString('\n')
+		answer <- line
+	}()
+	select {
+	case line := <-answer:
+		return strings.TrimSpace(line) == name
+	case <-ctx.Done():
+		fmt.Fprintln(stdout)
+		return false
+	}
+}
+
+// ended tells why a follow loop stopped.
+func ended(ctx context.Context, timeout time.Duration) string {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return "when you interrupted"
+	}
+	return "after " + timeout.String()
+}
+
+func clientError(program string, err error) error {
+	if program == hostProgram {
+		return fmt.Errorf("run this on a controller with the admin kubeconfig: %w", err)
+	}
+	return fmt.Errorf("check --kubeconfig and --context, or sign in with %s login: %w", program, err)
 }
 
 func followFence(ctx context.Context, c client.Client, o nodeFenceOptions, deps NodeFenceDeps, stdout, stderr io.Writer) int {
@@ -224,7 +241,7 @@ func followFence(ctx context.Context, c client.Client, o nodeFenceOptions, deps 
 		}
 		select {
 		case <-ctx.Done():
-			return fail(stderr, fmt.Errorf("still %q after %s; the operator goes on. Follow it with kubectl get host %s -o yaml", phase, o.wait, o.name))
+			return fail(stderr, fmt.Errorf("still %q %s; the operator goes on. Follow it with kubectl get host %s -o yaml", phase, ended(ctx, o.wait), o.name))
 		case <-time.After(interval):
 		}
 	}

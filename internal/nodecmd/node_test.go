@@ -1,4 +1,4 @@
-package cli
+package nodecmd
 
 import (
 	"bytes"
@@ -16,7 +16,9 @@ import (
 
 func nodeDeps(removed *[]string, removeErr error) NodeRemoveDeps {
 	return NodeRemoveDeps{
-		Env: func(nodeRemoveOptions, func(string)) (operator.RemoveEnv, error) { return operator.RemoveEnv{}, nil },
+		Env: func(string, time.Duration, func(string)) (operator.RemoveEnv, error) {
+			return operator.RemoveEnv{}, nil
+		},
 		Remove: func(_ context.Context, _ operator.RemoveEnv, name string) error {
 			*removed = append(*removed, name)
 			return removeErr
@@ -27,21 +29,15 @@ func nodeDeps(removed *[]string, removeErr error) NodeRemoveDeps {
 	}
 }
 
-func TestNodeCommandIsRegistered(t *testing.T) {
-	if _, ok := Commands()["node"]; !ok {
-		t.Fatal("Commands() must hold node")
-	}
-}
-
 func TestParseNodeRemoveFlagsTakesTheNameAnywhere(t *testing.T) {
-	o, err := parseNodeRemoveFlags([]string{"N3", "--yes", "--timeout", "1h"}, io.Discard)
+	o, err := parseNodeRemoveFlags("", []string{"N3", "--yes", "--timeout", "1h"}, io.Discard)
 	if err != nil || o.name != "n3" || !o.yes || o.timeout != time.Hour {
 		t.Fatalf("options %+v err %v", o, err)
 	}
-	if _, err := parseNodeRemoveFlags([]string{"--yes"}, io.Discard); err == nil {
+	if _, err := parseNodeRemoveFlags("", []string{"--yes"}, io.Discard); err == nil {
 		t.Fatal("a missing name must fail")
 	}
-	if _, err := parseNodeRemoveFlags([]string{"a", "b"}, io.Discard); err == nil {
+	if _, err := parseNodeRemoveFlags("", []string{"a", "b"}, io.Discard); err == nil {
 		t.Fatal("two names must fail")
 	}
 }
@@ -109,5 +105,42 @@ func TestNodeRemoveErrorBeforeTheStartDoesNotSuggestContinuing(t *testing.T) {
 	code := RunNodeRemove(context.Background(), nodeRemoveOptions{name: "n3", yes: true, timeout: time.Minute}, nodeDeps(&removed, errors.New("ceph status: no mon")), io.Discard, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "ceph status: no mon") || strings.Contains(stderr.String(), "again to continue") {
 		t.Fatalf("code %d stderr %q", code, stderr.String())
+	}
+}
+
+func TestPluginNodeCommandNamesItselfAndNeedsNoController(t *testing.T) {
+	var removed []string
+	deps := nodeDeps(&removed, errors.New("boom"))
+	deps.Stat, deps.Hostname = nil, nil
+	var program string
+	remove := deps.Remove
+	deps.Remove = func(ctx context.Context, env operator.RemoveEnv, name string) error {
+		program = env.Program
+		return remove(ctx, env, name)
+	}
+	var stderr bytes.Buffer
+	command := Command{Program: "kubectl bedrock", Remove: deps}
+	if code := command.Run(context.Background(), []string{"remove", "n1", "--yes"}, io.Discard, &stderr); code != 1 || len(removed) != 1 || program != "kubectl bedrock" {
+		t.Fatalf("code %d removed %v program %q stderr %q", code, removed, program, stderr.String())
+	}
+	stderr.Reset()
+	command.Run(context.Background(), []string{"remove", "n1", "--dead", "--yes"}, io.Discard, &stderr)
+	if !strings.Contains(stderr.String(), "run kubectl bedrock node remove n1 --dead --confirm-powered-off") {
+		t.Fatalf("stderr %q", stderr.String())
+	}
+	stderr.Reset()
+	command.Run(context.Background(), []string{"bogus"}, io.Discard, &stderr)
+	if !strings.Contains(stderr.String(), "kubectl bedrock node remove NAME") || !strings.Contains(stderr.String(), "kubectl bedrock node fence NAME") {
+		t.Fatalf("usage %q", stderr.String())
+	}
+}
+
+func TestConfirmationEndsOnAnInterrupt(t *testing.T) {
+	stdin, writer := io.Pipe()
+	defer writer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if confirmName(ctx, stdin, io.Discard, "? ", "n1") {
+		t.Fatal("an interrupted question must not confirm")
 	}
 }
