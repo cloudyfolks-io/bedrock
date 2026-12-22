@@ -147,6 +147,9 @@ func setupControllers(mgr ctrl.Manager, cfg *rest.Config, bundle release.Bundle)
 	if err := mgr.Add(&network.OVNTLSRenewer{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Exec: network.ExecFunc(exec), Now: time.Now, Release: bundle.Spec.Version}); err != nil {
 		return err
 	}
+	if err := mgr.Add(&OldImages{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Bundle: bundle, Now: time.Now}); err != nil {
+		return err
+	}
 	if err := mgr.Add(&ShutdownPodCollector{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}); err != nil {
 		return err
 	}

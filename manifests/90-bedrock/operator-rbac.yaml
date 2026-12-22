@@ -19,6 +19,23 @@ rules:
   - update
   - watch
 - apiGroups:
+  - aaq.kubevirt.io
+  resources:
+  - aaqjobqueueconfigs
+  - aaqs
+  - applicationawareappliedclusterresourcequotas
+  - applicationawareclusterresourcequotas
+  - applicationawareresourcequotas
+  verbs:
+  - list
+- apiGroups:
+  - acme.cert-manager.io
+  resources:
+  - challenges
+  - orders
+  verbs:
+  - list
+- apiGroups:
   - admissionregistration.k8s.io
   resources:
   - mutatingwebhookconfigurations
@@ -132,6 +149,13 @@ rules:
   - patch
   - watch
 - apiGroups:
+  - backup.kubevirt.io
+  resources:
+  - virtualmachinebackups
+  - virtualmachinebackuptrackers
+  verbs:
+  - list
+- apiGroups:
   - barmancloud.cnpg.io
   resources:
   - objectstores
@@ -143,6 +167,12 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - barmancloud.cnpg.io
+  resources:
+  - objectstores
+  verbs:
+  - list
 - apiGroups:
   - batch
   resources:
@@ -294,6 +324,14 @@ rules:
   verbs:
   - update
 - apiGroups:
+  - bootstrap.cluster.x-k8s.io
+  resources:
+  - k0scontrollerconfigs
+  - k0sworkerconfigs
+  - k0sworkerconfigtemplates
+  verbs:
+  - list
+- apiGroups:
   - cdi.kubevirt.io
   resources:
   - cdis
@@ -325,6 +363,23 @@ rules:
   - delete
   - list
 - apiGroups:
+  - cdi.kubevirt.io
+  resources:
+  - cdiconfigs
+  - cdis
+  - dataimportcrons
+  - datasources
+  - datavolumes
+  - objecttransfers
+  - openstackvolumepopulators
+  - ovirtvolumepopulators
+  - storageprofiles
+  - volumeclonesources
+  - volumeimportsources
+  - volumeuploadsources
+  verbs:
+  - list
+- apiGroups:
   - ceph.rook.io
   resources:
   - cephblockpools
@@ -350,6 +405,30 @@ rules:
   - list
   - watch
 - apiGroups:
+  - ceph.rook.io
+  resources:
+  - cephblockpoolradosnamespaces
+  - cephblockpools
+  - cephbucketnotifications
+  - cephbuckettopics
+  - cephclients
+  - cephclusters
+  - cephcosidrivers
+  - cephfilesystemmirrors
+  - cephfilesystems
+  - cephfilesystemsubvolumegroups
+  - cephnfses
+  - cephnvmeofgateways
+  - cephobjectrealms
+  - cephobjectstoreaccounts
+  - cephobjectstores
+  - cephobjectstoreusers
+  - cephobjectzonegroups
+  - cephobjectzones
+  - cephrbdmirrors
+  verbs:
+  - list
+- apiGroups:
   - cert-manager.io
   resources:
   - certificates
@@ -363,6 +442,30 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - cert-manager.io
+  resources:
+  - certificaterequests
+  - certificates
+  - clusterissuers
+  - issuers
+  verbs:
+  - list
+- apiGroups:
+  - clone.kubevirt.io
+  resources:
+  - virtualmachineclones
+  verbs:
+  - list
+- apiGroups:
+  - controlplane.cluster.x-k8s.io
+  resources:
+  - k0scontrolplanes
+  - k0scontrolplanetemplates
+  - k0smotroncontrolplanes
+  - k0smotroncontrolplanetemplates
+  verbs:
+  - list
 - apiGroups:
   - coordination.k8s.io
   resources:
@@ -384,6 +487,29 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - csi.ceph.io
+  resources:
+  - cephconnections
+  - clientprofilemappings
+  - clientprofilereplications
+  - clientprofiles
+  - drivers
+  - operatorconfigs
+  verbs:
+  - list
+- apiGroups:
+  - etcd.k0sproject.io
+  resources:
+  - etcdmembers
+  verbs:
+  - list
+- apiGroups:
+  - export.kubevirt.io
+  resources:
+  - virtualmachineexports
+  verbs:
+  - list
 - apiGroups:
   - fabric.cloudyfolks.io
   resources:
@@ -425,6 +551,72 @@ rules:
   - list
   - watch
 - apiGroups:
+  - fabric.cloudyfolks.io
+  resources:
+  - bgp-confs
+  - dns-zones
+  - ippools
+  - ips
+  - loadbalancer-pools
+  - loadbalancers
+  - ovn-dnat-rules
+  - ovn-eips
+  - ovn-fips
+  - ovn-snat-rules
+  - provider-networks
+  - router-lb-rules
+  - security-groups
+  - subnets
+  - switch-lb-rules
+  - vips
+  - vlans
+  - vpcs
+  verbs:
+  - list
+- apiGroups:
+  - forklift.cdi.kubevirt.io
+  resources:
+  - openstackvolumepopulators
+  - ovirtvolumepopulators
+  verbs:
+  - list
+- apiGroups:
+  - helm.k0sproject.io
+  resources:
+  - charts
+  verbs:
+  - list
+- apiGroups:
+  - hub.traefik.io
+  resources:
+  - accesscontrolpolicies
+  - aiservices
+  - apiauths
+  - apibundles
+  - apicatalogitems
+  - apiplans
+  - apiportalauths
+  - apiportals
+  - apiratelimits
+  - apis
+  - apiversions
+  - contentitems
+  - managedapplications
+  - managedsubscriptions
+  - uplinks
+  verbs:
+  - list
+- apiGroups:
+  - infrastructure.cluster.x-k8s.io
+  resources:
+  - pooledremotemachines
+  - remoteclusters
+  - remoteclustertemplates
+  - remotemachines
+  - remotemachinetemplates
+  verbs:
+  - list
+- apiGroups:
   - instancetype.kubevirt.io
   resources:
   - virtualmachineclusterinstancetypes
@@ -432,12 +624,27 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - instancetype.kubevirt.io
+  resources:
+  - virtualmachineclusterinstancetypes
+  - virtualmachineclusterpreferences
+  - virtualmachineinstancetypes
+  - virtualmachinepreferences
+  verbs:
+  - list
+- apiGroups:
   - k0s.k0sproject.io
   resources:
   - clusterconfigs
   verbs:
   - get
   - patch
+- apiGroups:
+  - k0s.k0sproject.io
+  resources:
+  - clusterconfigs
+  verbs:
+  - list
 - apiGroups:
   - k0smotron.io
   resources:
@@ -451,6 +658,13 @@ rules:
   - patch
   - watch
 - apiGroups:
+  - k0smotron.io
+  resources:
+  - clusters
+  - jointokenrequests
+  verbs:
+  - list
+- apiGroups:
   - k8s.cni.cncf.io
   resources:
   - network-attachment-definitions
@@ -462,6 +676,12 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - k8s.cni.cncf.io
+  resources:
+  - network-attachment-definitions
+  verbs:
+  - list
 - apiGroups:
   - kubevirt.io
   resources:
@@ -521,7 +741,12 @@ rules:
 - apiGroups:
   - kubevirt.io
   resources:
+  - kubevirts
+  - virtualmachineinstancemigrations
+  - virtualmachineinstancepresets
+  - virtualmachineinstancereplicasets
   - virtualmachineinstances
+  - virtualmachines
   verbs:
   - list
 - apiGroups:
@@ -544,6 +769,12 @@ rules:
   - update
   - watch
 - apiGroups:
+  - migrations.kubevirt.io
+  resources:
+  - migrationpolicies
+  verbs:
+  - list
+- apiGroups:
   - monitoring.coreos.com
   resources:
   - alertmanagers
@@ -559,6 +790,21 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - monitoring.coreos.com
+  resources:
+  - alertmanagerconfigs
+  - alertmanagers
+  - podmonitors
+  - probes
+  - prometheusagents
+  - prometheuses
+  - prometheusrules
+  - scrapeconfigs
+  - servicemonitors
+  - thanosrulers
+  verbs:
+  - list
 - apiGroups:
   - networking.k8s.io
   resources:
@@ -601,6 +847,19 @@ rules:
   - list
   - watch
 - apiGroups:
+  - objectbucket.io
+  resources:
+  - objectbucketclaims
+  - objectbuckets
+  verbs:
+  - list
+- apiGroups:
+  - plugin.kubevirt.io
+  resources:
+  - plugins
+  verbs:
+  - list
+- apiGroups:
   - policy
   resources:
   - poddisruptionbudgets
@@ -621,6 +880,12 @@ rules:
   - delete
   - get
   - patch
+- apiGroups:
+  - pool.kubevirt.io
+  resources:
+  - virtualmachinepools
+  verbs:
+  - list
 - apiGroups:
   - postgresql.cnpg.io
   resources:
@@ -636,6 +901,22 @@ rules:
   - update
   - watch
 - apiGroups:
+  - postgresql.cnpg.io
+  resources:
+  - backups
+  - clusterimagecatalogs
+  - clusters
+  - databaseroles
+  - databases
+  - failoverquorums
+  - imagecatalogs
+  - poolers
+  - publications
+  - scheduledbackups
+  - subscriptions
+  verbs:
+  - list
+- apiGroups:
   - ps.percona.com
   resources:
   - perconaservermysqlbackups
@@ -649,6 +930,15 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - ps.percona.com
+  resources:
+  - perconaservermysqlbackups
+  - perconaservermysqlclustersets
+  - perconaservermysqlrestores
+  - perconaservermysqls
+  verbs:
+  - list
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:
@@ -700,6 +990,14 @@ rules:
   - delete
   - list
 - apiGroups:
+  - snapshot.kubevirt.io
+  resources:
+  - virtualmachinerestores
+  - virtualmachinesnapshotcontents
+  - virtualmachinesnapshots
+  verbs:
+  - list
+- apiGroups:
   - snapshot.storage.k8s.io
   resources:
   - volumesnapshots
@@ -741,6 +1039,8 @@ rules:
   - snapshot.storage.k8s.io
   resources:
   - volumesnapshotclasses
+  - volumesnapshotcontents
+  - volumesnapshots
   verbs:
   - list
 - apiGroups:
@@ -773,6 +1073,13 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - template.kubevirt.io
+  resources:
+  - virtualmachinetemplaterequests
+  - virtualmachinetemplates
+  verbs:
+  - list
+- apiGroups:
   - traefik.io
   resources:
   - ingressroutes
@@ -788,6 +1095,21 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - traefik.io
+  resources:
+  - ingressroutes
+  - ingressroutetcps
+  - ingressrouteudps
+  - middlewares
+  - middlewaretcps
+  - serverstransports
+  - serverstransporttcps
+  - tlsoptions
+  - tlsstores
+  - traefikservices
+  verbs:
+  - list
 - apiGroups:
   - velero.io
   resources:
@@ -825,7 +1147,19 @@ rules:
 - apiGroups:
   - velero.io
   resources:
+  - backuprepositories
+  - backups
+  - backupstoragelocations
+  - datadownloads
   - datauploads
+  - deletebackuprequests
+  - downloadrequests
+  - podvolumebackups
+  - podvolumerestores
+  - restores
+  - schedules
+  - serverstatusrequests
+  - volumesnapshotlocations
   verbs:
   - list
 - apiGroups:
@@ -946,6 +1280,15 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  - pods
+  - podtemplates
+  - replicationcontrollers
+  verbs:
+  - list
 - apiGroups:
   - ""
   resources:
