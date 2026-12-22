@@ -991,6 +991,62 @@ func markRunning(t *testing.T, run initRun) {
 	scriptRunning(t, run.deps.Exec.(*host.FakeExec), run.root, filepath.Join(run.root, "var", "lib", "k0s"), k0sController)
 }
 
+func TestSecondInitKeepsAnInstalledCluster(t *testing.T) {
+	run := prepareInit(t)
+	runPreparedInit(t, run)
+	ctx := context.Background()
+
+	var h platformv1.Host
+	if err := run.c.Get(ctx, client.ObjectKey{Name: "node-1"}, &h); err != nil {
+		t.Fatal(err)
+	}
+	h.Spec.Maintenance = true
+	h.Spec.Storage.Devices = append(h.Spec.Storage.Devices, "/dev/disk/by-id/added-later")
+	if err := run.c.Update(ctx, &h); err != nil {
+		t.Fatal(err)
+	}
+	var setting platformv1.Setting
+	if err := run.c.Get(ctx, client.ObjectKey{Name: "storage.replicas"}, &setting); err != nil {
+		t.Fatal(err)
+	}
+	setting.Spec.Value = "3"
+	if err := run.c.Update(ctx, &setting); err != nil {
+		t.Fatal(err)
+	}
+	var cluster platformv1.Cluster
+	if err := run.c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	cluster.Spec.Registry.Mirror = "https://mirror.example.com"
+	if err := run.c.Update(ctx, &cluster); err != nil {
+		t.Fatal(err)
+	}
+
+	// The first run made an OSD of the disk in the config.
+	e := run.deps.Exec.(*host.FakeExec)
+	delete(e.Errors, "blkid -p -o value -s TYPE /dev/sdb")
+	e.Responses["blkid -p -o value -s TYPE /dev/sdb"] = "ceph_bluestore\n"
+	markRunning(t, run)
+	out := runPreparedInit(t, run)
+
+	if strings.Contains(out, "installing release") {
+		t.Fatalf("a second init must not apply the release again, stdout %s", out)
+	}
+	var after platformv1.Host
+	if err := run.c.Get(ctx, client.ObjectKey{Name: "node-1"}, &after); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after.Spec, h.Spec) {
+		t.Fatalf("host spec %+v, want %+v", after.Spec, h.Spec)
+	}
+	if err := run.c.Get(ctx, client.ObjectKey{Name: "storage.replicas"}, &setting); err != nil || setting.Spec.Value != "3" {
+		t.Fatalf("setting %v %v", setting.Spec, err)
+	}
+	if err := run.c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil || cluster.Spec.Registry.Mirror != "https://mirror.example.com" {
+		t.Fatalf("cluster %+v %v", cluster.Spec.Registry, err)
+	}
+}
+
 func authnHostFiles(t *testing.T, root string) map[string]string {
 	t.Helper()
 	files := map[string]string{}

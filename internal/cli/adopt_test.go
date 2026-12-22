@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -605,6 +606,35 @@ func TestRunInitAdoptRerunNeedsNoKeyFileWhenTheSecretExists(t *testing.T) {
 	var endpoints corev1.ConfigMap
 	if err := run.c.Get(context.Background(), client.ObjectKey{Namespace: "rook-ceph", Name: "rook-ceph-mon-endpoints"}, &endpoints); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunInitAdoptRerunOfAnInstalledClusterWritesTheIdentity(t *testing.T) {
+	run := runRerunAdoptInit(t, func(t *testing.T, c client.Client, keyPath string) {
+		ctx := context.Background()
+		if err := client.IgnoreAlreadyExists(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph"}})); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Load(filepath.Join(filepath.Dir(keyPath), "cluster.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cluster := config.ToCluster(cfg)
+		if err := c.Create(ctx, &cluster); err != nil {
+			t.Fatal(err)
+		}
+		cluster.Status.Version = "v0.1.0-test"
+		if err := c.Status().Update(ctx, &cluster); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if run.code != 0 {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", run.code, run.out, run.errOut)
+	}
+	assertRookSecretHoldsKeyFile(t, run.c)
+	var h platformv1.Host
+	if err := run.c.Get(context.Background(), client.ObjectKey{Name: "node-1"}, &h); err != nil {
+		t.Fatalf("a missing Host must be created: %v", err)
 	}
 }
 
