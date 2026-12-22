@@ -390,63 +390,106 @@ container_lifecycle() {
   wait_gone 60 horizontalpodautoscaler scaled -n "$NS"
 }
 
-container_volume() {
+container_share_manifest() {
+  cat <<CONTAINER
+apiVersion: compute.cloudyfolks.io/v1alpha1
+kind: Container
+metadata:
+  name: $1
+spec:
+  image: $container_proof_image
+  command: ["sleep", "3600"]
+  replicas: $3
+  network:
+    subnetRef: $2
+    securityGroups: [web]
+  shares:
+    - shareRef: cdata
+      mountPath: /data
+CONTAINER
+}
+
+container_share_exec() {
+  local name=$1
+  shift
+  kubectl -n "$NS" exec "deploy/$name" -- sh -c "$*"
+}
+
+# container_share_write writes 1200 MiB, more than 1 GiB, to the share.
+container_share_write() {
+  container_share_exec share-writer "dd if=/dev/zero of=/data/big bs=1M count=1200 conv=fsync"
+}
+
+container_share_quota_checks() {
+  kubectl patch project "$PROJECT" --type merge -p '{"spec":{"quota":{"fileStorage":"1Gi"}}}'
+  # cdata holds 2 GiB, so the quota has no room for another share.
+  retry_until 60 container_share_quota_full
+  kubectl -n "$NS" apply -f - <<SHARE
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: FileShare
+metadata:
+  name: over
+spec:
+  sizeGi: 1
+SHARE
+  wait_reason 120 fileshare over Ready QuotaExceeded -n "$NS"
+  kubectl -n "$NS" delete fileshare over
+  wait_gone 60 fileshare over -n "$NS"
+}
+
+container_share_quota_full() {
+  kubectl -n "$NS" get resourcequota -o json |
+    jq -e '[.items[].status.hard["filesystem.storageclass.storage.k8s.io/requests.storage"]] | index("1Gi") != null'
+}
+
+container_share_quota_refusal() {
+  (
+    trap 'kubectl patch project "$PROJECT" --type merge -p "{\"spec\":{\"quota\":{\"fileStorage\":null}}}"' EXIT
+    container_share_quota_checks
+  )
+}
+
+container_share() {
   if ! kubectl get storageclass filesystem >/dev/null 2>&1; then
-    echo "no filesystem storage class: skipping the volume checks"
+    echo "no filesystem storage class: skipping the file share checks"
     return 0
   fi
-  kubectl -n "$NS" apply -f - <<VOLUME
+  subnet_manifest shares 10.100.32.0/24 | kubectl -n "$NS" apply -f -
+  wait_reason 120 subnet.network.cloudyfolks.io shares Ready Applied -n "$NS"
+  kubectl -n "$NS" apply -f - <<SHARE
 apiVersion: storage.cloudyfolks.io/v1alpha1
-kind: Volume
+kind: FileShare
 metadata:
   name: cdata
 spec:
   sizeGi: 1
-  storageClass: filesystem
-VOLUME
-  wait_jsonpath 180 Available -n "$NS" get volume cdata -o jsonpath='{.status.phase}'
-  kubectl -n "$NS" apply -f - <<CONTAINER
-apiVersion: compute.cloudyfolks.io/v1alpha1
-kind: Container
-metadata:
-  name: stateful
-spec:
-  image: $container_proof_image
-  command: ["sh", "-c", "echo kept >>/data/state; exec sleep 3600"]
-  network:
-    securityGroups: [web]
-  volumes:
-    - volumeRef: cdata
-      mountPath: /data
-CONTAINER
-  wait_jsonpath 300 Running -n "$NS" get container stateful -o jsonpath='{.status.phase}'
-  expect_equal Container/stateful "$(kubectl -n "$NS" get volume cdata -o jsonpath='{.status.attachedTo}')" "volume holder"
-  kubectl -n "$NS" apply -f - <<CONTAINER
-apiVersion: compute.cloudyfolks.io/v1alpha1
-kind: Container
-metadata:
-  name: rival
-spec:
-  image: $container_proof_image
-  command: ["sleep", "3600"]
-  network:
-    securityGroups: [web]
-  volumes:
-    - volumeRef: cdata
-      mountPath: /data
-CONTAINER
-  wait_reason 120 container rival Ready VolumeInUse -n "$NS"
-  kubectl -n "$NS" delete container rival
-  kubectl -n "$NS" annotate container stateful --overwrite "bedrock.cloudyfolks.io/restarted-at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  retry_until 300 container_state_kept
-  kubectl -n "$NS" delete container stateful
-  wait_gone 120 deployment stateful -n "$NS"
-  wait_jsonpath 120 "" -n "$NS" get volume cdata -o jsonpath='{.status.attachedTo}'
-  kubectl -n "$NS" get pvc cdata
-}
-
-container_state_kept() {
-  [ "$(kubectl -n "$NS" exec deploy/stateful -- cat /data/state 2>/dev/null | wc -l)" -ge 2 ]
+SHARE
+  wait_jsonpath 180 Available -n "$NS" get fileshare cdata -o jsonpath='{.status.phase}'
+  expect_equal "filesystem ReadWriteMany" "$(kubectl -n "$NS" get pvc share-cdata -o jsonpath='{.spec.storageClassName} {.spec.accessModes[0]}')" "claim of the share"
+  container_share_manifest share-writer default 1 | kubectl -n "$NS" apply -f -
+  container_share_manifest share-reader shares 3 | kubectl -n "$NS" apply -f -
+  wait_jsonpath 300 Running -n "$NS" get container share-writer -o jsonpath='{.status.phase}'
+  wait_jsonpath 300 Running -n "$NS" get container share-reader -o jsonpath='{.status.phase}'
+  container_share_exec share-writer "echo from-writer >/data/state"
+  expect_equal from-writer "$(container_share_exec share-reader "cat /data/state")" "a container in another subnet reads the share"
+  expect_equal 107 "$(container_share_exec share-reader "stat -c %g /data /data/state" | sort -u)" "group of the share and of a new file"
+  if container_share_write; then
+    echo "a write past the size of the share did not fail" >&2
+    return 1
+  fi
+  container_share_exec share-writer "rm -f /data/big"
+  kubectl -n "$NS" patch fileshare cdata --type merge -p '{"spec":{"sizeGi":2}}'
+  wait_jsonpath 180 2 -n "$NS" get fileshare cdata -o jsonpath='{.status.actualSizeGi}'
+  retry_until 120 container_share_write
+  container_share_quota_refusal
+  kubectl -n "$NS" delete fileshare cdata --wait=false
+  wait_reason 120 fileshare cdata Ready InUse -n "$NS"
+  kubectl -n "$NS" delete container share-writer share-reader
+  wait_gone 180 fileshare cdata -n "$NS"
+  wait_gone 180 pvc share-cdata -n "$NS"
+  wait_empty 120 -n "$NS" get pods -l bedrock.cloudyfolks.io/name=share-reader
+  kubectl -n "$NS" delete subnet.network.cloudyfolks.io shares
+  wait_gone 120 subnet.network.cloudyfolks.io shares -n "$NS"
 }
 
 container_lb_has_vip() {
