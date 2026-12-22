@@ -178,6 +178,7 @@ func TestPartialApplyIsStillPrunedWhenDisabled(t *testing.T) {
 	widget := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "example.test/v1", "kind": "Widget", "metadata": map[string]any{"name": "w", "namespace": "kube-system"}}}
 	bundle := testBundle
 	bundle.Addons = map[string]map[string][]*unstructured.Unstructured{"kata": {"": append(testBundle.AddonObjects("kata"), widget)}}
+	bundle.Spec.Addons = nil
 	r.Bundle = bundle
 	addHost(t, c, "w1", platformv1.RoleWorkload, boolPtr(true), true)
 	createAddon(t, c, "kata", true, "")

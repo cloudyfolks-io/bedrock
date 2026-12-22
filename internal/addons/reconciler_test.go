@@ -13,7 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -56,7 +55,7 @@ func newFixture(t *testing.T) (*Reconciler, client.Client) {
 	resetEnv(t, c)
 	t.Cleanup(func() { resetEnv(t, c) })
 	setClusterVersion(t, c, testBundle.Spec.Version)
-	return &Reconciler{Client: c, Bundle: testBundle, Interval: time.Second, ReadyInterval: time.Minute}, c
+	return &Reconciler{Client: c, Reader: c, Bundle: testBundle, Interval: time.Second, ReadyInterval: time.Minute}, c
 }
 
 func setClusterVersion(t *testing.T, c client.Client, version string) {
@@ -398,7 +397,7 @@ func TestUnknownAddonIsReported(t *testing.T) {
 
 type failingStatus struct{ client.SubResourceWriter }
 
-func (failingStatus) Apply(context.Context, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+func (failingStatus) Update(context.Context, client.Object, ...client.SubResourceUpdateOption) error {
 	return apierrors.NewInternalError(context.DeadlineExceeded)
 }
 

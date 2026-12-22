@@ -35,7 +35,10 @@ const (
 )
 
 type Reconciler struct {
-	Client        client.Client
+	Client client.Client
+	// Reader reads past the cache: a status write keeps what the live object
+	// holds.
+	Reader        client.Reader
 	Bundle        release.Bundle
 	Interval      time.Duration
 	ReadyInterval time.Duration
@@ -44,6 +47,10 @@ type Reconciler struct {
 type outcome struct {
 	ready   metav1.Condition
 	waiting bool
+	// installed is the version whose workloads are all ready.
+	installed string
+	// pruned says that the objects are gone.
+	pruned bool
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -65,9 +72,49 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	decision := Decide(input.decision)
-	result := r.act(ctx, addon, def, input, decision)
-	r.writeStatus(ctx, addon, def, input, result.ready)
+	listed := r.Bundle.AddonVersions(addon.Name)
+	choice := chooseVersion(listed, addon.Spec.Version, addon.Status.Version)
+	result := r.act(ctx, addon, def, input, decision, choice)
+	r.writeStatus(ctx, addon.Name, func(status *platformv1.AddonStatus) {
+		status.ObservedGeneration = addon.Generation
+		setCondition(status, result.ready, addon.Generation)
+		if preflight, ok := preflightCondition(def, input, addon.Generation); ok {
+			setCondition(status, preflight, addon.Generation)
+		}
+		if result.installed != "" {
+			status.Version = result.installed
+		}
+		if result.pruned && !addon.Spec.Enabled {
+			status.Version = ""
+		}
+		if !known {
+			return
+		}
+		status.AvailableVersions = availableVersions(listed, status.Version)
+		// A prune can have ended what was wrong with the installed version.
+		left := chooseVersion(listed, addon.Spec.Version, status.Version)
+		switch {
+		case left.reason != "":
+			setCondition(status, versionCurrent(metav1.ConditionFalse, left.reason, left.message), addon.Generation)
+		case result.pruned || len(listed) == 0:
+			meta.RemoveStatusCondition(&status.Conditions, ConditionVersionCurrent)
+		case decision.Action != ActionApply:
+		case status.Version == choice.target:
+			setCondition(status, versionCurrent(metav1.ConditionTrue, "Current", "version "+choice.target+" is installed"), addon.Generation)
+		default:
+			setCondition(status, versionCurrent(metav1.ConditionFalse, "Progressing", "version "+choice.target+" is not ready yet"), addon.Generation)
+		}
+	})
 	return ctrl.Result{RequeueAfter: r.requeueAfter(result)}, nil
+}
+
+func versionCurrent(status metav1.ConditionStatus, reason, message string) metav1.Condition {
+	return metav1.Condition{Type: ConditionVersionCurrent, Status: status, Reason: reason, Message: message}
+}
+
+func setCondition(status *platformv1.AddonStatus, condition metav1.Condition, generation int64) {
+	condition.ObservedGeneration = generation
+	commonv1.SetCondition(&status.Conditions, condition)
 }
 
 type gathered struct {
@@ -140,10 +187,10 @@ func (r *Reconciler) gather(ctx context.Context, addon platformv1.Addon, def Def
 	return input, nil
 }
 
-func (r *Reconciler) act(ctx context.Context, addon platformv1.Addon, def Definition, input gathered, decision Decision) outcome {
+func (r *Reconciler) act(ctx context.Context, addon platformv1.Addon, def Definition, input gathered, decision Decision, choice versionChoice) outcome {
 	switch decision.Action {
 	case ActionApply:
-		return r.apply(ctx, def, input)
+		return r.apply(ctx, def, input, choice)
 	case ActionPrune:
 		return r.prune(ctx, addon.Name, decision)
 	}
@@ -154,8 +201,11 @@ func notReady(reason, message string) metav1.Condition {
 	return metav1.Condition{Type: conditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message}
 }
 
-func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered) outcome {
-	objects, ok := r.Bundle.Addons[def.Name][""]
+func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, choice versionChoice) outcome {
+	if choice.hold {
+		return outcome{ready: notReady(choice.reason, choice.message)}
+	}
+	objects, ok := r.Bundle.Addons[def.Name][choice.target]
 	if !ok {
 		return outcome{ready: notReady("RenderFailed", "the release has no manifests for addon "+def.Name)}
 	}
@@ -197,7 +247,7 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered) 
 	if pending := r.pendingWorkloads(ctx, rendered); len(pending) > 0 {
 		return outcome{ready: notReady("Progressing", strings.Join(pending, "; "))}
 	}
-	return outcome{ready: metav1.Condition{Type: conditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: "all workloads are ready"}}
+	return outcome{ready: metav1.Condition{Type: conditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: "all workloads are ready"}, installed: choice.target}
 }
 
 func applyReason(err error) string {
@@ -251,7 +301,7 @@ func (r *Reconciler) prune(ctx context.Context, addon string, decision Decision)
 	case !done:
 		return outcome{ready: notReady("Pruning", "waiting for pods: "+strings.Join(waiting, ", ")), waiting: true}
 	}
-	return outcome{ready: notReady(decision.Reason, decision.Message)}
+	return outcome{ready: notReady(decision.Reason, decision.Message), pruned: true}
 }
 
 func (r *Reconciler) pruneOnce(ctx context.Context, addon string) (bool, []string, error) {
@@ -275,8 +325,10 @@ func (r *Reconciler) finalize(ctx context.Context, addon platformv1.Addon) (ctrl
 		return ctrl.Result{}, err
 	}
 	if !done {
-		def, _ := Lookup(addon.Name)
-		r.writeStatus(ctx, addon, def, gathered{}, notReady("Pruning", "waiting for pods: "+strings.Join(waiting, ", ")))
+		r.writeStatus(ctx, addon.Name, func(status *platformv1.AddonStatus) {
+			status.ObservedGeneration = addon.Generation
+			setCondition(status, notReady("Pruning", "waiting for pods: "+strings.Join(waiting, ", ")), addon.Generation)
+		})
 		return ctrl.Result{RequeueAfter: pruneInterval}, nil
 	}
 	return ctrl.Result{}, r.removeFinalizer(ctx, addon.Name)
@@ -303,20 +355,19 @@ func (r *Reconciler) updateFinalizers(ctx context.Context, name string, change f
 	})
 }
 
-func (r *Reconciler) writeStatus(ctx context.Context, addon platformv1.Addon, def Definition, input gathered, ready metav1.Condition) {
-	conditions := addon.Status.Conditions
-	ready.ObservedGeneration = addon.Generation
-	commonv1.SetCondition(&conditions, ready)
-	if preflight, ok := preflightCondition(def, input, addon.Generation); ok {
-		commonv1.SetCondition(&conditions, preflight)
-	}
-	status := &platformv1.Addon{
-		TypeMeta:   metav1.TypeMeta{APIVersion: platformv1.GroupVersion.String(), Kind: "Addon"},
-		ObjectMeta: metav1.ObjectMeta{Name: addon.Name},
-		Status:     platformv1.AddonStatus{CommonStatus: commonv1.CommonStatus{ObservedGeneration: addon.Generation, Conditions: conditions}},
-	}
-	if err := ssa.ApplyStatus(ctx, r.Client, status, platformv1.AddonsFieldManager); err != nil && !apierrors.IsNotFound(err) {
-		log.FromContext(ctx).Error(err, "write addon status", "addon", addon.Name)
+// writeStatus changes the fields that this controller owns and keeps the rest,
+// such as the conditions of other writers.
+func (r *Reconciler) writeStatus(ctx context.Context, name string, change func(*platformv1.AddonStatus)) {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var current platformv1.Addon
+		if err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, &current); err != nil {
+			return err
+		}
+		change(&current.Status)
+		return r.Client.Status().Update(ctx, &current, client.FieldOwner(platformv1.AddonsFieldManager))
+	})
+	if err != nil && !apierrors.IsNotFound(err) {
+		log.FromContext(ctx).Error(err, "write addon status", "addon", name)
 	}
 }
 

@@ -18,6 +18,9 @@ spec:
     - jsonPath: .spec.enabled
       name: Enabled
       type: boolean
+    - jsonPath: .status.version
+      name: Version
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
@@ -56,12 +59,23 @@ spec:
                 description: Settings of the addon.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
+              version:
+                description: |-
+                  The version of the addon, the minor line of its upstream release such as
+                  1.21. Empty keeps the installed version, or installs the newest one.
+                maxLength: 32
+                type: string
             required:
             - enabled
             type: object
           status:
             description: The state of an addon.
             properties:
+              availableVersions:
+                description: What spec.version may be set to now.
+                items:
+                  type: string
+                type: array
               conditions:
                 description: The conditions of the object, such as Ready.
                 items:
@@ -126,6 +140,9 @@ spec:
                 description: The generation of the object that this status describes.
                 format: int64
                 type: integer
+              version:
+                description: The installed version.
+                type: string
             type: object
         required:
         - spec

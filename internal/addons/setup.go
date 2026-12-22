@@ -9,7 +9,7 @@ import (
 )
 
 func SetupWithManager(mgr ctrl.Manager, bundle release.Bundle) error {
-	reconciler := &Reconciler{Client: mgr.GetClient(), Bundle: bundle, Interval: DefaultInterval, ReadyInterval: DefaultReadyInterval}
+	reconciler := &Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Bundle: bundle, Interval: DefaultInterval, ReadyInterval: DefaultReadyInterval}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err
 	}
