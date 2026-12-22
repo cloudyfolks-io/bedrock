@@ -119,6 +119,13 @@ type IdentityProviderSpec struct {
 	// Whether sign-in with the provider is off.
 	// +optional
 	Disabled bool `json:"disabled,omitempty"`
+	// How long a user keeps access while the provider does not confirm the
+	// account. 0s sets no limit.
+	// +optional
+	// +kubebuilder:default="24h"
+	// +kubebuilder:validation:MaxLength=32
+	// +kubebuilder:validation:XValidation:rule="duration(self) == duration('0s') || duration(self) >= duration('30m')",message="maxUnverified is 0s for no limit, or at least 30m"
+	MaxUnverified string `json:"maxUnverified,omitempty"`
 }
 
 // The state of an identity provider.

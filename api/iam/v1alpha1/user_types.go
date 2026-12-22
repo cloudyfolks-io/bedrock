@@ -11,6 +11,16 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
+const (
+	// Whether the identity provider of a user still has the account.
+	ConditionUpstreamActive = "UpstreamActive"
+
+	ReasonVerified           = "Verified"
+	ReasonNotFoundAtProvider = "NotFoundAtProvider"
+	ReasonGrantRevoked       = "GrantRevoked"
+	ReasonProviderDisabled   = "ProviderDisabled"
+)
+
 // The account data of a user.
 type UserSpec struct {
 	// The sign-in name.
@@ -70,6 +80,10 @@ type UserStatus struct {
 	// The ID of the user at the identity provider.
 	// +optional
 	UpstreamSubject string `json:"upstreamSubject,omitempty"`
+	// When the identity provider last confirmed the account. It can be up to
+	// an hour behind.
+	// +optional
+	UpstreamVerifiedAt *metav1.Time `json:"upstreamVerifiedAt,omitempty"`
 }
 
 // A user account.

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 
 	"github.com/zitadel/oidc/v3/pkg/oidc"
@@ -16,6 +17,10 @@ import (
 )
 
 var ErrUserDisabled = errors.New("user is disabled")
+
+// ErrUpstreamInactive is also an ErrUserDisabled: the user is blocked until its
+// identity provider confirms it again.
+var ErrUpstreamInactive = fmt.Errorf("%w: its identity provider does not confirm it", ErrUserDisabled)
 
 type sessionRequest interface {
 	sessionID() string
@@ -63,6 +68,13 @@ func (s *Store) Subject(ctx context.Context, name string) (methods.Subject, erro
 	}
 	if user.Spec.Disabled {
 		return methods.Subject{}, ErrUserDisabled
+	}
+	refused, err := policy.CheckUpstream(ctx, s.reader, user, s.clock())
+	if err != nil {
+		return methods.Subject{}, err
+	}
+	if refused {
+		return methods.Subject{}, ErrUpstreamInactive
 	}
 	groups, err := s.Groups(ctx)
 	if err != nil {

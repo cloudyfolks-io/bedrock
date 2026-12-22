@@ -135,6 +135,16 @@ spec:
                 - url
                 - userSearch
                 type: object
+              maxUnverified:
+                default: 24h
+                description: |-
+                  How long a user keeps access while the provider does not confirm the
+                  account. 0s sets no limit.
+                maxLength: 32
+                type: string
+                x-kubernetes-validations:
+                - message: maxUnverified is 0s for no limit, or at least 30m
+                  rule: duration(self) == duration('0s') || duration(self) >= duration('30m')
               oidc:
                 description: The OpenID Connect settings.
                 properties:

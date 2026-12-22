@@ -76,3 +76,7 @@ func authRequest(name string, expiresAt metav1.Time) *iamv1.AuthRequest {
 		Spec:       iamv1.AuthRequestSpec{ClientID: "bedrock-cli", RedirectURI: "http://127.0.0.1/callback", Scopes: []string{"openid"}, ResponseType: "code", ExpiresAt: expiresAt},
 	}
 }
+
+func federatedExpiry() metav1.Time {
+	return metav1.NewTime(t0.Add(365 * day))
+}

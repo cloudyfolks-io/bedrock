@@ -152,7 +152,7 @@ func TestIssue(t *testing.T) {
 				!claims.Expiry.Time().Equal(response.IssuedAt.Add(time.Minute)) {
 				t.Fatalf("unexpected token dates or ID: response expires_in=%d, claims=%+v", response.ExpiresIn, claims)
 			}
-			// Distribution v3.1.2 applies a 60-second expiration leeway.
+			// Distribution v3.1.5 applies a 60-second expiration leeway.
 			want.Time = response.IssuedAt.Add(2*time.Minute + time.Second)
 			if err := claims.ValidateWithLeeway(want, time.Minute); !errors.Is(err, jwt.ErrExpired) {
 				t.Fatalf("expected expired token; got %v", err)

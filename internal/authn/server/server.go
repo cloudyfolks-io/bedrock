@@ -142,7 +142,7 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 		methods.NewTOTP(direct, cfg.Random, issuerOf(settings)),
 		methods.NewRecovery(direct, cfg.Random),
 		methods.NewLDAP(direct, methods.DialLDAP),
-		methods.NewOIDC(direct, methods.DefaultRelyingParties(upstreamClient, providerSecret(direct))),
+		methods.NewOIDC(direct, RelyingParties(direct)),
 	)
 	provider, err := op.NewProvider(providerConfig(cryptoKey), st, op.IssuerFromHost(""), endpointOptions()...)
 	if err != nil {
@@ -388,6 +388,11 @@ func providerSecret(reader client.Reader) func(context.Context, iamv1.IdentityPr
 		}
 		return string(stored.Data["clientSecret"]), nil
 	}
+}
+
+// RelyingParties reaches the OIDC providers with their CA and client secret.
+func RelyingParties(reader client.Reader) methods.RelyingParties {
+	return methods.DefaultRelyingParties(upstreamClient, providerSecret(reader))
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {

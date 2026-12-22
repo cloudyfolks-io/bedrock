@@ -27,6 +27,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -48,9 +49,10 @@ import (
 // The test runs the shipped registry configuration on real Distribution
 // containers with an S3 store. Run it with:
 //
-//	REGTEST_REGISTRY_IMAGE=<distribution image> REGTEST_S3_IMAGE=<seaweedfs image> \
-//	REGTEST_DOCKER="sudo -n docker" go test -tags registryintegration -run Integration ./internal/registry/native
+//	REGTEST_S3_IMAGE=<seaweedfs image> REGTEST_DOCKER="sudo -n docker" \
+//	go test -tags registryintegration -run Integration ./internal/registry/native
 //
+// The registry image is the one that the addon ships.
 // It starts only containers and one network named regtest-<id>-* and removes them.
 
 const (
@@ -125,6 +127,10 @@ type integration struct {
 	images  layout.Path
 	index   v1.Hash
 	blob    v1.Hash
+
+	docker            docker
+	upstream          string
+	upstreamContainer string
 }
 
 func writeFile(t *testing.T, dir, name, body string) string {
@@ -247,9 +253,9 @@ func integrationImages(t *testing.T) (layout.Path, v1.Hash, v1.Hash) {
 
 func newIntegration(t *testing.T) *integration {
 	t.Helper()
-	registryImage, storeImage := os.Getenv("REGTEST_REGISTRY_IMAGE"), os.Getenv("REGTEST_S3_IMAGE")
-	if registryImage == "" || storeImage == "" {
-		t.Skip("set REGTEST_REGISTRY_IMAGE and REGTEST_S3_IMAGE to run against real containers")
+	storeImage := os.Getenv("REGTEST_S3_IMAGE")
+	if storeImage == "" {
+		t.Fatal("set REGTEST_S3_IMAGE to the image of the S3 store")
 	}
 	argv := strings.Fields(os.Getenv("REGTEST_DOCKER"))
 	if len(argv) == 0 {
@@ -349,8 +355,16 @@ func newIntegration(t *testing.T) *integration {
 		}
 	}
 
+	// The shipped configuration, with only the addresses of this test changed.
+	objects := rendered(t, builtAddon(t), map[string]string{
+		hostSetting: integrationHost, "registry-native.cache-upstream": integrationUpstream, "registry-native.cache-ttl": "1h",
+	})
+	containers, _, _ := unstructured.NestedSlice(named(t, objects, "Deployment", "registry").Object, "spec", "template", "spec", "containers")
+	registryImage := containers[0].(map[string]any)["image"].(string)
+
 	// An upstream without credentials stands in for a public registry.
 	upstream := d.start("upstream", 5000, registryImage)
+	i.upstream, i.upstreamContainer, i.docker = upstream, d.prefix+"-upstream", d
 	eventually(t, "upstream registry", 60*time.Second, func() error {
 		resp, err := http.Get("http://" + upstream + "/v2/")
 		if err != nil {
@@ -363,10 +377,6 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatalf("fill the upstream: %v", err)
 	}
 
-	// The shipped configuration, with only the addresses of this test changed.
-	objects := rendered(t, builtAddon(t), map[string]string{
-		hostSetting: integrationHost, "registry-native.cache-upstream": integrationUpstream, "registry-native.cache-ttl": "1h",
-	})
 	trust := writeFile(t, work, JWKSFile, string(jwks))
 	start := func(configMap string) string {
 		raw, _, _ := unstructured.NestedString(named(t, objects, "ConfigMap", configMap).Object, "data", "config.yml")
@@ -619,6 +629,38 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		}
 		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, pull, accept, nil); status != http.StatusOK {
 			t.Fatalf("the seeded image after the eviction: HTTP %d", status)
+		}
+	})
+
+	t.Run("the cache serves no blob that does not match its digest", func(t *testing.T) {
+		layer, err := random.Layer(1<<20, types.OCILayer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := layer.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		repository, err := name.NewRepository(i.upstream+"/library/tampered", name.StrictValidation, name.Insecure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := remote.WriteLayer(repository, layer, remote.WithContext(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		// Same size, other content.
+		data := "/var/lib/registry/docker/registry/v2/blobs/sha256/" + digest.Hex[:2] + "/" + digest.Hex + "/data"
+		i.docker.run("exec", i.upstreamContainer, "sh", "-c", "printf tampered | dd of="+data+" conv=notrunc")
+		cached, status := i.bearer(CacheService, readerUser, readerPassword, scope("library/tampered", "pull"))
+		if status != http.StatusOK {
+			t.Fatalf("cache token: HTTP %d", status)
+		}
+		status, _, raw := i.call(http.MethodGet, i.cache, "/v2/library/tampered/blobs/"+digest.String(), cached, nil, nil)
+		if status == http.StatusOK || bytes.Contains(raw, []byte("tampered\x00")) || len(raw) > 4096 {
+			t.Fatalf("the cache served a tampered blob: HTTP %d, %d bytes", status, len(raw))
+		}
+		if keys := i.store("cache/docker/registry/v2/blobs/sha256/" + digest.Hex[:2] + "/" + digest.Hex + "/"); len(keys) != 0 {
+			t.Fatalf("the cache kept a tampered blob: %v", keys)
 		}
 	})
 
