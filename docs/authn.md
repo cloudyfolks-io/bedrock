@@ -145,6 +145,25 @@ sets the login session cookie lifetime. The default is `12h`.
 `authn.refresh-ttl` sets the refresh token lifetime. The default is
 `720h`.
 
+An access token lives 10 minutes. `bedrock login` and the panel renew
+it with the refresh token. Each renewal checks that the user exists and
+is not disabled, and reads the groups again.
+
+A new password has these rules. They hold for the account page,
+`bedrock authn create-admin`, `bedrock authn reset-password` and
+`bedrock init`.
+
+- It has at least 12 characters. A character can take more than one byte.
+- It does not contain the username, in any case of the letters. For a
+  username that is an email address, it also does not contain the part
+  before the `@`.
+- It does not contain the part of the user's email address before the `@`.
+
+There are no rules about kinds of characters. argon2id reads the whole
+password, so there is no upper limit of its own. A request to
+`bedrock-authn` holds 64 KiB at most, and a larger one is refused. The
+rules apply when a password is set. An older password goes on working.
+
 ## Second-factor policy
 
 Bedrock requires a second sign-in factor in three cases. The Setting
@@ -303,10 +322,17 @@ kubectl --token=brk_... --server=https://api.<platform.host>:6443 get pods
 
 Set `spec.disabled: true` on a `User` to disable it. This refuses new
 logins, refresh-token requests, userinfo requests and new API tokens,
-all at once. An access token already issued keeps working until it
-expires, in one hour. A JWT access token carries its own signature and
-expiry. kube-apiserver checks only that signature and expiry. It never
-reads the `User` object to check `disabled`.
+all at once. It refuses the user's API tokens too: kube-apiserver keeps
+a webhook answer for 30 seconds. An access token already issued keeps
+working until it expires, in 10 minutes at most. A JWT access token
+carries its own signature and expiry. kube-apiserver checks only that
+signature and expiry. It never reads the `User` object to check
+`disabled`. The same holds for a user removed from a group.
+
+kube-apiserver checks a token only when a request starts. A watch, a
+`kubectl exec`, a port forward or a log stream that is already open
+goes on until it ends. The [proxy](proxy.md) closes the streams of a
+panel session.
 
 A password change on the account page revokes all of the user's API
 tokens, their other sessions and those sessions' refresh tokens. The browser
@@ -335,7 +361,8 @@ written user config runs
 `bedrock login --server <issuer> --exec-credential` for every `kubectl`
 call, plus `--ca-file <path>` when the login used one. This way,
 `kubectl` always uses a fresh access token, and nothing long-lived sits
-in the kubeconfig file itself.
+in the kubeconfig file itself. Parallel calls wait for each other, so
+they spend each refresh token once.
 
 `--write-kubeconfig=false` skips this write. This is also the default
 when you leave the flag out. When the target path is a symlink,

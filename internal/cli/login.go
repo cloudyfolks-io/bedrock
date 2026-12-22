@@ -71,6 +71,20 @@ func loadTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, cli
 	return flow(ctx, c, issuer, clientID)
 }
 
+func renewTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, clientID string, flow flowFunc) (cliauth.Tokens, error) {
+	path := cliauth.CachePath(deps.Home, issuer)
+	unlock, err := cliauth.LockCache(path)
+	if err != nil {
+		return cliauth.Tokens{}, err
+	}
+	defer unlock()
+	tokens, err := loadTokens(ctx, c, deps, issuer, clientID, flow)
+	if err != nil {
+		return cliauth.Tokens{}, err
+	}
+	return tokens, cliauth.WriteCache(path, tokens)
+}
+
 type optionalPath struct {
 	set   bool
 	value string
@@ -213,12 +227,8 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 	if *browser {
 		flow = loopbackFlow(deps)
 	}
-	tokens, err := loadTokens(ctx, client, deps, *server, *clientID, flow)
+	tokens, err := renewTokens(ctx, client, deps, *server, *clientID, flow)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if err := cliauth.WriteCache(cliauth.CachePath(deps.Home, *server), tokens); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}

@@ -1096,7 +1096,7 @@ func createAdmin(ctx context.Context, c client.Client, random io.Reader) (string
 			return "", nil
 		}
 	}
-	password, err := generatedPassword(random)
+	password, err := generatedPassword(random, admin)
 	if err != nil {
 		return "", err
 	}
@@ -1126,6 +1126,13 @@ func adminHasCredential(ctx context.Context, c client.Client, name string) (bool
 	}
 }
 
-func generatedPassword(random io.Reader) (string, error) {
-	return secret.Base62(random, generatedPasswordLength)
+// generatedPassword draws again when the random text happens to hold a short
+// user name.
+func generatedPassword(random io.Reader, user v1alpha1.User) (string, error) {
+	for {
+		password, err := secret.Base62(random, generatedPasswordLength)
+		if err != nil || methods.CheckPassword(user, password) == nil {
+			return password, err
+		}
+	}
 }

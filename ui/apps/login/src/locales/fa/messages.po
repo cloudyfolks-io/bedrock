@@ -237,3 +237,12 @@ msgstr "خروج از سیستم"
 
 msgid "account.done"
 msgstr "پایان"
+
+msgid "account.password.error.password_too_short"
+msgstr "رمز عبور باید دست‌کم ۱۲ نویسه باشد."
+
+msgid "account.password.error.password_has_username"
+msgstr "رمز عبور نباید نام کاربری را در خود داشته باشد."
+
+msgid "account.password.error.password_has_email"
+msgstr "رمز عبور نباید بخش پیش از @ در نشانی ایمیل را در خود داشته باشد."

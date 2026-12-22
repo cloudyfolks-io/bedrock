@@ -317,7 +317,7 @@ func resetPassword(ctx context.Context, c client.Client, random io.Reader, usern
 	if user.Spec.Source != "" {
 		return "", fmt.Errorf("user %s comes from %s, change the password there", username, user.Spec.Source)
 	}
-	password, err := generatedPassword(random)
+	password, err := generatedPassword(random, user)
 	if err != nil {
 		return "", err
 	}

@@ -20,7 +20,10 @@ import (
 )
 
 const (
-	accessTokenLifetime = time.Hour
+	// The API server accepts an access token until it expires and reads no
+	// User object. This lifetime is the time that a disabled user, or a user
+	// removed from a group, keeps access with a token from before.
+	accessTokenLifetime = 10 * time.Minute
 	idTokenLifetime     = time.Hour
 	audienceBedrock     = "bedrock"
 	scopeGroups         = "groups"
