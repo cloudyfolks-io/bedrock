@@ -47,7 +47,7 @@ type Bundle struct {
 }
 
 func Load(fsys fs.FS) (Bundle, error) {
-	spec, err := loadSpec(fsys)
+	spec, err := LoadSpec(fsys)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -66,7 +66,7 @@ func Load(fsys fs.FS) (Bundle, error) {
 	return Bundle{Spec: spec, Groups: groups, Images: images, Addons: addons}, nil
 }
 
-func loadSpec(fsys fs.FS) (v1alpha1.ReleaseSpec, error) {
+func LoadSpec(fsys fs.FS) (v1alpha1.ReleaseSpec, error) {
 	raw, err := fs.ReadFile(fsys, releaseFile)
 	if err != nil {
 		return v1alpha1.ReleaseSpec{}, fmt.Errorf("read %s: %w", releaseFile, err)

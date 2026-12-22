@@ -2,8 +2,8 @@
 
 This page installs Bedrock on three or more physical hosts. The first host runs
 `bedrock init`. Every other host runs `bedrock join`. The first release is a
-fresh install only: it has no upgrade path from an older release. Bedrock does
-not upgrade itself: see [Upgrade](upgrade.md).
+fresh install only: it has no upgrade path from an older release. Later releases are
+installed node by node: see [Upgrade](upgrade.md).
 
 Read the whole page before you start. The preflight of `bedrock init` and
 `bedrock join` checks the host and stops at the first fatal problem. A

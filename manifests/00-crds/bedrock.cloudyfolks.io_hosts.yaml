@@ -21,6 +21,12 @@ spec:
     - jsonPath: .spec.management.enabled
       name: Managed
       type: boolean
+    - jsonPath: .status.agentVersion
+      name: Version
+      type: string
+    - jsonPath: .status.k0sVersion
+      name: K0s
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string

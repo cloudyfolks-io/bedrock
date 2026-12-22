@@ -435,6 +435,8 @@ type HostStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Roles",type=string,JSONPath=`.spec.roles`
 // +kubebuilder:printcolumn:name="Managed",type=boolean,JSONPath=`.spec.management.enabled`
+// +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.agentVersion`
+// +kubebuilder:printcolumn:name="K0s",type=string,JSONPath=`.status.k0sVersion`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Fencing",type=string,JSONPath=`.status.fencing.phase`
 // +kubebuilder:printcolumn:name="Maintenance",type=string,JSONPath=`.status.maintenance.phase`
