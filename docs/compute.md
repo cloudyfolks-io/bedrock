@@ -292,8 +292,9 @@ From a terminal, use `kubectl bedrock console` and `kubectl bedrock vnc`
 ### Port forwards
 
 `portforward` carries one TCP connection to the VM. Each binary WebSocket
-message is a piece of the stream. `kubectl bedrock ssh` and
-`kubectl bedrock port-forward` use it. It needs a Running or Migrating VM
+message is a piece of the stream. An empty text message says that the client
+sends no more: the VM sees the end of the input, and its answer still comes.
+`kubectl bedrock ssh` and `kubectl bedrock port-forward` use it. It needs a Running or Migrating VM
 with an IPv4 address on its first network: the first of `spec.networks`, or
 the `default` Subnet without `spec.networks`.
 
@@ -318,16 +319,26 @@ The relay pod takes an address of the Subnet. It requests 10m CPU and
 
 The limits are 8 open port forwards for one user and 256 for all users,
 on each replica of the proxy. The proxy answers 429 or 503 above them.
-It sends a ping every 25 seconds and ends a connection whose client
-answers nothing for 60 seconds. It ends the connections of a panel
-session when the session ends.
+It sends a ping every 25 seconds and ends a connection whose client is
+silent for 60 seconds. The plugin also sends a pong every 20 seconds, so a
+paused output does not end a connection. The proxy ends the connections of
+a panel session when the session ends.
+
+Every 30 seconds the proxy checks the right of each open connection. It
+sends a `SubjectAccessReview` for the user and the current groups, and it
+reads whether the User is disabled. It does not use the token of the user,
+which expires after an hour. An API token is the exception: the proxy
+reviews it with the token, so a revoked token ends the connection. A review
+that fails ends nothing.
 
 The admission policy `bedrock-port-forward-relay` lets the proxy make and
 delete relay pods only. It adds the annotations
 `bedrock-port-forward-relay/user`, `.../virtual-machine` and `.../port` to
 the audit event of the API server, so the audit log says who reached which
 port of which VM. The log of the proxy says the same, with the duration
-and the number of bytes.
+and the number of bytes. It also names the user, the VM and the port of a
+refused port forward. A refused one makes no pod, so it has no such
+annotations in the audit log.
 
 ## Dedicated CPUs
 

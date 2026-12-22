@@ -137,6 +137,7 @@ These pairs are different:
 - `restart` with `POST` on `containers` uses `update`.
 
 The roles of the projects must grant these verbs.
+The proxy checks an open `portforward` again every 30 seconds and ends it when the right is gone (`docs/compute.md`).
 The handler gets the client of the proxy service account.
 The handler does no access check of its own.
 A handler that needs more rights ships a ClusterRole with the label `bedrock.cloudyfolks.io/aggregate-to-proxy: "true"`.
