@@ -100,7 +100,7 @@ func TestLegsStepInstallsGuardBeforeNetwork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"DefaultDependencies=no", "After=local-fs.target nftables.service", "Before=network-pre.target", "Wants=network-pre.target", "ExecStart=/usr/sbin/nft -f /etc/bedrock/tenant-legs.nft", "WantedBy=multi-user.target"} {
+	for _, line := range []string{"DefaultDependencies=no", "StartLimitIntervalSec=0", "After=local-fs.target nftables.service", "Before=network-pre.target", "Wants=network-pre.target", "ExecStart=/usr/sbin/nft -f /etc/bedrock/tenant-legs.nft", "WantedBy=multi-user.target"} {
 		if !strings.Contains(string(unit), line) {
 			t.Fatalf("unit lacks %q:\n%s", line, unit)
 		}
