@@ -50,16 +50,14 @@ With one or two controllers the operator refuses the maintenance of a controller
 The agent of a controller applies the CRDs and the `bedrock` group (the access rules and the operator Deployment) of the new release when all of this holds:
 
 - the controller has the release directory of its own version, which `bundle install` keeps;
-- the Cluster records an older version and no release is being applied;
-- every controller, and more than half of all Hosts, report the new `status.agentVersion` and the k0s version of the release. A host that is down counts by what it last reported.
+- the Cluster records an older version, and no release is being applied or the one being applied fails (`Degraded` is `True`);
+- every controller, and more than half of all Hosts, report the new `status.agentVersion` and the k0s version of the release and are out of maintenance. A host that is down counts by what it last reported.
 
 It does not prune, and it does not apply them again once the operator Deployment names the new image. The journal of the agent says what it waits for:
 
 ```sh
 sudo journalctl -u bedrock-agent | grep release
 ```
-
-This happens as soon as the agent of the deciding host restarts, while that host is still in maintenance. End its maintenance as usual.
 
 The new operator then applies every component group of the release ([below](#what-the-operator-does-when-its-release-changes)). The Cluster shows `Progressing` with the reason `ApplyingRelease`. Until the release is recorded, a request for maintenance is refused with "a release is being applied". `restart-k0s --without-maintenance` is not refused: do not run it meanwhile. Wait for the record:
 
@@ -84,7 +82,7 @@ Then upgrade the remaining workers.
 - `maintenance on` and `off` can be repeated.
 - A failed apply by an agent is tried again in its next loop. A group that fails in the operator is applied again, and the Cluster is `Degraded`.
 - The new operator Pod needs its image on the host that runs it: `kubectl -n bedrock-system get pods` shows a Pod that cannot pull it.
-- While a release is being applied, no agent applies another one. A newer bundle on the hosts does not replace a release whose apply does not finish.
+- A release that keeps failing is replaced by a newer one. Maintenance is refused meanwhile, so upgrade the hosts without it. If the newer release has the same k0s version, run `bundle install` and then `systemctl restart bedrock-agent` on every controller and on enough workers; k0s and the VMs keep running. With another k0s version, run `restart-k0s --without-maintenance` instead, one host at a time.
 
 There is no rollback. The way back is to [restore the control plane](runbooks/restore-control-plane.md) from the snapshot. `bundle install` refuses an older release, so on each controller put the `k0s` and `bedrock` of the old bundle back by hand, after you stop k0s and before you restore, and restart the agent:
 

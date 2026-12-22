@@ -11,6 +11,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -86,7 +87,8 @@ func (r *CoreRollout) Run(ctx context.Context, deps Deps) error {
 	if spec.Version != deps.Version || spec.K0sVersion == "" || spec.Image == "" {
 		return fmt.Errorf("%s does not describe release %s: version %q, k0s %q, image %q", dir, deps.Version, spec.Version, spec.K0sVersion, spec.Image)
 	}
-	if cluster.ReleaseBeingApplied() {
+	// A release that fails must not block the newer one that fixes it.
+	if cluster.ReleaseBeingApplied() && !meta.IsStatusConditionTrue(cluster.Status.Conditions, v1alpha1.ConditionDegraded) {
 		r.note(deps, "waits: a release is being applied")
 		return nil
 	}
@@ -148,7 +150,8 @@ func (r *CoreRollout) note(deps Deps, state string) {
 }
 
 // rolloutBlocker says why the hosts do not allow the rollout yet. An agent can
-// report the new version before k0s was restarted, so both versions count.
+// report the new version before k0s was restarted, so both versions count. A
+// host in maintenance counts once it is back: the components roll next.
 func rolloutBlocker(hosts []v1alpha1.Host, agentVersion, k0sVersion string) string {
 	var waiting []string
 	controllers, upgraded := 0, 0
@@ -158,7 +161,7 @@ func rolloutBlocker(hosts []v1alpha1.Host, agentVersion, k0sVersion string) stri
 			controllers++
 		}
 		switch {
-		case h.Status.AgentVersion == agentVersion && h.Status.K0sVersion == k0sVersion:
+		case h.Status.AgentVersion == agentVersion && h.Status.K0sVersion == k0sVersion && !h.Spec.Maintenance && h.Status.Maintenance == nil:
 			upgraded++
 		case controller:
 			waiting = append(waiting, h.Name)
@@ -169,7 +172,7 @@ func rolloutBlocker(hosts []v1alpha1.Host, agentVersion, k0sVersion string) stri
 	case controllers == 0:
 		return "no host has the control-plane role"
 	case len(waiting) > 0:
-		return "controllers not upgraded: " + strings.Join(waiting, ", ") + "; " + count
+		return "controllers not upgraded or in maintenance: " + strings.Join(waiting, ", ") + "; " + count
 	case 2*upgraded <= len(hosts):
 		return count
 	}

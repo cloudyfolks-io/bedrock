@@ -76,14 +76,22 @@ type rolloutHost struct {
 	name       string
 	controller bool
 	agent, k0s string
+	// maintenance is a phase, or "asked" before the operator wrote one.
+	maintenance string
 }
 
 func upgradedHost(name string, controller bool) rolloutHost {
-	return rolloutHost{name, controller, newRelease, newK0s}
+	return rolloutHost{name: name, controller: controller, agent: newRelease, k0s: newK0s}
+}
+
+func maintainedUpgradedHost(name string, controller bool, phase string) rolloutHost {
+	h := upgradedHost(name, controller)
+	h.maintenance = phase
+	return h
 }
 
 func oldHost(name string, controller bool) rolloutHost {
-	return rolloutHost{name, controller, oldRelease, oldK0s}
+	return rolloutHost{name: name, controller: controller, agent: oldRelease, k0s: oldK0s}
 }
 
 type rolloutFixture struct {
@@ -159,11 +167,14 @@ func newRolloutFixture(t *testing.T, recorded string, hosts ...rolloutHost) *rol
 		if h.controller {
 			roles = append(roles, v1alpha1.RoleControlPlane)
 		}
-		object := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}, Spec: v1alpha1.HostSpec{Roles: roles}}
+		object := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}, Spec: v1alpha1.HostSpec{Roles: roles, Maintenance: h.maintenance != "" && h.maintenance != v1alpha1.MaintenancePhaseLeaving}}
 		if err := k8sClient.Create(ctx, object); err != nil {
 			t.Fatal(err)
 		}
 		object.Status.AgentVersion, object.Status.K0sVersion = h.agent, h.k0s
+		if h.maintenance != "" && h.maintenance != "asked" {
+			object.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: h.maintenance, StartedAt: metav1.Now()}
+		}
 		if err := k8sClient.Status().Update(ctx, object); err != nil {
 			t.Fatal(err)
 		}
@@ -281,28 +292,32 @@ func TestCoreRolloutAppliesTheCRDsThenTheOperator(t *testing.T) {
 }
 
 func TestCoreRolloutWaitsForTheHosts(t *testing.T) {
-	agentOnly := rolloutHost{"cp-1", true, newRelease, oldK0s}
-	k0sOnly := rolloutHost{"cp-1", true, oldRelease, newK0s}
-	silent := rolloutHost{"cp-1", true, "", ""}
+	agentOnly := rolloutHost{name: "cp-1", controller: true, agent: newRelease, k0s: oldK0s}
+	k0sOnly := rolloutHost{name: "cp-1", controller: true, agent: oldRelease, k0s: newK0s}
+	silent := rolloutHost{name: "cp-1", controller: true, agent: "", k0s: ""}
 	for name, test := range map[string]struct {
 		hosts   []rolloutHost
 		applies bool
 		line    string
 	}{
-		"one controller":                   {hosts: []rolloutHost{upgradedHost("cp-0", true)}, applies: true},
-		"one controller that is old":       {hosts: []rolloutHost{oldHost("cp-0", true)}, line: "release v2.0.0 waits: controllers not upgraded: cp-0; 0 of 1 hosts upgraded"},
-		"two controllers":                  {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true)}, applies: true},
-		"two controllers, one old":         {hosts: []rolloutHost{upgradedHost("cp-0", true), oldHost("cp-1", true)}, line: "release v2.0.0 waits: controllers not upgraded: cp-1; 1 of 2 hosts upgraded"},
-		"three controllers":                {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true), upgradedHost("cp-2", true)}, applies: true},
-		"three controllers, one old":       {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true), oldHost("cp-2", true), upgradedHost("w-0", false), upgradedHost("w-1", false)}, line: "release v2.0.0 waits: controllers not upgraded: cp-2; 4 of 5 hosts upgraded"},
-		"a new agent on an old k0s":        {hosts: []rolloutHost{upgradedHost("cp-0", true), agentOnly, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded: cp-1; 2 of 3 hosts upgraded"},
-		"a new k0s with an old agent":      {hosts: []rolloutHost{upgradedHost("cp-0", true), k0sOnly, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded: cp-1; 2 of 3 hosts upgraded"},
-		"a controller without a report":    {hosts: []rolloutHost{upgradedHost("cp-0", true), silent, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded: cp-1; 2 of 3 hosts upgraded"},
-		"exactly half of the hosts":        {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), oldHost("w-1", false), oldHost("w-2", false)}, line: "release v2.0.0 waits: 2 of 4 hosts upgraded"},
-		"more than half of the hosts":      {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), upgradedHost("w-1", false), oldHost("w-2", false)}, applies: true},
-		"workers with a new agent only":    {hosts: []rolloutHost{upgradedHost("cp-0", true), {"w-0", false, newRelease, oldK0s}}, line: "release v2.0.0 waits: 1 of 2 hosts upgraded"},
-		"no host with the controller role": {hosts: []rolloutHost{upgradedHost("w-0", false)}, line: "release v2.0.0 waits: no host has the control-plane role"},
-		"no hosts":                         {line: "release v2.0.0 waits: no host has the control-plane role"},
+		"one controller":                     {hosts: []rolloutHost{upgradedHost("cp-0", true)}, applies: true},
+		"one controller that is old":         {hosts: []rolloutHost{oldHost("cp-0", true)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-0; 0 of 1 hosts upgraded"},
+		"two controllers":                    {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true)}, applies: true},
+		"two controllers, one old":           {hosts: []rolloutHost{upgradedHost("cp-0", true), oldHost("cp-1", true)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 1 of 2 hosts upgraded"},
+		"three controllers":                  {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true), upgradedHost("cp-2", true)}, applies: true},
+		"three controllers, one old":         {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true), oldHost("cp-2", true), upgradedHost("w-0", false), upgradedHost("w-1", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-2; 4 of 5 hosts upgraded"},
+		"a new agent on an old k0s":          {hosts: []rolloutHost{upgradedHost("cp-0", true), agentOnly, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
+		"a new k0s with an old agent":        {hosts: []rolloutHost{upgradedHost("cp-0", true), k0sOnly, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
+		"a controller without a report":      {hosts: []rolloutHost{upgradedHost("cp-0", true), silent, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
+		"exactly half of the hosts":          {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), oldHost("w-1", false), oldHost("w-2", false)}, line: "release v2.0.0 waits: 2 of 4 hosts upgraded"},
+		"more than half of the hosts":        {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), upgradedHost("w-1", false), oldHost("w-2", false)}, applies: true},
+		"workers with a new agent only":      {hosts: []rolloutHost{upgradedHost("cp-0", true), {name: "w-0", agent: newRelease, k0s: oldK0s}}, line: "release v2.0.0 waits: 1 of 2 hosts upgraded"},
+		"the last controller in maintenance": {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, v1alpha1.MaintenancePhaseInMaintenance), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
+		"a controller that enters":           {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, "asked"), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
+		"the deciding worker that leaves":    {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("w-0", false, v1alpha1.MaintenancePhaseLeaving)}, line: "release v2.0.0 waits: 1 of 2 hosts upgraded"},
+		"a broken worker in maintenance":     {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), {name: "w-1", agent: oldRelease, k0s: oldK0s, maintenance: v1alpha1.MaintenancePhaseInMaintenance}}, applies: true},
+		"no host with the controller role":   {hosts: []rolloutHost{upgradedHost("w-0", false)}, line: "release v2.0.0 waits: no host has the control-plane role"},
+		"no hosts":                           {line: "release v2.0.0 waits: no host has the control-plane role"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRolloutFixture(t, oldRelease, test.hosts...)
@@ -334,7 +349,7 @@ func TestCoreRolloutLogsWhenTheReasonToWaitChanges(t *testing.T) {
 	}
 	f.run(t)
 	f.run(t)
-	want := []string{"release v2.0.0 waits: controllers not upgraded: cp-1; 1 of 5 hosts upgraded", "release v2.0.0 waits: 2 of 5 hosts upgraded"}
+	want := []string{"release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 1 of 5 hosts upgraded", "release v2.0.0 waits: 2 of 5 hosts upgraded"}
 	if !slices.Equal(*f.lines, want) {
 		t.Fatalf("lines %q", *f.lines)
 	}
@@ -440,6 +455,21 @@ func TestCoreRolloutWaitsForAReleaseBeingApplied(t *testing.T) {
 	if !slices.Equal(*f.lines, []string{"release v2.0.0 waits: a release is being applied"}) {
 		t.Fatalf("lines %q", *f.lines)
 	}
+}
+
+func TestCoreRolloutReplacesAReleaseThatFails(t *testing.T) {
+	f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true))
+	var cluster v1alpha1.Cluster
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease})
+	v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDegraded, Status: metav1.ConditionTrue, Reason: "GroupFailed"})
+	if err := k8sClient.Status().Update(context.Background(), &cluster); err != nil {
+		t.Fatal(err)
+	}
+	f.run(t)
+	f.requireApplied(t)
 }
 
 func TestCoreRolloutDoesNothingWhenAReadFails(t *testing.T) {
