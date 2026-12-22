@@ -186,12 +186,14 @@ compute_ssh() {
     echo "a port that no security group allows opened: $out" >&2
     return 1
   fi
-  expect_contains "$out" "TCP 22" "the refusal of a closed port"
+  # A guest that does not listen yet refuses with another message.
+  expect_contains "$out" "A security group of the virtual machine must allow TCP 22" "the refusal of a closed port"
   kubectl -n "$NS" patch securitygroups.network.cloudyfolks.io web --type json -p '[{"op":"add","path":"/spec/ingress/-","value":{"protocol":"tcp","port":22,"cidr":"0.0.0.0/0"}}]'
   retry_until 180 compute_ssh_banner
 
   expect_equal Linux "$(compute_ssh_run -o StrictHostKeyChecking=accept-new uname -s)" "a command over ssh"
-  grep -q "^vm1.$NS.bedrock " "$workdir/known_hosts"
+  # Ubuntu hashes the names in known_hosts.
+  ssh-keygen -F "vm1.$NS.bedrock" -f "$workdir/known_hosts" >/dev/null
   expect_equal Linux "$(compute_ssh_run -o StrictHostKeyChecking=yes uname -s)" "a second ssh with the known host key"
 
   if out=$(compute_ssh_plugin carol port-forward --stdio vm1 22 2>&1); then
