@@ -55,9 +55,10 @@ A release carries one version of each of these addons:
 | `clusters` | `2.1` |
 | `descheduler` | `0.35` |
 
-`status.version` is the installed version. Bedrock sets it when all
-workloads of the version are ready. It clears it when it has removed the
-objects of an addon that is off. A failed preflight keeps it.
+`status.version` is the installed version. A version counts as installed only
+after all its workloads were ready. Until then, a new release applies its
+newest version over the objects. Bedrock clears `status.version` when it has
+removed the objects of an addon that is off. A failed preflight keeps it.
 `status.availableVersions` lists what `spec.version` can be now.
 `kubectl get addons` shows the installed version.
 
