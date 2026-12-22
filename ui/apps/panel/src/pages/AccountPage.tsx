@@ -18,7 +18,7 @@ export function AccountPage() {
           </div>
           <ul className={`${styles.layer} ${styles.downloads}`} role="list">
             <li className={styles.sectionBody}>
-              <p id="download-kubeconfig">{t({ id: "account.downloads.kubeconfigDescription", message: "Configure kubectl to connect to this Bedrock cluster." })}</p>
+              <p id="download-kubeconfig">{t({ id: "account.downloads.kubeconfigDescription", message: "Configure kubectl to connect to this Bedrock cluster. The file signs you in with the kubectl plugin kubectl-bedrock, which must be on your PATH." })}</p>
               <a className="br-button br-button--secondary" href="/kubeconfig" download aria-describedby="download-kubeconfig">
                 {t({ id: "shell.userMenu.kubeconfig", message: "Download kubeconfig" })}
               </a>

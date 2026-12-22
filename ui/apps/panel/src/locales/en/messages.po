@@ -1643,7 +1643,7 @@ msgid "account.downloads.caDescription"
 msgstr "Use this certificate to trust TLS connections to a cluster that uses a private CA."
 
 msgid "account.downloads.kubeconfigDescription"
-msgstr "Configure kubectl to connect to this Bedrock cluster."
+msgstr "Configure kubectl to connect to this Bedrock cluster. The file signs you in with the kubectl plugin kubectl-bedrock, which must be on your PATH."
 
 msgid "addons.addValues"
 msgstr "Add custom values"
