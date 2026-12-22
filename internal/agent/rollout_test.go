@@ -7,7 +7,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -19,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
 const (
@@ -522,4 +526,52 @@ func TestCoreRolloutOfASecondControllerChangesNothing(t *testing.T) {
 	if after, _ := operatorOfRollout(t); after.ResourceVersion != before.ResourceVersion {
 		t.Fatalf("resourceVersion %s became %s", before.ResourceVersion, after.ResourceVersion)
 	}
+}
+
+func TestRunMovesTheClusterToItsReleaseBesideTheAgentLoop(t *testing.T) {
+	f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true), oldHost("node-a", false), upgradedHost("w-0", false))
+	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var beats atomic.Int32
+	deps := newDeps(&host.FakeExec{}, time.Now())
+	deps.Root, deps.Version, deps.Interval = f.deps.Root, newRelease, 20*time.Millisecond
+	deps.Inventory = func(ctx context.Context, exec host.Exec, root string) (v1alpha1.Inventory, error) {
+		beats.Add(1)
+		return fakeInventory(ctx, exec, root)
+	}
+	slow := make(chan struct{})
+	deps.AdminClient = func(string) (client.Client, error) {
+		<-slow
+		return f.client, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, watching, deps) }()
+	unblock := sync.OnceFunc(func() { close(slow) })
+	stop := sync.OnceFunc(func() {
+		unblock()
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	defer stop()
+	await := func(what string, ok func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for !ok() {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	await("a slow rollout holds the agent loop back", func() bool { return beats.Load() >= 3 })
+	unblock()
+	await("Run does not apply the release", func() bool {
+		_, found := operatorOfRollout(t)
+		return found
+	})
 }

@@ -72,12 +72,12 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 	if err := host.EnsureK0sShutdownDropIn(ctx, deps.Exec, deps.Root); err != nil {
 		logLine(fmt.Sprintf("k0s shutdown drop-in: %v", err))
 	}
-	var snapshots sync.WaitGroup
-	defer snapshots.Wait()
-	snapshots.Go(func() { snapshotLoop(ctx, c, deps) })
-	snapshots.Go(func() { uncordonAfterBoot(ctx, c, deps.Node) })
-	snapshots.Go(func() { watchShutdown(ctx, c, deps) })
-	rollout := &CoreRollout{Log: logLine}
+	var background sync.WaitGroup
+	defer background.Wait()
+	background.Go(func() { snapshotLoop(ctx, c, deps) })
+	background.Go(func() { uncordonAfterBoot(ctx, c, deps.Node) })
+	background.Go(func() { watchShutdown(ctx, c, deps) })
+	background.Go(func() { rolloutLoop(ctx, deps) })
 	for {
 		if err := Tick(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
@@ -99,9 +99,6 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 		}
 		if err := RenewCertificates(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
-		}
-		if err := rollout.Run(ctx, deps); err != nil {
-			fmt.Fprintf(os.Stderr, "agent: release %s: %v\n", deps.Version, err)
 		}
 		for ready := false; !ready; {
 			select {
@@ -142,6 +139,24 @@ func snapshotLoop(ctx context.Context, c client.Client, deps Deps) {
 		}
 		if err := RunEtcdMetrics(ctx, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: etcd metrics: %v\n", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// rolloutLoop runs beside the agent loop: an apply can take minutes, and the
+// heartbeat, the certificates and the HostConfig must not wait for it.
+func rolloutLoop(ctx context.Context, deps Deps) {
+	ticker := time.NewTicker(deps.Interval)
+	defer ticker.Stop()
+	rollout := &CoreRollout{Log: logLine}
+	for {
+		if err := rollout.Run(ctx, deps); err != nil {
+			fmt.Fprintf(os.Stderr, "agent: release %s: %v\n", deps.Version, err)
 		}
 		select {
 		case <-ctx.Done():
