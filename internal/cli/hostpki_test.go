@@ -116,6 +116,10 @@ func TestInitKeepsAPlacedSecretsKeyWithAWarning(t *testing.T) {
 	if !strings.Contains(warn.String(), "WARNING: /etc/bedrock/encryption") {
 		t.Fatalf("warning %q", warn.String())
 	}
+	// A re-run of an init that failed after it started k0s needs the record.
+	if record, err := readClusterIdentity(root); err != nil || record == nil || record.K0sCA != "" {
+		t.Fatalf("record %+v %v", record, err)
+	}
 }
 
 // An init marks its PKI as its own before k0s runs, so a re-run after a
