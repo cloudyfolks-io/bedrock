@@ -1,16 +1,22 @@
 import { useQueries } from "@tanstack/react-query";
+import { groupOf } from "../api/groups";
 import { useHttp } from "../api/HttpProvider";
 import { kubeClient } from "../api/kube";
 import type { KubeObject } from "../api/types";
 import { definitionFor, refOf, type ResourceDef } from "../resources/registry";
 import { loadBalancerElasticIPOptions } from "../resources/summaries";
 
+// The panel hides file shares, and the container form still names them.
+const hiddenTargets: Record<string, Pick<ResourceDef, "group" | "version" | "plural" | "scope">> = {
+  fileshares: { group: groupOf("fileshares"), version: "v1alpha1", plural: "fileshares", scope: "Namespaced" },
+};
+
 export function useRefOptions(def: ResourceDef, namespace: string | undefined, tenant: string | undefined, name = "", currentElasticIP = ""): Record<string, string[]> {
   const http = useHttp();
   const entries = Object.entries(def.refFields ?? {});
   const results = useQueries({
     queries: entries.map(([path, plural]) => {
-      const target = definitionFor(plural);
+      const target = definitionFor(plural) ?? hiddenTargets[plural];
       return {
         queryKey: ["ref-options", plural, target?.scope === "Namespaced" ? (namespace ?? "") : "", tenant ?? ""],
         enabled: target !== undefined && (target.scope !== "Namespaced" || namespace !== undefined),

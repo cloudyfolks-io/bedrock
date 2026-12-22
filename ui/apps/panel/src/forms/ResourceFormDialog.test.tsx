@@ -76,6 +76,19 @@ describe("CreateResourceDialog", () => {
     expect(await screen.findByText("Created net-a")).toBeTruthy();
   });
 
+  it("offers the project's file shares to a container", async () => {
+    const containers = definitionFor("containers") as ResourceDef;
+    const list = "/apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/fileshares";
+    const { api } = renderPanel(
+      <Routes>
+        <Route path="/p/:project/containers" element={<CreateResourceDialog def={containers} onClose={vi.fn()} />} />
+      </Routes>,
+      { route: "/p/web/containers", api: routes({ [`GET ${list}`]: { body: { items: [{ metadata: { name: "team-files", namespace: "acme-web" } }] } } }) },
+    );
+    await screen.findByLabelText("Name");
+    await waitFor(() => expect(api.calls.some((call) => call.path === list)).toBe(true));
+  });
+
   it("TestValidationCausesAreMapped", async () => {
     const user = userEvent.setup();
     renderCreate({

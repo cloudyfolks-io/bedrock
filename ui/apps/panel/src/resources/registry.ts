@@ -153,7 +153,7 @@ const rows: Row[] = [
   row({ kind: "DatabaseClass", plural: "databaseclasses", scope: "Cluster", perspective: "admin", section: "Catalog", path: "database-classes", title: t.databaseClasses, create: true, edit: true, actions: [del("simple")] }),
   row({ kind: "Network", plural: "networks", scope: "Cluster", perspective: "project", section: "Networking", path: "networks", title: t.networks, create: true, edit: true, actions: [del("typed")] }),
   row({ kind: "VirtualMachine", plural: "virtualmachines", scope: "Namespaced", perspective: "project", section: "Compute", path: "vms", title: t.vms, create: true, edit: true, actions: vmActions, createPath: "vms/new" }),
-  row({ kind: "Container", plural: "containers", scope: "Namespaced", perspective: "project", section: "Compute", path: "containers", title: t.containers, create: true, edit: true, actions: [containerRestart, del("simple")], refFields: { "network.subnetRef": "subnets", "network.securityGroups.*": "securitygroups", "volumes.*.volumeRef": "volumes" } }),
+  row({ kind: "Container", plural: "containers", scope: "Namespaced", perspective: "project", section: "Compute", path: "containers", title: t.containers, create: true, edit: true, actions: [containerRestart, del("simple")], refFields: { "network.subnetRef": "subnets", "network.securityGroups.*": "securitygroups", "shares.*.shareRef": "fileshares" } }),
   row({ kind: "Build", plural: "builds", scope: "Namespaced", perspective: "project", section: "Compute", path: "builds", title: t.builds, create: true, edit: false, actions: [del("simple")], refFields: { "network.subnetRef": "subnets" } }),
   row({ kind: "BuildConfig", plural: "buildconfigs", scope: "Namespaced", perspective: "project", section: "Compute", path: "builds", title: t.builds, create: true, edit: true, actions: [del("simple")], refFields: { "network.subnetRef": "subnets" } }),
   row({ kind: "KubernetesCluster", plural: "kubernetesclusters", scope: "Namespaced", perspective: "project", section: "Compute", path: "kubernetes-clusters", title: t.kubernetesClusters, create: true, edit: true, actions: [del("typed")], refFields: { "network.subnetRef": "subnets", "controlPlane.securityGroups.*": "securitygroups", "workers.*.securityGroups.*": "securitygroups", "workers.*.image.name": "clusterimages" } }),
@@ -227,6 +227,6 @@ export function primaryDefinitionsFor(perspective: Perspective): ResourceDef[] {
   return definitionsFor(perspective).filter((def, index, all) => all.findIndex((other) => other.path === def.path) === index);
 }
 
-export function refOf(def: ResourceDef): ResourceRef {
+export function refOf(def: Pick<ResourceDef, "group" | "version" | "plural" | "scope">): ResourceRef {
   return { group: def.group, version: def.version, plural: def.plural, namespaced: def.scope === "Namespaced" };
 }
