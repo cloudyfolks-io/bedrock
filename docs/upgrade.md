@@ -1,14 +1,106 @@
 # Upgrade
 
-Bedrock does not upgrade itself. No command, controller or agent step moves a running cluster from one release to the next. The administrator upgrades each node by hand, one at a time. The procedure for this is being written; until it is published, follow no other order than the one the maintenance guide gives for taking a host out of service: [Host maintenance](maintenance.md#host-maintenance).
+The administrator upgrades Bedrock node by node: controllers first, one at a time, then workers. Once every controller and more than half of all hosts run the new release, the agent of a controller puts the new operator into the cluster, and that operator applies the rest of the release. No command does the whole upgrade, and Bedrock does not update or reboot the host OS.
 
-Bedrock does not update or reboot the host OS either. The administrator handles OS updates and reboots separately.
+## Before you start
 
-`bedrock bundle pull` requires Cosign v3.0.0 or newer to verify the release signature. For an offline copy, verify the downloaded bundle on a connected host, then pass the verified file with `--bundle`.
+- Read the release notes.
+- Get the bundle with `bedrock bundle pull vX.Y.Z`. It verifies the release signature and needs Cosign v3.0.0 or newer. For an offline copy, verify the bundle on a connected host and copy the verified file; `--bundle` of `bedrock init` and `bedrock join` takes it too (see [Copying the bundle onto a controller](#copying-the-bundle-onto-a-controller)).
+- Check that the cluster is healthy, on a controller:
+
+  ```sh
+  kubectl get cluster cluster -o jsonpath='{.status.version}{"\n"}{range .status.conditions[*]}{.type}={.status} {end}{"\n"}'
+  kubectl get nodes
+  kubectl get hosts
+  kubectl -n rook-ceph exec deploy/rook-ceph-operator -- ceph --conf=/var/lib/rook/rook-ceph/rook-ceph.config status
+  ```
+
+  `Available` is `True`, `Progressing` and `Degraded` are `False`. Every Node is `Ready` and not cordoned. No Host shows `Fencing` or `Maintenance`. Every Host shows the same `Version` and `K0s`. Ceph is `HEALTH_OK`.
+- Take a control plane snapshot and copy it off the hosts. The controllers take [etcd snapshots](backup.md#etcd-snapshots) on a schedule, and no command takes one at once. To get a fresh one, note the Setting `backup.etcd-schedule`, set it to a time a few minutes ahead (cron, UTC), wait for the new file in `/var/lib/bedrock/backups` of each controller, and set the old value again:
+
+  ```sh
+  kubectl get setting backup.etcd-schedule -o jsonpath='{.spec.value}{"\n"}'
+  kubectl patch setting backup.etcd-schedule --type merge -p '{"spec":{"value":"30 14 * * *"}}'
+  ```
+
+  With `backup.target` set, the controllers upload the file (see [Off-cluster copy](backup.md#off-cluster-copy)); without it, copy the file yourself. A [sealed archive](backup.md#sealed-archives) opens with the host key or with an admin recipient, so set the recipients before you take the snapshot. Keep a copy of the encryption key of the Secrets too.
+- On an offline cluster, run `sudo bedrock bundle install <file> --images-only` on every host first. The operator and the components of the new release can run on a host that is not upgraded yet.
+
+## Upgrade each host
+
+Take the controllers one at a time, then the workers. Do not start a host before the one before it is back.
+
+```sh
+sudo bedrock node maintenance on <host> --wait    # on a controller
+sudo bedrock bundle install <file>                # on the host
+sudo bedrock restart-k0s                          # on the host
+sudo bedrock node maintenance off <host> --wait   # on a controller
+```
+
+Before the next host:
+
+- `restart-k0s` ended without an error;
+- `kubectl get host <host>` shows the new `Version` and `K0s`;
+- `maintenance off --wait` ended: the host is out of maintenance and Ceph has recovered. See [Host maintenance](maintenance.md#host-maintenance) when the operator refuses or waits.
+
+With one or two controllers the operator refuses the maintenance of a controller, and with one host every maintenance. On such a host leave out both `maintenance` commands and run `sudo bedrock restart-k0s --without-maintenance`. VMs on the host can stop, and the API is down while k0s restarts, also with two controllers, because one etcd member alone has no majority. Workers are upgraded with maintenance as above.
+
+## When the new release takes over
+
+The agent of a controller applies the CRDs and the `bedrock` group (the access rules and the operator Deployment) of the new release when all of this holds:
+
+- the controller has the release directory of its own version, which `bundle install` keeps;
+- the Cluster records an older version and no release is being applied;
+- every controller, and more than half of all Hosts, report the new `status.agentVersion` and the k0s version of the release. A host that is down counts by what it last reported.
+
+It does not prune, and it does not apply them again once the operator Deployment names the new image. The journal of the agent says what it waits for:
+
+```sh
+sudo journalctl -u bedrock-agent | grep release
+```
+
+This happens as soon as the agent of the deciding host restarts, while that host is still in maintenance. End its maintenance as usual.
+
+The new operator then applies every component group of the release ([below](#what-the-operator-does-when-its-release-changes)). The Cluster shows `Progressing` with the reason `ApplyingRelease`. Until the release is recorded, a request for maintenance is refused with "a release is being applied". `restart-k0s --without-maintenance` is not refused: do not run it meanwhile. Wait for the record:
+
+```sh
+kubectl wait --for=jsonpath='{.status.version}'=<version> cluster/cluster --timeout=30m
+kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}{"\n"}{end}'
+```
+
+Then upgrade the remaining workers.
+
+## Version rules
+
+- Controllers before workers: a kubelet may not be newer than the API server.
+- k0s moves one minor version at a time. `bundle install` refuses a larger step.
+- Finish the upgrade of every host before the next one starts. Bedrock does not check this.
+- A host that joins during the upgrade uses the bundle and the `bedrock` binary of `status.release` of the Cluster, which is the old release until the new one is recorded. Upgrade it like the others. A controller that joins with the old release counts as not upgraded.
+
+## When something fails
+
+- `bundle install` can be repeated: a second run changes nothing, also after a run that was cut off.
+- `restart-k0s` can be repeated; it restarts k0s once more. When it says that `bedrock-agent` was not restarted, wait until k0s is ready and run `systemctl restart bedrock-agent`.
+- `maintenance on` and `off` can be repeated.
+- A failed apply by an agent is tried again in its next loop. A group that fails in the operator is applied again, and the Cluster is `Degraded`.
+- The new operator Pod needs its image on the host that runs it: `kubectl -n bedrock-system get pods` shows a Pod that cannot pull it.
+- While a release is being applied, no agent applies another one. A newer bundle on the hosts does not replace a release whose apply does not finish.
+
+There is no rollback. The way back is to [restore the control plane](runbooks/restore-control-plane.md) from the snapshot. `bundle install` refuses an older release, so on each controller put the `k0s` and `bedrock` of the old bundle back by hand, after you stop k0s and before you restore, and restart the agent:
+
+```sh
+mkdir -p /root/old-release
+tar --zstd --no-same-owner -xf <old bundle> -C /root/old-release k0s/k0s bedrock/bedrock
+install -m 0755 /root/old-release/k0s/k0s /usr/local/bin/k0s
+install -m 0755 /root/old-release/bedrock/bedrock /usr/local/bin/bedrock
+systemctl restart bedrock-agent
+```
+
+Do the same on every upgraded worker before you restart its kubelet, with `systemctl restart k0sworker` in place of the restore. If all controllers still run the new agent and more than half of the hosts report the new release, the new release is applied to the restored cluster again.
 
 ## The two node commands
 
-Each command acts only on the host where it runs, as root. They are pieces of the procedure above, not the procedure: they do not enter or leave maintenance and they choose no order.
+Each command acts only on the host where it runs, as root. They do not enter or leave maintenance and they choose no order.
 
 ### Install a bundle
 
@@ -72,7 +164,7 @@ From the start of a newer operator until its release is recorded, these wait:
 
 Nothing else waits. Automatic fencing and the restarts that an agent does for its own host are not held back by an apply. A group that fails is applied again with the error backoff of the controller, and the Cluster shows the condition `Degraded` with the reason `GroupFailed`.
 
-There is no rollback. Putting the older operator back after a failed apply does not remove what the newer release already applied, and the Cluster stays `Degraded`. The older operator does not apply its component groups again, except the Fabric group when a controller joins or leaves. Run the newer operator again, or [restore the control plane](runbooks/restore-control-plane.md).
+There is no rollback. Putting the older operator back after a failed apply does not remove what the newer release already applied, and the Cluster stays `Degraded`. While the hosts still run the newer release, the agent of a controller puts the newer operator back (see [When the new release takes over](#when-the-new-release-takes-over)). Otherwise run the newer operator again, or [restore the control plane](runbooks/restore-control-plane.md).
 
 The operator does not restart k0s, replace the agent, or touch a host. `status.release` holds the version, the k0s version, the k0s checksums and the supported operating systems of the release that the operator last applied. `bedrock token create` and `bedrock join` read it.
 
