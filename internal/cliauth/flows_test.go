@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
@@ -30,7 +29,10 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/server"
+	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
+
+func TestMain(m *testing.M) { testenv.Main(m) }
 
 func testScheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
@@ -47,12 +49,7 @@ type testOP struct {
 
 func startTestOP(t *testing.T) testOP {
 	t.Helper()
-	env := &envtest.Environment{CRDDirectoryPaths: []string{"../../manifests/00-crds"}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testenv.Start(t, testenv.Options{CRDPaths: testenv.CRDPaths()[:1]})
 	scheme, err := testScheme()
 	if err != nil {
 		t.Fatal(err)

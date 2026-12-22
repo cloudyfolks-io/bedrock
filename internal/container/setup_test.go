@@ -11,7 +11,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
@@ -20,10 +19,7 @@ import (
 
 func startFreshEnv(t *testing.T) (client.Client, *rest.Config) {
 	t.Helper()
-	env := &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	must(t, err)
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testenv.Start(t, testenv.Options{CRDPaths: testenv.CRDPaths()})
 	c, err := client.New(cfg, client.Options{Scheme: testScheme(t)})
 	must(t, err)
 	return c, cfg

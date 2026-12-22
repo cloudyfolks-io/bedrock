@@ -35,7 +35,7 @@ class SmokeInputsTest(unittest.TestCase):
         self.binding = fixture()["binding"]
         self.binding.update(fabric_ref=inputs.FABRIC_REF, source_sha=SOURCE)
         self.pins = {
-            "k0s_version": "v1.36.3+k0s.1",
+            "k0s_version": "v1.36.8+k0s.0",
             "k0s_airgap_digest": "sha256:" + "a" * 64,
             "fabric_verifier_digest": "sha256:" + "b" * 64,
         }

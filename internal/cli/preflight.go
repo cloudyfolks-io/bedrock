@@ -16,9 +16,14 @@ type preflightRun func(context.Context, host.Exec, host.Facts, []host.Device, pl
 func preflightResults(ctx context.Context, deps InitDeps, k0sClient k0s.Client, run preflightRun, facts host.Facts, cfg platformv1.ClusterConfig, supportedOS []string) ([]preflight.Result, error) {
 	adopt := cfg.Spec.Storage.Adopt
 	if adopt == nil {
-		devices, err := probeDevices(ctx, deps, cfg.Spec.Storage.Devices)
-		if err != nil {
-			return nil, err
+		// A k0s that runs is kept, so its disks can already be OSDs of this
+		// cluster. The operator checks the devices of every Host itself.
+		var devices []host.Device
+		if !k0sClient.Running(ctx) {
+			var err error
+			if devices, err = probeDevices(ctx, deps, cfg.Spec.Storage.Devices); err != nil {
+				return nil, err
+			}
 		}
 		return run(ctx, deps.Exec, facts, devices, cfg, supportedOS), nil
 	}

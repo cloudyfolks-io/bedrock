@@ -57,7 +57,7 @@ func startEnv(paths []string) (*envtest.Environment, client.Client, *rest.Config
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	server := &envtest.Environment{CRDDirectoryPaths: paths, ErrorIfCRDPathMissing: true}
+	server := testenv.New(testenv.Options{CRDPaths: paths})
 	cfg, err := server.Start()
 	if err != nil {
 		return nil, nil, nil, err

@@ -21,7 +21,7 @@ from release_stage_assets import SUMS, _digest, _file_state
 
 SIGNING_COMMIT = "4d349149b6b1e25238f2ac8851ec4b4cf40cdb5a"
 SIGNER = "C96BE1E772AAB912C6181D46C4185415A62D23FD"
-TARGET_K0S = "v1.36.3+k0s.1"
+TARGET_K0S = "v1.36.8+k0s.0"
 MAX_ARCHIVE_SIZE = 16 * 1024**3
 METADATA = {"bundle.yaml", "release/release.yaml"}
 PRODUCTS = {"bedrock": f"ghcr.io/{REPOSITORY}", "fabric": "ghcr.io/cloudyfolks-io/fabric"}

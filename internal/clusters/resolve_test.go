@@ -272,11 +272,11 @@ func TestResolveVersion(t *testing.T) {
 		version string
 		reason  string
 	}{
-		{"default list holds the default version", "", "v1.36.3+k0s.1", ""},
+		{"default list holds the default version", "", "v1.36.8+k0s.0", ""},
 		{"default list refuses another version", "", "v1.35.0+k0s.0", ReasonVersionNotAllowed},
-		{"explicit list", "v1.35.0+k0s.0 v1.36.3+k0s.1", "v1.35.0+k0s.0", ""},
+		{"explicit list", "v1.35.0+k0s.0 v1.36.8+k0s.0", "v1.35.0+k0s.0", ""},
 		{"any allows every matching version", "any", "v1.30.0+k0s.2", ""},
-		{"broken setting", "latest", "v1.36.3+k0s.1", ReasonVersionNotAllowed},
+		{"broken setting", "latest", "v1.36.8+k0s.0", ReasonVersionNotAllowed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

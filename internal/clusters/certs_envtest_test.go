@@ -53,7 +53,7 @@ func apiServer(t *testing.T) client.Client {
 		if envErr = bedrockapi.AddToScheme(scheme); envErr != nil {
 			return
 		}
-		envServer = &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
+		envServer = testenv.New(testenv.Options{CRDPaths: testenv.CRDPaths()})
 		cfg, err := envServer.Start()
 		if err != nil {
 			envErr = err

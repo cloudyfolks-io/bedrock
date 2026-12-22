@@ -20,7 +20,7 @@ kind: KubernetesCluster
 metadata:
   name: prod
 spec:
-  version: v1.36.3+k0s.1
+  version: v1.36.8+k0s.0
   controlPlane:
     securityGroups: [k8s]
   workers:
@@ -59,7 +59,7 @@ A worker `<name>-join` next to a worker `<name>` is refused for the same reason.
 
 | Field | Rule |
 |---|---|
-| `version` | A k0s version such as `v1.36.3+k0s.1`. It is immutable. |
+| `version` | A k0s version such as `v1.36.8+k0s.0`. It is immutable. |
 | `network.subnetRef` | The Subnet of the project. The default is `default`. It is immutable. |
 | `network.podCIDR` | The pod range inside the child cluster. The default is `100.64.0.0/16`. It is immutable. |
 | `network.serviceCIDR` | The service range inside the child cluster. The default is `100.65.0.0/16`. It is immutable. |
@@ -239,7 +239,7 @@ The disruption budgets stop a drain of another host meanwhile.
 | Setting | Default | Meaning |
 |---|---|---|
 | `clusters.enabled` | `false` | First state of the `Addon` object `clusters`. |
-| `clusters.versions` | `v1.36.3+k0s.1` | The allowed k0s versions. The value `any` allows every version that matches `v<major>.<minor>.<patch>+k0s.<n>`. |
+| `clusters.versions` | `v1.36.8+k0s.0` | The allowed k0s versions. The value `any` allows every version that matches `v<major>.<minor>.<patch>+k0s.<n>`. |
 | `clusters.default-control-plane-replicas` | `1` | The replicas of a new cluster without `controlPlane.replicas`: `1` or `3`. Set `3` on a production site with at least 3 workload hosts and tenant management networking. |
 
 The offline bundle holds the k0s image of the default version only, and the etcd image `quay.io/k0sproject/etcd:v3.7.1` of a highly available control plane.

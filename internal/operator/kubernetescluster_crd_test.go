@@ -26,7 +26,7 @@ func validKubernetesCluster(name string) *computev1.KubernetesCluster {
 	return &computev1.KubernetesCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 		Spec: computev1.KubernetesClusterSpec{
-			Version:      "v1.36.3+k0s.1",
+			Version:      "v1.36.8+k0s.0",
 			ControlPlane: computev1.KubernetesControlPlane{SecurityGroups: []string{"k8s"}},
 			Workers:      []computev1.KubernetesWorker{validWorker("a"), validWorker("b")},
 		},
@@ -92,7 +92,7 @@ func TestKubernetesClusterRefusesWrongValues(t *testing.T) {
 		want   string
 	}{
 		{"version-without-suffix", func(x *computev1.KubernetesCluster) { x.Spec.Version = "v1.36.3" }, "spec.version"},
-		{"version-with-dash", func(x *computev1.KubernetesCluster) { x.Spec.Version = "v1.36.3-k0s.1" }, "spec.version"},
+		{"version-with-dash", func(x *computev1.KubernetesCluster) { x.Spec.Version = "v1.36.8-k0s.0" }, "spec.version"},
 		{"version-without-v", func(x *computev1.KubernetesCluster) { x.Spec.Version = "1.36.3+k0s.1" }, "spec.version"},
 		{"no-control-plane-groups", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.SecurityGroups = nil }, "securityGroups"},
 		{"empty-control-plane-groups", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.SecurityGroups = []string{} }, "securityGroups"},
@@ -190,7 +190,7 @@ func TestKubernetesClusterImmutableFields(t *testing.T) {
 		mutate func(*computev1.KubernetesCluster)
 		want   string
 	}{
-		{"version", func(x *computev1.KubernetesCluster) { x.Spec.Version = "v1.36.4+k0s.0" }, "version is immutable"},
+		{"version", func(x *computev1.KubernetesCluster) { x.Spec.Version = "v1.36.9+k0s.0" }, "version is immutable"},
 		{"subnet", func(x *computev1.KubernetesCluster) { x.Spec.Network.SubnetRef = "other" }, "network is immutable"},
 		{"pod-cidr", func(x *computev1.KubernetesCluster) { x.Spec.Network.PodCIDR = "100.66.0.0/16" }, "network is immutable"},
 		{"service-cidr", func(x *computev1.KubernetesCluster) { x.Spec.Network.ServiceCIDR = "100.67.0.0/16" }, "network is immutable"},

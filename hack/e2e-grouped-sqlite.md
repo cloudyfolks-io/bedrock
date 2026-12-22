@@ -353,7 +353,7 @@ if denial cannot be confirmed. This must work even when helper subprocess
 startup, cleanup, or kernel I/O stalls. There is no broker enforcing this
 deadline in the current fixture.
 
-In containerd v2.3.3, `container_create.go` stores `LogPath` before start.
+In containerd v2.3.8, `container_create.go` stores `LogPath` before start.
 Non-verbose `ContainerStatus` reads the store and OCI metadata, without
 opening the serial log or waiting for the task. `container_start.go` sets the
 internal starting flag without changing the CRI state, then calls

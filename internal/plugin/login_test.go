@@ -55,7 +55,7 @@ func newFakeOP(t *testing.T, tokenResponse func(*http.Request) map[string]any) *
 			"verification_uri":          issuer + "/device",
 			"verification_uri_complete": issuer + "/device?user_code=ABCD-EFGH",
 			"expires_in":                600,
-			"interval":                  0,
+			"interval":                  1, // 0 means the default of five seconds
 		})
 	})
 	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
