@@ -24,7 +24,7 @@ function adminNavigation(): NavSection[] {
     {
       id: "infrastructure",
       label: msg({ id: "nav.section.infrastructure", message: "Infrastructure" }),
-      items: [item("overview", msg({ id: "overview.title", message: "Overview" }), "/admin"), item("inventory", msg({ id: "nav.item.inventory", message: "Resource inventory" }), "/admin"), item("hosts", msg({ id: "nav.item.hosts", message: "Hosts" }), "/admin"), item("network-peerings", msg({ id: "nav.item.networkPeerings", message: "Network peerings" }), "/admin")],
+      items: [item("overview", msg({ id: "nav.item.overview", message: "Overview" }), "/admin"), item("inventory", msg({ id: "nav.item.inventory", message: "Resource inventory" }), "/admin"), item("hosts", msg({ id: "nav.item.hosts", message: "Hosts" }), "/admin"), item("network-peerings", msg({ id: "nav.item.networkPeerings", message: "Network peerings" }), "/admin")],
     },
     {
       id: "platform",

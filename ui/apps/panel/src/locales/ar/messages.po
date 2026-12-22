@@ -1000,6 +1000,9 @@ msgstr "لا يوجد مضيفون مسجلون."
 msgid "overview.readiness"
 msgstr "جاهزية المضيفين"
 
+msgid "nav.item.overview"
+msgstr "نظرة عامة"
+
 msgid "nav.item.inventory"
 msgstr "جرد الموارد"
 
@@ -2145,3 +2148,9 @@ msgstr "جارٍ تحميل أقراص المشروع…"
 
 msgid "metrics.stale"
 msgstr "تعذّر تحديث المقاييس. تُعرض العينات السابقة."
+
+msgid "registry.quota.default"
+msgstr "الإعداد الافتراضي للمنصة"
+
+msgid "registry.quota.gib"
+msgstr "{size} غيبي بايت"
