@@ -284,6 +284,25 @@ func TestAnAddonWithoutVersionsRefusesSpecVersion(t *testing.T) {
 	}
 }
 
+func TestACorrectedSpecVersionDropsUnknownVersionWhileNothingIsApplied(t *testing.T) {
+	r, c := versionedFixture(t, "3.7")
+	createAddon(t, c, Loki, true, "")
+	install(t, r, c)
+	updateAddon(t, c, Loki, func(a *platformv1.Addon) { a.Spec.Version = "9.9" })
+	runReconcile(t, r, Loki)
+	setClusterVersion(t, c, "v0.0.0-other")
+	runReconcile(t, r, Loki)
+	checkVersionCurrent(t, c, metav1.ConditionFalse, "UnknownVersion")
+	updateAddon(t, c, Loki, func(a *platformv1.Addon) { a.Spec.Version = "" })
+	runReconcile(t, r, Loki)
+	if got := condition(t, c, Loki, "Ready"); got.Reason != "WaitingForCluster" {
+		t.Fatalf("ready %+v", got)
+	}
+	if hasCondition(t, c, Loki, ConditionVersionCurrent) {
+		t.Errorf("stale %+v", condition(t, c, Loki, ConditionVersionCurrent))
+	}
+}
+
 // staleStatus is a cache that has not seen the last status write.
 type staleStatus struct{ client.Client }
 

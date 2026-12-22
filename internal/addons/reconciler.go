@@ -99,6 +99,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		case result.pruned || len(listed) == 0:
 			meta.RemoveStatusCondition(&status.Conditions, ConditionVersionCurrent)
 		case decision.Action != ActionApply:
+			// What was wrong with the version is not wrong any more.
+			if last := meta.FindStatusCondition(status.Conditions, ConditionVersionCurrent); last != nil && (last.Reason == reasonUnknownVersion || last.Reason == reasonVersionNotInRelease) {
+				meta.RemoveStatusCondition(&status.Conditions, ConditionVersionCurrent)
+			}
 		case status.Version == choice.target:
 			setCondition(status, versionCurrent(metav1.ConditionTrue, "Current", "version "+choice.target+" is installed"), addon.Generation)
 		default:
