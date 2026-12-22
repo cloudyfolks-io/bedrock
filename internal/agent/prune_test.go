@@ -344,6 +344,29 @@ func TestPruneImagesRepeatsAfterACutOff(t *testing.T) {
 	}
 }
 
+type countingLists struct {
+	client.Reader
+	lists int
+}
+
+func (c *countingLists) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	c.lists++
+	return c.Reader.List(ctx, list, opts...)
+}
+
+func TestPruneImagesListsHostsOnlyWithSomethingToRemove(t *testing.T) {
+	deps, exec := pruneFixture(t)
+	exec.containers["running"] = oldImageRef
+	pruneNow(t, deps)
+	c := &countingLists{Reader: answered(t, deps, deps.Version)}
+	if err := PruneImages(context.Background(), c, deps); err != nil {
+		t.Fatal(err)
+	}
+	if c.lists != 0 || len(versionsIn(deps.Root)) != 2 {
+		t.Fatalf("%d lists, archives %v", c.lists, versionsIn(deps.Root))
+	}
+}
+
 // The sandboxes of running pods keep the pause image of the old k0s.
 func TestPruneImagesKeepsTheOldAirgapWhileASandboxUsesIt(t *testing.T) {
 	deps, exec := pruneFixture(t)

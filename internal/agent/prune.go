@@ -54,6 +54,12 @@ func PruneImages(ctx context.Context, c client.Reader, deps Deps) error {
 	if err != nil {
 		return err
 	}
+	// Each agent lists all Hosts here, so only with something to remove.
+	if len(plan.images) > 0 || len(plan.tarballs) > 0 {
+		if ready, err := hostsRunRelease(ctx, c, deps.Version); err != nil || !ready {
+			return err
+		}
+	}
 	// The images go first: a cut-off run still has the tarballs that name them.
 	for _, name := range plan.images {
 		if err := removeImage(ctx, deps, name); err != nil {
@@ -71,9 +77,8 @@ func PruneImages(ctx context.Context, c client.Reader, deps Deps) error {
 	return removeEmptyArchives(deps.Root, older)
 }
 
-// removableImages is empty unless the cluster runs the release of this agent,
-// the operator of that release answered a short while ago, every host runs it
-// and none is in maintenance.
+// removableImages is empty unless the cluster runs the release of this agent
+// and the operator of that release answered a short while ago.
 func removableImages(ctx context.Context, c client.Reader, deps Deps) (map[string]bool, error) {
 	var cluster v1alpha1.Cluster
 	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
@@ -88,21 +93,24 @@ func removableImages(ctx context.Context, c client.Reader, deps Deps) (map[strin
 	if !release.Settled(cluster, deps.Version) || answer == nil || answer.Release != deps.Version || deps.Now().Sub(answer.CheckedAt.Time).Abs() > oldImagesMaxAge {
 		return nil, nil
 	}
-	// The answer can be minutes old, a host can have changed since.
-	var hosts v1alpha1.HostList
-	if err := c.List(ctx, &hosts); err != nil {
-		return nil, err
-	}
-	for _, host := range hosts.Items {
-		if host.Spec.Maintenance || host.Status.Maintenance != nil || host.Status.AgentVersion != deps.Version {
-			return nil, nil
-		}
-	}
 	removable := map[string]bool{}
 	for _, name := range answer.Removable {
 		removable[name] = true
 	}
 	return removable, nil
+}
+
+// hostsRunRelease says that every host runs the release own and none is in
+// maintenance. The answer of the operator can be minutes old, a host can have
+// changed since.
+func hostsRunRelease(ctx context.Context, c client.Reader, own string) (bool, error) {
+	var hosts v1alpha1.HostList
+	if err := c.List(ctx, &hosts); err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(hosts.Items, func(host v1alpha1.Host) bool {
+		return host.Spec.Maintenance || host.Status.Maintenance != nil || host.Status.AgentVersion != own
+	}), nil
 }
 
 func olderVersions(root, own string) ([]string, error) {
