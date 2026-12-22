@@ -29,6 +29,10 @@ The administrator upgrades Bedrock node by node: controllers first, one at a tim
 
 ## Upgrade each host
 
+k0s does not update itself and asks no update server: `bedrock init` and `bedrock join` disable its components `autopilot` and `update-prober`.
+An upgrade does not change the flags of `k0scontroller.service`.
+If `--disable-components` in `/etc/systemd/system/k0scontroller.service` of a controller lacks one of the two names, add it and run `sudo systemctl daemon-reload` before you restart k0s.
+
 Take the controllers one at a time, then the workers. Do not start a host before the one before it is back.
 
 ```sh
