@@ -149,7 +149,6 @@ dump_workloads() {
   kubectl -n rook-ceph logs deploy/rook-ceph-operator --tail=150 || true
   kubectl -n objectstorage-e2e get jobs,pods -o wide || true
   kubectl -n objectstorage-e2e logs -l job-name --tail=50 --prefix || true
-  dump_nmstate
   echo "--- monitoring and logging"
   kubectl -n monitoring get pods,pvc,addons -o wide || true
   kubectl get addons -o yaml || true

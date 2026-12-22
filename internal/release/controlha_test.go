@@ -296,19 +296,12 @@ func TestCDIHasBudgetsAndTheOperatorSpreadsOverHosts(t *testing.T) {
 	}
 }
 
-// The Rook and nmstate operators run without leader election: a second
-// replica would reconcile next to the first. They stay at 1 replica.
+// The Rook operator runs without leader election: a second replica would
+// reconcile next to the first. It stays at 1 replica.
 func TestOperatorsWithoutLeaderElectionKeepOneReplica(t *testing.T) {
 	for _, component := range ControlComponents {
-		if component.Name == "rook-ceph-operator" || component.Name == "nmstate-operator" {
+		if component.Name == "rook-ceph-operator" {
 			t.Errorf("%s has no leader election and must not be a control component", component.Name)
 		}
-	}
-	objects, err := loadObjects(os.DirFS("../.."), "manifests/30-nmstate", "nmstate")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if replicasOf(t, objectNamed(objects, "Deployment", "nmstate-operator")) != 1 {
-		t.Error("nmstate-operator must keep 1 replica")
 	}
 }

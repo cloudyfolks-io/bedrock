@@ -1,7 +1,6 @@
 package v1alpha1
 
 import (
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -40,9 +39,6 @@ type HostConfigSpec struct {
 	KernelCmdline []string `json:"kernelCmdline,omitempty"`
 	// +optional
 	Units []UnitSpec `json:"units,omitempty"`
-	// +kubebuilder:pruning:PreserveUnknownFields
-	// +optional
-	NMState *apiextensionsv1.JSON `json:"nmstate,omitempty"`
 	// +optional
 	ContainerdMirrors []MirrorSpec `json:"containerdMirrors,omitempty"`
 	// +optional

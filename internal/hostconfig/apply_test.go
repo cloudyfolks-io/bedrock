@@ -47,7 +47,7 @@ func TestApplyRunsEveryStep(t *testing.T) {
 			t.Fatalf("%s: %+v", name, stateOf(steps, name))
 		}
 	}
-	if stateOf(steps, "kernelCmdline").State != "Skipped" || stateOf(steps, "nmstate").State != "Skipped" || stateOf(steps, "containerdAppArmor").State != "Skipped" {
+	if stateOf(steps, "kernelCmdline").State != "Skipped" || stateOf(steps, "containerdAppArmor").State != "Skipped" {
 		t.Fatalf("skipped steps %+v", steps)
 	}
 	modules, _ := os.ReadFile(filepath.Join(root, "etc", "modules-load.d", "bedrock.conf"))

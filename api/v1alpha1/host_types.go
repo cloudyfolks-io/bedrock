@@ -3,7 +3,6 @@ package v1alpha1
 import (
 	"slices"
 
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -20,9 +19,6 @@ const (
 	ConditionTenantLegsPresent  = "TenantLegsPresent"
 	ConditionFenced             = "Fenced"
 	ConditionBMCVerified        = "BMCVerified"
-	// ConditionNMStateAvailable tells, on a managed host, whether the
-	// nmstate handler can run: it needs an active NetworkManager.
-	ConditionNMStateAvailable = "NMStateAvailable"
 	// ConditionStorageDevicesAccepted tells, on a host with the ceph-osd
 	// role and storage devices, whether the operator gives every device of
 	// spec.storage.devices to Rook. The operator leaves out a device that
@@ -94,11 +90,7 @@ const (
 )
 
 const (
-	LabelManaged = "bedrock.cloudyfolks.io/managed"
-	// LabelNetworkManager is "true" on the Node of a host whose agent
-	// reports an active NetworkManager. The nmstate handler runs only on
-	// Nodes with it and with LabelManaged.
-	LabelNetworkManager  = "bedrock.cloudyfolks.io/network-manager"
+	LabelManaged         = "bedrock.cloudyfolks.io/managed"
 	AgentFieldManager    = "bedrock-agent"
 	OperatorFieldManager = "bedrock-operator"
 )
@@ -114,12 +106,6 @@ func ValidRole(role string) bool {
 type ManagementSpec struct {
 	// +kubebuilder:default=false
 	Enabled bool `json:"enabled"`
-}
-
-type HostNetworkSpec struct {
-	// +kubebuilder:pruning:PreserveUnknownFields
-	// +optional
-	NMState *apiextensionsv1.JSON `json:"nmstate,omitempty"`
 }
 
 type HostStorageSpec struct {
@@ -164,8 +150,6 @@ type HostSpec struct {
 	// host back. See docs/maintenance.md.
 	// +optional
 	Maintenance bool `json:"maintenance,omitempty"`
-	// +optional
-	Network HostNetworkSpec `json:"network,omitempty"`
 	// +optional
 	Storage HostStorageSpec `json:"storage,omitempty"`
 	// +optional
@@ -275,10 +259,6 @@ type Inventory struct {
 	PCI []PCIInfo `json:"pci,omitempty"`
 	// +optional
 	Firmware FirmwareInfo `json:"firmware,omitempty"`
-	// NetworkManager is true when NetworkManager.service is active. The
-	// nmstate handler needs it and runs only on such hosts.
-	// +optional
-	NetworkManager bool `json:"networkManager,omitempty"`
 }
 
 type StepResult struct {

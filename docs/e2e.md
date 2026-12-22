@@ -493,7 +493,7 @@ It does not prove a BGP session.
 ## Read a failure
 
 When a job fails, the script prints a dump.
-The dump has all Bedrock kinds, the Fabric, KubeVirt, CDI, Velero and Rook kinds, the operator and proxy logs, the nmstate pods and logs, the launcher logs, the OVN NAT rows, the Velero and SeaweedFS logs and the events.
+The dump has all Bedrock kinds, the Fabric, KubeVirt, CDI, Velero and Rook kinds, the operator and proxy logs, the launcher logs, the OVN NAT rows, the Velero and SeaweedFS logs and the events.
 Read the first failing step in the output.
 Then read the objects of that area in the dump.
 

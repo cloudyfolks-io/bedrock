@@ -37,12 +37,6 @@ components:
     version: v4.3.1
     dirs: [manifests/25-multus]
     crdsToGroup: crds
-  - name: nmstate
-    order: 30
-    version: v0.87.0
-    dirs: [manifests/30-nmstate]
-    crdsToGroup: crds
-    extraImages: [quay.io/nmstate/kubernetes-nmstate-handler:v0.87.0]
   - name: rook
     order: 40
     chart: charts/rook-ceph

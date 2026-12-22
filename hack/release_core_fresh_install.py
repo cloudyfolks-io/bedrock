@@ -30,13 +30,12 @@ CRICTL_LIMIT = 128 * 1024**2
 HARNESS_ROOT = Path("source-harness")
 # Git modes and SHA-256 of the harness at the release source. All three files
 # changed after the reviewed signed c6685466 source: hack/e2e-init.sh installs a
-# k0s kubectl wrapper and expects the nmstate handler only with NetworkManager,
-# and the shared egress e2e fixtures changed hack/e2e-init.sh, hack/e2e/lib.sh
+# k0s kubectl wrapper and follows the release components, and the shared egress e2e fixtures changed hack/e2e-init.sh, hack/e2e/lib.sh
 # and hack/e2e/cluster.yaml.tmpl. The test of c6685466 pins its own bytes.
 HARNESS = {
-    "hack/e2e-init.sh": ("100755", "2a9db7ef71ee14aa48c5c39cf759462eec386318df789d6f4d234df55752cd09"),
+    "hack/e2e-init.sh": ("100755", "7a0dec0c5feccfcacb2f897c04f052c92cc9f322f731a636c560d4b9e59a316a"),
     "hack/e2e/cluster.yaml.tmpl": ("100644", "908d47885f619f88013f7ba03d49cfe9254e1039152d5f2bb3f1886476ac16c2"),
-    "hack/e2e/lib.sh": ("100644", "72b47d14d9fb60181d43ebf4b50a97fc0cd78995c65d3affa8e2d275ebe2f210"),
+    "hack/e2e/lib.sh": ("100644", "31201d269bf52dffc992f3526756a8820a9d67560399ba96a7301118891fcec7"),
 }
 LOG = "work-fresh-install.log"
 EXIT = "work-fresh-install-exit.json"

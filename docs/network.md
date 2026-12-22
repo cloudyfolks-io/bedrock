@@ -923,8 +923,7 @@ The carrier is the provider network that Bedrock makes for an interface, and by 
 To choose the name, set `providerName` on the pools of the interface, for example `providerName: public` for `br-public`.
 All pools of one interface must have the same `providerName`, and two interfaces must not share one.
 A provider network that already exists on the interface keeps its name, and `providerName` does not rename it.
-Make the leg with the `nmstate` field of the Host or with your own unit.
-The `nmstate` field needs NetworkManager on the host; see [nmstate needs NetworkManager](maintenance.md#nmstate-needs-networkmanager).
+Make the leg with the network configuration of the OS.
 Bedrock guards the leg.
 
 ### Host guard
