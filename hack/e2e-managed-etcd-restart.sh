@@ -155,7 +155,7 @@ def decimal(value):
 def source_identity(source, original, guest, source_sha):
     etcd = source["etcd"]
     require(source["version"] == original["version"] == 1 and source["guest_uid"] == original["guest_uid"] == guest and
-            source["namespace"] == namespace and source["cluster"] == cluster and source["k0s_version"] == "v1.36.3+k0s.1" and
+            source["namespace"] == namespace and source["cluster"] == cluster and source["k0s_version"] == "v1.36.8+k0s.0" and
             original["source_receipt_sha256"] == source_sha and original["source_cluster_uid"] == source["cluster_uid"] and
             original["namespace_uid"] == source["namespace_uid"] and original["etcd_statefulset_uid"] == etcd["statefulset_uid"] and
             original["etcd_pod_uid"] == etcd["pod_uid"] and original["etcd_service_uid"] == etcd["service"]["uid"] and

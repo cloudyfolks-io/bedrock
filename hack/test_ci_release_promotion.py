@@ -248,7 +248,7 @@ class PromotionTest(unittest.TestCase):
         tool = os.environ.get("PROMOTION_TEST_FABRIC_VERIFIER")
         self.verifier = Path(tool).resolve() if tool else self.root / "unprovisioned"
         self.approved = {
-            "k0s_version": "v1.36.3+k0s.1",
+            "k0s_version": "v1.36.8+k0s.0",
             "fabric_verifier_digest": (
                 f"sha256:{hashlib.sha256(self.verifier.read_bytes()).hexdigest()}" if tool else "sha256:" + "7" * 64
             ),
@@ -299,14 +299,14 @@ class PromotionTest(unittest.TestCase):
         bundle_files = {
             "bundle.yaml": json.dumps({
                 "version": version or tag, "arch": "amd64", "image": bedrock, "imageDigest": index,
-                "k0sVersion": "v1.36.3+k0s.1",
+                "k0sVersion": "v1.36.8+k0s.0",
                 "images": [{"ref": ref, "digest": ref.split("@")[1], "file": image_file(ref)}
                            for ref in (bedrock, fabric)],
             }).encode(),
             "release/release.yaml": json.dumps({
                 "version": tag, "image": bedrock, "images": [bedrock, fabric],
                 "components": [{"name": "fabric", "version": "1.2.7"}], "bedrockChecksums": bin_sums,
-                "k0sVersion": "v1.36.3+k0s.1", "k0sChecksums": {"amd64": f"sha256:{hashlib.sha256(k0s).hexdigest()}"},
+                "k0sVersion": "v1.36.8+k0s.0", "k0sChecksums": {"amd64": f"sha256:{hashlib.sha256(k0s).hexdigest()}"},
             }).encode(),
             "release/images.txt": (bedrock + "\n" + fabric + "\n").encode(),
             "release/manifests/00-crds/fabric.yaml": json.dumps(crd).encode(),
@@ -714,7 +714,7 @@ class PromotionTest(unittest.TestCase):
             "ci_run_id": 55, "ci_attempt": 2, "ci_workflow_id": 77, "ci_check_run_id": 81,
             "ci_source_job_id": 84, "ci_base_sha": "b" * 40, "ci_checkout_sha": "c" * 40, "ci_tree_sha": "d" * 40,
             "ci_workflow_digest": "sha256:" + "c" * 64, "ci_receipt_digest": "sha256:" + "d" * 64,
-            "k0s_version": "v1.36.3+k0s.1", "fabric_verifier_digest": "sha256:" + "a" * 64,
+            "k0s_version": "v1.36.8+k0s.0", "fabric_verifier_digest": "sha256:" + "a" * 64,
             "k0s_airgap_digest": "sha256:" + "b" * 64,
         }
         endpoint = f"{promotion.API}/pulls/42"
@@ -739,7 +739,7 @@ class PromotionTest(unittest.TestCase):
         keys = {"source": SOURCE, "keyring": self.root / "ring", "fingerprints": ["C" * 40]}
         with (
             patch.object(promotion, "github", side_effect=remote.__getitem__),
-            patch.object(promotion, "git", return_value=b"k0sVersion: v1.36.3+k0s.1\n"),
+            patch.object(promotion, "git", return_value=b"k0sVersion: v1.36.8+k0s.0\n"),
             patch.object(promotion, "verify_pr_ci") as verify_ci,
             patch.object(promotion, "verify_detached_signature") as signature,
         ):
@@ -991,7 +991,7 @@ class PromotionTest(unittest.TestCase):
         tracked.update({
             promotion.KEYRING: smoke_ring, promotion.FINGERPRINTS: f"{smoke}\n".encode(),
             promotion.SOURCE_KEYRING: source_ring, promotion.SOURCE_FINGERPRINTS: f"{approver}\n".encode(),
-            "release/components.yaml": b"k0sVersion: v1.36.3+k0s.1\n",
+            "release/components.yaml": b"k0sVersion: v1.36.8+k0s.0\n",
             "release/values/fabric.yaml": json.dumps({
                 "global": {"registry": {"address": "ghcr.io/cloudyfolks-io"},
                            "images": {"fabric": {"repository": "fabric", "tag": fabric.split(":", 1)[1]}}},

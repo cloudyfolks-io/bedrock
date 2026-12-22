@@ -10,7 +10,10 @@ import (
 // Without the endpoint-reconciler of k0s, each kube-apiserver puts its own
 // address in the kubernetes Service (the lease reconciler) instead of the API
 // VIP, so in-cluster clients keep the API while the VIP moves.
-var DefaultDisabledComponents = []string{"konnectivity-server", "metrics-server", "helm", "coredns", "endpoint-reconciler"}
+// The update prober asks updates.k0sproject.io for new releases, which a site
+// without internet access must not do. Autopilot updates k0s by itself, which
+// only a Bedrock release does.
+var DefaultDisabledComponents = []string{"konnectivity-server", "metrics-server", "helm", "coredns", "endpoint-reconciler", "autopilot", "update-prober"}
 
 type Config struct {
 	VIP string
