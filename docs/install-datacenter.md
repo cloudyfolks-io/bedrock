@@ -168,18 +168,23 @@ On each host:
    `bedrock reset --wipe-disk`. The preflight of
    `bedrock init` refuses a disk with a signature or a label copy.
 4. Install the packages that the host needs. Bedrock does not install OS
-   packages.
+   packages. Most server installs have the packages of the last five rows.
 
-   | Package | Needed for |
-   |---|---|
-   | `nftables` | The tenant leg guard. Required when `spec.network.tenantLegs` is set: the preflight check `nftables` is fatal without it. |
-   | `pciutils` | The hardware inventory of the agent (`lspci`). |
-   | `gdisk` | `bedrock reset --wipe-disk` (`sgdisk`). |
-   | `lvm2` | Only on a host that uses LVM. |
+   | Ubuntu, Debian | Fedora, RHEL family | SLES, openSUSE | Needed for |
+   |---|---|---|---|
+   | `nftables` | `nftables` | `nftables` | The tenant leg guard (`nft`). Required when `spec.network.tenantLegs` is set: the preflight check `nftables` is fatal without it. |
+   | `pciutils` | `pciutils` | `pciutils` | The hardware inventory of the agent (`lspci`). |
+   | `libglib2.0-bin` | `glib2` | `glib2-tools` | The agent sees a shutdown of the host (`gdbus`). |
+   | `gdisk` | `gdisk` | `gptfdisk` | `bedrock reset --wipe-disk` (`sgdisk`). |
+   | `lvm2` | `lvm2` | `lvm2` | Only on a host that uses LVM, or to adopt OSDs on LVM (`lvs`, `pvs`). |
+   | `iproute2` | `iproute` | `iproute2` | Addresses and ports (`ip`, `ss`). |
+   | `iputils-ping` | `iputils` | `iputils` | The VIP and path MTU checks (`ping`). |
+   | `util-linux` | `util-linux` | `util-linux` | Disks (`lsblk`, `lscpu`, `blkid`, `blockdev`, `wipefs`, `blkdiscard`). |
+   | `kmod` | `kmod` | `kmod` | Kernel modules (`modprobe`). |
+   | `procps` | `procps-ng` | `procps` | Sysctls (`sysctl`). |
 
-   Install them with `apt-get install` on Ubuntu and Debian, `dnf install`
-   on Fedora, RHEL, CentOS Stream, Rocky Linux and AlmaLinux, and `zypper
-   install` on SLES and openSUSE. The package names are the same.
+   A host with AppArmor enabled also needs `apparmor_parser` (`apparmor` on
+   Ubuntu and Debian, `apparmor-parser` on SLES and openSUSE).
 5. Set up the network of the host with the tools of the OS: bonds, VLAN
    interfaces, tenant legs and addresses. Bedrock does not change them.
 6. Copy the `bedrock` binary and, for an install without internet access,

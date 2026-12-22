@@ -940,7 +940,7 @@ spec:
 ```
 
 The agent of every host reads the list from the `Cluster`.
-When it cannot read the `Cluster`, it leaves the host as it is, and `ManagementApplied` is `False` with the reason `ClusterUnreadable`.
+When it cannot read the `Cluster`, it keeps the rules that the host holds, and `ManagementApplied` is `False` with the reason `ClusterUnreadable`.
 The agent installs the nft table `inet bedrock_legs` and the unit `bedrock-tenant-legs.service`.
 The rules are, for traffic that comes in on a leg:
 
@@ -958,7 +958,8 @@ At boot, the table is loaded before the network comes up, so the rules on `iifna
 This guarantee holds only after the first apply on a host.
 Until the agent applies the list for the first time, a leg that the host already has is not guarded.
 A leg that a unit of your own makes must start after `network-pre.target`.
-On every pass, the agent lists the table and compares it with the table that it loaded.
+On every pass, the agent compares the rule file and the unit with the list, and lists the table to compare it with the table that it loaded.
+If a file is missing or differs, the agent writes the guard again.
 If the table is missing or its rules differ, the agent loads it again and the condition `ManagementApplied` of the `Host` shows a failure with the reason `GuardFailed` if that does not work.
 A change of the list replaces the table in one nft transaction: the file creates, deletes and recreates the table.
 No packet passes between the delete and the new rules.

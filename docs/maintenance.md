@@ -185,15 +185,20 @@ the runtime of Bedrock needs:
 | `containerdAppArmor` | The AppArmor profile of containerd. |
 | `lvmFilter` | The LVM filter for guest volumes. |
 
-Bedrock changes nothing else in the OS. It installs no packages, and it does
-not change the kernel command line, the network or other systemd units.
+Host management changes nothing beyond these steps. Bedrock installs no
+packages.
 
 The agent applies the steps when their input changes: the `Cluster` or the
-release of the agent. It also applies them again while a step fails. The
-result is in `status.applied` and in the condition `ManagementApplied` of the
-Host. An agent that cannot read the `Cluster` leaves the host as it is (reason
-`ClusterUnreadable`). With management off, the agent does not touch these
-files.
+release of the agent. It keeps a hash of the input in
+`/var/lib/bedrock/host-runtime`, written after an apply in which no step
+failed. It applies again when the file does not match, when a step failed, or
+when the Host has no result yet. `bedrock reset` removes the file.
+
+The result is in `status.applied` and in the condition `ManagementApplied` of
+the Host. An agent that cannot read the `Cluster` leaves the host as it is
+(reason `ClusterUnreadable`). It still loads the tenant leg guard of the host
+again when the table differs. With management off, the agent does not touch
+these files.
 
 ```
 kubectl get host <host> -o jsonpath='{.status.applied}{"\n"}'
