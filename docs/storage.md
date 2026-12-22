@@ -273,6 +273,11 @@ This is true for every propagation policy: `Foreground`, `Background` and `Orpha
 So `kubectl delete --cascade=foreground` and Argo CD do not take the data of a used share.
 `--cascade=orphan` does not keep the data after the wait.
 
+Do not remove the finalizer of a FileShare by hand.
+The claim and its data then stay until you delete the claim or its namespace.
+A new FileShare with the same name in the project takes over that claim and its data.
+Delete the claim first when the new share must be empty.
+
 A Volume, or the disk of a VM, cannot take the name of the claim of a share.
 Such a Volume or VM reports `NameConflict`.
 A Volume cannot clone a claim that is not a block disk.
@@ -288,7 +293,7 @@ A Volume cannot clone a claim that is not a block disk.
 | --- | --- |
 | `Bound` | The share is ready. |
 | `Pending` | The claim is being created. |
-| `NameTaken` | A claim or a DataVolume with the name `share-<name>` exists and does not belong to the share. Remove it or use another name. |
+| `NameTaken` | A claim or a DataVolume with the name `share-<name>` exists and does not belong to the share, or the claim is being deleted. Remove it, wait until it is gone, or use another name. |
 | `QuotaExceeded` | The project quota refuses the claim or its growth. A share that is bound stays ready. |
 | `InUse` | The share is being deleted and a Container names it. |
 | `ClaimLost` | The claim lost its volume. |

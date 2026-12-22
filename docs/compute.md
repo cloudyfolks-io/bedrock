@@ -264,6 +264,11 @@ So `kubectl delete --cascade=foreground` and Argo CD do not take the disk of a V
 
 Do not remove the finalizer of a Volume by hand.
 The claim then stays until you delete it or its namespace.
+A new Volume with the same name in the project takes over that claim and its data.
+Delete the DataVolume and the claim first when the new Volume must be empty.
+
+A new Volume does not take a claim or a DataVolume that is being deleted.
+It has the reason `NameConflict` until the old disk is gone.
 
 ## Snapshots
 
@@ -553,7 +558,7 @@ Run `kubectl describe virtualmachine <name>` and read the condition `Ready`.
 | `QuotaExceeded` | The quota of the project has no room for the VM. | Stop another workload or ask for a larger quota: the VM starts by itself when the quota has room. Or stop the VM, make it smaller and start it. |
 | `Unschedulable` | No host can take the VM. The message has the reason of the scheduler, for example `Insufficient memory`. | Ask an administrator for more room: the VM starts by itself when a host can take it. Or stop the VM, make it smaller or change its `scheduling`, and start it. |
 | `ApplyFailed` | The cluster refused an object. | Ask an administrator to read the operator log. The operator tries again in 30 seconds. |
-| `NameConflict` | An object of another owner has a name that the operator needs. | Rename your Volume, Secret or snapshot. |
+| `NameConflict` | An object of another owner has a name that the operator needs, or an old disk of that name is being deleted. | Rename your Volume, Secret or snapshot, or wait until the old disk is gone. |
 | `WaitingForDefaultSecurityGroup` | The default security group of the project does not exist yet. | Wait. The operator checks again in 30 seconds. |
 | `SourceNotReady` | The source of a Volume is not ready. | Check the image, the snapshot or the source Volume. |
 | `InUse` | A VM lists the Volume that you delete. | Remove the Volume from the VM. |

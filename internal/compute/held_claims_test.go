@@ -6,6 +6,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -122,5 +123,60 @@ func TestFileShareDisownsItsClaimAndDeletesItAfterTheHold(t *testing.T) {
 		reconcileShare(t, c, ns, "data")
 		requireDeleted(t, c, &storagev1.FileShare{}, ns, "data")
 		requireDeleted(t, c, &corev1.PersistentVolumeClaim{}, ns, "share-data")
+	}
+}
+
+// terminate deletes an object that a finalizer keeps, as pvc-protection keeps a
+// mounted claim.
+func terminate(t *testing.T, c client.Client, obj client.Object, ns, name string) {
+	t.Helper()
+	ctx := context.Background()
+	must(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, obj))
+	obj.SetFinalizers([]string{"kubernetes.io/pvc-protection"})
+	must(t, c.Update(ctx, obj))
+	must(t, c.Delete(ctx, obj))
+}
+
+func TestFileShareRefusesAClaimThatIsBeingDeleted(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := uniqueNamespace(t, c)
+	createShare(t, c, ns, "data", 1)
+	reconcileShare(t, c, ns, "data")
+	terminate(t, c, &corev1.PersistentVolumeClaim{}, ns, "share-data")
+	must(t, c.Delete(context.Background(), &storagev1.FileShare{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data"}}))
+	reconcileShare(t, c, ns, "data")
+	createShare(t, c, ns, "data", 1)
+	share, result := reconcileShare(t, c, ns, "data")
+	requireShare(t, share, metav1.ConditionFalse, ReasonNameTaken, storagev1.FileSharePhasePending)
+	if result.RequeueAfter == 0 {
+		t.Fatal("the share must retry")
+	}
+}
+
+func TestVolumeRefusesADiskThatIsBeingDeleted(t *testing.T) {
+	cases := map[string]func(t *testing.T, c client.Client, ns string){
+		"claim": func(t *testing.T, c client.Client, ns string) {
+			createObject(t, c, &corev1.PersistentVolumeClaim{
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data2"},
+				Spec: corev1.PersistentVolumeClaimSpec{
+					AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")}},
+				},
+			})
+			terminate(t, c, &corev1.PersistentVolumeClaim{}, ns, "data2")
+		},
+		"data volume": func(t *testing.T, c client.Client, ns string) {
+			reconcileVolume(t, c, ns, "data2")
+			terminate(t, c, emptyOf(dataVolumeGVK), ns, "data2")
+		},
+	}
+	for name, leave := range cases {
+		t.Run(name, func(t *testing.T) {
+			c, _ := startEnv(t)
+			ns := seedPlatform(t, c)
+			newVolume(t, c, ns, "data2", func(*storagev1.Volume) {})
+			leave(t, c, ns)
+			requireVolumeReason(t, reconcileVolume(t, c, ns, "data2"), ReasonNameConflict)
+		})
 	}
 }

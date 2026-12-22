@@ -198,9 +198,15 @@ func (r *VirtualMachineReconciler) applyRendered(ctx context.Context, in RenderI
 	return r.syncLauncherPods(ctx, vm, in.NICs)
 }
 
-type nameConflict struct{ Kind, Name string }
+type nameConflict struct {
+	Kind, Name string
+	Deleting   bool
+}
 
 func (e nameConflict) Error() string {
+	if e.Deleting {
+		return fmt.Sprintf("the %s %q is being deleted", e.Kind, e.Name)
+	}
 	return fmt.Sprintf("the name of the %s %q is used by an object that this resource does not own", e.Kind, e.Name)
 }
 
@@ -227,13 +233,20 @@ func isOrphanOf(existing, desired metav1.Object) bool {
 }
 
 // ensureOwned accepts an object that the desired one controls, or one without a
-// controller that carries its identity labels.
+// controller that carries its identity labels. A desired object without a
+// controller does not take one that is being deleted: its data goes away.
 func ensureOwned(existing, desired metav1.Object, kind string) error {
 	want := controllerUID(desired)
-	if (want != "" && controllerUID(existing) == want) || isOrphanOf(existing, desired) {
+	if want != "" && controllerUID(existing) == want {
 		return nil
 	}
-	return nameConflict{Kind: kind, Name: desired.GetName()}
+	if !isOrphanOf(existing, desired) {
+		return nameConflict{Kind: kind, Name: desired.GetName()}
+	}
+	if want == "" && !existing.GetDeletionTimestamp().IsZero() {
+		return nameConflict{Kind: kind, Name: desired.GetName(), Deleting: true}
+	}
+	return nil
 }
 
 func adoptOrphan(ctx context.Context, c client.Client, existing, desired *unstructured.Unstructured) error {
@@ -259,22 +272,24 @@ func guardOwnership(ctx context.Context, c client.Client, gvk schema.GroupVersio
 	return ensureOwned(existing, desired, gvk.Kind)
 }
 
-// guardShareClaim refuses a DataVolume with the name of the claim of a file
-// share: CDI would adopt that claim.
-func guardShareClaim(ctx context.Context, c client.Client, desired *unstructured.Unstructured) error {
+// guardClaim refuses a DataVolume with the name of a claim that it must not
+// take: CDI would adopt the claim of a file share, and the claim of a deleted
+// Volume goes away with its data.
+func guardClaim(ctx context.Context, c client.Client, desired *unstructured.Unstructured) error {
 	var pvc corev1.PersistentVolumeClaim
 	if err := c.Get(ctx, client.ObjectKeyFromObject(desired), &pvc); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if pvc.Labels[commonv1.LabelKind] != "FileShare" {
+	deleting := controllerUID(desired) == "" && !pvc.DeletionTimestamp.IsZero()
+	if pvc.Labels[commonv1.LabelKind] != "FileShare" && !deleting {
 		return nil
 	}
-	return nameConflict{Kind: "PersistentVolumeClaim", Name: pvc.Name}
+	return nameConflict{Kind: "PersistentVolumeClaim", Name: pvc.Name, Deleting: deleting}
 }
 
 func createIfAbsent(ctx context.Context, c client.Client, obj *unstructured.Unstructured) error {
 	if obj.GroupVersionKind() == dataVolumeGVK {
-		if err := guardShareClaim(ctx, c, obj); err != nil {
+		if err := guardClaim(ctx, c, obj); err != nil {
 			return err
 		}
 	}
