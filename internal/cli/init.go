@@ -212,6 +212,9 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	bootstrapDir := filepath.Join(deps.Root, authnBootstrapDir)
 	running := k0sClient.Running(ctx)
 	if running {
+		if err := checkRunningK0s(ctx, k0sClient, deps.Root, k0sController, ""); err != nil {
+			return fail(stderr, err)
+		}
 		if err := checkRunningInit(ctx, k0sClient, deps.NewClient, o.dataDir, bootstrapDir, bundle.Spec.Version, config.NetworksOf(cfg)); err != nil {
 			return fail(stderr, err)
 		}

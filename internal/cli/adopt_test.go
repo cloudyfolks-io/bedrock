@@ -399,7 +399,7 @@ func TestRunInitAdoptStopsBeforeAnyHostChangeOnKeyFileProblem(t *testing.T) {
 		}
 		assertNoKeyText(t, tc.name+" stdout", out.String())
 		assertNoKeyText(t, tc.name+" stderr", errOut.String())
-		statusCall := k0s.DefaultBinary + " status --data-dir " + filepath.Join(root, "var", "lib", "k0s")
+		statusCall := k0s.DefaultBinary + " status -o json"
 		for _, call := range e.Calls {
 			if call != statusCall {
 				t.Fatalf("%s: init ran a host command before it read the key file: %s", tc.name, call)
@@ -468,12 +468,12 @@ func scriptFreshK0s(_ *testing.T, e *host.FakeExec, root, dataDir string) {
 		DisableComponents: k0s.DefaultDisabledComponents,
 	})
 	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 }
 
 func scriptRunningK0s(t *testing.T, e *host.FakeExec, root, dataDir string) {
 	installBedrockMarker(t, root, dataDir)
-	e.Responses["/usr/local/bin/k0s status --data-dir "+dataDir] = ""
+	scriptRunning(t, e, root, dataDir, k0sController)
 }
 
 func runFreshAdoptInit(t *testing.T, prepare func(t *testing.T, c client.Client, keyPath string)) adoptInitRun {

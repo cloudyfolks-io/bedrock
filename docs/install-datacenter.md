@@ -269,6 +269,19 @@ embedded release, or that image pinned by digest
 (`internal/release/pinimage.go`). Do not change the operator image with
 `kubectl set image`; install the release that contains the image.
 
+`bedrock init` and `bedrock join` can run again after a run that failed.
+When k0s runs on the host, they keep it: they do not install or restart it.
+They stop before they change the host when k0s runs and one of these is true:
+
+- `bedrock init` or `bedrock join` did not start it: the host has no
+  `/etc/bedrock/cluster-identity.json`.
+- It runs with another data directory than `--data-dir`.
+- It has another role: `init` needs a controller, `join` needs the role of
+  its token.
+- It belongs to another cluster.
+
+A stopped k0s does not count as running: the command installs it again.
+
 ## Step 4: Join the other hosts
 
 Create a token on a controller. It is valid for one hour by default

@@ -222,7 +222,7 @@ func TestRunInitHappyPath(t *testing.T) {
 		DisableComponents: k0s.DefaultDisabledComponents,
 	})
 	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	executable := fakeExecutable(t)
 	deps := InitDeps{
 		Exec:       e,
@@ -379,7 +379,7 @@ func TestRunInitSkipsInstallWhenAlreadyRunning(t *testing.T) {
 		}
 	}()
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
-	e.Responses["/usr/local/bin/k0s status --data-dir "+dataDir] = ""
+	scriptRunning(t, e, root, dataDir, k0sController)
 	executable := fakeExecutable(t)
 	deps := InitDeps{
 		Exec:       e,
@@ -601,7 +601,7 @@ func TestRunInitFromBundle(t *testing.T) {
 	e.Responses[k0sBin+" "+strings.Join(installArgs, " ")] = ""
 	e.Responses[k0sBin+" start"] = ""
 	e.Responses[k0sBin+" kubectl get --raw=/readyz"] = "ok"
-	e.Errors[k0sBin+" status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors[k0sBin+" status -o json"] = &host.ExitError{Code: 1}
 	imageCheck := k0sBin + " ctr --namespace k8s.io images ls"
 	e.Responses[imageCheck] = "REF TYPE DIGEST\n" + fixtureImage + " application/vnd.oci.image.index.v1+json " + fixtureImageDigest + "\n"
 
@@ -701,7 +701,7 @@ func TestRunInitWritesMirror(t *testing.T) {
 		DisableComponents: k0s.DefaultDisabledComponents,
 	})
 	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	executable := fakeExecutable(t)
 	deps := InitDeps{
 		Exec:       e,
@@ -818,7 +818,7 @@ func prepareInit(t *testing.T) initRun {
 		DisableComponents: k0s.DefaultDisabledComponents,
 	})
 	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	deps := InitDeps{
 		Exec:       e,
 		Uid:        0,
@@ -959,18 +959,36 @@ func TestInitKeepsExistingCA(t *testing.T) {
 	if string(ca.Data["tls.key"]) != firstKey {
 		t.Fatal("the Secret must hold the kept CA key")
 	}
-	markRunning(run)
+	markRunning(t, run)
 	runPreparedInit(t, run)
 	if readInitFile(t, filepath.Join(bootstrap, "ca.key")) != firstKey || readInitFile(t, authnPaths(run.root)[1]) != firstWebhook {
 		t.Fatal("a re-run on a running cluster must keep the CA and the bearer")
 	}
 }
 
-func markRunning(run initRun) {
-	e := run.deps.Exec.(*host.FakeExec)
-	status := "/usr/local/bin/k0s status --data-dir " + filepath.Join(run.root, "var", "lib", "k0s")
-	delete(e.Errors, status)
-	e.Responses[status] = ""
+const k0sStatusCall = "/usr/local/bin/k0s status -o json"
+
+func answerStatus(e *host.FakeExec, role, dataDir string) {
+	delete(e.Errors, k0sStatusCall)
+	e.Responses[k0sStatusCall] = fmt.Sprintf(`{"Role":%q,"K0sVars":{"DataDir":%q}}`, role, dataDir)
+}
+
+// scriptRunning makes the host one on which Bedrock has started k0s.
+func scriptRunning(t *testing.T, e *host.FakeExec, root, dataDir, role string) {
+	t.Helper()
+	if record, err := readClusterIdentity(root); err != nil {
+		t.Fatal(err)
+	} else if record == nil {
+		if err := writeClusterIdentity(root, clusterIdentity{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answerStatus(e, role, dataDir)
+}
+
+func markRunning(t *testing.T, run initRun) {
+	t.Helper()
+	scriptRunning(t, run.deps.Exec.(*host.FakeExec), run.root, filepath.Join(run.root, "var", "lib", "k0s"), k0sController)
 }
 
 func authnHostFiles(t *testing.T, root string) map[string]string {
@@ -991,7 +1009,7 @@ func TestInitRestoresLostBootstrapFromTheCluster(t *testing.T) {
 	if err := os.RemoveAll(bootstrap); err != nil {
 		t.Fatal(err)
 	}
-	markRunning(run)
+	markRunning(t, run)
 	runPreparedInit(t, run)
 	if !reflect.DeepEqual(bootstrapFilesIn(t, bootstrap), saved) {
 		t.Fatal("the bootstrap dir must come back from the cluster Secrets")
@@ -1028,7 +1046,7 @@ func TestInitRefusesLostBootstrapWithPartialClusterMaterial(t *testing.T) {
 	if err := run.c.Delete(context.Background(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: "bedrock-authn-webhook-token"}}); err != nil {
 		t.Fatal(err)
 	}
-	markRunning(run)
+	markRunning(t, run)
 	var out, errOut bytes.Buffer
 	if code := RunInit(context.Background(), run.args, run.deps, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "cert-manager/bedrock-ca") {
 		t.Fatalf("exit %d stderr %s", code, errOut.String())
@@ -1059,7 +1077,7 @@ func TestInitOnAnUpgradedClusterTakesTheClusterMaterial(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	markRunning(run)
+	markRunning(t, run)
 	runPreparedInit(t, run)
 	saved := bootstrapFilesIn(t, filepath.Join(run.root, "var", "lib", "bedrock", "authn"))
 	if saved["ca.key"] != string(keyPEM) || saved["ca.crt"] != string(certPEM) || saved["webhook-token"] != bearer {
@@ -1081,7 +1099,7 @@ func TestInitRefusesOtherBootstrapOnARunningCluster(t *testing.T) {
 	if _, _, err := loadOrBootstrapAuthn(bootstrap, rand.Reader, time.Now(), "cloud.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	markRunning(run)
+	markRunning(t, run)
 	var out, errOut bytes.Buffer
 	if code := RunInit(context.Background(), run.args, run.deps, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "cert-manager/bedrock-ca") {
 		t.Fatalf("exit %d stderr %s", code, errOut.String())
@@ -1104,7 +1122,7 @@ func TestInitRerunTakesAChangedWebhookBearer(t *testing.T) {
 	if err := run.c.Update(ctx, &token); err != nil {
 		t.Fatal(err)
 	}
-	markRunning(run)
+	markRunning(t, run)
 	runPreparedInit(t, run)
 	saved := bootstrapFilesIn(t, filepath.Join(run.root, "var", "lib", "bedrock", "authn"))
 	if saved["webhook-token"] != changed || readInitFile(t, authnPaths(run.root)[2]) != changed {
@@ -1391,7 +1409,7 @@ func TestRunInitRerunKeepsTheGeneratedKey(t *testing.T) {
 	runPreparedInit(t, run)
 	first := readInitFile(t, initEncryptionPath(run))
 	runPreparedInit(t, run)
-	markRunning(run)
+	markRunning(t, run)
 	runPreparedInit(t, run)
 	if got := readInitFile(t, initEncryptionPath(run)); got != first {
 		t.Fatalf("a re-run replaced the key: %q", got)
@@ -1402,7 +1420,7 @@ func TestRunInitRerunKeepsTheGeneratedKey(t *testing.T) {
 func TestRunInitRejectsChangingTheVersionOfARunningCluster(t *testing.T) {
 	run := prepareInit(t)
 	runPreparedInit(t, run)
-	markRunning(run)
+	markRunning(t, run)
 	ctx := context.Background()
 	var cluster platformv1.Cluster
 	if err := run.c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
@@ -1424,7 +1442,7 @@ func TestRunInitRejectsChangingTheVersionOfARunningCluster(t *testing.T) {
 func TestRunInitRunningWithoutEncryption(t *testing.T) {
 	run := prepareInit(t)
 	writeInitK0sConfig(t, run, nil)
-	markRunning(run)
+	markRunning(t, run)
 	runPreparedInit(t, run)
 	assertNoEncryption(t, run)
 	if got := encryptionArg(t, run); got != "" {
@@ -1435,7 +1453,7 @@ func TestRunInitRunningWithoutEncryption(t *testing.T) {
 func TestRunInitRunningLostEncryptionFile(t *testing.T) {
 	run := prepareInit(t)
 	writeInitK0sConfig(t, run, encryption.Args())
-	markRunning(run)
+	markRunning(t, run)
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), run.args, run.deps, &out, &errOut)
 	if code != 1 || !strings.Contains(errOut.String(), "copy it from another control-plane node or from your separate key copy, or read Secret kube-system/bedrock-secrets-encryption through another control-plane node") {
@@ -1516,7 +1534,7 @@ func TestRunInitRunningRefusesAnUnnamedEncryptionFile(t *testing.T) {
 	run := prepareInit(t)
 	known := writeKnownEncryptionFile(t, run)
 	writeInitK0sConfig(t, run, nil)
-	markRunning(run)
+	markRunning(t, run)
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), run.args, run.deps, &out, &errOut)
 	path := encryption.File
@@ -1538,7 +1556,7 @@ func TestRunInitRunningRefusesAnotherEncryptionPath(t *testing.T) {
 	other := "/var/lib/k0s/pki/encryption.yaml"
 	writeInitK0sConfig(t, run, map[string]string{encryption.ArgName: other})
 	configBefore := readInitFile(t, initK0sConfigPath(run))
-	markRunning(run)
+	markRunning(t, run)
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), run.args, run.deps, &out, &errOut)
 	want := "k0s.yaml names " + other + " as the encryption config, not " + encryption.File
@@ -1627,7 +1645,7 @@ func TestRunInitRefusesAVIPOutsideTheManagementNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, Executable: fakeExecutable(t)}
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir, "--timeout", "30s"}, deps, &out, &errOut)
