@@ -45,7 +45,7 @@ func syncAuthnFiles(ctx context.Context, c client.Client, deps Deps, current v1a
 		WrittenAt:             previous.WrittenAt,
 		WebhookRestartPending: pendingOf(previous, deps.Root, service),
 	}
-	if written {
+	if written || next.Hash != previous.Hash {
 		now := metav1.NewTime(deps.Now())
 		next.WrittenAt = &now
 	}

@@ -387,3 +387,20 @@ func TestSyncRewritesOnlyTheBearerFile(t *testing.T) {
 		t.Fatal("a new bearer needs no kube-apiserver restart")
 	}
 }
+
+// The status of the pass that wrote the files can be lost. The next pass finds
+// them on disk, and its hash must not carry the time of an older change.
+func TestSyncDatesAHashThatNoStatusHeld(t *testing.T) {
+	putAuthnSources(t, "lab.example")
+	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+	deps := authnDeps(t, now)
+	current := hostWithRole("cp-lost-status", v1alpha1.RoleControlPlane)
+	syncAuthnFiles(context.Background(), k8sClient, deps, current)
+	old := metav1.NewTime(now.Add(-48 * time.Hour))
+	current.Status.Authn = &v1alpha1.AuthnFilesStatus{Hash: "sha256:old", WrittenAt: &old}
+	deps.Now = func() time.Time { return now.Add(time.Minute) }
+	status := syncAuthnFiles(context.Background(), k8sClient, deps, current)
+	if status.Message != "" || status.WrittenAt == nil || !status.WrittenAt.Time.Equal(now.Add(time.Minute)) {
+		t.Fatalf("status %+v", status)
+	}
+}
