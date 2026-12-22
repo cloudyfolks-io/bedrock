@@ -1,0 +1,95 @@
+// Package plugin is kubectl bedrock: sign-in and the interactive access
+// that kubectl cannot give.
+package plugin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+// Version is set at build time.
+var Version = "dev"
+
+const program = "kubectl bedrock"
+
+const usage = `usage: kubectl bedrock <command> [args]
+  login --server https://sso.<host> --write-kubeconfig   sign in and set up kubectl
+  console <vm> [-n namespace]                            serial console of a VM
+  vnc <vm> [-n namespace] [--open]                       screen of a VM on a local port
+  node maintenance|fence|unfence|remove ...              host operations, for admins
+  version
+-n/--namespace, --context and --kubeconfig work as in kubectl.`
+
+// Run runs kubectl bedrock <args>.
+func Run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) int {
+	conn, args, err := connectionFlags(args)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprintln(stdout, usage)
+		return 0
+	case "version":
+		fmt.Fprintf(stdout, "kubectl-bedrock %s\n", Version)
+		return 0
+	case "login":
+		return login(ctx, conn, args[1:], stdout, stderr)
+	case "console":
+		return console(ctx, defaultVMDeps(conn, stdin), args[1:], stdout, stderr)
+	case "vnc":
+		return vnc(ctx, defaultVMDeps(conn, stdin), args[1:], stdout, stderr)
+	case "node":
+		return nodeCommand(conn, stdin).Run(ctx, args[1:], stdout, stderr)
+	}
+	fmt.Fprintf(stderr, "unknown command: %s\n%s\n", args[0], usage)
+	return 2
+}
+
+// Connection holds the flags that select the cluster, as in kubectl.
+type Connection struct {
+	Kubeconfig string
+	Context    string
+	Namespace  string
+}
+
+// connectionFlags takes the flags of Connection out of args, wherever they
+// stand, so each command parses only its own flags.
+func connectionFlags(args []string) (Connection, []string, error) {
+	var conn Connection
+	targets := map[string]*string{"--kubeconfig": &conn.Kubeconfig, "--context": &conn.Context, "--namespace": &conn.Namespace, "-n": &conn.Namespace}
+	var rest []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			rest = append(rest, args[i+1:]...)
+			break
+		}
+		name, value, inline := strings.Cut(args[i], "=")
+		if len(name) > 2 && strings.HasPrefix(name, "-n") && name[1] == 'n' {
+			name, value, inline = "-n", strings.TrimPrefix(args[i], "-n"), true
+		}
+		target, found := targets[name]
+		if !found {
+			rest = append(rest, args[i])
+			continue
+		}
+		if !inline {
+			if i+1 == len(args) {
+				return conn, nil, errors.New(name + " needs a value")
+			}
+			i++
+			value = args[i]
+		}
+		*target = value
+	}
+	return conn, rest, nil
+}

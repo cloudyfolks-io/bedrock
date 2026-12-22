@@ -1,4 +1,4 @@
-package cli
+package plugin
 
 import (
 	"bytes"
@@ -174,9 +174,29 @@ func TestLoginNeedsServer(t *testing.T) {
 	}
 }
 
-func TestRootListsLogin(t *testing.T) {
-	if _, ok := Commands()["login"]; !ok {
-		t.Fatal("bedrock login must be a command")
+func TestLoginWritesTheKubeconfigThatKubectlWouldUse(t *testing.T) {
+	op := newFakeOP(t, successTokens("alice"))
+	dir := t.TempDir()
+	flagPath, envPath := filepath.Join(dir, "flag"), filepath.Join(dir, "env")
+	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now, KubeconfigEnv: envPath + string(os.PathListSeparator) + filepath.Join(dir, "second")}
+	var stdout, stderr bytes.Buffer
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig"}, deps, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(envPath); err != nil {
+		t.Fatalf("$KUBECONFIG must be written: %v", err)
+	}
+	deps.Kubeconfig = flagPath
+	if code := RunLogin(context.Background(), []string{"--server", op.URL}, deps, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+	written, err := clientcmd.LoadFromFile(flagPath)
+	if err != nil {
+		t.Fatalf("--kubeconfig must be written: %v", err)
+	}
+	exec := written.AuthInfos["bedrock"].Exec
+	if exec.Command != "kubectl-bedrock" || strings.Join(exec.Args, " ") != "login --server "+op.URL+" --exec-credential" {
+		t.Fatalf("exec %+v", exec)
 	}
 }
 

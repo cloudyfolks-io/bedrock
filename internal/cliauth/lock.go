@@ -3,7 +3,6 @@ package cliauth
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // LockCache serializes the commands that read and renew one token cache. A
@@ -17,7 +16,7 @@ func LockCache(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockExclusive(file); err != nil {
 		file.Close()
 		return nil, err
 	}

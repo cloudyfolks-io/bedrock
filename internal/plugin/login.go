@@ -1,4 +1,4 @@
-package cli
+package plugin
 
 import (
 	"context"
@@ -27,16 +27,36 @@ type LoginDeps struct {
 	HTTP func(caFile string) (*http.Client, error)
 	Open func(url string) error
 	Now  func() time.Time
+	// Kubeconfig is --kubeconfig and KubeconfigEnv is $KUBECONFIG: they
+	// name the file to write, as in kubectl.
+	Kubeconfig    string
+	KubeconfigEnv string
 }
 
-func loginCommand(args []string, stdout, stderr io.Writer) int {
+func (d LoginDeps) kubeconfigPath() string {
+	if d.Kubeconfig != "" {
+		return d.Kubeconfig
+	}
+	for _, path := range filepath.SplitList(d.KubeconfigEnv) {
+		if path != "" {
+			return path
+		}
+	}
+	return filepath.Join(d.Home, ".kube", "config")
+}
+
+func login(ctx context.Context, conn Connection, args []string, stdout, stderr io.Writer) int {
+	if conn.Context != "" || conn.Namespace != "" {
+		fmt.Fprintln(stderr, "login takes no --context and no -n: it writes the context \"bedrock\"")
+		return 2
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	deps := LoginDeps{Home: home, HTTP: httpClientWithCA, Open: openBrowser, Now: time.Now}
-	return RunLogin(context.Background(), args, deps, stdout, stderr)
+	deps := LoginDeps{Home: home, HTTP: httpClientWithCA, Open: openURL, Now: time.Now, Kubeconfig: conn.Kubeconfig, KubeconfigEnv: os.Getenv("KUBECONFIG")}
+	return RunLogin(ctx, args, deps, stdout, stderr)
 }
 
 type flowFunc func(ctx context.Context, c *http.Client, issuer, clientID string) (cliauth.Tokens, error)
@@ -205,7 +225,7 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 	browser := flags.Bool("browser", false, "use the loopback authorization code flow instead of the device flow")
 	caFile := flags.String("ca-file", "", "additional CA certificate for the authn server")
 	var writeKubeconfig optionalPath
-	flags.Var(&writeKubeconfig, "write-kubeconfig", "write a kubeconfig for the cluster, optionally =<path> (default ~/.kube/config, =false to skip)")
+	flags.Var(&writeKubeconfig, "write-kubeconfig", "write a kubeconfig for the cluster, optionally =<path> (default: --kubeconfig, $KUBECONFIG or ~/.kube/config; =false to skip)")
 	execCredential := flags.Bool("exec-credential", false, "print an ExecCredential instead of logging in interactively")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -240,10 +260,10 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 			return 1
 		}
 		fmt.Fprintln(stdout, string(credential))
-	case writeKubeconfig.set:
+	case writeKubeconfig.set || deps.Kubeconfig != "":
 		path := writeKubeconfig.value
 		if path == "" {
-			path = filepath.Join(deps.Home, ".kube", "config")
+			path = deps.kubeconfigPath()
 		}
 		if err := writeKubeconfigFile(ctx, client, *server, *caFile, path); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -292,9 +312,13 @@ func httpClientWithCA(caFile string) (*http.Client, error) {
 	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}, nil
 }
 
-func openBrowser(url string) error {
-	if runtime.GOOS == "darwin" {
+// openURL hands a URL to the handler of the desktop.
+func openURL(url string) error {
+	switch runtime.GOOS {
+	case "darwin":
 		return exec.Command("open", url).Start()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 	}
 	return exec.Command("xdg-open", url).Start()
 }

@@ -1,0 +1,359 @@
+package plugin
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"golang.org/x/term"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+)
+
+// escapeKey is Ctrl-]. In a raw terminal every other key goes to the guest,
+// Ctrl-C too.
+const escapeKey = 0x1d
+
+// VMDeps are the outside dependencies of the console commands.
+type VMDeps struct {
+	Load   func() (*rest.Config, string, error)
+	Client func(cfg *rest.Config) (client.Client, error)
+	Proxy  func(server string) (*url.URL, error)
+	Stdin  io.Reader
+	// Raw puts the terminal in raw mode. It returns nil when stdin is not a
+	// terminal.
+	Raw  func() (restore func(), err error)
+	Open func(url string) error
+}
+
+func defaultVMDeps(conn Connection, stdin *os.File) VMDeps {
+	return VMDeps{Load: conn.load, Client: apiClient, Proxy: proxyOf, Stdin: stdin, Raw: func() (func(), error) { return rawTerminal(stdin) }, Open: openURL}
+}
+
+func rawTerminal(stdin *os.File) (func(), error) {
+	fd := int(stdin.Fd())
+	if !term.IsTerminal(fd) {
+		return nil, nil
+	}
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		return nil, err
+	}
+	restoreOutput := virtualTerminalOutput()
+	return func() {
+		restoreOutput()
+		_ = term.Restore(fd, state)
+	}, nil
+}
+
+// vmName parses the flags of a command that takes one VM.
+func vmName(flags *flag.FlagSet, args []string, stderr io.Writer) (string, bool) {
+	flags.SetOutput(stderr)
+	var names []string
+	for {
+		if err := flags.Parse(args); err != nil {
+			return "", false
+		}
+		args = flags.Args()
+		if len(args) == 0 {
+			break
+		}
+		names = append(names, args[0])
+		args = args[1:]
+	}
+	if len(names) != 1 {
+		fmt.Fprintf(stderr, "usage: %s %s <vm> [-n namespace]\n", program, flags.Name())
+		return "", false
+	}
+	return names[0], true
+}
+
+func apiClient(cfg *rest.Config) (client.Client, error) {
+	scheme := runtime.NewScheme()
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
+		return nil, err
+	}
+	return client.New(cfg, client.Options{Scheme: scheme})
+}
+
+// runningVM checks with the rights of the user that the VM has a console.
+func runningVM(ctx context.Context, c client.Client, namespace, name string) error {
+	var vm v1alpha1.VirtualMachine
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &vm)
+	switch {
+	case apierrors.IsNotFound(err):
+		return fmt.Errorf("no virtual machine %q in the namespace %s\nList them with kubectl get virtualmachines.bedrock.cloudyfolks.io -n %s, or pass -n", name, namespace, namespace)
+	case err != nil:
+		return err
+	}
+	switch vm.Status.Phase {
+	case v1alpha1.VMPhaseRunning, v1alpha1.VMPhaseMigrating:
+		return nil
+	}
+	hint := fmt.Sprintf("Wait with kubectl get virtualmachines.bedrock.cloudyfolks.io %s -n %s -w", name, namespace)
+	if !vm.Spec.Running {
+		hint = fmt.Sprintf(`Start it with kubectl patch virtualmachines.bedrock.cloudyfolks.io %s -n %s --type merge -p '{"spec":{"running":true}}'`, name, namespace)
+	}
+	return fmt.Errorf("the virtual machine %s/%s is %q and must be Running\n%s", namespace, name, vm.Status.Phase, hint)
+}
+
+type vmTarget struct {
+	cfg       *rest.Config
+	proxy     *url.URL
+	namespace string
+	name      string
+	client    client.Client
+}
+
+func (d VMDeps) target(ctx context.Context, name string) (vmTarget, error) {
+	cfg, namespace, err := d.Load()
+	if err != nil {
+		return vmTarget{}, err
+	}
+	proxy, err := d.Proxy(cfg.Host)
+	if err != nil {
+		return vmTarget{}, err
+	}
+	c, err := d.Client(cfg)
+	if err != nil {
+		return vmTarget{}, err
+	}
+	if err := runningVM(ctx, c, namespace, name); err != nil {
+		return vmTarget{}, err
+	}
+	return vmTarget{cfg: cfg, proxy: proxy, namespace: namespace, name: name, client: c}, nil
+}
+
+func (t vmTarget) dial(ctx context.Context, console string) (*websocket.Conn, error) {
+	return dialConsole(ctx, t.cfg, t.proxy, t.namespace, t.name, console)
+}
+
+func console(ctx context.Context, deps VMDeps, args []string, stdout, stderr io.Writer) int {
+	name, ok := vmName(flag.NewFlagSet("console", flag.ContinueOnError), args, stderr)
+	if !ok {
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	if err := runConsole(ctx, deps, name, stdout, stderr); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+func runConsole(ctx context.Context, deps VMDeps, name string, stdout, stderr io.Writer) error {
+	target, err := deps.target(ctx, name)
+	if err != nil {
+		return err
+	}
+	conn, err := target.dial(ctx, "serial")
+	if err != nil {
+		return err
+	}
+	defer closeSocket(conn)
+	restore, err := deps.Raw()
+	if err != nil {
+		return err
+	}
+	escape := restore != nil
+	if escape {
+		fmt.Fprintf(stderr, "serial console of %s/%s. Press Enter for a prompt, Ctrl-] to leave.\r\n", target.namespace, target.name)
+		defer func() {
+			restore()
+			fmt.Fprintln(stderr)
+		}()
+	}
+	return pipeSerial(ctx, conn, deps.Stdin, stdout, escape)
+}
+
+// pipeSerial copies between the terminal and the console until the user
+// leaves (escape or a signal) or the console closes.
+func pipeSerial(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.Writer, escape bool) error {
+	closed := make(chan error, 1)
+	go func() {
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				closed <- err
+				return
+			}
+			if _, err := out.Write(data); err != nil {
+				closed <- err
+				return
+			}
+		}
+	}()
+	left := make(chan struct{})
+	go func() {
+		buffer := make([]byte, 1024)
+		for {
+			n, err := in.Read(buffer)
+			data := buffer[:n]
+			leave := false
+			if i := bytes.IndexByte(data, escapeKey); escape && i >= 0 {
+				data, leave = data[:i], true
+			}
+			if len(data) > 0 {
+				if werr := conn.WriteMessage(websocket.BinaryMessage, data); werr != nil {
+					return
+				}
+			}
+			if leave {
+				close(left)
+				return
+			}
+			// The end of a piped input leaves the output open.
+			if err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-left:
+		return nil
+	case err := <-closed:
+		if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+			return nil
+		}
+		return fmt.Errorf("the console closed: %w\nRun the command again; a second client on the same console ends the first", err)
+	}
+}
+
+func closeSocket(conn *websocket.Conn) {
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	_ = conn.Close()
+}
+
+func vnc(ctx context.Context, deps VMDeps, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("vnc", flag.ContinueOnError)
+	open := flags.Bool("open", false, "open the VNC viewer of the desktop")
+	name, ok := vmName(flags, args, stderr)
+	if !ok {
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	if err := runVNC(ctx, deps, name, *open, stdout, stderr); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// mayOpenVNC asks now what the proxy asks at each connection, so a missing
+// right shows here and not in the viewer.
+func mayOpenVNC(ctx context.Context, target vmTarget) error {
+	review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
+		Namespace: target.namespace, Name: target.name, Verb: "get", Group: v1alpha1.GroupVersion.Group, Resource: "virtualmachines", Subresource: "console/vnc",
+	}}}
+	if err := target.client.Create(ctx, review); err != nil {
+		return err
+	}
+	if !review.Status.Allowed {
+		return fmt.Errorf("you need get on virtualmachines/console/vnc in the namespace %s: ask for the role editor or owner of the project", target.namespace)
+	}
+	return nil
+}
+
+func runVNC(ctx context.Context, deps VMDeps, name string, open bool, stdout, stderr io.Writer) error {
+	target, err := deps.target(ctx, name)
+	if err != nil {
+		return err
+	}
+	if err := mayOpenVNC(ctx, target); err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	address := listener.Addr().String()
+	fmt.Fprintf(stdout, "VNC of %s/%s on %s\nConnect a VNC viewer to it. Ctrl-C ends.\n", target.namespace, target.name, address)
+	if open {
+		if err := deps.Open("vnc://" + address); err != nil {
+			fmt.Fprintf(stderr, "open the viewer: %v\nStart a viewer and connect it to %s\n", err, address)
+		}
+	}
+	var viewers sync.WaitGroup
+	defer viewers.Wait()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		<-ctx.Done()
+		_ = listener.Close()
+	}()
+	for {
+		viewer, err := listener.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		viewers.Go(func() {
+			defer viewer.Close()
+			conn, err := target.dial(ctx, "vnc")
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return
+			}
+			pipeVNC(ctx, conn, viewer)
+		})
+	}
+}
+
+// pipeVNC copies the RFB stream of one viewer until either side ends.
+func pipeVNC(ctx context.Context, conn *websocket.Conn, viewer net.Conn) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		defer cancel()
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if _, err := viewer.Write(data); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer cancel()
+		buffer := make([]byte, 32<<10)
+		for {
+			n, err := viewer.Read(buffer)
+			if n > 0 {
+				if werr := conn.WriteMessage(websocket.BinaryMessage, buffer[:n]); werr != nil {
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	<-ctx.Done()
+	closeSocket(conn)
+}
