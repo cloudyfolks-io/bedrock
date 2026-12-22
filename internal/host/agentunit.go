@@ -7,17 +7,18 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 const (
-	DefaultAgentBinary = "/usr/local/bin/bedrock"
-	agentUnitName      = "bedrock-agent.service"
+	DefaultAgentBinary = hostpaths.BedrockBinary
+	agentUnitName      = hostpaths.AgentUnit
 )
 
 const agentUnitTemplate = `[Unit]
 Description=Bedrock host agent
-After=network-online.target k0scontroller.service k0sworker.service
+After=network-online.target ` + hostpaths.ControllerUnit + ` ` + hostpaths.WorkerUnit + `
 Wants=network-online.target
 
 [Service]
@@ -34,7 +35,7 @@ func AgentUnit(binary, kubeconfig string) string {
 }
 
 func agentUnitPath(root string) string {
-	return filepath.Join(root, "etc", "systemd", "system", agentUnitName)
+	return filepath.Join(root, hostpaths.SystemdUnitDir, agentUnitName)
 }
 
 func EnsureAgentUnit(ctx context.Context, e Exec, root, binary, kubeconfig string) error {

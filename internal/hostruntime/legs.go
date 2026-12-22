@@ -15,19 +15,20 @@ import (
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
-	legsUnitName = "bedrock-tenant-legs.service"
+	legsUnitName = hostpaths.TenantLegsUnit
 	legsTable    = "bedrock_legs"
 )
 
 var counterValues = regexp.MustCompile(`packets \d+ bytes \d+`)
 
 var (
-	legsRulesetPath = filepath.Join("etc", "bedrock", "tenant-legs.nft")
-	legsAppliedPath = filepath.Join("etc", "bedrock", "tenant-legs.applied")
-	legsUnitPath    = filepath.Join("etc", "systemd", "system", legsUnitName)
+	legsRulesetPath = hostpaths.Rel(hostpaths.TenantLegsRuleset)
+	legsAppliedPath = hostpaths.Rel(hostpaths.TenantLegsApplied)
+	legsUnitPath    = filepath.Join(hostpaths.Rel(hostpaths.SystemdUnitDir), legsUnitName)
 	legNamePattern  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 )
 
@@ -44,7 +45,7 @@ Wants=network-pre.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/nft -f /etc/bedrock/tenant-legs.nft
+ExecStart=/usr/sbin/nft -f ` + hostpaths.TenantLegsRuleset + `
 
 [Install]
 WantedBy=multi-user.target

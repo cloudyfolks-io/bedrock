@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 type Deps struct {
@@ -32,7 +33,7 @@ func modulesStep(ctx context.Context, deps Deps, config Config) (string, error) 
 	if content != "" {
 		content += "\n"
 	}
-	if err := writeFile(filepath.Join(deps.Root, "etc", "modules-load.d", "bedrock.conf"), content); err != nil {
+	if err := writeFile(filepath.Join(deps.Root, hostpaths.ModulesLoadDir, "bedrock.conf"), content); err != nil {
 		return "", err
 	}
 	var failures []string
@@ -57,7 +58,7 @@ func sysctlsStep(ctx context.Context, deps Deps, config Config) (string, error) 
 	for _, key := range keys {
 		b.WriteString(key + " = " + config.Sysctls[key] + "\n")
 	}
-	path := filepath.Join(deps.Root, "etc", "sysctl.d", "90-bedrock.conf")
+	path := filepath.Join(deps.Root, hostpaths.SysctlDir, "90-bedrock.conf")
 	if err := writeFile(path, b.String()); err != nil {
 		return "", err
 	}
