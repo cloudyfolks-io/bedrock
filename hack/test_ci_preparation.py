@@ -81,5 +81,6 @@ done
             with self.subTest(job=job):
                 self.assertIn(job, jobs)
                 runners = re.findall(r"^    runs-on: (\S+)$", jobs[job], re.M)
-                self.assertEqual(runners, ["ubuntu-24.04"])
-                self.assertIn(f"  - {runners[0]}", supported)
+                self.assertEqual(runners, ["blacksmith-4vcpu-ubuntu-2404"])
+                host = re.sub(r"^blacksmith-\d+vcpu-ubuntu-(\d\d)(\d\d)$", r"ubuntu-\1.\2", runners[0])
+                self.assertIn(f"  - {host}", supported)
