@@ -38,7 +38,7 @@ def source_fixture(images):
 
     source = {
         "version": 2, "guest_uid": uid(1), "namespace": "bedrock-e2e-etcd-source", "namespace_uid": uid(2),
-        "cluster": "etcd-source", "cluster_uid": uid(3), "k0s_version": "v1.36.3+k0s.1",
+        "cluster": "etcd-source", "cluster_uid": uid(3), "k0s_version": "v1.36.8+k0s.0",
         "api_endpoint": "https://10.16.0.90:6443", "konnectivity_endpoint": "10.16.0.90:8132",
         "api_service": {"name": "etcd-endpoint", "uid": uid(4), "address": "10.16.0.90"},
         "controller": role("kmc-etcd-source", "kmc-etcd-source-kmc-etcd-source-0", 5, "a" * 64),

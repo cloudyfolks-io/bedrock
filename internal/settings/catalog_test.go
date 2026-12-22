@@ -279,7 +279,7 @@ func TestAlertmanagerWebhookURLValidation(t *testing.T) {
 }
 
 func TestCatalogHasTheObservabilityKeys(t *testing.T) {
-	want := map[string]string{"audit.level": "Metadata", "loki.retention-days": "14", "kata.enabled": "true", "loki.enabled": "false", "clusters.enabled": "false", "descheduler.enabled": "false", "clusters.versions": "v1.36.3+k0s.1", "alertmanager.webhook-url": ""}
+	want := map[string]string{"audit.level": "Metadata", "loki.retention-days": "14", "kata.enabled": "true", "loki.enabled": "false", "clusters.enabled": "false", "descheduler.enabled": "false", "clusters.versions": "v1.36.8+k0s.0", "alertmanager.webhook-url": ""}
 	for key, value := range want {
 		def, ok := Lookup(key)
 		if !ok || def.Default != value {
@@ -346,12 +346,12 @@ func TestClustersVersionsSetting(t *testing.T) {
 	if !ok {
 		t.Fatal("missing")
 	}
-	for _, valid := range []string{"v1.36.3+k0s.1", "v1.36.3+k0s.1 v1.35.0+k0s.0", "v1.36.3+k0s.1\nv1.35.0+k0s.0", "any"} {
+	for _, valid := range []string{"v1.36.8+k0s.0", "v1.36.8+k0s.0 v1.35.0+k0s.0", "v1.36.8+k0s.0\nv1.35.0+k0s.0", "any"} {
 		if err := def.Validate(valid); err != nil {
 			t.Errorf("%q: %v", valid, err)
 		}
 	}
-	for _, invalid := range []string{"v1.36.3", "latest", "any v1.36.3+k0s.1", "v1.36.3-k0s.1"} {
+	for _, invalid := range []string{"v1.36.3", "latest", "any v1.36.8+k0s.0", "v1.36.8-k0s.0"} {
 		if err := def.Validate(invalid); err == nil {
 			t.Errorf("%q passed", invalid)
 		}

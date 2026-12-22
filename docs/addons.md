@@ -488,7 +488,7 @@ Two Settings belong to the addon:
 | Setting | Default | Meaning |
 |---|---|---|
 | `clusters.enabled` | `false` | First state of the `Addon` object. |
-| `clusters.versions` | `v1.36.3+k0s.1` | Allowed k0s versions, separated by spaces or new lines. The value `any` allows every version of the form `v<major>.<minor>.<patch>+k0s.<n>`. |
+| `clusters.versions` | `v1.36.8+k0s.0` | Allowed k0s versions, separated by spaces or new lines. The value `any` allows every version of the form `v<major>.<minor>.<patch>+k0s.<n>`. |
 | `clusters.default-control-plane-replicas` | `1` | Control plane replicas of a new KubernetesCluster without `spec.controlPlane.replicas`: `1`, or `3` for a highly available control plane with etcd. See `docs/clusters.md`. |
 
 The k0s image of the default version is in the offline bundle. Another

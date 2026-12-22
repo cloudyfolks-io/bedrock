@@ -38,7 +38,7 @@ class IdentityTest(unittest.TestCase):
         self.status = copy.deepcopy(self.container)
         self.sandboxes = [self.sandbox]
         self.containers = [self.container]
-        self.version = b"Version:  0.1.0\nRuntimeName:  containerd\nRuntimeVersion:  2.3.3\nRuntimeApiVersion:  v1\n"
+        self.version = b"Version:  0.1.0\nRuntimeName:  containerd\nRuntimeVersion:  2.3.8\nRuntimeApiVersion:  v1\n"
 
     @property
     def log(self):
@@ -67,7 +67,7 @@ class IdentityTest(unittest.TestCase):
 
     def test_rejects_bad_runtime_and_ambiguous_or_restarted_sandbox(self):
         version = self.version
-        self.version = version.replace(b"2.3.3", b"2.3.30")
+        self.version = version.replace(b"2.3.8", b"2.3.80")
         with self.assertRaisesRegex(ValueError, "pinned containerd"):
             self.check_cri_identity()
         self.version = version
@@ -176,12 +176,12 @@ class LocalProcessTest(unittest.TestCase):
     def test_command_reply_is_bytes_and_capped(self):
         with tempfile.TemporaryDirectory() as work, tempfile.TemporaryFile() as nonce:
             program = Path(work) / "crictl"
-            program.write_text("#!/bin/sh\nprintf '%s\\n' 'RuntimeVersion:  2.3.3'\n")
+            program.write_text("#!/bin/sh\nprintf '%s\\n' 'RuntimeVersion:  2.3.8'\n")
             program.chmod(0o500)
             fd = os.open(program, os.O_RDONLY)
             try:
                 reply = identity._cri(fd, nonce.fileno(), time.monotonic() + 1, "version")
-                self.assertEqual(set(reply.splitlines()), {b"RuntimeVersion:  2.3.3"})
+                self.assertEqual(set(reply.splitlines()), {b"RuntimeVersion:  2.3.8"})
                 with patch.object(identity, "REPLY_LIMIT", 4):
                     with self.assertRaisesRegex(ValueError, "exceeds its byte cap"):
                         identity._cri(fd, nonce.fileno(), time.monotonic() + 1, "version")

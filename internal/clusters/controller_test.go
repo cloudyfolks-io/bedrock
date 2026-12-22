@@ -263,7 +263,7 @@ func TestTokenFlowOrderAndNoTokenInTheVM(t *testing.T) {
 		t.Fatalf("cloudInit %+v", vm.Spec.CloudInit)
 	}
 	secret, found := h.secret("prod-a-join")
-	if !found || !strings.Contains(string(secret.Data["userdata"]), "SECRET-TOKEN-A") || !strings.Contains(string(secret.Data["userdata"]), "K0S_VERSION=v1.36.3+k0s.1") {
+	if !found || !strings.Contains(string(secret.Data["userdata"]), "SECRET-TOKEN-A") || !strings.Contains(string(secret.Data["userdata"]), "K0S_VERSION=v1.36.8+k0s.0") {
 		t.Fatalf("cloud-init secret %+v", secret)
 	}
 	if len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].Name != "prod" {
