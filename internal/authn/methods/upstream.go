@@ -2,6 +2,7 @@ package methods
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 )
 
 const (
+	upstreamKind      = "UpstreamToken"
 	upstreamTokenKey  = "refreshToken"
 	upstreamIssuerKey = "issuer"
 	upstreamClientKey = "clientID"
@@ -109,7 +111,7 @@ func upstreamSecret(user iamv1.User, provider iamv1.OIDCProvider, token string) 
 			Namespace: release.SystemNamespace,
 			Labels: map[string]string{
 				commonv1.LabelAuthn: "true",
-				commonv1.LabelKind:  "UpstreamToken",
+				commonv1.LabelKind:  upstreamKind,
 				commonv1.LabelName:  commonv1.LabelValue(name),
 			},
 			OwnerReferences: []metav1.OwnerReference{{APIVersion: iamv1.GroupVersion.String(), Kind: "User", Name: user.Name, UID: user.UID}},
@@ -127,17 +129,29 @@ func upstreamSecret(user iamv1.User, provider iamv1.OIDCProvider, token string) 
 // refresh token drops the old one, which belongs to an older grant.
 func KeepUpstreamGrant(ctx context.Context, c client.Client, user iamv1.User, provider iamv1.OIDCProvider, token string) error {
 	desired := upstreamSecret(user, provider, token)
-	if token == "" {
-		return client.IgnoreNotFound(c.Delete(ctx, desired))
-	}
-	err := c.Create(ctx, desired.DeepCopy(), client.FieldOwner(iamv1.AuthnFieldManager))
-	if !apierrors.IsAlreadyExists(err) {
-		return err
-	}
-	return retry.RetryOnConflict(conflictRetryBackoff, func() error {
+	raced := func(err error) bool { return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) }
+	return retry.OnError(conflictRetryBackoff, raced, func() error {
 		var current corev1.Secret
-		if err := c.Get(ctx, client.ObjectKeyFromObject(desired), &current); err != nil {
+		err := c.Get(ctx, client.ObjectKeyFromObject(desired), &current)
+		if apierrors.IsNotFound(err) {
+			if token == "" {
+				return nil
+			}
+			return c.Create(ctx, desired.DeepCopy(), client.FieldOwner(iamv1.AuthnFieldManager))
+		}
+		if err != nil {
 			return err
+		}
+		// The username comes from the provider, so the name can be that of the
+		// credentials of an IdentityProvider.
+		if current.Labels[commonv1.LabelKind] != upstreamKind {
+			if token == "" {
+				return nil
+			}
+			return fmt.Errorf("methods: the Secret %s is not a stored refresh token and stays", current.Name)
+		}
+		if token == "" {
+			return client.IgnoreNotFound(c.Delete(ctx, &current))
 		}
 		current.Labels, current.OwnerReferences, current.Data = desired.Labels, desired.OwnerReferences, desired.Data
 		return c.Update(ctx, &current, client.FieldOwner(iamv1.AuthnFieldManager))

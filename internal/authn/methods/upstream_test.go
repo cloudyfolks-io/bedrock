@@ -192,3 +192,36 @@ func TestOIDCSignInKeepsTheGrantOfTheUser(t *testing.T) {
 		t.Fatalf("a sign-in without a refresh token must drop the old one, got %v", err)
 	}
 }
+
+func TestKeepUpstreamGrantLeavesASecretThatIsNotAGrant(t *testing.T) {
+	c, _ := startTestEnv(t)
+	ctx := context.Background()
+	credentials := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: "corp-upstream", Labels: map[string]string{commonv1.LabelAuthn: "true"}},
+		Data:       map[string][]byte{"clientSecret": []byte("the-client-secret")},
+	}
+	if err := c.Create(ctx, credentials); err != nil {
+		t.Fatal(err)
+	}
+	user := iamv1.User{ObjectMeta: metav1.ObjectMeta{Name: "corp", UID: "user-uid"}}
+	provider := iamv1.OIDCProvider{Issuer: "https://issuer.example.test", ClientID: "bedrock"}
+	untouched := func(after string) {
+		t.Helper()
+		var stored corev1.Secret
+		if err := c.Get(ctx, client.ObjectKeyFromObject(credentials), &stored); err != nil {
+			t.Fatalf("%s: %v", after, err)
+		}
+		if stored.ResourceVersion != credentials.ResourceVersion {
+			t.Fatalf("%s: the credentials were written", after)
+		}
+	}
+
+	if err := KeepUpstreamGrant(ctx, c, user, provider, "a-grant"); err == nil {
+		t.Fatal("the sign-in must fail when its grant has no place")
+	}
+	untouched("a sign-in with a refresh token")
+	if err := KeepUpstreamGrant(ctx, c, user, provider, ""); err != nil {
+		t.Fatal(err)
+	}
+	untouched("a sign-in without a refresh token")
+}
