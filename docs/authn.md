@@ -147,7 +147,10 @@ sets the login session cookie lifetime. The default is `12h`.
 
 An access token lives 10 minutes. `bedrock login` and the panel renew
 it with the refresh token. Each renewal checks that the user exists and
-is not disabled, and reads the groups again.
+is not disabled, and reads the groups again. It reads them from the
+`User` and `Group` objects and does not ask an LDAP or OIDC provider. A
+change at the provider takes effect at the next sign-in, not at a
+renewal. To end a user's access, set `spec.disabled` on the `User`.
 
 A new password has these rules. They hold for the account page,
 `bedrock authn create-admin`, `bedrock authn reset-password` and
