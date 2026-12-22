@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -239,11 +240,30 @@ func (r Resolver) stepShares(ctx context.Context, c computev1.Container, in reso
 		if err != nil {
 			return in, nil, err
 		}
-		if !share.DeletionTimestamp.IsZero() || !meta.IsStatusConditionTrue(share.Status.Conditions, commonv1.ConditionReady) {
+		if share.DeletionTimestamp.IsZero() && meta.IsStatusConditionTrue(share.Status.Conditions, commonv1.ConditionReady) {
+			continue
+		}
+		// A share that the pods already mount holds back no change: the container
+		// must still stop and change while the delete of its share waits for it.
+		mounted, err := r.mounts(ctx, c, storagev1.FileShareClaimName(mount.ShareRef))
+		if err != nil {
+			return in, nil, err
+		}
+		if !mounted {
 			return in, gateOf(ReasonShareNotReady, "the file share %q is not ready", mount.ShareRef), nil
 		}
 	}
 	return in, nil, nil
+}
+
+func (r Resolver) mounts(ctx context.Context, c computev1.Container, claim string) (bool, error) {
+	var deployment appsv1.Deployment
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name}, &deployment); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return slices.ContainsFunc(deployment.Spec.Template.Spec.Volumes, func(volume corev1.Volume) bool {
+		return volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claim
+	}), nil
 }
 
 func (r Resolver) RuntimeClassName(ctx context.Context) (string, error) {

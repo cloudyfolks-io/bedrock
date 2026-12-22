@@ -153,9 +153,12 @@ spec:
 Many Containers and many replicas use one share at the same time.
 The share does not limit `replicas`, `autoscale` or the strategy.
 
-The Container waits while a share is missing or not ready.
+The Container waits while a share is missing.
+It also waits while a share that its pods do not mount yet is not ready.
 The reasons are `ShareNotFound` and `ShareNotReady`.
 A share cannot be deleted while a Container names it.
+That Container still takes changes to its spec, so it can stop.
+The delete ends when no Container has the share in `spec.shares`.
 
 A pod with a share has the `fsGroup` 107 and the `fsGroupChangePolicy` `OnRootMismatch`.
 The first mount gives the empty root of the share to the group 107 and sets the setgid bit.

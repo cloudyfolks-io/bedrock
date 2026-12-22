@@ -19,6 +19,7 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 var fixedNow = time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
@@ -75,6 +76,48 @@ func markDeploymentRunning(t *testing.T, c client.Client, namespace, name string
 		d.Status.ObservedGeneration = d.Generation
 		d.Status.Replicas, d.Status.UpdatedReplicas, d.Status.ReadyReplicas, d.Status.AvailableReplicas = replicas, replicas, replicas, replicas
 	})
+}
+
+func TestReconcileAppliesChangesWhileAMountedShareIsDeleted(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	createShare(t, c, ns, "data", metav1.ConditionTrue)
+	createShare(t, c, ns, "other", metav1.ConditionFalse)
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
+		s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
+	})
+	r := newReconciler(c)
+	reconcileContainer(t, r, ns, "web")
+
+	share := &storagev1.FileShare{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data"}}
+	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(share), share))
+	share.Finalizers = []string{"test/keep"}
+	must(t, c.Update(context.Background(), share))
+	must(t, c.Delete(context.Background(), share))
+	updateStatus(t, c, share, func(s *storagev1.FileShare) {
+		s.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: "InUse", LastTransitionTime: metav1.Now()}}
+	})
+	change := func(mutate func(*computev1.ContainerSpec)) {
+		container := getContainer(t, c, ns, "web")
+		mutate(&container.Spec)
+		must(t, c.Update(context.Background(), &container))
+		reconcileContainer(t, r, ns, "web")
+	}
+
+	change(func(s *computev1.ContainerSpec) { s.Replicas, s.Image = ptr.To(int32(0)), "nginx:2" })
+	deployment := getDeployment(t, c, ns, "web")
+	if *deployment.Spec.Replicas != 0 || deployment.Spec.Template.Spec.Containers[0].Image != "nginx:2" {
+		t.Fatalf("replicas %d, image %s", *deployment.Spec.Replicas, deployment.Spec.Template.Spec.Containers[0].Image)
+	}
+
+	change(func(s *computev1.ContainerSpec) {
+		s.Image = "nginx:3"
+		s.Shares = append(s.Shares, computev1.ContainerShare{ShareRef: "other", MountPath: "/other"})
+	})
+	_, reason := containerReady(t, c, ns, "web")
+	if image := getDeployment(t, c, ns, "web").Spec.Template.Spec.Containers[0].Image; reason != ReasonShareNotReady || image != "nginx:2" {
+		t.Fatalf("a share that no pod mounts yet waits: reason %s, image %s", reason, image)
+	}
 }
 
 func TestReconcileCreatesTheDeployment(t *testing.T) {

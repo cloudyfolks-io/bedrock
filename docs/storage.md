@@ -266,6 +266,7 @@ A share has no I/O limits, no encryption and no snapshots.
 No backup holds its data.
 Deleting the FileShare deletes the data.
 The delete waits while a Container names the share.
+Remove the share from `spec.shares` of each such Container to finish it.
 
 A Volume, or the disk of a VM, cannot take the name of the claim of a share.
 Such a Volume or VM reports `NameConflict`.
