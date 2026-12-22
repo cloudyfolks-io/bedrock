@@ -88,7 +88,10 @@ func storageObjects(replicas int, hosts []platformv1.Host, dnsNames []string, si
 		openToTenants(blockStorageClass("block", "Delete", true), true),
 		// A retained image stays in the pool after its claim leaves the quota.
 		openToTenants(blockStorageClass("block-retain", "Retain", false), false),
-		openToTenants(filesystemStorageClass(), true),
+		openToTenants(filesystemStorageClass("filesystem"), true),
+		// The state of a VM with a persistent TPM or EFI. It is not a file share,
+		// so it does not count against the fileStorage quota.
+		openToTenants(filesystemStorageClass("vm-state"), false),
 		blockSnapshotClass(),
 		cephObjectStore(replicas, len(hosts), dnsNames, sizing),
 		bucketStorageClass(),
@@ -350,12 +353,12 @@ func blockStorageClass(name, reclaim string, isDefault bool) *unstructured.Unstr
 	return storageClass(name, rbdProvisioner, reclaim, isDefault, parameters)
 }
 
-func filesystemStorageClass() *unstructured.Unstructured {
+func filesystemStorageClass(name string) *unstructured.Unstructured {
 	parameters := csiSecrets("rook-csi-cephfs")
 	parameters["clusterID"] = storageNamespace
 	parameters["fsName"] = filesystemName
 	parameters["pool"] = filesystemName + "-data0"
-	return storageClass("filesystem", cephfsProvisioner, "Delete", false, parameters)
+	return storageClass(name, cephfsProvisioner, "Delete", false, parameters)
 }
 
 func blockSnapshotClass() *unstructured.Unstructured {

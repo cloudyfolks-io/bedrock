@@ -121,7 +121,7 @@ func TestRenderVirtualizationTuning(t *testing.T) {
 	if got, _, _ := unstructured.NestedBool(configuration, "commonInstancetypesDeployment", "enabled"); !got {
 		t.Fatalf("common instance types %+v", configuration)
 	}
-	if configuration["vmStateStorageClass"] != "filesystem" {
+	if configuration["vmStateStorageClass"] != "vm-state" {
 		t.Fatalf("vm state storage class %+v", configuration)
 	}
 	methods, _, _ := unstructured.NestedStringSlice(spec, "workloadUpdateStrategy", "workloadUpdateMethods")

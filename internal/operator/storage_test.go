@@ -115,6 +115,11 @@ func TestRenderStorageSingleNode(t *testing.T) {
 	if fsName != "bedrock-fs" || fsPool != "bedrock-fs-data0" {
 		t.Fatalf("filesystem class %+v", filesystem.Object)
 	}
+	// The state of a VM is a claim of its own class, so a file share quota of 0 does not refuse it.
+	state := findObject(out.Objects, "StorageClass", "vm-state")
+	if state == nil || !reflect.DeepEqual(state.Object["parameters"], filesystem.Object["parameters"]) || state.Object["provisioner"] != filesystem.Object["provisioner"] || state.GetLabels()["storage.bedrock.cloudyfolks.io/open-to-tenants"] != "false" {
+		t.Fatalf("vm state class %+v", state)
+	}
 	snap := findObject(out.Objects, "VolumeSnapshotClass", "block")
 	driver, _, _ := unstructured.NestedString(snap.Object, "driver")
 	if driver != "rook-ceph.rbd.csi.ceph.com" || snap.GetAPIVersion() != "snapshot.storage.k8s.io/v1" {
@@ -490,7 +495,7 @@ func TestRenderStorageKeepsTheOtherObjects(t *testing.T) {
 	}
 	for _, key := range [][2]string{
 		{"CephCluster", "rook-ceph"}, {"CephBlockPool", "bedrock-block"}, {"CephFilesystem", "bedrock-fs"},
-		{"StorageClass", "block"}, {"StorageClass", "block-retain"}, {"StorageClass", "filesystem"}, {"VolumeSnapshotClass", "block"},
+		{"StorageClass", "block"}, {"StorageClass", "block-retain"}, {"StorageClass", "filesystem"}, {"StorageClass", "vm-state"}, {"VolumeSnapshotClass", "block"},
 	} {
 		if findObject(out.Objects, key[0], key[1]) == nil {
 			t.Fatalf("missing %v", key)

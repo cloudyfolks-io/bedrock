@@ -161,8 +161,8 @@ func TestApplyKeepsEveryRenderedStorageClass(t *testing.T) {
 	reconciler := &AddonReconciler{Client: c}
 	addon := Addon{Name: "storage", Condition: "StorageReady"}
 	classes := renderedStorageClasses()
-	if len(classes) != 4 {
-		t.Fatalf("want 4 rendered classes, got %d", len(classes))
+	if len(classes) != 5 {
+		t.Fatalf("want 5 rendered classes, got %d", len(classes))
 	}
 	rendered := Rendered{Objects: classes}
 	if condition, applied := reconciler.applyRendered(ctx, addon, rendered); !applied {
