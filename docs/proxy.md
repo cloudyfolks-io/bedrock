@@ -111,8 +111,8 @@ Other components have kinds with the same names as Bedrock, for example
 `subnets` (Fabric), `clusters` (k0smotron) and `volumesnapshots` (CSI).
 `kubectl` takes the first API group in the list of the API server that has
 the name. The proxy puts the groups of Bedrock first in that list, so
-`kubectl get subnets` shows the Subnets of Bedrock. The names of the
-built-in kinds of Kubernetes do not change.
+`subnets` means the Subnets of Bedrock. The names of the built-in kinds of
+Kubernetes do not change.
 
 A kubeconfig that goes to the API server directly, such as `admin.conf` or
 `k0s kubectl`, gets the list as it is, sorted by name. Write the group
