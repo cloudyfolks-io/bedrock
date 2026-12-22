@@ -110,7 +110,7 @@ func TestTheNewOperatorTakesOverWhatTheAgentApplied(t *testing.T) {
 		t.Fatal(err)
 	}
 	rollout := &agent.CoreRollout{Log: func(line string) { t.Log(line) }}
-	deps := agent.Deps{Root: root, Version: "v2.0.0", AdminClient: func(string) (client.Client, error) { return c, nil }}
+	deps := agent.Deps{Root: root, Version: "v2.0.0", Now: time.Now, AdminClient: func(string) (client.Client, error) { return c, nil }}
 	if err := rollout.Run(ctx, deps); err != nil {
 		t.Fatal(err)
 	}

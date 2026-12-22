@@ -222,7 +222,7 @@ func newRolloutFixture(t *testing.T, recorded string, hosts ...rolloutHost) *rol
 			return c.Apply(ctx, obj, opts...)
 		},
 	})
-	f.deps = Deps{Root: rolloutRoot(t), Version: newRelease, Node: "cp-0", AdminClient: func(string) (client.Client, error) { return f.client, nil }}
+	f.deps = Deps{Root: rolloutRoot(t), Version: newRelease, Node: "cp-0", Now: time.Now, AdminClient: func(string) (client.Client, error) { return f.client, nil }}
 	f.rollout = &CoreRollout{Log: func(line string) { *f.lines = append(*f.lines, line) }}
 	return f
 }
@@ -521,6 +521,25 @@ func TestCoreRolloutAppliesTheCRDsAgainWhenTheyArePutBack(t *testing.T) {
 		f.run(t)
 		f.run(t)
 		f.requireOnlyCRDs(t)
+	}
+}
+
+// An older operator can put its CRDs back between the apply of the agent and
+// its look at the generation.
+func TestCoreRolloutRepeatsTheCRDsNowAndThen(t *testing.T) {
+	f := newRolloutFixture(t, oldRelease, oldHost("cp-0", true))
+	now := time.Now()
+	f.deps.Now = func() time.Time { return now }
+	f.run(t)
+	*f.calls = nil
+	now = now.Add(9 * time.Minute)
+	f.run(t)
+	f.requireNothing(t)
+	now = now.Add(2 * time.Minute)
+	f.run(t)
+	f.requireOnlyCRDs(t)
+	if len(*f.lines) != 2 {
+		t.Fatalf("an apply that changes nothing is logged: %q", *f.lines)
 	}
 }
 

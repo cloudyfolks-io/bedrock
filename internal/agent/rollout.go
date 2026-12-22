@@ -27,6 +27,7 @@ const (
 	coreRolloutTimeout = 5 * time.Minute
 	coreCRDTimeout     = 2 * time.Minute
 	coreCRDPoll        = time.Second
+	coreCRDRepeat      = 10 * time.Minute
 
 	crdGroup          = "crds"
 	coreGroup         = "bedrock"
@@ -45,7 +46,8 @@ type CoreRollout struct {
 	admin   client.Client
 	adminAt time.Time
 	// crds is the generation of the Host CRD after the last apply of the CRDs.
-	crds int64
+	crds   int64
+	crdsAt time.Time
 }
 
 func (r *CoreRollout) Run(ctx context.Context, deps Deps) error {
@@ -118,13 +120,15 @@ func (r *CoreRollout) Run(ctx context.Context, deps Deps) error {
 // keepCRDs applies the CRDs without waiting for the hosts: an old Host CRD
 // rejects the whole status that a new agent applies, so no host could report
 // the new version. An older operator that is still applying its release can
-// put its CRDs back, which the generation of the CRD shows.
+// put its CRDs back. The generation of the CRD shows that, unless it happens
+// before the agent reads it, so the apply is also repeated now and then.
 func (r *CoreRollout) keepCRDs(ctx context.Context, c client.Client, deps Deps, dir string, cluster v1alpha1.Cluster) error {
 	generation, err := crdGeneration(ctx, c, hostCRD)
 	if err != nil {
 		return err
 	}
-	if r.crds != 0 && generation == r.crds {
+	unchanged := r.crds != 0 && generation == r.crds
+	if unchanged && deps.Now().Sub(r.crdsAt) < coreCRDRepeat {
 		return nil
 	}
 	bundle, vars, err := keptRelease(ctx, c, dir, cluster)
@@ -137,7 +141,10 @@ func (r *CoreRollout) keepCRDs(ctx context.Context, c client.Client, deps Deps, 
 	if r.crds, err = crdGeneration(ctx, c, hostCRD); err != nil {
 		return err
 	}
-	r.Log("release " + deps.Version + " applied the CRDs over " + cluster.Status.Version)
+	r.crdsAt = deps.Now()
+	if !unchanged {
+		r.Log("release " + deps.Version + " applied the CRDs over " + cluster.Status.Version)
+	}
 	return nil
 }
 
