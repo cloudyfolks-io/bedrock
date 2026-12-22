@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"net"
 	"strings"
@@ -92,6 +93,32 @@ func TestDialSaysOKThenCopiesBothWays(t *testing.T) {
 	_ = s.in.Close()
 	if err := s.ended(t); err != nil {
 		t.Fatalf("the end of the input: %v", err)
+	}
+}
+
+// Some clients end their half of a connection to say that the request is whole.
+func TestDialPassesOnTheEndOfTheInputAndKeepsTheAnswer(t *testing.T) {
+	address := server(t, func(conn net.Conn) {
+		request, err := io.ReadAll(conn)
+		if err != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+		_, _ = fmt.Fprintf(conn, "got %s\n", request)
+	})
+	s := dial(t, address)
+	if got := s.line(t); got != StatusOK {
+		t.Fatalf("status %q", got)
+	}
+	if _, err := s.in.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.in.Close()
+	if got := s.line(t); got != "got request\n" {
+		t.Fatalf("answer %q", got)
+	}
+	if err := s.ended(t); err != nil {
+		t.Fatal(err)
 	}
 }
 

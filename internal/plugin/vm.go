@@ -35,6 +35,9 @@ const escapeKey = 0x1d
 // keeps the escape key unread, and a raw terminal makes no signal.
 var writeTimeout = 30 * time.Second
 
+// keepAlive is well below the silence that the proxy allows a port forward.
+var keepAlive = 20 * time.Second
+
 // VMDeps are the outside dependencies of the console commands.
 type VMDeps struct {
 	Load   func() (*rest.Config, string, error)
@@ -340,15 +343,16 @@ func runVNC(ctx context.Context, deps VMDeps, name string, open bool, stdout, st
 	if err != nil {
 		return err
 	}
-	if err := pipeStream(ctx, conn, viewer, viewer, true); err != nil {
+	if err := pipeStream(ctx, conn, viewer, viewer, false); err != nil {
 		return fmt.Errorf("the console closed: %w\nRun the command again to connect a viewer", err)
 	}
 	return nil
 }
 
 // pipeStream copies a byte stream over conn until either side ends. The end
-// of in ends it only with inputEnds. The error says why conn ended first.
-func pipeStream(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.Writer, inputEnds bool) error {
+// of in ends it too, except for a port forward: there it ends only what is
+// sent, and the answer still comes. The error says why conn ended first.
+func pipeStream(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.Writer, forward bool) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	go func() {
@@ -364,6 +368,9 @@ func pipeStream(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.
 			}
 		}
 	}()
+	if forward {
+		go sayAlive(ctx, conn)
+	}
 	go func() {
 		buffer := make([]byte, 32<<10)
 		for {
@@ -375,7 +382,8 @@ func pipeStream(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.
 				}
 			}
 			if err != nil {
-				if inputEnds {
+				// An empty text message tells the proxy that no more follows.
+				if !forward || !errors.Is(err, io.EOF) || conn.WriteMessage(websocket.TextMessage, nil) != nil {
 					cancel(nil)
 				}
 				return
@@ -389,6 +397,22 @@ func pipeStream(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.
 		return nil
 	}
 	return ended.error
+}
+
+// sayAlive sends the proxy a pong now and then. The proxy drops a client that
+// it does not hear, and this one answers no ping while its output takes nothing.
+func sayAlive(ctx context.Context, conn *websocket.Conn) {
+	ticker := time.NewTicker(keepAlive)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			// A deadline that passes in the middle of a write breaks conn.
+			_ = conn.WriteControl(websocket.PongMessage, nil, time.Time{})
+		}
+	}
 }
 
 type consoleEnded struct{ error }

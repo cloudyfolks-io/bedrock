@@ -20,8 +20,9 @@ const (
 	StatusTimeout = "timeout "
 )
 
-// Dial copies between a TCP connection to address and in and out. Either side
-// that ends closes the connection: the caller has no way to close one half.
+// Dial copies between a TCP connection to address and in and out. The end of
+// in ends what is sent to address, and the answer still comes. The end of
+// what address sends closes the connection.
 func Dial(address string, in io.Reader, out io.Writer, timeout time.Duration) error {
 	conn, err := net.DialTimeout("tcp", address, timeout)
 	if err != nil {
@@ -39,8 +40,14 @@ func Dial(address string, in io.Reader, out io.Writer, timeout time.Duration) er
 	}
 	ended := make(chan error, 2)
 	go func() {
-		_, err := io.Copy(conn, in)
-		ended <- err
+		if _, err := io.Copy(conn, in); err != nil {
+			ended <- err
+			return
+		}
+		// It fails only on a connection that is gone, which the copy below sees.
+		if half, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = half.CloseWrite()
+		}
 	}()
 	go func() {
 		_, err := io.Copy(out, conn)

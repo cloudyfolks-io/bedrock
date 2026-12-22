@@ -418,6 +418,78 @@ func TestPortForwardEndsForAClientThatIsGone(t *testing.T) {
 	}
 }
 
+// An empty text message ends what the client sends, and the answer still comes.
+func TestPortForwardPassesOnTheEndOfWhatTheClientSends(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		request, err := io.ReadAll(conn)
+		if err == nil {
+			_, _ = conn.Write(append([]byte("got "), request...))
+		}
+	}()
+	rig := newForwardRig(t, true, unchanged)
+	rig.port = listener.Addr().(*net.TCPAddr).Port
+	conn := rig.dial(t, "bedrock:alice")
+	must(t, conn.WriteMessage(websocket.BinaryMessage, []byte("request")))
+	must(t, conn.WriteMessage(websocket.TextMessage, nil))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, answer, err := conn.ReadMessage()
+	must(t, err)
+	if string(answer) != "got request" {
+		t.Fatalf("answer %q", answer)
+	}
+	if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+		t.Fatalf("the end of the stream: %v", err)
+	}
+	rig.requireNoRelay(t)
+}
+
+// A client whose output takes nothing for a while, such as a paused pipe,
+// reads nothing and still sends its pongs.
+func TestPortForwardKeepsAClientThatPausesUntilItHasAll(t *testing.T) {
+	const size = 64 << 20
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write(make([]byte, size))
+	}()
+	rig := newForwardRig(t, true, func(f *Forwarder) { f.Ping, f.Silence = 50*time.Millisecond, 500*time.Millisecond })
+	rig.port = listener.Addr().(*net.TCPAddr).Port
+	conn := rig.dial(t, "bedrock:alice")
+	for range 40 {
+		must(t, conn.WriteControl(websocket.PongMessage, nil, time.Now().Add(time.Second)))
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	received := 0
+	for {
+		_, data, err := conn.ReadMessage()
+		received += len(data)
+		if websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("after %d of %d bytes: %v", received, size, err)
+		}
+	}
+	if received != size {
+		t.Fatalf("%d of %d bytes", received, size)
+	}
+}
+
 // A write to a VM that reads nothing keeps the handler from reading that the
 // client closed.
 func TestPortForwardEndsForAClientThatLeftWhileTheVMReadsNothing(t *testing.T) {

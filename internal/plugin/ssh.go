@@ -94,8 +94,7 @@ func forwardStdio(ctx context.Context, deps VMDeps, name string, remote int, std
 	if err != nil {
 		return err
 	}
-	// The end of a piped input leaves the output open.
-	if err := pipeStream(ctx, conn, deps.Stdin, stdout, false); err != nil {
+	if err := pipeStream(ctx, conn, deps.Stdin, stdout, true); err != nil {
 		return fmt.Errorf("the port forward closed: %w", err)
 	}
 	return nil

@@ -127,7 +127,8 @@ func (f forward) attributes() []any {
 }
 
 // Handle carries one TCP connection to a port of the VM over a WebSocket:
-// each binary message is a piece of the stream.
+// each binary message is a piece of the stream. An empty text message says
+// that the client sends no more.
 func (f *Forwarder) Handle(ctx context.Context, c client.Client, key client.ObjectKey, w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, http.MethodGet)
@@ -418,17 +419,26 @@ func relayNotStarted(pod corev1.Pod) error {
 
 // pipe copies between the client and the relay until one of them ends or the
 // request does. It returns the number of bytes of each direction.
+//
+// No write to the client has a deadline: a client that takes nothing for a
+// while is alive as long as it sends pongs. The read deadline drops a client
+// that is silent, and the close of the connection ends a write to it.
 func (f *Forwarder) pipe(ctx context.Context, ws *websocket.Conn, fromVM io.Reader, toVM io.WriteCloser) (int64, int64) {
 	var received atomic.Int64
 	var sent int64
+	closeMessage := func(code int, deadline time.Time) {
+		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), deadline)
+	}
 	end := func(code int) {
-		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second))
+		closeMessage(code, time.Now().Add(time.Second))
 		_ = ws.Close()
 	}
 	alive := func() { _ = ws.SetReadDeadline(time.Now().Add(f.Silence)) }
 	ws.SetReadLimit(forwardReadLimit)
 	ws.SetPongHandler(func(string) error { alive(); return nil })
 	alive()
+	stop := context.AfterFunc(ctx, func() { end(websocket.CloseGoingAway) })
+	defer stop()
 
 	done := make(chan struct{})
 	go func() {
@@ -436,7 +446,6 @@ func (f *Forwarder) pipe(ctx context.Context, ws *websocket.Conn, fromVM io.Read
 		for {
 			n, err := fromVM.Read(buffer)
 			if n > 0 {
-				_ = ws.SetWriteDeadline(time.Now().Add(f.Silence))
 				if werr := ws.WriteMessage(websocket.BinaryMessage, buffer[:n]); werr != nil {
 					_ = ws.Close()
 					return
@@ -444,7 +453,9 @@ func (f *Forwarder) pipe(ctx context.Context, ws *websocket.Conn, fromVM io.Read
 				received.Add(int64(n))
 			}
 			if err != nil {
-				end(websocket.CloseNormalClosure)
+				// The client closes after it has read all: a close here would
+				// reset the connection and lose what is still on its way.
+				closeMessage(websocket.CloseNormalClosure, time.Time{})
 				return
 			}
 		}
@@ -456,11 +467,9 @@ func (f *Forwarder) pipe(ctx context.Context, ws *websocket.Conn, fromVM io.Read
 			select {
 			case <-done:
 				return
-			case <-ctx.Done():
-				end(websocket.CloseGoingAway)
-				return
 			case <-ticker.C:
-				if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(f.Silence)); err != nil {
+				err := ws.WriteControl(websocket.PingMessage, nil, time.Time{})
+				if err != nil && !errors.Is(err, websocket.ErrCloseSent) {
 					// A write to a VM that reads nothing keeps the loop below
 					// from seeing that the client is gone.
 					_ = ws.Close()
@@ -473,6 +482,10 @@ func (f *Forwarder) pipe(ctx context.Context, ws *websocket.Conn, fromVM io.Read
 		kind, data, err := ws.ReadMessage()
 		if err != nil {
 			break
+		}
+		if kind == websocket.TextMessage && len(data) == 0 {
+			_ = toVM.Close()
+			continue
 		}
 		if kind != websocket.BinaryMessage {
 			end(websocket.CloseUnsupportedData)

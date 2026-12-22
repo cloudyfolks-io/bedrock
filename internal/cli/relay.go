@@ -18,7 +18,8 @@ const (
 
 // relayCommand is what the relay pod of a port forward runs: wait keeps the
 // pod up, dial is the one connection, run with exec. The end of dial ends the
-// pod, so it ends also when the proxy that would delete it is gone.
+// pod, so it ends also when the proxy that would delete it is gone, unless the
+// VM holds a connection that sends no more. The deadline of the pod ends that.
 func relayCommand(args []string, stdout, stderr io.Writer) int {
 	switch {
 	case len(args) == 1 && args[0] == "wait":

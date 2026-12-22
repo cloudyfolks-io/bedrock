@@ -8,10 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 const forwardPath = "Bearer tok /apis/compute.cloudyfolks.io/v1alpha1/namespaces/web/virtualmachines/web-1/portforward?port="
@@ -244,5 +247,144 @@ func TestCommandLineKeepsWhatFollowsTheDashes(t *testing.T) {
 	conn, args, tail, err := commandLine([]string{"ssh", "-n", "web", "web-1", "--", "-n", "--", "x"})
 	if err != nil || conn.Namespace != "web" || !slices.Equal(args, []string{"ssh", "web-1"}) || !slices.Equal(tail, []string{"-n", "--", "x"}) {
 		t.Fatalf("%+v %q %q %v", conn, args, tail, err)
+	}
+}
+
+// halfProxy answers only after the client says that it sends no more.
+func halfProxy(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var request []byte
+		for {
+			kind, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if kind == websocket.TextMessage && len(data) == 0 {
+				break
+			}
+			request = append(request, data...)
+		}
+		_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte("got "), request...))
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		for err == nil {
+			_, _, err = conn.ReadMessage()
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestPortForwardStdioSaysThatItsInputEnded(t *testing.T) {
+	proxy := halfProxy(t)
+	deps := vmDeps(signedIn(t, proxy), vmClient(t, "Running", true, true), proxy, strings.NewReader("request"), &terminal{})
+	var stdout, stderr bytes.Buffer
+	code := make(chan int, 1)
+	go func() {
+		code <- portForward(context.Background(), deps, []string{"--stdio", "web-1", "22"}, &stdout, &stderr)
+	}()
+	if got := ended(t, code); got != 0 || stdout.String() != "got request" {
+		t.Fatalf("code %d out %q stderr %q", got, stdout.String(), stderr.String())
+	}
+}
+
+// nc -N and some backup protocols end their half to say that the request is whole.
+func TestPortForwardKeepsTheAnswerForAClientThatEndedItsHalf(t *testing.T) {
+	proxy := halfProxy(t)
+	deps := vmDeps(signedIn(t, proxy), vmClient(t, "Running", true, true), proxy, nil, &terminal{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	var stderr bytes.Buffer
+	code := make(chan int, 1)
+	go func() {
+		code <- portForward(ctx, deps, []string{"web-1", "0:5432"}, writer, &stderr)
+		_ = writer.Close()
+	}()
+	line, err := bufio.NewReader(reader).ReadString('\n')
+	if err != nil {
+		t.Fatalf("%v %q", err, stderr.String())
+	}
+	go func() { _, _ = io.Copy(io.Discard, reader) }()
+	conn, err := net.Dial("tcp", strings.Fields(line)[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := conn.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := io.ReadAll(conn)
+	if err != nil || string(answer) != "got request" {
+		t.Fatalf("answer %q %v %s", answer, err, stderr.String())
+	}
+	cancel()
+	if got := ended(t, code); got != 0 {
+		t.Fatalf("code %d stderr %q", got, stderr.String())
+	}
+}
+
+// stuck is an output that takes nothing until it is let go.
+type stuck struct{ released chan struct{} }
+
+func (s stuck) Write(p []byte) (int, error) {
+	<-s.released
+	return len(p), nil
+}
+
+func TestPortForwardTellsTheProxyThatItIsThereWhileItsOutputTakesNothing(t *testing.T) {
+	previous := keepAlive
+	keepAlive = 20 * time.Millisecond
+	t.Cleanup(func() { keepAlive = previous })
+	pongs := make(chan struct{}, 16)
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetPongHandler(func(string) error {
+			select {
+			case pongs <- struct{}{}:
+			default:
+			}
+			return nil
+		})
+		_ = conn.WriteMessage(websocket.BinaryMessage, []byte("hello"))
+		for err == nil {
+			_, _, err = conn.ReadMessage()
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	input, open := io.Pipe()
+	defer open.Close()
+	out := stuck{released: make(chan struct{})}
+	deps := vmDeps(signedIn(t, proxy), vmClient(t, "Running", true, true), proxy, input, &terminal{})
+	ctx, cancel := context.WithCancel(context.Background())
+	code := make(chan int, 1)
+	go func() {
+		code <- portForward(ctx, deps, []string{"--stdio", "web-1", "22"}, out, io.Discard)
+	}()
+	for range 3 {
+		select {
+		case <-pongs:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the proxy hears nothing")
+		}
+	}
+	close(out.released)
+	cancel()
+	if got := ended(t, code); got != 0 {
+		t.Fatalf("code %d", got)
 	}
 }
