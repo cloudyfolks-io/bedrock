@@ -324,7 +324,7 @@ Bedrock does not change the kubelet of an installed host. Do these steps on one 
 7. Check that the node has the label `kubevirt.io/cpumanager=true`.
 8. End the maintenance: `bedrock node maintenance off <host> --wait`.
 
-A cluster with one host has no maintenance. Stop its VMs first.
+Some hosts have no maintenance: the only host of a cluster, and a controller of a cluster with one or two controllers. The operator [refuses it](maintenance.md#host-maintenance). On such a host, stop its VMs first, then do steps 2 to 7.
 
 To turn the policy off, remove the flag and do the same steps. Check that no running VM needs the host.
 
