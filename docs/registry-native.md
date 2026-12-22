@@ -253,6 +253,7 @@ The token service reads the new key without a restart.
 ## Test against a real registry
 
 The integration test starts Distribution containers and an S3 server. It uses the manifests and the registry image of the addon. It needs Docker.
+CI runs it on every change to the code.
 
 ```sh
 REGTEST_S3_IMAGE=chrislusf/seaweedfs:4.48 \
