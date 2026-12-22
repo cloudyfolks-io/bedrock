@@ -56,8 +56,10 @@ type LocalRun func(ctx context.Context, name string, args ...string) (string, er
 // RemoveEnv is what RemoveHost needs. Exec runs commands in pods, Local runs
 // k0s on this controller.
 type RemoveEnv struct {
-	Client   client.Client
-	Exec     execFunc
+	Client client.Client
+	Exec   execFunc
+	// Local is nil away from a controller: the etcd member then leaves
+	// through its EtcdMember object.
 	Local    LocalRun
 	Interval time.Duration
 	Log      func(string)
@@ -66,6 +68,8 @@ type RemoveEnv struct {
 	// 3 controllers, pools with fewer OSD hosts than their size), which the
 	// replacement then fixes. See removalGate.
 	Dead bool
+	// Program is the command that the hints name. Empty is bedrock.
+	Program string
 }
 
 // NewRemoveEnv builds a RemoveEnv for a CLI that holds an admin rest.Config.
@@ -369,7 +373,7 @@ func targetDown(target removalTarget, ceph *cephRemovalFacts) bool {
 // removalHints says what to do about the degraded problems: for a live host
 // join the replacement first; for a host that is down, why that does not
 // work and what --dead does.
-func removalHints(target removalTarget, down bool, hard, degraded []string) []string {
+func removalHints(program string, target removalTarget, down bool, hard, degraded []string) []string {
 	if len(degraded) == 0 {
 		return nil
 	}
@@ -395,7 +399,7 @@ func removalHints(target removalTarget, down bool, hard, degraded []string) []st
 	if pools {
 		parts = append(parts, "pools with fewer copies than storage.replicas")
 	}
-	hints = append(hints, fmt.Sprintf("Make sure that %s is powered off (or cut from every network). Then `bedrock node remove %s --dead --confirm-powered-off` removes it and leaves the cluster degraded (%s) until the replacement joins. See docs/runbooks/remove-host.md", target.Name, target.Name, strings.Join(parts, "; ")))
+	hints = append(hints, fmt.Sprintf("Make sure that %s is powered off (or cut from every network). Then `%s node remove %s --dead --confirm-powered-off` removes it and leaves the cluster degraded (%s) until the replacement joins. See docs/runbooks/remove-host.md", target.Name, program, target.Name, strings.Join(parts, "; ")))
 	if len(hard) > 0 {
 		hints = append(hints, "--dead does not lift the other problems above.")
 	}
@@ -465,7 +469,7 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 			return &RemovalRefusedError{Host: name, Problems: append(problems, degraded...)}
 		}
 		if len(hard) > 0 || (len(degraded) > 0 && !env.Dead) {
-			return &RemovalRefusedError{Host: name, Problems: append(hard, degraded...), Hints: removalHints(target, targetDown(target, ceph), hard, degraded)}
+			return &RemovalRefusedError{Host: name, Problems: append(hard, degraded...), Hints: removalHints(cmpOr(env.Program, "bedrock"), target, targetDown(target, ceph), hard, degraded)}
 		}
 		for _, problem := range degraded {
 			env.Log("warning: " + problem)
@@ -1217,6 +1221,12 @@ func removeEtcdMember(ctx context.Context, env RemoveEnv, target removalTarget) 
 			return nil
 		}
 	}
+	if env.Local == nil {
+		if err := leaveEtcdMember(ctx, env, target); err != nil {
+			return err
+		}
+		return deleteEtcdObjects(ctx, env, target)
+	}
 	members, err := etcdMembers(ctx, env)
 	if err != nil {
 		return err
@@ -1234,6 +1244,65 @@ func removeEtcdMember(ctx context.Context, env RemoveEnv, target removalTarget) 
 			return err
 		}
 	}
+	return deleteEtcdObjects(ctx, env, target)
+}
+
+// leaveEtcdMember removes the member without k0s on this machine: k0s takes
+// a member out of etcd when its EtcdMember asks to leave, and reports it
+// with the condition Joined=False.
+func leaveEtcdMember(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	var list unstructured.UnstructuredList
+	list.SetGroupVersionKind(etcdMemberGVK.GroupVersion().WithKind(etcdMemberGVK.Kind + "List"))
+	err := env.Client.List(ctx, &list)
+	if meta.IsNoMatchError(err) {
+		return errors.New("the cluster has no EtcdMember kind: run bedrock node remove on a controller")
+	}
+	if err != nil {
+		return err
+	}
+	var member *unstructured.Unstructured
+	joined := 0
+	for i := range list.Items {
+		if leftEtcd(list.Items[i]) {
+			continue
+		}
+		joined++
+		if list.Items[i].GetName() == target.Name {
+			member = &list.Items[i]
+		}
+	}
+	if member == nil {
+		return nil
+	}
+	if joined < 2 {
+		return fmt.Errorf("%s is the only etcd member", target.Name)
+	}
+	env.Log(fmt.Sprintf("removing the etcd member %s", target.Name))
+	patched := member.DeepCopy()
+	if err := unstructured.SetNestedField(patched.Object, true, "spec", "leave"); err != nil {
+		return err
+	}
+	if err := env.Client.Patch(ctx, patched, client.MergeFrom(member)); err != nil {
+		return err
+	}
+	return poll(ctx, env, func() (bool, string, error) {
+		current := member.DeepCopy()
+		if err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, current); err != nil {
+			return apierrors.IsNotFound(err), "", client.IgnoreNotFound(err)
+		}
+		return leftEtcd(*current), fmt.Sprintf("waiting for %s to leave etcd", target.Name), nil
+	})
+}
+
+func leftEtcd(member unstructured.Unstructured) bool {
+	conditions, _, _ := unstructured.NestedSlice(member.Object, "status", "conditions")
+	return slices.ContainsFunc(conditions, func(raw any) bool {
+		condition, ok := raw.(map[string]any)
+		return ok && condition["type"] == "Joined" && condition["status"] == "False"
+	})
+}
+
+func deleteEtcdObjects(ctx context.Context, env RemoveEnv, target removalTarget) error {
 	for _, gvk := range []schema.GroupVersionKind{etcdMemberGVK, controlNodeGVK} {
 		var obj unstructured.Unstructured
 		obj.SetGroupVersionKind(gvk)

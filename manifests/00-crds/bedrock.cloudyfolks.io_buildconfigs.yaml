@@ -11,6 +11,8 @@ spec:
     kind: BuildConfig
     listKind: BuildConfigList
     plural: buildconfigs
+    shortNames:
+    - bc
     singular: buildconfig
   scope: Namespaced
   versions:
@@ -18,9 +20,13 @@ spec:
     - jsonPath: .spec.output.image
       name: Image
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A reusable build definition. Each build of it is a Build.
         properties:
           apiVersion:
             description: |-
@@ -40,15 +46,19 @@ spec:
           metadata:
             type: object
           spec:
+            description: The settings of repeated builds.
             properties:
               cache:
                 default: {}
+                description: The build cache.
                 properties:
                   enabled:
+                    description: Reuse layers from earlier builds.
                     type: boolean
                 type: object
               contextPath:
                 default: .
+                description: The directory in the repository that is built.
                 maxLength: 255
                 type: string
                 x-kubernetes-validations:
@@ -57,6 +67,7 @@ spec:
                     part == ''..'')'
               dockerfilePath:
                 default: Dockerfile
+                description: The path of the Dockerfile.
                 maxLength: 255
                 type: string
                 x-kubernetes-validations:
@@ -72,20 +83,25 @@ spec:
                 minimum: 0
                 type: integer
               network:
+                description: The network of the build.
                 properties:
                   subnetRef:
+                    description: The Subnet that the build runs in.
                     maxLength: 63
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                 type: object
               output:
+                description: Where the image goes.
                 properties:
                   image:
+                    description: The image reference to push.
                     maxLength: 512
                     minLength: 1
                     pattern: ^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]+)?$
                     type: string
                   pushSecretRef:
+                    description: The Secret with the registry credentials.
                     maxLength: 253
                     minLength: 1
                     pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -96,25 +112,31 @@ spec:
                 type: object
               size:
                 default: m
+                description: 'The size of the build machine: s, m or l.'
                 enum:
                 - s
                 - m
                 - l
                 type: string
               source:
+                description: The source code.
                 properties:
                   git:
+                    description: A git repository.
                     properties:
                       revision:
+                        description: The branch, tag or commit.
                         maxLength: 255
                         minLength: 1
                         pattern: ^[^\s-][^\s]*$
                         type: string
                       secretRef:
+                        description: The Secret with the git credentials.
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                         type: string
                       url:
+                        description: The HTTPS URL of the repository.
                         maxLength: 512
                         minLength: 9
                         pattern: ^https://[^\s/@]+(/[^\s]*)?$
@@ -135,9 +157,11 @@ spec:
                 minimum: 0
                 type: integer
               timeout:
+                description: The time limit of the build.
                 type: string
               type:
                 default: dockerfile
+                description: dockerfile or buildpacks.
                 enum:
                 - dockerfile
                 - buildpacks

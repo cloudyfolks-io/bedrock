@@ -19,7 +19,8 @@ func Kubeconfig(server string, ca []byte, issuer, caFile string) ([]byte, error)
 	config.Clusters[contextName] = &clientcmdapi.Cluster{Server: server, CertificateAuthorityData: ca}
 	config.AuthInfos[contextName] = &clientcmdapi.AuthInfo{Exec: &clientcmdapi.ExecConfig{
 		APIVersion:      "client.authentication.k8s.io/v1",
-		Command:         "bedrock",
+		Command:         "kubectl-bedrock",
+		InstallHint:     "Install the kubectl plugin of Bedrock: put kubectl-bedrock on your PATH.",
 		Args:            execArgs(issuer, caFile),
 		InteractiveMode: clientcmdapi.IfAvailableExecInteractiveMode,
 	}}

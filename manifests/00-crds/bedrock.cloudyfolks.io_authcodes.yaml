@@ -17,6 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: An OAuth authorization code. The sign-in service manages it.
         properties:
           apiVersion:
             description: |-
@@ -36,10 +37,13 @@ spec:
           metadata:
             type: object
           spec:
+            description: An OAuth authorization code.
             properties:
               authRequest:
+                description: The AuthRequest that the code belongs to.
                 type: string
               expiresAt:
+                description: When the code stops working.
                 format: date-time
                 type: string
             required:
@@ -50,8 +54,10 @@ spec:
             - message: spec is immutable
               rule: self == oldSelf
           status:
+            description: The state of a code.
             properties:
               conditions:
+                description: The conditions of the code.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -111,6 +117,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

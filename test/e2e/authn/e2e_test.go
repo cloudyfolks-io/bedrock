@@ -128,7 +128,7 @@ func setupEnv(t *testing.T) env {
 	if err != nil {
 		t.Fatalf("read BEDROCK_CA: %v", err)
 	}
-	bin := absolutePath(t, "BEDROCK_BIN")
+	bin := absolutePath(t, "KUBECTL_BEDROCK_BIN")
 	e := env{
 		host:          host,
 		issuer:        "https://sso." + host,
@@ -138,7 +138,7 @@ func setupEnv(t *testing.T) env {
 		adminPassword: requireEnv(t, "ADMIN_PASSWORD"),
 		bin:           bin,
 		home:          t.TempDir(),
-		path:          bedrockOnPath(t, bin),
+		path:          pluginOnPath(t, bin),
 		budget:        &attemptBudget{},
 	}
 	e.api = clusterAPI(t, e)
@@ -506,21 +506,21 @@ func testDeviceFlowAndKubeconfig(t *testing.T, e env, state totpState) totpState
 	ch = c.approveDevice(t, ch)
 	requireChallenge(t, "device flow: after approving", ch, "done")
 	if result := proc.wait(t, deviceApproval); !strings.Contains(result.stdout, "logged in as admin") {
-		t.Fatalf("device flow: bedrock login printed %q, want logged in as admin", result.stdout)
+		t.Fatalf("device flow: kubectl bedrock login printed %q, want logged in as admin", result.stdout)
 	}
 
-	skipped := runBedrock(e, "login", "--server", e.issuer, "--ca-file", e.caFile, "--write-kubeconfig=false")
+	skipped := runPlugin(e, "login", "--server", e.issuer, "--ca-file", e.caFile, "--write-kubeconfig=false")
 	if skipped.err != nil || !strings.Contains(skipped.stdout, "logged in as admin") {
-		t.Fatalf("bedrock login --write-kubeconfig=false: %v: %s%s", skipped.err, skipped.stdout, skipped.stderr)
+		t.Fatalf("kubectl bedrock login --write-kubeconfig=false: %v: %s%s", skipped.err, skipped.stdout, skipped.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(e.home, ".kube", "config")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("bedrock login --write-kubeconfig=false wrote a kubeconfig: %v", err)
+		t.Fatalf("kubectl bedrock login --write-kubeconfig=false wrote a kubeconfig: %v", err)
 	}
 
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
-	written := runBedrock(e, "login", "--server", e.issuer, "--ca-file", e.caFile, "--write-kubeconfig="+kubeconfig)
+	written := runPlugin(e, "login", "--server", e.issuer, "--ca-file", e.caFile, "--write-kubeconfig="+kubeconfig)
 	if written.err != nil {
-		t.Fatalf("bedrock login --write-kubeconfig: %v: %s", written.err, written.stderr)
+		t.Fatalf("kubectl bedrock login --write-kubeconfig: %v: %s", written.err, written.stderr)
 	}
 	whoami := decodeWhoami(t, kubectlWithKubeconfig(t, e, kubeconfig, "auth", "whoami", "-o", "json"))
 	if whoami.Status.UserInfo.Username != "bedrock:admin" {

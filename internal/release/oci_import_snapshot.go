@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
@@ -174,7 +173,7 @@ func openImportFile(root *os.Root, path string, cap int64) (*os.File, error) {
 		return nil, fmt.Errorf("invalid OCI file type or size: %s", path)
 	}
 	// A replacement FIFO must not block between the regular-file check and open.
-	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(path, openImportFlags, 0)
 	if err != nil {
 		return nil, err
 	}

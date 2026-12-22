@@ -24,9 +24,13 @@ spec:
     - jsonPath: .spec.disabled
       name: Disabled
       type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A user account.
         properties:
           apiVersion:
             description: |-
@@ -46,19 +50,25 @@ spec:
           metadata:
             type: object
           spec:
+            description: The account data of a user.
             properties:
               disabled:
+                description: Whether the user is blocked from signing in.
                 type: boolean
               displayName:
+                description: The name that people see.
                 type: string
               email:
+                description: The email address.
                 type: string
               groups:
+                description: The groups of the user.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               methods:
+                description: The sign-in methods that the user may use.
                 items:
                   enum:
                   - password
@@ -70,11 +80,13 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
               source:
+                description: Where the account comes from, such as an identity provider.
                 type: string
                 x-kubernetes-validations:
                 - message: source is immutable
                   rule: self == oldSelf
               username:
+                description: The sign-in name.
                 maxLength: 253
                 minLength: 1
                 type: string
@@ -85,8 +97,10 @@ spec:
             - username
             type: object
           status:
+            description: The state of a user.
             properties:
               conditions:
+                description: The conditions of the user.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -146,24 +160,31 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               failedAttempts:
+                description: The failed attempts in the current window.
                 format: int32
                 type: integer
               failureWindowStart:
+                description: When the current window of failed attempts began.
                 format: date-time
                 type: string
               lastLogin:
+                description: When the user last signed in.
                 format: date-time
                 type: string
               lockedUntil:
+                description: Until when sign-in is locked after failed attempts.
                 format: date-time
                 type: string
               locks:
+                description: How many times the account was locked.
                 format: int32
                 type: integer
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               upstreamSubject:
+                description: The ID of the user at the identity provider.
                 type: string
             type: object
         required:

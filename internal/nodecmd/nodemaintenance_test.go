@@ -1,4 +1,4 @@
-package cli
+package nodecmd
 
 import (
 	"bytes"
@@ -45,21 +45,21 @@ func maintenanceCondition(status metav1.ConditionStatus, reason, message string,
 }
 
 func TestParseNodeMaintenanceFlags(t *testing.T) {
-	o, err := parseNodeMaintenanceFlags([]string{"on", "N3", "--wait", "--timeout", "5m"}, io.Discard)
+	o, err := parseNodeMaintenanceFlags("", []string{"on", "N3", "--wait", "--timeout", "5m"}, io.Discard)
 	if err != nil || o.action != "on" || o.name != "n3" || !o.wait || o.timeout != 5*time.Minute {
 		t.Fatalf("options %+v err %v", o, err)
 	}
-	o, err = parseNodeMaintenanceFlags([]string{"off", "n3"}, io.Discard)
+	o, err = parseNodeMaintenanceFlags("", []string{"off", "n3"}, io.Discard)
 	if err != nil || o.action != "off" || o.wait || o.timeout != 30*time.Minute {
 		t.Fatalf("options %+v err %v", o, err)
 	}
 	for _, args := range [][]string{nil, {"enter", "n3"}, {"on"}, {"on", "n3", "n4"}, {"status", "n3", "--wait"}} {
-		if _, err := parseNodeMaintenanceFlags(args, io.Discard); err == nil {
+		if _, err := parseNodeMaintenanceFlags("", args, io.Discard); err == nil {
 			t.Errorf("%v must fail", args)
 		}
 	}
 	var stderr bytes.Buffer
-	if code := Run([]string{"node", "maintenance"}, io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "bedrock node maintenance on NAME") {
+	if code := (Command{}).Run(context.Background(), []string{"maintenance"}, io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "bedrock node maintenance on NAME") {
 		t.Fatalf("code %d, usage %q", code, stderr.String())
 	}
 }

@@ -1556,7 +1556,7 @@ msgid "account.downloads.caDescription"
 msgstr "استخدم هذه الشهادة للوثوق باتصالات TLS مع عنقود يستخدم جهة تصديق خاصة."
 
 msgid "account.downloads.kubeconfigDescription"
-msgstr "اضبط kubectl للاتصال بعنقود بيدروك هذا."
+msgstr "اضبط kubectl للاتصال بعنقود بيدروك هذا. يسجّل هذا الملف دخولك بواسطة إضافة kubectl المسماة kubectl-bedrock، ويجب أن تكون ضمن PATH."
 
 msgid "addons.addValues"
 msgstr "إضافة قيم مخصصة"

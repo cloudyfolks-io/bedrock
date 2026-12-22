@@ -11,6 +11,8 @@ spec:
     kind: IdentityProvider
     listKind: IdentityProviderList
     plural: identityproviders
+    shortNames:
+    - idp
     singular: identityprovider
   scope: Namespaced
   versions:
@@ -18,9 +20,13 @@ spec:
     - jsonPath: .spec.type
       name: Type
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: An external directory that users sign in with.
         properties:
           apiVersion:
             description: |-
@@ -40,19 +46,27 @@ spec:
           metadata:
             type: object
           spec:
+            description: The settings of an identity provider.
             properties:
               caBundle:
+                description: The CA certificates of the provider in PEM.
                 type: string
               disabled:
+                description: Whether sign-in with the provider is off.
                 type: boolean
               displayName:
+                description: The name on the sign-in page.
                 type: string
               groupMapping:
+                description: Which external groups give which Bedrock groups.
                 items:
+                  description: Maps an external group to a Bedrock group.
                   properties:
                     external:
+                      description: The group at the provider.
                       type: string
                     group:
+                      description: The Bedrock Group.
                       type: string
                   required:
                   - external
@@ -60,18 +74,25 @@ spec:
                   type: object
                 type: array
               ldap:
+                description: The LDAP settings.
                 properties:
                   bindDN:
+                    description: The account that searches the directory.
                     type: string
                   groupSearch:
+                    description: How to find groups.
                     properties:
                       baseDN:
+                        description: Where the search starts.
                         type: string
                       filter:
+                        description: The LDAP filter of group entries.
                         type: string
                       memberAttribute:
+                        description: The attribute that lists the members.
                         type: string
                       nameAttribute:
+                        description: The attribute with the group name.
                         type: string
                     required:
                     - baseDN
@@ -79,22 +100,31 @@ spec:
                     - nameAttribute
                     type: object
                   memberOfAttribute:
+                    description: The user attribute that lists groups.
                     type: string
                   startTLS:
+                    description: Upgrade the connection with StartTLS.
                     type: boolean
                   url:
+                    description: The URL of the server.
                     type: string
                   userSearch:
+                    description: How to find users.
                     properties:
                       baseDN:
+                        description: Where the search starts.
                         type: string
                       displayNameAttribute:
+                        description: The attribute with the display name.
                         type: string
                       emailAttribute:
+                        description: The attribute with the email address.
                         type: string
                       filter:
+                        description: The LDAP filter of user entries.
                         type: string
                       usernameAttribute:
+                        description: The attribute with the user name.
                         type: string
                     required:
                     - baseDN
@@ -106,31 +136,41 @@ spec:
                 - userSearch
                 type: object
               oidc:
+                description: The OpenID Connect settings.
                 properties:
                   clientID:
+                    description: The client ID at the provider.
                     type: string
                   emailClaim:
+                    description: The claim with the email address.
                     type: string
                   groupsClaim:
+                    description: The claim with the groups.
                     type: string
                   issuer:
+                    description: The issuer URL.
                     type: string
                   nameClaim:
+                    description: The claim with the display name.
                     type: string
                   scopes:
+                    description: The scopes to ask for.
                     items:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
                   usernameClaim:
+                    description: The claim with the user name.
                     type: string
                 required:
                 - clientID
                 - issuer
                 type: object
               secretRef:
+                description: The Secret with the bind password or client secret.
                 type: string
               type:
+                description: ldap or oidc.
                 enum:
                 - ldap
                 - oidc
@@ -147,8 +187,10 @@ spec:
             - message: oidc is set exactly when type is oidc
               rule: (self.type == 'oidc') == has(self.oidc)
           status:
+            description: The state of an identity provider.
             properties:
               conditions:
+                description: The conditions of the provider.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -208,6 +250,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

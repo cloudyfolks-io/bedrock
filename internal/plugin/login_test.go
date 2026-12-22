@@ -1,4 +1,4 @@
-package cli
+package plugin
 
 import (
 	"bytes"
@@ -175,9 +175,29 @@ func TestLoginNeedsServer(t *testing.T) {
 	}
 }
 
-func TestRootListsLogin(t *testing.T) {
-	if _, ok := Commands()["login"]; !ok {
-		t.Fatal("bedrock login must be a command")
+func TestLoginWritesTheKubeconfigThatKubectlWouldUse(t *testing.T) {
+	op := newFakeOP(t, successTokens("alice"))
+	dir := t.TempDir()
+	flagPath, envPath := filepath.Join(dir, "flag"), filepath.Join(dir, "env")
+	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now, KubeconfigEnv: envPath + string(os.PathListSeparator) + filepath.Join(dir, "second")}
+	var stdout, stderr bytes.Buffer
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig"}, deps, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+	if _, err := os.Stat(envPath); err != nil {
+		t.Fatalf("$KUBECONFIG must be written: %v", err)
+	}
+	deps.Kubeconfig = flagPath
+	if code := RunLogin(context.Background(), []string{"--server", op.URL}, deps, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+	written, err := clientcmd.LoadFromFile(flagPath)
+	if err != nil {
+		t.Fatalf("--kubeconfig must be written: %v", err)
+	}
+	exec := written.AuthInfos["bedrock"].Exec
+	if exec.Command != "kubectl-bedrock" || strings.Join(exec.Args, " ") != "login --server "+op.URL+" --exec-credential" {
+		t.Fatalf("exec %+v", exec)
 	}
 }
 
@@ -234,6 +254,7 @@ func TestWriteKubeconfigFalseDisablesWrite(t *testing.T) {
 	home := t.TempDir()
 	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
+	deps.Kubeconfig = filepath.Join(home, "named")
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig=false"}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
 	}
@@ -242,6 +263,9 @@ func TestWriteKubeconfigFalseDisablesWrite(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".kube", "config")); !os.IsNotExist(err) {
 		t.Fatalf("expected no kubeconfig written, stat err %v", err)
+	}
+	if _, err := os.Stat(deps.Kubeconfig); !os.IsNotExist(err) {
+		t.Fatalf("=false must win over --kubeconfig, stat err %v", err)
 	}
 	if _, err := os.Stat("false"); !os.IsNotExist(err) {
 		t.Fatal("must not write a file literally named false")
@@ -403,6 +427,39 @@ func TestExecCredentialRefreshesOnceForParallelCalls(t *testing.T) {
 	wg.Wait()
 	if len(used) != 1 || used["old-refresh"] != 1 {
 		t.Fatalf("a refresh token must be spent once, got %v", used)
+	}
+}
+
+// Without a terminal nobody approves a device code, and kubectl would wait
+// for it.
+func TestExecCredentialFailsAtOnceWithoutATerminal(t *testing.T) {
+	op := newFakeOP(t, func(*http.Request) map[string]any { return map[string]any{"error": "invalid_grant"} })
+	home := t.TempDir()
+	stale := cliauth.Tokens{AccessToken: "old", RefreshToken: "r", Expiry: time.Now().Add(-time.Hour)}
+	if err := cliauth.WriteCache(cliauth.CachePath(home, op.URL), stale); err != nil {
+		t.Fatal(err)
+	}
+	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now,
+		ExecInfo: `{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","spec":{"interactive":false}}`}
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if code := RunLogin(ctx, []string{"--server", op.URL, "--ca-file", "/my files/ca.pem", "--exec-credential"}, deps, &stdout, &stderr); code != 1 || stdout.Len() != 0 {
+		t.Fatalf("exit %d stdout %q", code, stdout.String())
+	}
+	if text := stderr.String(); !strings.Contains(text, "Run kubectl bedrock login --server "+op.URL+" --ca-file '/my files/ca.pem'\n") || strings.Contains(text, "ABCD-EFGH") {
+		t.Fatalf("stderr %q", text)
+	}
+}
+
+// With a terminal kubectl shows the code and the sign-in goes on.
+func TestExecCredentialSignsInOnATerminal(t *testing.T) {
+	op := newFakeOP(t, successTokens("alice"))
+	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now,
+		ExecInfo: `{"spec":{"interactive":true}}`}
+	var stdout, stderr bytes.Buffer
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "ABCD-EFGH") {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
 	}
 }
 

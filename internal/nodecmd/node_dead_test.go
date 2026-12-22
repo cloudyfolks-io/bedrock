@@ -1,4 +1,4 @@
-package cli
+package nodecmd
 
 import (
 	"bytes"
@@ -12,11 +12,11 @@ import (
 )
 
 func TestParseNodeRemoveFlagsTakesDead(t *testing.T) {
-	o, err := parseNodeRemoveFlags([]string{"n3", "--dead", "--confirm-powered-off", "--yes"}, io.Discard)
+	o, err := parseNodeRemoveFlags("", []string{"n3", "--dead", "--confirm-powered-off", "--yes"}, io.Discard)
 	if err != nil || o.name != "n3" || !o.dead || !o.confirmOff || !o.yes {
 		t.Fatalf("options %+v err %v", o, err)
 	}
-	if o, err := parseNodeRemoveFlags([]string{"n3"}, io.Discard); err != nil || o.dead || o.confirmOff {
+	if o, err := parseNodeRemoveFlags("", []string{"n3"}, io.Discard); err != nil || o.dead || o.confirmOff {
 		t.Fatalf("--dead must be off by default: %+v %v", o, err)
 	}
 	if !strings.Contains(nodeUsage, "bedrock node remove NAME [--dead --confirm-powered-off] [--yes]") {

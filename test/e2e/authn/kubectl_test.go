@@ -97,15 +97,15 @@ func kubectlWithKubeconfig(t *testing.T, e env, kubeconfig string, args ...strin
 	return result.stdout
 }
 
-func runBedrock(e env, args ...string) commandResult {
+func runPlugin(e env, args ...string) commandResult {
 	return runCommand(e.bin, cliEnv(e), args...)
 }
 
-func bedrockOnPath(t *testing.T, bin string) string {
+func pluginOnPath(t *testing.T, bin string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Symlink(bin, filepath.Join(dir, "bedrock")); err != nil {
-		t.Fatalf("link bedrock onto PATH: %v", err)
+	if err := os.Symlink(bin, filepath.Join(dir, "kubectl-bedrock")); err != nil {
+		t.Fatalf("link kubectl-bedrock onto PATH: %v", err)
 	}
 	return dir + string(os.PathListSeparator) + os.Getenv("PATH")
 }
@@ -126,7 +126,7 @@ func startBedrockLogin(t *testing.T, e env) *bedrockLoginProcess {
 		t.Fatalf("stderr pipe: %v", err)
 	}
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("start bedrock login: %v", err)
+		t.Fatalf("start kubectl bedrock login: %v", err)
 	}
 	proc := &bedrockLoginProcess{code: make(chan string, 1), done: make(chan commandResult, 1)}
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
@@ -159,9 +159,9 @@ func (p *bedrockLoginProcess) userCode(t *testing.T, timeout time.Duration) stri
 	case code := <-p.code:
 		return code
 	case result := <-p.done:
-		t.Fatalf("bedrock login ended before printing a code: %v: %s", result.err, result.stderr)
+		t.Fatalf("kubectl bedrock login ended before printing a code: %v: %s", result.err, result.stderr)
 	case <-time.After(timeout):
-		t.Fatalf("bedrock login: no code within %s", timeout)
+		t.Fatalf("kubectl bedrock login: no code within %s", timeout)
 	}
 	return ""
 }
@@ -171,11 +171,11 @@ func (p *bedrockLoginProcess) wait(t *testing.T, timeout time.Duration) commandR
 	select {
 	case result := <-p.done:
 		if result.err != nil {
-			t.Fatalf("bedrock login: %v: %s", result.err, result.stderr)
+			t.Fatalf("kubectl bedrock login: %v: %s", result.err, result.stderr)
 		}
 		return result
 	case <-time.After(timeout):
-		t.Fatalf("bedrock login: no result within %s of the device approval", timeout)
+		t.Fatalf("kubectl bedrock login: no result within %s of the device approval", timeout)
 	}
 	return commandResult{}
 }

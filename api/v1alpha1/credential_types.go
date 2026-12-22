@@ -4,32 +4,43 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// A sign-in method of a user.
 type CredentialSpec struct {
+	// The User.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="userRef is immutable"
 	UserRef string `json:"userRef"`
+	// password, totp or recovery.
 	// +kubebuilder:validation:Enum=password;totp;recovery
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="method is immutable"
 	Method string `json:"method"`
+	// The Secret with the credential data.
 	// +optional
 	SecretRef string `json:"secretRef,omitempty"`
 }
 
+// The state of a credential.
 type CredentialStatus struct {
+	// The generation of the object that this status describes.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// The conditions of the credential.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// When the credential was set up.
 	// +optional
 	EnrolledAt *metav1.Time `json:"enrolledAt,omitempty"`
+	// When it was last used.
 	// +optional
 	LastUsed *metav1.Time `json:"lastUsed,omitempty"`
+	// The last TOTP time step that was used, so a code works once.
 	// +optional
 	LastStep int64 `json:"lastStep,omitempty"`
 }
 
+// A password, TOTP or recovery codes of a user.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:subresource:status

@@ -18,9 +18,13 @@ spec:
     - jsonPath: .spec.public
       name: Public
       type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: An application that signs users in with Bedrock.
         properties:
           apiVersion:
             description: |-
@@ -40,14 +44,17 @@ spec:
           metadata:
             type: object
           spec:
+            description: The settings of an OAuth client.
             properties:
               clientID:
+                description: The client ID.
                 minLength: 1
                 type: string
                 x-kubernetes-validations:
                 - message: clientID is immutable
                   rule: self == oldSelf
               grantTypes:
+                description: The allowed grant types.
                 items:
                   enum:
                   - authorization_code
@@ -59,20 +66,26 @@ spec:
                 x-kubernetes-list-type: set
               public:
                 default: false
+                description: A public client has no secret.
                 type: boolean
               redirectURIs:
+                description: The allowed redirect URIs.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               requireSecondFactor:
+                description: Users of the client must sign in with a second factor.
                 type: boolean
               secretRef:
                 default: ""
+                description: The Secret with the client secret.
                 type: string
               tokenExchange:
+                description: The token exchange rules.
                 properties:
                   audiences:
+                    description: The allowed audiences.
                     items:
                       type: string
                     type: array
@@ -89,8 +102,10 @@ spec:
             - message: a confidential client requires secretRef
               rule: self.public || size(self.secretRef) != 0
           status:
+            description: The state of a client.
             properties:
               conditions:
+                description: The conditions of the client.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -150,6 +165,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

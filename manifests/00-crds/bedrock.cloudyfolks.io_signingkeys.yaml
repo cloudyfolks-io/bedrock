@@ -17,6 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A token signing key. The platform manages it.
         properties:
           apiVersion:
             description: |-
@@ -36,18 +37,23 @@ spec:
           metadata:
             type: object
           spec:
+            description: A key that signs tokens.
             properties:
               algorithm:
+                description: ES256.
                 enum:
                 - ES256
                 type: string
               notBefore:
+                description: When the key starts to sign.
                 format: date-time
                 type: string
               retireAfter:
+                description: When the key is retired.
                 format: date-time
                 type: string
               secretRef:
+                description: The Secret with the private key.
                 type: string
             required:
             - algorithm
@@ -59,8 +65,10 @@ spec:
             - message: spec is immutable
               rule: self == oldSelf
           status:
+            description: The state of a key.
             properties:
               conditions:
+                description: The conditions of the key.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -120,6 +128,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

@@ -11,6 +11,8 @@ spec:
     kind: DNSZone
     listKind: DNSZoneList
     plural: dnszones
+    shortNames:
+    - zone
     singular: dnszone
   scope: Namespaced
   versions:
@@ -18,9 +20,16 @@ spec:
     - jsonPath: .spec.zone
       name: Zone
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A private DNS zone of a project.
         properties:
           apiVersion:
             description: |-
@@ -40,17 +49,22 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the DNS zone.
             properties:
               records:
+                description: The records of the zone.
                 items:
+                  description: The addresses of a name.
                   properties:
                     ips:
+                      description: The addresses of the name.
                       items:
                         type: string
                       minItems: 1
                       type: array
                       x-kubernetes-list-type: set
                     name:
+                      description: The name in the zone.
                       minLength: 1
                       type: string
                   required:
@@ -62,6 +76,7 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               zone:
+                description: The domain of the zone.
                 maxLength: 253
                 minLength: 1
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
@@ -70,8 +85,10 @@ spec:
             - zone
             type: object
           status:
+            description: The observed state of the DNS zone.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -131,6 +148,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

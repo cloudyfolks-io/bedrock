@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -166,17 +165,15 @@ func lockFile(ctx context.Context, path string) (*os.File, error) {
 		if err = ctx.Err(); err != nil {
 			break
 		}
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		var busy bool
+		busy, err = tryLock(file)
 		if err == nil {
 			if err = ctx.Err(); err == nil {
 				return file, nil
 			}
 			break
 		}
-		if err == syscall.EINTR {
-			continue
-		}
-		if err != syscall.EWOULDBLOCK {
+		if !busy {
 			break
 		}
 		if err = sleep(ctx, 50*time.Millisecond); err != nil {

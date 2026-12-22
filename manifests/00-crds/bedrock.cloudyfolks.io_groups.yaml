@@ -14,9 +14,17 @@ spec:
     singular: group
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.members
+      name: Members
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A group of users.
         properties:
           apiVersion:
             description: |-
@@ -36,20 +44,26 @@ spec:
           metadata:
             type: object
           spec:
+            description: The members and rules of a group.
             properties:
               description:
+                description: What the group is for.
                 type: string
               members:
+                description: The users in the group.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               requireSecondFactor:
+                description: Members must sign in with a second factor.
                 type: boolean
             type: object
           status:
+            description: The state of a group.
             properties:
               conditions:
+                description: The conditions of the group.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -109,6 +123,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object
