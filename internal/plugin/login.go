@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cloudyfolks-io/bedrock/internal/cliauth"
+	clientauthenticationv1 "k8s.io/client-go/pkg/apis/clientauthentication/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -31,6 +33,9 @@ type LoginDeps struct {
 	// name the file to write, as in kubectl.
 	Kubeconfig    string
 	KubeconfigEnv string
+	// ExecInfo is $KUBERNETES_EXEC_INFO, which kubectl sets when it asks
+	// for a token.
+	ExecInfo string
 }
 
 func (d LoginDeps) kubeconfigPath() string {
@@ -55,7 +60,7 @@ func login(ctx context.Context, conn Connection, args []string, stdout, stderr i
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	deps := LoginDeps{Home: home, HTTP: httpClientWithCA, Open: openURL, Now: time.Now, Kubeconfig: conn.Kubeconfig, KubeconfigEnv: os.Getenv("KUBECONFIG")}
+	deps := LoginDeps{Home: home, HTTP: httpClientWithCA, Open: openURL, Now: time.Now, Kubeconfig: conn.Kubeconfig, KubeconfigEnv: os.Getenv("KUBECONFIG"), ExecInfo: os.Getenv("KUBERNETES_EXEC_INFO")}
 	return RunLogin(ctx, args, deps, stdout, stderr)
 }
 
@@ -76,6 +81,19 @@ func loopbackFlow(deps LoginDeps) flowFunc {
 	}
 }
 
+var errSignInExpired = errors.New("the sign-in expired and kubectl has no terminal to sign in again")
+
+// interactive is false when kubectl says that nobody can answer a sign-in.
+func interactive(execInfo string) bool {
+	var info clientauthenticationv1.ExecCredential
+	if err := json.Unmarshal([]byte(execInfo), &info); err != nil {
+		return true
+	}
+	return info.Spec.Interactive
+}
+
+// loadTokens signs in with flow when the cache cannot be renewed. A nil flow
+// fails instead.
 func loadTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, clientID string, flow flowFunc) (cliauth.Tokens, error) {
 	path := cliauth.CachePath(deps.Home, issuer)
 	now := deps.Now()
@@ -83,10 +101,16 @@ func loadTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, cli
 	if err == nil && cliauth.Fresh(cached, now) {
 		return cached, nil
 	}
+	var renewal error
 	if err == nil && cached.RefreshToken != "" {
-		if refreshed, rerr := cliauth.Refresh(ctx, c, issuer, clientID, cached.RefreshToken); rerr == nil {
+		refreshed, rerr := cliauth.Refresh(ctx, c, issuer, clientID, cached.RefreshToken)
+		if rerr == nil {
 			return refreshed, nil
 		}
+		renewal = rerr
+	}
+	if flow == nil {
+		return cliauth.Tokens{}, errors.Join(errSignInExpired, renewal)
 	}
 	return flow(ctx, c, issuer, clientID)
 }
@@ -247,9 +271,21 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 	if *browser {
 		flow = loopbackFlow(deps)
 	}
+	// Waiting for an approval that nobody sees blocks kubectl for the whole
+	// life of the device code.
+	if *execCredential && !interactive(deps.ExecInfo) {
+		flow = nil
+	}
 	tokens, err := renewTokens(ctx, client, deps, *server, *clientID, flow)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
+		if errors.Is(err, errSignInExpired) {
+			ca := ""
+			if *caFile != "" {
+				ca = " --ca-file " + *caFile
+			}
+			fmt.Fprintf(stderr, "Run %s login --server %s%s\n", program, *server, ca)
+		}
 		return 1
 	}
 	switch {

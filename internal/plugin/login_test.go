@@ -424,3 +424,36 @@ func TestExecCredentialRefreshesOnceForParallelCalls(t *testing.T) {
 		t.Fatalf("a refresh token must be spent once, got %v", used)
 	}
 }
+
+// Without a terminal nobody approves a device code, and kubectl would wait
+// for it.
+func TestExecCredentialFailsAtOnceWithoutATerminal(t *testing.T) {
+	op := newFakeOP(t, func(*http.Request) map[string]any { return map[string]any{"error": "invalid_grant"} })
+	home := t.TempDir()
+	stale := cliauth.Tokens{AccessToken: "old", RefreshToken: "r", Expiry: time.Now().Add(-time.Hour)}
+	if err := cliauth.WriteCache(cliauth.CachePath(home, op.URL), stale); err != nil {
+		t.Fatal(err)
+	}
+	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now,
+		ExecInfo: `{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","spec":{"interactive":false}}`}
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if code := RunLogin(ctx, []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 1 || stdout.Len() != 0 {
+		t.Fatalf("exit %d stdout %q", code, stdout.String())
+	}
+	if text := stderr.String(); !strings.Contains(text, "Run kubectl bedrock login --server "+op.URL) || strings.Contains(text, "ABCD-EFGH") {
+		t.Fatalf("stderr %q", text)
+	}
+}
+
+// With a terminal kubectl shows the code and the sign-in goes on.
+func TestExecCredentialSignsInOnATerminal(t *testing.T) {
+	op := newFakeOP(t, successTokens("alice"))
+	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now,
+		ExecInfo: `{"spec":{"interactive":true}}`}
+	var stdout, stderr bytes.Buffer
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "ABCD-EFGH") {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+}

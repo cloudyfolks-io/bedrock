@@ -367,7 +367,10 @@ user config runs
 `kubectl` call, plus `--ca-file <path>` when the login used one. This
 way, `kubectl` always uses a fresh access token, and nothing long-lived
 sits in the kubeconfig file itself. Parallel calls wait for each other,
-so they spend each refresh token once.
+so they spend each refresh token once. When the sign-in cannot be
+renewed, `kubectl` on a terminal shows the device code. Without a
+terminal, as in a script or a CI job, the call fails at once and says to
+run `kubectl bedrock login`.
 
 `--write-kubeconfig=false` skips this write. This is also the default
 when you leave the flag out and give no `--kubeconfig`. When the target
