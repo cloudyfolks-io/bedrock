@@ -91,6 +91,7 @@ dump_cluster() {
 }
 
 dump_workloads() {
+  local workload
   echo "--- pods"
   kubectl get pods -A -o wide || true
   echo "--- project pods"
@@ -112,7 +113,9 @@ dump_workloads() {
   dump_logs cdi app=containerized-data-importer
   echo "--- aaq logs"
   kubectl -n aaq get pods -o wide || true
-  kubectl -n aaq logs -l app.kubernetes.io/part-of=aaq --tail=100 --all-containers --prefix || true
+  for workload in aaq-controller aaq-server aaq-operator; do
+    kubectl -n aaq logs "deploy/$workload" --tail=100 --all-containers --prefix || true
+  done
   echo "--- fabric logs"
   kubectl -n kube-system logs deployment/fabric-controller --tail=300 --all-containers || true
   kubectl -n kube-system logs daemonset/fabric-cni --tail=100 --all-containers || true
@@ -152,6 +155,7 @@ dump_workloads() {
   echo "--- monitoring and logging"
   kubectl -n monitoring get pods,pvc,addons -o wide || true
   kubectl get addons -o yaml || true
+  dump_scheduling_failure || true
   echo "--- events"
   kubectl get events -A --sort-by=.lastTimestamp | tail -150 || true
   kubectl -n default get events --field-selector involvedObject.kind=Setting || true

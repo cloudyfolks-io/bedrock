@@ -558,11 +558,16 @@ container_quota_checks() {
   kubectl patch project "$PROJECT" --type merge -p "{\"spec\":{\"quota\":{\"containers\":$count}}}"
   retry_until 120 container_create_refused quota-second
   kubectl patch project "$PROJECT" --type merge -p '{"spec":{"quota":{"containers":null}}}'
-  container_manifest quota-scaled "  replicas: 1" | kubectl -n "$NS" apply -f -
+  # The quota object still holds the old limit for a moment.
+  retry_until 60 container_quota_scaled_created
   wait_jsonpath 300 Running -n "$NS" get container quota-scaled -o jsonpath='{.status.phase}'
   kubectl patch project "$PROJECT" --type merge -p '{"spec":{"quota":{"cpu":"100m"}}}'
   kubectl -n "$NS" patch container quota-scaled --type merge -p '{"spec":{"replicas":4}}'
   wait_reason 180 container quota-scaled Ready QuotaExceeded -n "$NS"
+}
+
+container_quota_scaled_created() {
+  container_manifest quota-scaled "  replicas: 1" | kubectl -n "$NS" apply -f -
 }
 
 container_create_refused() {
