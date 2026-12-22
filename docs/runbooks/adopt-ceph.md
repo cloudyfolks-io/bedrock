@@ -371,7 +371,7 @@ Do the steps in this order.
    ```
 
    The first two commands must print nothing. The third command must list the mon stores of a host that runs a monitor.
-   The preflight also refuses a host where k0s still runs and the unit `bedrock-agent.service` does not exist.
+   The preflight also refuses a host where k0s still runs and neither the file `/etc/bedrock/cluster-identity.json` nor the unit `bedrock-agent.service` exists.
    The failed check is `adopt-k0s`. See section 5, step 1.
    Stop the old mon and OSD containers if a command shows them.
    Check that no process holds an OSD disk:
@@ -424,8 +424,9 @@ Do the steps in this order.
 
    If the preflight shows `[fail] adopt-k0s`, a k0s that is not a Bedrock install runs on this host.
    Do section 4, step 5 on this host.
-   A Bedrock install has the unit `bedrock-agent.service`. `bedrock init` and `bedrock join` write it as their last step.
-   If an earlier run stopped before that step, run `k0s stop` and `k0s reset` on the host. Then run the command again.
+   A Bedrock install has the file `/etc/bedrock/cluster-identity.json` or the unit `bedrock-agent.service`.
+   `bedrock init` and `bedrock join` write the file before they start k0s.
+   If an earlier run stopped, run the command again.
 
 2. Make a join token. The roles must include `ceph-osd` for every adopt host.
    `bedrock join --adopt-config` stops when the host is in `adopt.hosts` and the roles have no `ceph-osd`.
@@ -720,14 +721,14 @@ Put the copy of `/var/lib/rook` back only in this case.
 
    ```sh
    systemctl disable --now bedrock-agent
-   rm -f /etc/systemd/system/bedrock-agent.service
+   rm -f /etc/systemd/system/bedrock-agent.service /etc/bedrock/cluster-identity.json
    systemctl daemon-reload
    k0s stop
    k0s reset
    ```
 
-   The unit `bedrock-agent.service` must not stay on the host.
-   A second adoption attempt takes a host with this unit for a Bedrock install and skips the check for a foreign k0s (`adopt-k0s`).
+   The unit `bedrock-agent.service` and the file `/etc/bedrock/cluster-identity.json` must not stay on the host.
+   A second adoption attempt takes a host with one of them for a Bedrock install and skips the check for a foreign k0s (`adopt-k0s`).
 
 2. If a host rebuild wiped `/var/lib/rook`, restore the copy of that host:
 
@@ -841,14 +842,14 @@ Stop Ceph in the same clean way as in "Stop the old cluster". Stop k0s only at t
 
    ```sh
    systemctl disable --now bedrock-agent
-   rm -f /etc/systemd/system/bedrock-agent.service
+   rm -f /etc/systemd/system/bedrock-agent.service /etc/bedrock/cluster-identity.json
    systemctl daemon-reload
    k0s stop
    k0s reset
    ```
 
-   The unit `bedrock-agent.service` must not stay on the host.
-   A second adoption attempt takes a host with this unit for a Bedrock install and skips the check for a foreign k0s (`adopt-k0s`).
+   The unit `bedrock-agent.service` and the file `/etc/bedrock/cluster-identity.json` must not stay on the host.
+   A second adoption attempt takes a host with one of them for a Bedrock install and skips the check for a foreign k0s (`adopt-k0s`).
 
 9. Start the old k0s cluster as in case A, steps 3 and 4. The old Rook finds the pools with the old names and uses them.
 10. If a mon store is lost, keep the stores of the other monitors and use `kubectl rook-ceph mons restore-quorum`.

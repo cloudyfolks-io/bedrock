@@ -126,6 +126,17 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if preflight.Blocked(results) {
 		return fail(stderr, fmt.Errorf("preflight failed"))
 	}
+	if k0sClient.Running(ctx) {
+		role := k0sWorker
+		if hasRole(nodeRoles, platformv1.RoleControlPlane) {
+			role = k0sController
+		}
+		// A token without a CA names no cluster to compare with.
+		k0sCA, _ := tokenIdentity(token.K0sToken)
+		if err := checkRunningK0s(ctx, k0sClient, deps.Root, role, k0sCA); err != nil {
+			return fail(stderr, err)
+		}
+	}
 	if err := guardJoinPKI(deps.Root, func() bool { return k0sClient.Running(ctx) }, token.K0sToken); err != nil {
 		return fail(stderr, err)
 	}
