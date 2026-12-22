@@ -82,6 +82,9 @@ Delete a Secret to end that session.
 
 The proxy checks the authn `Session` and the `User` of each record every 15 seconds.
 A deleted session or a disabled user ends the proxy session at once.
+An open console, terminal or log stream of the panel closes when its session ends.
+The proxy checks that every 30 seconds.
+A stream of a script on `api.<host>` stays open until it ends.
 The proxy keeps the access token in the record.
 It runs the refresh grant only when less than 60 seconds remain.
 One replica holds a claim on the record while it refreshes.
@@ -183,6 +186,7 @@ Secrets never travel over the stream.
 The proxy opens each watch with the token of the user.
 It never shares a watch between users.
 When the API server ends a watch, the proxy opens it again from the last version.
+It asks for watches of 5 minutes, so a change of groups or roles reaches an open stream.
 
 The server closes the socket with these codes:
 

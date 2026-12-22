@@ -81,7 +81,7 @@ func TestRefreshRotates(t *testing.T) {
 		t.Fatal(err)
 	}
 	accessScopes, ok := scopesOfAccessTokenID(accessID)
-	if !ok || !reflect.DeepEqual(accessScopes, []string{oidc.ScopeOpenID}) || len(first) != 43 || !expiry.Equal(testNow.Add(time.Hour)) {
+	if !ok || !reflect.DeepEqual(accessScopes, []string{oidc.ScopeOpenID}) || len(first) != 43 || !expiry.Equal(testNow.Add(10*time.Minute)) {
 		t.Fatalf("access id %q, refresh token length %d, expiry %v", accessID, len(first), expiry)
 	}
 	stored := storedRefresh(t, c, first)
@@ -350,6 +350,28 @@ func TestRefreshRefusesDisabledUser(t *testing.T) {
 	}
 	if _, err := s.TokenRequestByRefreshToken(ctx, bobToken); !apierrors.IsNotFound(err) {
 		t.Fatalf("a deleted user must not refresh, got %v", err)
+	}
+}
+
+func TestRefreshReadsGroupsAgain(t *testing.T) {
+	c := startTestEnv(t)
+	ctx := context.Background()
+	alice := testUser("alice")
+	alice.Spec.Groups = []string{"ops"}
+	create(t, c, alice)
+	s := newTestStore(c, testNow, testSettings(), nil)
+	token := issue(t, s, loginRequest("alice", "bedrock-cli"))
+	alice.Spec.Groups = nil
+	if err := c.Update(ctx, alice); err != nil {
+		t.Fatal(err)
+	}
+	request, err := s.TokenRequestByRefreshToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := s.GetPrivateClaimsFromScopes(ctx, request.GetSubject(), "bedrock-cli", nil)
+	if err != nil || !reflect.DeepEqual(claims["groups"], []string{}) {
+		t.Fatalf("a refresh must read the groups again: %v, %v", claims["groups"], err)
 	}
 }
 

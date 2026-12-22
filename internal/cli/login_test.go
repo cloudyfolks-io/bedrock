@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -368,5 +369,38 @@ func TestExecCredentialRefreshes(t *testing.T) {
 	}
 	if credential.Kind != "ExecCredential" || credential.Status.Token != "access-alice" {
 		t.Fatalf("credential %+v", credential)
+	}
+}
+
+func TestExecCredentialRefreshesOnceForParallelCalls(t *testing.T) {
+	var mu sync.Mutex
+	used := map[string]int{}
+	ts := newFakeOP(t, func(r *http.Request) map[string]any {
+		mu.Lock()
+		used[r.FormValue("refresh_token")]++
+		mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		return map[string]any{"access_token": "next-access", "refresh_token": "next-refresh", "id_token": fakeIDToken("alice"), "token_type": "Bearer", "expires_in": 600}
+	})
+	home := t.TempDir()
+	stale := cliauth.Tokens{AccessToken: "old-access", RefreshToken: "old-refresh", Expiry: time.Now().Add(-time.Minute)}
+	if err := cliauth.WriteCache(cliauth.CachePath(home, ts.URL), stale); err != nil {
+		t.Fatal(err)
+	}
+	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return ts.Client(), nil }, Now: time.Now}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var stdout, stderr bytes.Buffer
+			if code := RunLogin(context.Background(), []string{"--server", ts.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "next-access") {
+				t.Errorf("code %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+			}
+		}()
+	}
+	wg.Wait()
+	if len(used) != 1 || used["old-refresh"] != 1 {
+		t.Fatalf("a refresh token must be spent once, got %v", used)
 	}
 }
