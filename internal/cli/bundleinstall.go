@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"k8s.io/apimachinery/pkg/util/version"
 
@@ -30,6 +31,7 @@ const (
 	unitFileDir        = "etc/systemd/system"
 	controllerUnit     = "k0scontroller.service"
 	workerUnit         = "k0sworker.service"
+	airgapTarball      = "k0s-airgap.tar"
 )
 
 type bundleInstallOptions struct {
@@ -93,6 +95,11 @@ func installBundle(ctx context.Context, o bundleInstallOptions, deps BundleInsta
 	if err != nil {
 		return err
 	}
+	unlock, err := lockInstall(deps.Root)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	step(stdout, "reading %s", o.file)
 	contents, err := release.InspectBundle(o.file)
 	if err != nil {
@@ -146,6 +153,28 @@ func installBundle(ctx context.Context, o bundleInstallOptions, deps BundleInsta
 	return nil
 }
 
+// lockInstall keeps a second run away from the unpacked bundle and the
+// temporary files of the first one. The lock ends with the process.
+func lockInstall(root string) (func(), error) {
+	path := filepath.Join(root, installedStateDir)
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return nil, err
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		err = errors.New("another bundle install runs on this host")
+	}
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	return func() { dir.Close() }, nil
+}
+
 func installedRole(root string) (controller bool, err error) {
 	has := func(unit string) bool {
 		_, err := os.Stat(filepath.Join(root, unitFileDir, unit))
@@ -165,9 +194,16 @@ func checkInstallable(ctx context.Context, contents release.BundleContents, deps
 	if _, err := version.ParseSemantic(spec.Version); err != nil || spec.Version != target.Version || spec.K0sVersion != target.K0sVersion || filepath.Base(spec.Version) != spec.Version {
 		return fmt.Errorf("bundle.yaml (%s, k0s %s) and release.yaml (%s, k0s %s) do not describe one release", spec.Version, spec.K0sVersion, target.Version, target.K0sVersion)
 	}
+	files := []string{airgapTarball}
 	for _, image := range spec.Images {
 		if path.Base(image.File) != image.File || !strings.HasSuffix(image.File, ".tar") {
 			return fmt.Errorf("bundle.yaml names the image file %q", image.File)
+		}
+		files = append(files, image.File)
+	}
+	for _, file := range files {
+		if _, found := contents.Sizes[path.Join("images", file)]; !found {
+			return fmt.Errorf("the bundle has no images/%s", file)
 		}
 	}
 	id, versionID, err := host.ReadOSRelease(filepath.Join(deps.Root, "etc", "os-release"))
@@ -225,7 +261,7 @@ func checkK0sSkew(ctx context.Context, e host.Exec, bundle string) error {
 
 // checkSpace leaves the file systems above the eviction threshold of the
 // image file system (15%): under disk pressure the kubelet evicts pods, also
-// those of VMs.
+// those of VMs. Unpacking alone can cause it, also with every image here.
 func checkSpace(contents release.BundleContents, deps BundleInstallDeps) error {
 	var newImages int64
 	for name, size := range contents.Sizes {
@@ -243,10 +279,14 @@ func checkSpace(contents release.BundleContents, deps BundleInstallDeps) error {
 	}
 	// containerd keeps the content and the unpacked layers of an image.
 	imported := 2 * newImages
+	binaries := contents.Sizes["k0s/k0s"] + contents.Sizes["bedrock/bedrock"] + contents.Sizes[release.KubectlKoBundlePath]
 	for _, need := range []struct {
 		dir   string
 		bytes int64
-	}{{installedStateDir, contents.Size + imported}, {"var/lib/k0s", imported}} {
+	}{{installedStateDir, contents.Size + imported + binaries}, {"var/lib/k0s", imported}, {"usr/local/bin", binaries}} {
+		if need.bytes == 0 {
+			continue
+		}
 		space, err := deps.DiskSpace(filepath.Join(deps.Root, need.dir))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -254,12 +294,9 @@ func checkSpace(contents release.BundleContents, deps BundleInstallDeps) error {
 		if err != nil {
 			return err
 		}
-		want := uint64(need.bytes)
-		if newImages > 0 {
-			want += space.SizeBytes * 15 / 100
-		}
+		want := uint64(need.bytes) + space.SizeBytes*15/100
 		if space.FreeBytes < want {
-			return fmt.Errorf("not enough free space on /%s: %d MiB free, %d MiB needed (the images, and 15%% of the file system stays free)", need.dir, space.FreeBytes>>20, want>>20)
+			return fmt.Errorf("not enough free space on /%s: %d MiB free, %d MiB needed (15%% of the file system stays free)", need.dir, space.FreeBytes>>20, want>>20)
 		}
 	}
 	return nil
@@ -276,7 +313,7 @@ func verifiedBinaries(unpacked string, spec release.BundleSpec, bundle release.B
 	binaries = append(binaries, verifiedBinary{filepath.Join(unpacked, "bedrock", "bedrock"), host.DefaultAgentBinary, bundle.Spec.BedrockChecksums[deps.Arch]})
 	checked := binaries
 	if sum := bundle.Spec.K0sAirgapChecksums[deps.Arch]; sum != "" {
-		checked = append(slices.Clone(binaries), verifiedBinary{src: filepath.Join(unpacked, "images", "k0s-airgap.tar"), sum: sum})
+		checked = append(slices.Clone(binaries), verifiedBinary{src: filepath.Join(unpacked, "images", airgapTarball), sum: sum})
 	}
 	for _, file := range checked {
 		got, err := release.FileSHA256(file.src)

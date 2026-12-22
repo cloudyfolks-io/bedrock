@@ -25,6 +25,7 @@ type installBundleFixture struct {
 	os      string
 	k0s     string
 	k0sData string
+	missing string
 }
 
 func defaultInstallBundle() installBundleFixture {
@@ -59,9 +60,13 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 
 func buildInstallBundle(t *testing.T, f installBundleFixture) string {
 	t.Helper()
+	images := []release.BundleImage{{Ref: "quay.io/a/b:2", File: "b.tar"}}
+	if f.missing != "" {
+		images = append(images, release.BundleImage{Ref: "quay.io/a/c:2", File: f.missing})
+	}
 	spec, err := sigyaml.Marshal(release.BundleSpec{
 		Version: f.version, Arch: f.arch, K0sVersion: f.k0s,
-		Images:    []release.BundleImage{{Ref: "quay.io/a/b:2", File: "b.tar"}},
+		Images:    images,
 		KubectlKo: &release.BundleTool{SHA256: contentSum(t, "new-ko")},
 	})
 	if err != nil {
@@ -91,6 +96,7 @@ type installHost struct {
 	root string
 	exec *host.FakeExec
 	free uint64
+	full string
 }
 
 func newInstallHost(t *testing.T, controller bool) *installHost {
@@ -116,7 +122,10 @@ func newInstallHost(t *testing.T, controller bool) *installHost {
 
 func (h *installHost) install(t *testing.T, bundle string, imagesOnly bool) (int, string, string) {
 	t.Helper()
-	deps := BundleInstallDeps{Exec: h.exec, Root: h.root, Arch: runtime.GOARCH, DiskSpace: func(string) (host.Space, error) {
+	deps := BundleInstallDeps{Exec: h.exec, Root: h.root, Arch: runtime.GOARCH, DiskSpace: func(path string) (host.Space, error) {
+		if h.full != "" && strings.HasSuffix(path, h.full) {
+			return host.Space{SizeBytes: 100 << 30}, nil
+		}
 		return host.Space{FreeBytes: h.free, SizeBytes: 100 << 30}, nil
 	}}
 	var stdout, stderr bytes.Buffer
@@ -292,6 +301,19 @@ func TestBundleInstallRefusesBeforeAnyChange(t *testing.T) {
 			h.exec.Errors = map[string]error{"/usr/local/bin/k0s status -o json": errors.New("not running"), "/usr/local/bin/k0s version": errors.New("no such file")}
 		}, message: "cannot read the k0s version"},
 		"disk space": {host: func(_ *testing.T, h *installHost) { h.free = 15 << 30 }, message: "not enough free space"},
+		"disk space with the images already here": {host: func(t *testing.T, h *installHost) {
+			h.free = 15 << 30
+			writeTree(t, h.root, map[string]string{archived("b.tar"): "image-b", archived("k0s-airgap.tar"): "airgap"})
+		}, message: "not enough free space on /var/lib/bedrock"},
+		"disk space for the binaries": {host: func(_ *testing.T, h *installHost) { h.full = "usr/local/bin" }, message: "not enough free space on /usr/local/bin"},
+		"an image is missing":         {bundle: func(f *installBundleFixture) { f.missing = "c.tar" }, message: "the bundle has no images/c.tar"},
+		"another install runs": {host: func(t *testing.T, h *installHost) {
+			unlock, err := lockInstall(h.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(unlock)
+		}, message: "another bundle install runs"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
