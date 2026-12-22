@@ -52,6 +52,10 @@ func (r *FileShareReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	if err := r.Client.Get(ctx, req.NamespacedName, &share); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	claimKey := client.ObjectKey{Namespace: share.Namespace, Name: storagev1.FileShareClaimName(share.Name)}
+	if err := disownClaims(ctx, r.Client, claimKey, share.UID, &corev1.PersistentVolumeClaim{}); err != nil {
+		return ctrl.Result{}, fmt.Errorf("disown the claim: %w", err)
+	}
 	if !share.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.release(ctx, share)
 	}
@@ -152,10 +156,9 @@ func shareClaim(share storagev1.FileShare, labels map[string]string) (*unstructu
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&corev1.PersistentVolumeClaim{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolumeClaim"},
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       share.Namespace,
-			Name:            storagev1.FileShareClaimName(share.Name),
-			Labels:          all,
-			OwnerReferences: []metav1.OwnerReference{controllerRef("FileShare", &share)},
+			Namespace: share.Namespace,
+			Name:      storagev1.FileShareClaimName(share.Name),
+			Labels:    all,
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany},
@@ -202,6 +205,10 @@ func (r *FileShareReconciler) release(ctx context.Context, share storagev1.FileS
 	if len(users) > 0 {
 		slices.Sort(users)
 		return r.writeStatus(ctx, share, shareOutcome{Gate: gateOf(ReasonInUse, "these containers use the file share: %s", strings.Join(users, ", "))})
+	}
+	claim := client.ObjectKey{Namespace: share.Namespace, Name: storagev1.FileShareClaimName(share.Name)}
+	if err := deleteClaims(ctx, r.Client, claim, "FileShare", share.Name, &corev1.PersistentVolumeClaim{}); err != nil {
+		return fmt.Errorf("delete the claim: %w", err)
 	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&share), &share); err != nil {

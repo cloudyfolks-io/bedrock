@@ -73,9 +73,8 @@ func TestVolumeRendersADataVolume(t *testing.T) {
 	if claim.GetAnnotations()["cdi.kubevirt.io/allowClaimAdoption"] != "true" || !reflect.DeepEqual(claim.GetLabels(), commonv1.TenantLabels("Volume", "data1", "acme", "web")) {
 		t.Fatalf("metadata %+v", claim.Object["metadata"])
 	}
-	refs := claim.GetOwnerReferences()
-	if len(refs) != 1 || refs[0].Kind != "Volume" || refs[0].UID != volume.UID || refs[0].Controller == nil || !*refs[0].Controller {
-		t.Fatalf("owner %+v", refs)
+	if refs := claim.GetOwnerReferences(); len(refs) != 0 {
+		t.Fatalf("a foreground delete would take the claim: %+v", refs)
 	}
 	if !containsString(volume.Finalizers, FinalizerVolumeInUse) {
 		t.Fatalf("finalizers %+v", volume.Finalizers)

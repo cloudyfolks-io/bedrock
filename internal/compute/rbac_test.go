@@ -50,7 +50,8 @@ func TestOperatorRules(t *testing.T) {
 		{"instancetype.kubevirt.io", "virtualmachineclusterinstancetypes", "get"}, {"instancetype.kubevirt.io", "virtualmachineclusterpreferences", "get"},
 		{"subresources.kubevirt.io", "virtualmachineinstances/guestosinfo", "get"},
 		{"cdi.kubevirt.io", "datavolumes", "create"}, {"cdi.kubevirt.io", "datavolumes", "watch"},
-		{"", "persistentvolumeclaims", "patch"}, {"", "persistentvolumeclaims", "watch"},
+		{"", "persistentvolumeclaims", "patch"}, {"", "persistentvolumeclaims", "watch"}, {"", "persistentvolumeclaims", "delete"},
+		{"cdi.kubevirt.io", "datavolumes", "delete"}, {"cdi.kubevirt.io", "datavolumes", "patch"},
 		{"", "secrets", "create"}, {"", "secrets", "patch"}, {"", "secrets", "get"},
 		{"", "pods", "patch"}, {"", "pods", "watch"}, {"", "nodes", "list"}, {"", "nodes", "watch"},
 		{"snapshot.storage.k8s.io", "volumesnapshots", "create"}, {"snapshot.storage.k8s.io", "volumesnapshots", "watch"},
@@ -61,10 +62,10 @@ func TestOperatorRules(t *testing.T) {
 		{"", "secrets", "list"}, {"", "secrets", "watch"}, {"", "secrets", "update"}, {"", "secrets", "delete"},
 		{"kubevirt.io", "virtualmachines", "delete"}, {"kubevirt.io", "virtualmachines", "update"},
 		{"kubevirt.io", "virtualmachineinstancemigrations", "get"}, {"kubevirt.io", "virtualmachineinstancemigrations", "create"},
-		{"cdi.kubevirt.io", "datavolumes", "delete"}, {"cdi.kubevirt.io", "datavolumes", "update"}, {"cdi.kubevirt.io", "datavolumes", "patch"},
+		{"cdi.kubevirt.io", "datavolumes", "update"},
 		{"cdi.kubevirt.io", "datasources", "get"},
 		{"snapshot.storage.k8s.io", "volumesnapshots", "delete"}, {"snapshot.storage.k8s.io", "volumesnapshots", "patch"}, {"snapshot.storage.k8s.io", "volumesnapshots", "update"},
-		{"", "pods", "delete"}, {"", "persistentvolumeclaims", "delete"},
+		{"", "pods", "delete"},
 		{"fabric.cloudyfolks.io", "ips", "create"}, {"fabric.cloudyfolks.io", "ips", "delete"},
 	})
 	for _, rule := range rules {

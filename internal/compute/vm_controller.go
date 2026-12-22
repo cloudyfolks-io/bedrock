@@ -26,7 +26,6 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
-	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -227,16 +226,18 @@ func isOrphanOf(existing, desired metav1.Object) bool {
 	return true
 }
 
+// ensureOwned accepts an object that the desired one controls, or one without a
+// controller that carries its identity labels.
 func ensureOwned(existing, desired metav1.Object, kind string) error {
 	want := controllerUID(desired)
-	if want == "" || (controllerUID(existing) != want && !isOrphanOf(existing, desired)) {
-		return nameConflict{Kind: kind, Name: desired.GetName()}
+	if (want != "" && controllerUID(existing) == want) || isOrphanOf(existing, desired) {
+		return nil
 	}
-	return nil
+	return nameConflict{Kind: kind, Name: desired.GetName()}
 }
 
 func adoptOrphan(ctx context.Context, c client.Client, existing, desired *unstructured.Unstructured) error {
-	if !isOrphanOf(existing, desired) {
+	if len(desired.GetOwnerReferences()) == 0 || !isOrphanOf(existing, desired) {
 		return nil
 	}
 	patch, err := rawMergePatch(map[string]any{"metadata": map[string]any{"ownerReferences": desired.GetOwnerReferences()}})
@@ -265,8 +266,7 @@ func guardShareClaim(ctx context.Context, c client.Client, desired *unstructured
 	if err := c.Get(ctx, client.ObjectKeyFromObject(desired), &pvc); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	owner := metav1.GetControllerOf(&pvc)
-	if owner == nil || owner.APIVersion != storagev1.GroupVersion.String() || owner.Kind != "FileShare" {
+	if pvc.Labels[commonv1.LabelKind] != "FileShare" {
 		return nil
 	}
 	return nameConflict{Kind: "PersistentVolumeClaim", Name: pvc.Name}
