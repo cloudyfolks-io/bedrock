@@ -30,6 +30,10 @@ import (
 // Ctrl-C too.
 const escapeKey = 0x1d
 
+// writeTimeout ends a console that takes no more input: the blocked write
+// keeps the escape key unread, and a raw terminal makes no signal.
+var writeTimeout = 30 * time.Second
+
 // VMDeps are the outside dependencies of the console commands.
 type VMDeps struct {
 	Load   func() (*rest.Config, string, error)
@@ -201,6 +205,7 @@ func pipeSerial(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.
 		}
 	}()
 	left := make(chan struct{})
+	stuck := make(chan error, 1)
 	go func() {
 		buffer := make([]byte, 1024)
 		for {
@@ -211,7 +216,13 @@ func pipeSerial(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.
 				data, leave = data[:i], true
 			}
 			if len(data) > 0 {
+				_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 				if werr := conn.WriteMessage(websocket.BinaryMessage, data); werr != nil {
+					// ErrCloseSent is a console that closed: the reader
+					// reports it.
+					if !errors.Is(werr, websocket.ErrCloseSent) {
+						stuck <- werr
+					}
 					return
 				}
 			}
@@ -230,6 +241,8 @@ func pipeSerial(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.
 		return nil
 	case <-left:
 		return nil
+	case err := <-stuck:
+		return fmt.Errorf("the console takes no input: %w\nCheck the connection and the virtual machine, then run the command again", err)
 	case err := <-closed:
 		if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 			return nil

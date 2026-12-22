@@ -202,6 +202,41 @@ func TestConsoleEndsOnAnInterruptDuringTheConnect(t *testing.T) {
 	}
 }
 
+type endlessInput struct{}
+
+func (endlessInput) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'a'
+	}
+	return len(p), nil
+}
+
+// A console that reads nothing blocks the write, and with it the escape key.
+func TestConsoleEndsWhenTheInputIsNotTaken(t *testing.T) {
+	release := make(chan struct{})
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		<-release
+	}))
+	t.Cleanup(proxy.Close)
+	t.Cleanup(func() { close(release) })
+	defer func(before time.Duration) { writeTimeout = before }(writeTimeout)
+	writeTimeout = time.Second
+	tty := &terminal{}
+	deps := vmDeps(signedIn(t, proxy), vmClient(t, "Running", true, true), proxy, endlessInput{}, tty)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var stderr bytes.Buffer
+	code := console(ctx, deps, []string{"web-1"}, io.Discard, &stderr)
+	if code != 1 || ctx.Err() != nil || !strings.Contains(stderr.String(), "takes no input") || !tty.restored.Load() {
+		t.Fatalf("code %d, %v, restored %v, stderr %q", code, ctx.Err(), tty.restored.Load(), stderr.String())
+	}
+}
+
 func TestConsoleSaysWhatToDo(t *testing.T) {
 	for _, c := range []struct {
 		name    string
