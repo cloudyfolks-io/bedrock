@@ -286,15 +286,25 @@ Bedrock membership, for LDAP and for OIDC alike.
 
 A provider can remove or disable an account at any time. Every ten
 minutes, `bedrock-authn` asks the provider about each LDAP and OIDC user
-that has a session, a refresh token or an API token. It asks each provider
-about one user at a time, so a check of many users takes longer. Keep
-`maxUnverified` well above the time of one check.
+that has a session, a refresh token or an API token. It asks the providers
+at the same time, and each provider about one user at a time. A check of
+many users takes longer, and the next check of that provider starts after
+it ends. `maxUnverified` of a provider must be well above the time of one
+check of it, else its users are refused between two checks. Bedrock logs a
+warning when a check takes longer than `maxUnverified`.
 
 - For LDAP it searches the user with `userSearch`. It updates the groups
   of the user.
 - For OIDC it uses the refresh token of the provider. It keeps the token
   in the `Secret` `<user>-upstream` and stores each new one. When the new
-  ID token names groups, it updates the groups of the user.
+  ID token names groups, it updates the groups of the user. When a
+  `Secret` of that name holds something else, it stays as it is, and a
+  sign-in that brings a refresh token fails.
+
+A provider can spend a refresh token when it answers, so the new one must
+not be lost. Bedrock writes the `Secret` once before each check of an OIDC
+provider. When that fails, it uses no token. When a new token cannot be
+stored within a minute, the check of that provider ends.
 
 The check writes the groups of the provider into `User.spec.groups`. Add
 a member of your own with a `Group` object.
@@ -311,13 +321,21 @@ The condition `UpstreamActive` of the `User` says what the provider said.
 With the status False, Bedrock deletes the sessions and refresh tokens of
 the user and refuses the user. API tokens stay, but they are refused. They
 work again when the provider confirms the account again. A sign-in also
-confirms it.
+confirms it. A disabled or deleted `IdentityProvider` refuses its users at
+once, before the next check.
 
-A network or server error changes nothing. `spec.maxUnverified` of the
-`IdentityProvider` limits how long a user keeps access while the provider
-does not confirm the account. The default is `24h`. The smallest value is
-`30m`, and `0s` sets no limit. After the limit, Bedrock refuses the user
-until the next good check or sign-in. It deletes nothing then.
+A network or server error changes nothing. When a provider does not answer
+five times in a row, its other users wait for the next check.
+`spec.maxUnverified` of the `IdentityProvider` limits how long a user keeps
+access while the provider does not confirm the account. The default is
+`24h`. The smallest value is `30m`, and `0s` sets no limit. After the
+limit, Bedrock refuses the user until the next good check or sign-in. A
+user that no check and no sign-in has confirmed yet is refused too.
+
+A renewal of a panel or `kubectl` login fails while the user is refused.
+The panel then ends its session, and `kubectl` asks for a new sign-in. A
+later good check does not bring such a login back. API tokens work again
+after it.
 
 `User.status.upstreamVerifiedAt` shows the last confirmation. It can be
 behind by a twenty-fourth of the limit, one hour at most. The limit allows
