@@ -104,8 +104,11 @@ mkdir -p /root/old-release
 tar --zstd --no-same-owner -xf <old bundle> -C /root/old-release k0s/k0s bedrock/bedrock
 install -m 0755 /root/old-release/k0s/k0s /usr/local/bin/k0s
 install -m 0755 /root/old-release/bedrock/bedrock /usr/local/bin/bedrock
+bedrock bundle install <old bundle> --images-only
 systemctl restart bedrock-agent
 ```
+
+After an upgrade of every host, the [old images](#old-images) can be gone. `bundle install --images-only` puts them back into the image archive.
 
 Do the same on every upgraded worker before you restart its kubelet, with `systemctl restart k0sworker` in place of the restore. Put the old binaries on every controller: one that still runs the new agent applies the new CRDs to the restored cluster within a minute, and the whole new release when the conditions [above](#when-the-new-release-takes-over) hold.
 
@@ -152,7 +155,49 @@ It restarts the k0s service and waits until the installed k0s version runs, the 
 
 ## Old images
 
-The images and tarballs of an older release stay on every host, and so do the release directories in `/var/lib/bedrock/release`. Do not remove them by hand: a host cannot tell whether a pod on another host, a stopped workload or a tenant cluster of an older Kubernetes version still needs an image, and an offline cluster cannot pull it again.
+After an upgrade, each agent removes from its host the images and tarballs of the older releases that nothing in the cluster needs. The operator decides for the whole cluster, because one host cannot tell what a pod on another host, a stopped workload or a tenant cluster needs. An offline cluster cannot pull a removed image again.
+
+1. Each agent reports in `status.olderImages` of its Host the images that only older releases in its [image archive](#image-archive) name. `status.olderImagesInUse` lists those that a container on the host uses, with up to 5 pods of each.
+2. Every 5 minutes the operator of the recorded release reads the cluster and answers in `status.oldImages` of the Cluster: `removable` lists the images that nothing needs, `kept` lists each other image with up to 5 objects that need it, and `message` says why nothing is removable.
+3. Each agent removes images that `removable` names. It does so only while `status.version` of the Cluster is its own release, the answer is from that release and at most 15 minutes old, every Host runs that release and no Host is in maintenance.
+
+To see what stays, and why:
+
+```sh
+kubectl get cluster cluster -o jsonpath='{.status.oldImages.message}{"\n"}{range .status.oldImages.kept[*]}{.image}{" "}{.usedBy}{"\n"}{end}'
+```
+
+A host also keeps the images that its own containers use, for example the pause image of a pod that started before the restart. `kept` does not list them, the Hosts do:
+
+```sh
+kubectl get hosts -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.olderImagesInUse}{"\n"}{end}'
+```
+
+To let a kept image go, change or delete the objects that need it, or restart the pods.
+
+An object needs an image when a string in it names the image, also as separate `repository` and `tag` fields. The operator reads:
+
+- Pods that can still run, and the templates of Deployments, StatefulSets, DaemonSets, ReplicaSets, ReplicationControllers, CronJobs, unfinished Jobs and PodTemplates, also at zero replicas or suspended;
+- the ControllerRevisions and old ReplicaSets of the workloads of projects. Those of the components of Bedrock do not count, as Bedrock does not roll its components back. What runs in a project for Bedrock, such as the control plane and etcd of a KubernetesCluster, counts like any workload of that project, so an old image of it stays while such a revision exists;
+- every ConfigMap;
+- every custom resource, for example virtual machines and their snapshots, KubeVirt, CDI, Rook, database and catalog objects, Containers, Builds, Addons and Settings.
+
+Some controllers make an image from a version. A k0s version, such as that of a KubernetesCluster or each one in the Setting `clusters.versions`, keeps `quay.io/k0sproject/k0s` of that version, also while the tenant cluster is suspended. While that Setting is `any`, every `quay.io/k0sproject/k0s` image stays. A version in KubeVirt, CDI, AAQ, Prometheus, Alertmanager or ThanosRuler keeps the images of that version from their repositories.
+
+The operator removes nothing while a Host does not run its release and k0s, or is in maintenance, or while a kind cannot be read. It reads the custom resources of the components that Bedrock installs and of the database engines. A CustomResourceDefinition of no component of the running release, one that you added or one that an earlier release left behind, is a kind that it does not know. As long as one exists, every old image stays and `message` names the kind. For a definition that you added, give the ServiceAccount `bedrock-operator` in `bedrock-system` the right to `list` its objects, with a ClusterRole and a ClusterRoleBinding of your own: the operator then reads them too. You can delete a definition that an earlier release left behind once it has no objects: deleting a definition deletes its objects. Definitions of k0s autopilot are the exception: they name no image.
+
+The operator does not read Secrets or the contents of a Velero backup. An image that only a Secret names, or only a workload inside a backup that you made yourself, does not count.
+
+The agent also keeps:
+
+- its own release and every newer staged one, and every image that they name;
+- a whole tarball while the cluster needs one of its images, or a container on the host uses one, for example the pause image of a pod that started before the restart;
+- every image that no release in the archive brought;
+- everything, while the archive of its own release is not complete or it cannot tell which image a container uses. The agent logs why.
+
+The release directories in `/var/lib/bedrock/release` stay.
+
+To go back to an older release, get its images from its bundle again, see [When something fails](#when-something-fails).
 
 ## What the operator does when its release changes
 
@@ -204,12 +249,13 @@ k0s imports each tarball of `/var/lib/k0s/images` again at every start, before t
 | Event | What the agent does |
 | --- | --- |
 | Agent start and each agent loop | It links into `/var/lib/k0s/images` each archived tarball that containerd does not hold, and records the link in `/var/lib/bedrock/image-links`. In a later loop it pins the images and removes the link. It never waits in the loop. |
+| The operator names images of older releases as removable | It removes them and their tarballs, see [Old images](#old-images). |
 | After an import | It sets the label `io.cri-containerd.pinned=pinned` on each image. It removes the label `io.k0sproject.ocibundle-paths`. The garbage collection of the kubelet then keeps these images. |
 | A tarball of an older release in `/var/lib/k0s/images` | It hard links the tarball into the archive of each version whose `bundle.yaml` names it. It removes the original only when the archived file has the same content. A tarball that no `bundle.yaml` names stays where it is. |
 
 An image is done when it is pinned and has no k0s source label. The agent removes a link only when the image is done, or when the archive of the link is gone. If k0s does not import a link within the k0s timeout, the agent removes the link and tries again later, with a backoff from one minute to one hour. The host then reports the condition `ImagesImported` with the status `False`. Every `k0s ctr` call has a time limit of 30 seconds.
 
-The agent never removes the last copy of a tarball.
+The agent removes the last copy of a tarball only as [Old images](#old-images) describes.
 
 ## Kubelet reservations and eviction
 

@@ -191,6 +191,38 @@ type ClusterStatus struct {
 	Components []ComponentStatus `json:"components,omitempty"`
 	// +optional
 	Encryption *EncryptionRotationStatus `json:"encryption,omitempty"`
+	// OldImages says which images of older releases the hosts may remove,
+	// and which objects still need the others (docs/upgrade.md, Old images).
+	// +optional
+	OldImages *OldImagesStatus `json:"oldImages,omitempty"`
+}
+
+// OldImagesStatus is the answer of the operator about the images that the
+// hosts report in status.olderImages.
+type OldImagesStatus struct {
+	// Release is the release of the operator that gave the answer.
+	Release string `json:"release"`
+	// CheckedAt is the time of the answer. An agent ignores an old one.
+	CheckedAt metav1.Time `json:"checkedAt"`
+	// Removable are the images that nothing in the cluster needs.
+	// +optional
+	// +listType=set
+	Removable []string `json:"removable,omitempty"`
+	// Kept are the images that an object still needs.
+	// +optional
+	// +listType=map
+	// +listMapKey=image
+	Kept []KeptImage `json:"kept,omitempty"`
+	// Message says why the operator removes nothing.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+type KeptImage struct {
+	Image string `json:"image"`
+	// UsedBy names some of the objects that need the image.
+	// +listType=atomic
+	UsedBy []string `json:"usedBy"`
 }
 
 // +kubebuilder:object:root=true

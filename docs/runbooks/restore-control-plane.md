@@ -31,7 +31,8 @@ them again with `kubectl delete node <name>` and
 - The k0s binary on the host must be the version that took the snapshot. After
   an upgrade, `bundle install` does not go back: see
   [When something fails](../upgrade.md#when-something-fails) for how to put the
-  old `k0s` and `bedrock` back after step 1.
+  old `k0s` and `bedrock` back after step 1. The same commands put back the
+  [old images](../upgrade.md#old-images), which the hosts can have removed.
 
 ## 1. Stop k0s on every controller
 

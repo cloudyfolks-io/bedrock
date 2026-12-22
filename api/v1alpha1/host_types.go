@@ -419,6 +419,17 @@ type HostStatus struct {
 	Encryption *EncryptionFileStatus `json:"encryption,omitempty"`
 	// +optional
 	ReportedAt *metav1.Time `json:"reportedAt,omitempty"`
+	// OlderImages are the images that only older releases in the image
+	// archive of the host name.
+	// +optional
+	// +listType=set
+	OlderImages []string `json:"olderImages,omitempty"`
+	// OlderImagesInUse are those of OlderImages that a container of the host
+	// uses, with the pod of each. The host keeps their tarballs.
+	// +optional
+	// +listType=map
+	// +listMapKey=image
+	OlderImagesInUse []KeptImage `json:"olderImagesInUse,omitempty"`
 	// +optional
 	Fencing *HostFencingStatus `json:"fencing,omitempty"`
 	// Maintenance is the progress of the maintenance of the host
