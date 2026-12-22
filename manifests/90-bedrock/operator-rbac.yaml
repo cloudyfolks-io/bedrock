@@ -1096,6 +1096,8 @@ rules:
   - buckets/status
   - bucketusers
   - bucketusers/status
+  - fileshares
+  - fileshares/status
   - virtualmachinebackups
   - virtualmachinebackups/status
   - virtualmachinerestores
@@ -1115,6 +1117,7 @@ rules:
 - apiGroups:
   - storage.cloudyfolks.io
   resources:
+  - fileshares/finalizers
   - volumes/finalizers
   - volumesnapshots/finalizers
   verbs:
@@ -1300,6 +1303,16 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - persistentvolumeclaims
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - configmaps
   - namespaces
   - secrets
@@ -1368,7 +1381,6 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - persistentvolumeclaims
   - pods
   verbs:
   - list

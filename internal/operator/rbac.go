@@ -175,6 +175,7 @@ func fixedRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{storagev1.GroupVersion.Group}, Resources: []string{
 			"buckets", "buckets/status",
 			"bucketusers", "bucketusers/status",
+			"fileshares", "fileshares/status",
 			"virtualmachinebackups", "virtualmachinebackups/status",
 			"virtualmachinerestores", "virtualmachinerestores/status",
 			"volumes", "volumes/status",

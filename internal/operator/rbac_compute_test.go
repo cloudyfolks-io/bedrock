@@ -28,6 +28,11 @@ func TestOperatorRoleAllowsCompute(t *testing.T) {
 			{"kubevirt.io", "virtualmachines", "patch"},
 			{"", "pods", "patch"},
 			{"cdi.kubevirt.io", "datavolumes", "create"},
+			{"storage.cloudyfolks.io", "fileshares", "update"},
+			{"storage.cloudyfolks.io", "fileshares/status", "update"},
+			{"storage.cloudyfolks.io", "fileshares/finalizers", "update"},
+			{"", "persistentvolumeclaims", "create"},
+			{"", "persistentvolumeclaims", "get"},
 			{"fabric.cloudyfolks.io", "security-groups", "get"},
 			{"fabric.cloudyfolks.io", "ips", "list"},
 		} {
