@@ -59,6 +59,7 @@ A Volume is a disk with its own life.
 The source is blank, an image, a VolumeSnapshot or another Volume.
 The size can grow. The size cannot shrink.
 The storage class cannot change.
+A project user names only a class that is open to projects, see [Storage classes](tenancy.md#storage-classes). The same rule applies to `rootDisk.storageClass`.
 
 ### VolumeSnapshot
 

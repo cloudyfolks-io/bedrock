@@ -1,0 +1,99 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-tenant-storage-classes
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicy
+    bedrock.cloudyfolks.io/name: bedrock-tenant-storage-classes
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [bedrock.cloudyfolks.io]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [virtualmachines, volumes]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [persistentvolumeclaims]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, replicasets, statefulsets, daemonsets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [jobs, cronjobs]
+      - apiGroups: [cdi.kubevirt.io]
+        apiVersions: [v1beta1]
+        operations: [CREATE, UPDATE]
+        resources: [datavolumes]
+  matchConditions:
+    # Platform components create claims of the classes they need, and an administrator may use any class.
+    - name: tenant-user
+      expression: "request.userInfo.username.startsWith('bedrock:') && !(has(request.userInfo.groups) && 'bedrock:bedrock-admins' in request.userInfo.groups)"
+  variables:
+    - name: open
+      expression: "params.data.?openClasses.orValue('').split(',').filter(c, c != '')"
+    - name: claims
+      expression: >-
+        request.kind.kind == 'PersistentVolumeClaim' ? [object.spec] :
+        object.spec.?volumes.orValue(object.spec.?template.?spec.?volumes.orValue(object.spec.?jobTemplate.?spec.?template.?spec.?volumes.orValue([])))
+        .filter(v, has(v.ephemeral)).map(v, v.ephemeral.volumeClaimTemplate.spec) +
+        object.spec.?volumeClaimTemplates.orValue([]).map(t, t.spec)
+    - name: named
+      expression: >-
+        variables.claims.filter(s, has(s.storageClassName)).map(s, s.storageClassName) +
+        [object.spec.?storageClass.orValue(''), object.spec.?rootDisk.?storageClass.orValue(''),
+        object.spec.?storage.?storageClassName.orValue(''), object.spec.?pvc.?storageClassName.orValue('')].filter(c, c != '')
+    # A class that the object named before stays usable: closing a class does not break it.
+    - name: namedBefore
+      expression: >-
+        request.operation != 'UPDATE' ? [] :
+        (request.kind.kind == 'PersistentVolumeClaim' ? [oldObject.spec] :
+        oldObject.spec.?volumes.orValue(oldObject.spec.?template.?spec.?volumes.orValue(oldObject.spec.?jobTemplate.?spec.?template.?spec.?volumes.orValue([])))
+        .filter(v, has(v.ephemeral)).map(v, v.ephemeral.volumeClaimTemplate.spec) +
+        oldObject.spec.?volumeClaimTemplates.orValue([]).map(t, t.spec))
+        .filter(s, has(s.storageClassName)).map(s, s.storageClassName) +
+        [oldObject.spec.?storageClass.orValue(''), oldObject.spec.?rootDisk.?storageClass.orValue(''),
+        oldObject.spec.?storage.?storageClassName.orValue(''), oldObject.spec.?pvc.?storageClassName.orValue('')].filter(c, c != '')
+    - name: refused
+      expression: "variables.named.filter(c, !(c in variables.open) && !(c in variables.namedBefore))"
+  validations:
+    - expression: "size(variables.refused) == 0"
+      messageExpression: >-
+        'storage class "' + variables.refused[0] + '" is not open to projects: use ' +
+        (size(variables.open) > 0 ? variables.open.join(', ') : 'no name') +
+        ' or leave it empty for the default class; an administrator opens a class with the label storage.bedrock.cloudyfolks.io/open-to-tenants=true'
+      reason: Forbidden
+    - expression: "(request.operation == 'UPDATE' && has(oldObject.spec.volumeName)) || variables.claims.all(s, s.?volumeName.orValue('') == '')"
+      message: "a claim in a project must not name a PersistentVolume: remove volumeName, so a new volume is provisioned"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-tenant-storage-classes
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicyBinding
+    bedrock.cloudyfolks.io/name: bedrock-tenant-storage-classes
+spec:
+  policyName: bedrock-tenant-storage-classes
+  validationActions: [Deny]
+  paramRef:
+    name: tenant-storage-rules
+    namespace: bedrock-system
+    parameterNotFoundAction: Deny
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: bedrock.cloudyfolks.io/tenant
+          operator: Exists
