@@ -24,6 +24,7 @@ elif sys.argv[1] == "list":
     for path, deps in [
         ("local/unit", []),
         ("local/env", envtest),
+        ("local/more", envtest),
         ("local/operator", envtest),
     ]:
         print(json.dumps({"ImportPath": path, "Module": {"Main": True}, "Deps": deps}))
@@ -48,8 +49,9 @@ else:
             envtest = ["test", *base]
             for mode, shard, args in [
                 ("unit", "", unit),
-                ("envtest", "", [*envtest, "local/env", "local/operator"]),
-                ("envtest", "packages", [*envtest, "local/env"]),
+                ("envtest", "", [*envtest, "local/env", "local/more", "local/operator"]),
+                ("envtest", "packages-1", [*envtest, "local/env"]),
+                ("envtest", "packages-2", [*envtest, "local/more"]),
             ]:
                 result, commands = run(mode, shard)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -69,7 +71,7 @@ else:
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(commands, [])
 
-            for shard in ("operator", "packages"):
+            for shard in ("operator", "packages-1", "packages-2"):
                 for goflags in ("-run=^TestCluster", "'--test.skip=^TestCluster$'",
                                 "-list=.", "-short", "-c", "-exec=true", "-n"):
                     with self.subTest(shard=shard, goflags=goflags):

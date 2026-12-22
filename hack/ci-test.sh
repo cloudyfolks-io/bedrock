@@ -20,7 +20,7 @@ case "$mode:$shard" in
     go test "${args[@]}" "$operator"
     exit
     ;;
-  unit:|envtest:|envtest:packages) ;;
+  unit:|envtest:|envtest:packages-1|envtest:packages-2) ;;
   *)
     printf 'Invalid CI test mode/shard: %s/%s\n' "$mode" "$shard" >&2
     exit 2
@@ -32,10 +32,12 @@ trap 'rm -rf "$tmp"' EXIT
 go list -deps -test -json ./... > "$tmp/packages.json"
 python3 hack/ci_packages.py "$mode" < "$tmp/packages.json" > "$tmp/packages"
 test -s "$tmp/packages"
-if [ "$shard" = packages ]; then
+if [ -n "$shard" ]; then
   operator=$(go list "$operator")
   grep -Fxq "$operator" "$tmp/packages"
-  grep -Fvx "$operator" "$tmp/packages" > "$tmp/other-packages"
+  # Every other package, so that a new one is always in one of the two shards.
+  grep -Fvx "$operator" "$tmp/packages" | awk -v rest="$((${shard#packages-} % 2))" 'NR % 2 == rest' > "$tmp/other-packages"
+  test -s "$tmp/other-packages"
   mv "$tmp/other-packages" "$tmp/packages"
 fi
 xargs go test "${args[@]}" < "$tmp/packages"

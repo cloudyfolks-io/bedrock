@@ -1,10 +1,10 @@
 # CI coverage
 
-PRs cancel superseded runs. `ui`, `fast-checks`, `tooling-tests` and `envtest`
-start at once. `release-check` and the E2E jobs wait only for `ui`, which builds
+PRs cancel superseded runs. `ui`, `ui-tests`, `fast-checks`, `tooling-tests` and
+`envtest` start at once. `release-check` and the E2E jobs wait only for `ui`, which builds
 the login and panel pages that they embed.
 
-`fast-checks` and the two `envtest` partitions together test every Go package
+`fast-checks` and the three `envtest` partitions together test every Go package
 once (including unit tests in envtest packages).
 
 The tests of an envtest package share a control plane. `testenv.Start` takes
@@ -31,7 +31,7 @@ workflow waits for all qualification jobs before it publishes artifacts.
 `release-check` builds the `Containerfile` as a release does. The kind smoke test
 gives it the binary that it has built already in place of the build stage.
 
-UI outputs are tested/built once and shared only inside the same workflow run,
+UI outputs are built once and shared only inside the same workflow run,
 named for its exact SHA. Versioned binaries and release manifests are not reused
 across incompatible release configs or versions.
 `release-from-build` and

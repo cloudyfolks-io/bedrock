@@ -58,12 +58,12 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn("needs:", envtest)
         self.assertIn("make test-envtest", envtest)
         self.assertIn("fail-fast: false", envtest)
-        self.assertIn("shard: [packages, operator]", envtest)
+        self.assertIn("shard: [packages-1, packages-2, operator]", envtest)
         self.assertIn("ENVTEST_SHARD: ${{ matrix.shard }}", envtest)
         self.assertIn("schedule:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn(
-            "needs: [source-tree, plan, ui, fast-checks, tooling-tests, release-check, envtest, registry-integration, e2e-kind, e2e-authn, e2e-tenant]",
+            "needs: [source-tree, plan, ui, ui-tests, fast-checks, tooling-tests, release-check, envtest, registry-integration, e2e-kind, e2e-authn, e2e-tenant]",
             workflow,
         )
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
@@ -117,8 +117,9 @@ class PlanTest(unittest.TestCase):
 
     def test_ui_is_built_once_from_the_exact_source(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-        producer = workflow.split("\n  ui:\n", 1)[1].split("\n  fast-checks:\n", 1)[0]
-        self.assertIn("      - run: make ui\n", producer)
+        producer, tests = workflow.split("\n  ui:\n", 1)[1].split("\n  fast-checks:\n", 1)[0].split("\n  ui-tests:\n", 1)
+        self.assertIn("      - run: make ui-build\n", producer)
+        self.assertRegex(tests, r"      - run: make ui-test$")
         self.assertIn("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: ui-${{ github.sha }}", producer)
         for job, needs in (("release-check", "ui"), ("e2e-kind", "[ui, plan]"), ("e2e-authn", "[ui, plan]"), ("e2e-tenant", "[ui, plan]")):
             with self.subTest(job=job):
@@ -167,7 +168,7 @@ class PlanTest(unittest.TestCase):
 
         for tier in ([], ["kind"], sorted(ALL)):
             with self.subTest(tier=tier):
-                jobs = {name: {"result": "success"} for name in ("plan", "ui", "fast-checks", "tooling-tests", "release-check", "envtest")}
+                jobs = {name: {"result": "success"} for name in ("plan", "ui", "ui-tests", "fast-checks", "tooling-tests", "release-check", "envtest")}
                 event = "workflow_dispatch" if tier == sorted(ALL) else "pull_request"
                 jobs["source-tree"] = {"result": "success" if event == "pull_request" else "skipped"}
                 jobs["plan"]["outputs"] = {"jobs": json.dumps(tier)}
