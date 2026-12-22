@@ -218,7 +218,7 @@ jobs:
           install_only: true
       - run: make e2e-kind
   e2e-authn:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     needs: [fast-checks, plan]
     if: contains(fromJSON(needs.plan.outputs.jobs), 'authn')
     env:
@@ -264,7 +264,7 @@ jobs:
           sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_HOSTED_CPU=1 hack/e2e-init.sh
       - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-authn-amd64.test hack/e2e-authn.sh
   e2e-tenant:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 240
     needs: [fast-checks, plan]
     if: contains(fromJSON(needs.plan.outputs.jobs), 'tenant')
