@@ -222,8 +222,8 @@ cabled to access ports of ToR-A in VLAN 100 and 200 (`sn-p<i>x1`, `sn-p<i>x2`). 
 `E2E_PROVIDER_VLAN=100` (with `eipMode: bgp` also `E2E_EIP_MODE=bgp`: the suite then checks the transit Vlan (`E2E_TRANSIT_VLAN`, 30) and the overlay tenant pool, and `bdrext` reaches an elastic IP through the ToR, which learned its /32 by BGP, instead of by ARP) and the guard legs `E2E_GUARD_LEG_INTERFACE`/`E2E_GUARD_SERVICES_LEG_INTERFACE`
 on VLAN interfaces of `br-public`. In bgp mode VLAN 100 does not reach the hosts (the trunk carries only the Vlans of the cluster), so the guard leg is the transit leg: `E2E_GUARD_LEG_INTERFACE=br-public.30`, `E2E_GUARD_LEG_ADDRESS=100.65.0.249`, `E2E_GUARD_LEG_GATEWAY=100.65.0.2` and `E2E_GUARD_LEG_ALLOW_SOURCES=100.65.0.2/32,100.65.0.3/32`, which keeps the BGP sessions up while the guard is on. Make `br-public.100` and `br-public.200` (in bgp mode `br-public.30` with an address of the transit network) on every host, not only on the
 host that runs the suite: `network_host_guard` waits for the guard on all hosts (`LegInterfaceMissing` otherwise). The Container steps pull with
-`PullAlways`, so every host needs a way to `docker.io` (`--egress`, or a pull-through mirror in
-`certs.d/docker.io/hosts.toml`); the fabric alone has no egress. `s1.sh run S1-00` checks the fabric alone, before any install.
+`PullAlways`. The suite serves their image from a registry on each host (`node-images.sh`), so no host needs a way to `docker.io`.
+A host with its own mirror in `certs.d/docker.io/hosts.toml` keeps it, and then that mirror must have the image. `s1.sh run S1-00` checks the fabric alone, before any install.
 
 ## Cleanup and teardown
 
@@ -234,7 +234,7 @@ The scripts do not delete an image file that they did not create.
 If the file at `E2E_OSD_IMAGE` exists before the run, the run stops.
 `hack/e2e-init.sh` runs the cleanup when it fails.
 `hack/e2e-tenant.sh` runs the cleanup when it ends.
-It also puts back the cluster state that its steps changed: a step records the state before it changes it (`hack/e2e/tenant/restore.sh`), and the EXIT trap restores the records on success and on failure, newest first. These are the Addons `loki` (with the volume claim of Loki that the suite created) and `clusters`, the namespace `objectstorage-e2e`, the three Settings `network.services.*` that `network_services_identity` sets, and the management of the Hosts if `network_host_guard` could not restore it itself. A record that cannot be restored fails the run, and the trap prints its command.
+It also puts back the cluster state that its steps changed: a step records the state before it changes it (`hack/e2e/tenant/restore.sh`), and the EXIT trap restores the records on success and on failure, newest first. These are the Addons `loki` (with the volume claim of Loki that the suite created) and `clusters`, the namespace `objectstorage-e2e`, the registry on each host with its `docker.io` entry for containerd, the three Settings `network.services.*` that `network_services_identity` sets, and the management of the Hosts if `network_host_guard` could not restore it itself. A record that cannot be restored fails the run, and the trap prints its command.
 To tear down by hand, run `source hack/e2e/lib.sh && e2e_cleanup` as root.
 
 ## Provider network
@@ -281,6 +281,7 @@ The job script imports the tarballs into containerd with `k0s ctr`.
 | `docker.io/chrislusf/seaweedfs:4.48` | The S3 target of the VM backup. |
 | `docker.io/amazon/aws-cli:2.37.10` | The S3 client for the backup bucket and the object storage checks. It also checks `setfattr` in a Kata pod. |
 | `docker.io/library/busybox:1.37.0` | The web server of the container checks. |
+| `docker.io/library/registry:3` | The registry on each host that the container checks pull from. |
 
 The VM image is the cirros containerDisk from the release bundle.
 The Fabric image of the release is the pod image for network probes.
@@ -308,7 +309,7 @@ If a name changes in an area, change it in that file only.
 | Area file | Steps |
 | --- | --- |
 | `restore.sh` | No step. The record of the cluster state that a step changes and its restore (see the cleanup above). |
-| `node-images.sh` | No step. On a cluster of more hosts, the import of the test images (seaweedfs, aws-cli, busybox) into every other Ready Node before the first step: the pods of the steps start on any host, and an offline host cannot pull them. A privileged pod of the image of `daemonset/fabric-cni` on each Node enters the host and runs `k0s ctr images import` on the archive that `kubectl exec` streams to it, then the pod is deleted. |
+| `node-images.sh` | No step. On a cluster of more hosts, the import of the test images (seaweedfs, aws-cli, busybox, registry) into every other Ready Node before the first step: the pods of the steps start on any host, and an offline host cannot pull them. A privileged pod of the image of `daemonset/fabric-cni` on each Node enters the host and runs `k0s ctr images import` on the archive that `kubectl exec` streams to it, then the pod is deleted. On every host, also a single one: a Container pulls its image at each start, so the DaemonSet `e2e-registry` runs a registry on `127.0.0.1:5099`, the host pushes busybox into it, and `/etc/k0s/containerd.d/certs.d/docker.io/hosts.toml` sends pulls from `docker.io` there. The end of the suite removes both. |
 | `encryption.sh` | The fetch of the encryption file with a control-plane token. This step runs first. |
 | `addons.sh` | Seeded addons. `kata` is blocked by the preflight when no KVM exists. `loki` is off, then on, then refuses wrong values. Grafana dashboards and the Alertmanager webhook. The core install has no managed database or Harbor runtime. |
 | `tenancy.sh` | The users and tokens. The tenant `acme` with its Network and owner role. The projects `web` and `data` with quota, the AAQ limit of five VMs, roles and policies. Workload and role checks. Quota edges. |
@@ -363,7 +364,7 @@ Both kinds take the same endpoint list.
 ## Container steps
 
 The e2e cluster has no KVM, so the kata RuntimeClass does not exist.
-The steps of `hack/e2e/tenant/container.sh` use the preloaded busybox image.
+The steps of `hack/e2e/tenant/container.sh` use the busybox image. Each host pulls it from its own registry (`node-images.sh`).
 
 | Step | Check |
 | --- | --- |

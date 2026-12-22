@@ -10,7 +10,8 @@
 # A Container pulls its image at every start, also when the host has it: else
 # a project could run a private image that another one left there. So
 # node_images_serve gives every host a registry on localhost with the images
-# of the Containers, and containerd asks it for docker.io.
+# of the Containers, and containerd asks it for docker.io. A host with a
+# docker.io mirror of its own keeps it and pulls from there.
 
 node_images_registry_image=docker.io/library/registry:3
 node_images_registry=127.0.0.1:5099
@@ -76,6 +77,8 @@ spec:
         app.kubernetes.io/name: e2e-registry
     spec:
       hostNetwork: true
+      # An evicted registry comes back empty.
+      priorityClassName: system-node-critical
       terminationGracePeriodSeconds: 0
       tolerations:
         - operator: Exists
@@ -109,7 +112,7 @@ node_images_serve_script() {
   local image
   echo "set -e"
   echo "if [ -e $node_images_hosts_dir ] && ! grep -qs $node_images_registry $node_images_hosts_dir/hosts.toml; then"
-  echo "  echo 'docker.io has a mirror already: $node_images_hosts_dir' >&2; exit 1"
+  echo "  echo 'docker.io has a mirror already, it stays: $node_images_hosts_dir' >&2; exit 0"
   echo "fi"
   for image in "$@"; do
     echo "/usr/local/bin/k0s ctr --namespace k8s.io images push --plain-http $node_images_registry/${image#docker.io/} $image >/dev/null"
@@ -130,11 +133,14 @@ node_images_serve() {
   node_images_each_other node_images_run "$script"
 }
 
+# node_images_unserve: the mirror entries go first. One that stays without its
+# registry breaks every pull from docker.io on that host.
 node_images_unserve() {
-  local script="if grep -qs $node_images_registry $node_images_hosts_dir/hosts.toml; then rm -r $node_images_hosts_dir; fi"
-  kubectl -n kube-system delete daemonset e2e-registry --ignore-not-found --wait=true --timeout=120s || return 1
-  bash -c "$script" || return 1
-  node_images_each_other node_images_run "$script"
+  local status=0 script="if grep -qs $node_images_registry $node_images_hosts_dir/hosts.toml; then rm -r $node_images_hosts_dir; fi"
+  bash -c "$script" || status=1
+  node_images_each_other node_images_run "$script" || status=1
+  kubectl -n kube-system delete daemonset e2e-registry --ignore-not-found --wait=true --timeout=120s || status=1
+  return "$status"
 }
 
 # node_images_enter POD COMMAND...: run a command on the host of the pod.
