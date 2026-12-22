@@ -304,19 +304,22 @@ func planPrune(root string, older []string, tarballs []archivedTarball, stored m
 		}
 	}
 	// Aliases go first: a later run finds them only through the names.
-	plan.images = slices.Concat(aliases(stored, remove, used), slices.Sorted(maps.Keys(remove)))
+	plan.images = slices.Concat(aliases(stored, remove, protected, used), slices.Sorted(maps.Keys(remove)))
 	return plan, nil
 }
 
 // aliases returns the references that the CRI plugin adds to an image, the
 // image ID and repository@digest. Left alone, they keep a removed image
-// stored and pinned.
-func aliases(stored map[string]string, remove, used map[string]bool) []string {
+// stored and pinned. A protected name is never one of them: a release can
+// name an image by repository@digest alone.
+func aliases(stored map[string]string, remove, protected, used map[string]bool) []string {
 	derived := map[string]bool{}
 	for name := range remove {
 		derived[repositoryName(name)+"@"+stored[name]] = true
 	}
-	isAlias := func(name string) bool { return strings.HasPrefix(name, "sha256:") || derived[name] }
+	isAlias := func(name string) bool {
+		return !protected[name] && (strings.HasPrefix(name, "sha256:") || derived[name])
+	}
 	gone := map[string]bool{}
 	for name := range remove {
 		gone[stored[name]] = !used[stored[name]]

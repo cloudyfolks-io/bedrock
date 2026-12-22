@@ -188,6 +188,19 @@ func TestPruneImagesKeepsNewerStagedReleases(t *testing.T) {
 	}
 }
 
+func TestPruneImagesKeepsAReleaseNameThatLooksLikeAnAlias(t *testing.T) {
+	deps, exec := pruneFixture(t)
+	const digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	pinned := "quay.io/a/b@" + digest
+	archiveRelease(t, deps.Root, "v0.2.0", newImageRef, sharedImageRef, pinned)
+	exec.images[oldImageRef], exec.images["sha256:oldid"], exec.images[pinned] = digest, digest, digest
+	delete(exec.images, "quay.io/a/b@sha256:old")
+	pruneNow(t, deps)
+	if exec.images[pinned] == "" || exec.images["sha256:oldid"] == "" || exec.images[oldImageRef] != "" {
+		t.Fatalf("images %v, removed %v", exec.names(), exec.removed)
+	}
+}
+
 func TestPruneImagesKeepsWhatAContainerUses(t *testing.T) {
 	for _, ref := range []string{oldImageRef, "sha256:oldid", "quay.io/a/b@sha256:old"} {
 		deps, exec := pruneFixture(t)
