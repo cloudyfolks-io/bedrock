@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
@@ -144,6 +145,11 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if o.imagesDir != "" {
 		if _, err := release.PreloadImages(o.imagesDir, filepath.Join(o.dataDir, "images")); err != nil {
 			return fail(stderr, err)
+		}
+		if bundleDir != "" {
+			if err := agent.ArchiveInitBundle(deps.Root, bundleDir); err != nil {
+				return fail(stderr, err)
+			}
 		}
 	}
 

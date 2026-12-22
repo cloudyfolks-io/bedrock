@@ -199,13 +199,18 @@ type importState struct {
 	LastError string     `json:"lastError,omitempty"`
 }
 
-func advanceImport(deps Deps, tarballs []archivedTarball, images []storedImage) error {
+func notImported(tarballs []archivedTarball, images []storedImage) []archivedTarball {
 	var missing []archivedTarball
 	for _, tarball := range tarballs {
 		if len(tarball.Names) > 0 && !tarball.importedIn(images) {
 			missing = append(missing, tarball)
 		}
 	}
+	return missing
+}
+
+func advanceImport(deps Deps, tarballs []archivedTarball, images []storedImage) error {
+	missing := notImported(tarballs, images)
 	state := readImportState(deps.Root)
 	now := deps.Now()
 	switch {

@@ -6,6 +6,51 @@ Bedrock does not update or reboot the host OS either. The administrator handles 
 
 `bedrock bundle pull` requires Cosign v3.0.0 or newer to verify the release signature. For an offline copy, verify the downloaded bundle on a connected host, then pass the verified file with `--bundle`.
 
+## The two node commands
+
+Each command acts only on the host where it runs, as root. They are pieces of the procedure above, not the procedure: they do not enter or leave maintenance and they choose no order.
+
+### Install a bundle
+
+```sh
+sudo bedrock bundle install <file> [--images-only]
+```
+
+The command reads the bundle before it changes anything, and refuses:
+
+- a bundle of another architecture, or whose `bundle.yaml` and `release.yaml` differ;
+- a host that `bedrock init` or `bedrock join` did not install;
+- an operating system that the release does not list;
+- a release older than the installed `bedrock`, or an installed version that it cannot compare;
+- a k0s more than one minor version newer than the k0s that runs. When k0s is stopped, it compares with the installed k0s binary;
+- a bundle that lacks an image file that its `bundle.yaml` names;
+- a file system without room. It needs room to unpack the bundle in `/var/lib/bedrock`, for new images twice their size there and in `/var/lib/k0s`, and for the binaries in `/usr/local/bin`. 15% of each file system that it writes to must stay free, also when the images are already on the host;
+- a second run while the first one still runs.
+
+Then it unpacks the bundle, verifies the checksums of k0s, `bedrock`, `kubectl-ko` and the k0s images, and puts the images into the [image archive](#image-archive). The agent imports and pins them, also while the old release runs. With `--images-only` it stops here, so an offline cluster can be prepared on every host first.
+
+Without the flag it then installs `k0s`, `kubectl-ko` and `bedrock` in `/usr/local/bin`, and on a controller keeps the release directory of the bundle as `/var/lib/bedrock/release/<version>`. It restarts nothing, but from then on any restart of k0s or of the host starts the new k0s, and any restart of the agent the new agent. So install in maintenance, and restart as soon as the images are imported. A second run of the same bundle changes nothing, and a run that was cut off can be repeated.
+
+The command checks the bundle against itself only. Get the bundle with `bedrock bundle pull`, which verifies its signature.
+
+### Restart k0s
+
+```sh
+sudo bedrock restart-k0s [--timeout 10m] [--without-maintenance]
+```
+
+The command refuses while the agent still imports images of the [image archive](#image-archive), with either form: k0s would import them before it starts the kubelet, and an offline host needs them to start pods. An import that keeps failing shows in the condition `ImagesImported` of the Host. If an import cannot end, `systemctl restart` of the k0s service restarts without any check. When k0s does not run, the command cannot check the images and goes on.
+
+It also refuses a host that is not in [maintenance](maintenance.md#host-maintenance) and drained, or on which a VM pod still runs. `--without-maintenance` skips this check: VMs on the host can stop. A host that the operator refuses to take into maintenance, such as the only host of a cluster or a controller of two, needs it.
+
+On a controller of a cluster with more than one controller it also refuses, with either form, when another controller is not `Ready`, another etcd member is not healthy, or the controller holds the API VIP and no other controller has a `Ready` kube-vip. It then moves the API VIP and the etcd leadership away from the host, and stops if the other kube-vip does not take the VIP. It reads the cluster through the API server of its own node, so it cannot restart a controller whose API is down: use `systemctl` there.
+
+It restarts the k0s service and waits until the installed k0s version runs, the kubelet has reported again, the Node is `Ready` and, on a controller, the API and etcd answer. Only then it restarts `bedrock-agent`, so `status.agentVersion` of the Host changes after k0s runs. If the wait ends first, the message names what is missing and the agent is not restarted. When k0s is ready later, restart the agent with `systemctl restart bedrock-agent`; the command would restart k0s once more. It does not leave maintenance: it prints the command that does.
+
+## Old images
+
+The images and tarballs of an older release stay on every host, and so do the release directories in `/var/lib/bedrock/release`. Do not remove them by hand: a host cannot tell whether a pod on another host, a stopped workload or a tenant cluster of an older Kubernetes version still needs an image, and an offline cluster cannot pull it again.
+
 ## What the operator does when its release changes
 
 The operator embeds one release. It compares the version of that release with `status.version` of the Cluster:

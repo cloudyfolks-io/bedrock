@@ -163,14 +163,14 @@ func TestImagesBytesWithoutTheDirectory(t *testing.T) {
 func TestRunningK0sVersion(t *testing.T) {
 	status := "/usr/local/bin/k0s status -o json"
 	running := &host.FakeExec{Responses: map[string]string{status: `{"Version": "v1.36.3+k0s.0", "Pid": 1234, "Role": "controller+worker"}`}}
-	if got := runningK0sVersion(context.Background(), running); got != "v1.36.3+k0s.0" {
+	if got := RunningK0sVersion(context.Background(), running); got != "v1.36.3+k0s.0" {
 		t.Fatalf("running k0s version %q", got)
 	}
-	if got := runningK0sVersion(context.Background(), &host.FakeExec{}); got != "" {
+	if got := RunningK0sVersion(context.Background(), &host.FakeExec{}); got != "" {
 		t.Fatalf("k0s that does not run must give an empty version, got %q", got)
 	}
 	garbled := &host.FakeExec{Responses: map[string]string{status: "Version: v1.36.3+k0s.0"}}
-	if got := runningK0sVersion(context.Background(), garbled); got != "" {
+	if got := RunningK0sVersion(context.Background(), garbled); got != "" {
 		t.Fatalf("a status that is not JSON must give an empty version, got %q", got)
 	}
 }

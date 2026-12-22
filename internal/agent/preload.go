@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,4 +134,64 @@ func containsAll(present, names []string) bool {
 		}
 	}
 	return true
+}
+
+// ArchiveBundle puts every image of an unpacked bundle into the archive of
+// its version, from where the agent imports and pins them. bundle.yaml comes
+// last, so an archive that has it is complete.
+func ArchiveBundle(root, bundleDir string) error {
+	manifest := filepath.Join(bundleDir, release.BundleFileName)
+	spec, err := readBundleSpec(manifest)
+	if err != nil {
+		return err
+	}
+	archive := archiveVersionDir(root, spec.Version)
+	files := []string{airgapFile}
+	for _, image := range spec.Images {
+		files = append(files, image.File)
+	}
+	for _, file := range files {
+		if err := placeDurably(filepath.Join(bundleDir, bundleImagesDir, file), filepath.Join(archive, file)); err != nil {
+			return err
+		}
+	}
+	return placeDurably(manifest, filepath.Join(archive, release.BundleFileName))
+}
+
+// placeDurably gives dest the content of src, so that dest is complete
+// whenever it exists, also after a power cut.
+func placeDurably(src, dest string) error {
+	same, err := sameContent(src, dest)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if same {
+		return nil
+	}
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	part := dest + ".part"
+	if err := removeIfPresent(part); err != nil {
+		return err
+	}
+	if err := release.SyncPath(src); err != nil {
+		return err
+	}
+	if err := keepTarball(src, part); err != nil {
+		return err
+	}
+	if err := release.SyncPath(part); err != nil {
+		return err
+	}
+	if err := os.Rename(part, dest); err != nil {
+		return err
+	}
+	for _, parent := range []string{dir, filepath.Dir(dir), filepath.Dir(filepath.Dir(dir))} {
+		if err := release.SyncPath(parent); err != nil {
+			return err
+		}
+	}
+	return nil
 }

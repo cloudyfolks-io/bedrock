@@ -31,6 +31,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
 
@@ -254,6 +255,11 @@ func TestRunJoinFromBundle(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(workDir, "bundle")); !os.IsNotExist(err) {
 		t.Fatal("extracted bundle dir must be removed after a successful join")
+	}
+	for _, name := range []string{release.BundleFileName, "k0s-airgap.tar"} {
+		if _, err := os.Stat(filepath.Join(root, "var/lib/bedrock/images/v0.1.0-test", fixtureArch, name)); err != nil {
+			t.Fatalf("a joined host must archive what names its images, or they are never removed: %v", err)
+		}
 	}
 	pending, found, err := host.ReadJoinImages(root)
 	if err != nil || !found || len(pending.Images) != tars-1 || pending.Missing != len(pending.Images) {
