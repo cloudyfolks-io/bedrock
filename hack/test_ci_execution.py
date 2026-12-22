@@ -45,7 +45,7 @@ else:
 
             base = ["-count=1", "-timeout", "30m"]
             unit = ["test", *base, "local/unit"]
-            envtest = ["test", "-p", "2", *base]
+            envtest = ["test", *base]
             for mode, shard, args in [
                 ("unit", "", unit),
                 ("envtest", "", [*envtest, "local/env", "local/operator"]),
@@ -59,14 +59,11 @@ else:
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(len(commands), 1)
 
-            for fail_on in ["", "-run", "-skip"]:
+            for fail_on in ["", "./internal/operator"]:
                 with self.subTest(fail_on=fail_on):
                     result, commands = run("envtest", "operator", fail_on)
                     self.assertEqual(result.returncode, int(bool(fail_on)), result.stderr)
-                    self.assertEqual(commands, [
-                        [*envtest, "-run", "^Test[A-E]", "./internal/operator"],
-                        [*envtest, "-skip", "^Test[A-E]", "./internal/operator"],
-                    ])
+                    self.assertEqual(commands, [[*envtest, "./internal/operator"]])
 
             result, commands = run("envtest", "unexpected")
             self.assertNotEqual(result.returncode, 0)
@@ -83,4 +80,4 @@ else:
 
             result, commands = run("envtest", "operator", goflags="-tags=debug")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(len(commands), 2)
+            self.assertEqual(len(commands), 1)

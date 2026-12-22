@@ -4,12 +4,7 @@ mode=$1
 shard=${ENVTEST_SHARD:-}
 operator=./internal/operator
 
-# Each envtest package starts its own etcd/apiserver. Go's CPU-sized default
-# can overload hosted runners with many independent control planes.
 args=(-count=1 -timeout 30m)
-if [ "$mode" = envtest ]; then
-  args=(-p 2 "${args[@]}")
-fi
 
 if [[ "$mode" == envtest && -n "$shard" ]]; then
   go_flags=$(go env GOFLAGS)
@@ -22,12 +17,8 @@ fi
 
 case "$mode:$shard" in
   envtest:operator)
-    # A–E accounts for about half the operator's control-plane starts.
-    pattern='^Test[A-E]'
-    status=0
-    go test "${args[@]}" -run "$pattern" "$operator" || status=$?
-    go test "${args[@]}" -skip "$pattern" "$operator" || status=$?
-    exit "$status"
+    go test "${args[@]}" "$operator"
+    exit
     ;;
   unit:|envtest:|envtest:packages) ;;
   *)

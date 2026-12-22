@@ -1,0 +1,21 @@
+name: Set up Go
+description: Install the Go version of go.mod and restore the compiled dependencies that go-cache.yml saved on main
+inputs:
+  cache:
+    description: "build for CGO_ENABLED=0 -trimpath binaries, test for go vet and go test"
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: go.mod
+        cache: false
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: go-${{ inputs.cache }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+        restore-keys: go-${{ inputs.cache }}-${{ steps.go.outputs.go-version }}-
