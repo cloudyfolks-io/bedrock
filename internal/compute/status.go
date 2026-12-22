@@ -98,10 +98,11 @@ func preferredPod(pods []corev1.Pod, nodeName string) (corev1.Pod, bool) {
 // the first scheduling condition of the pod, and in a project that is always
 // the gate of the quota.
 func Unplaced(pods []corev1.Pod, now time.Time) *Gate {
-	pod, found := preferredPod(pods, "")
-	if !found || pod.DeletionTimestamp != nil || pod.Spec.NodeName != "" {
+	waiting := slices.IndexFunc(pods, func(pod corev1.Pod) bool { return pod.DeletionTimestamp == nil && pod.Spec.NodeName == "" })
+	if waiting < 0 {
 		return nil
 	}
+	pod := pods[waiting]
 	if container.QuotaHolds(pod, now) {
 		return gateOf(ReasonQuotaExceeded, "the quota of the project holds the virtual machine: read the events of the pod %s", pod.Name)
 	}

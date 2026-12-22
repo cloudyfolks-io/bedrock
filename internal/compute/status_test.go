@@ -135,14 +135,15 @@ func TestUnplaced(t *testing.T) {
 		pods []corev1.Pod
 		want string
 	}{
-		"no pod":              {nil, ""},
-		"new and held":        {[]corev1.Pod{held(time.Second)}, ""},
-		"held by the quota":   {[]corev1.Pod{held(time.Minute)}, ReasonQuotaExceeded},
-		"no host has room":    {[]corev1.Pod{full}, ReasonUnschedulable},
-		"placed":              {[]corev1.Pod{launcherPod("node-1", nil)}, ""},
-		"only an old pod":     {[]corev1.Pod{dying}, ""},
-		"not looked at yet":   {[]corev1.Pod{launcherPod("", nil)}, ""},
-		"new next to old pod": {[]corev1.Pod{dying, held(time.Minute)}, ReasonQuotaExceeded},
+		"no pod":               {nil, ""},
+		"new and held":         {[]corev1.Pod{held(time.Second)}, ""},
+		"held by the quota":    {[]corev1.Pod{held(time.Minute)}, ReasonQuotaExceeded},
+		"no host has room":     {[]corev1.Pod{full}, ReasonUnschedulable},
+		"placed":               {[]corev1.Pod{launcherPod("node-1", nil)}, ""},
+		"only an old pod":      {[]corev1.Pod{dying}, ""},
+		"not looked at yet":    {[]corev1.Pod{launcherPod("", nil)}, ""},
+		"new next to old pod":  {[]corev1.Pod{dying, held(time.Minute)}, ReasonQuotaExceeded},
+		"after a pod that ran": {[]corev1.Pod{launcherPod("node-1", nil), full}, ReasonUnschedulable},
 	} {
 		got := Unplaced(tc.pods, now)
 		if (got == nil) != (tc.want == "") || got != nil && got.Reason != tc.want {

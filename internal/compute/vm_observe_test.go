@@ -284,7 +284,7 @@ func TestVMStatusWithoutAHost(t *testing.T) {
 	if got := ready(created.Add(time.Second), 30*time.Second); got.Reason != ReasonStarting {
 		t.Fatalf("every pod of a project starts with the gate: %+v", got)
 	}
-	if got := ready(created.Add(time.Minute), 30*time.Second); got.Reason != ReasonQuotaExceeded || !strings.Contains(got.Message, "launcher") {
+	if got := ready(created.Add(time.Minute), 0); got.Reason != ReasonQuotaExceeded || !strings.Contains(got.Message, "launcher") {
 		t.Fatalf("%+v", got)
 	}
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(pod), pod))

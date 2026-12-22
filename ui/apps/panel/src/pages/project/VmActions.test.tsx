@@ -39,9 +39,8 @@ describe("actionStates", () => {
     const states = (phase: string) => actionStates({ metadata: { name: "x" }, status: { phase } });
     expect(states("Stopped")).toEqual({ start: "enabled", stop: "disabled", restart: "disabled", migrate: "disabled", snapshot: "enabled", delete: "enabled" });
     expect(states("Running")).toEqual({ start: "disabled", stop: "enabled", restart: "enabled", migrate: "enabled", snapshot: "enabled", delete: "enabled" });
-    for (const phase of ["Starting", "Stopping"]) {
-      expect(states(phase)).toEqual({ start: "disabled", stop: "disabled", restart: "disabled", migrate: "disabled", snapshot: "disabled", delete: "enabled" });
-    }
+    expect(states("Starting")).toEqual({ start: "disabled", stop: "enabled", restart: "disabled", migrate: "disabled", snapshot: "disabled", delete: "enabled" });
+    expect(states("Stopping")).toEqual({ start: "disabled", stop: "disabled", restart: "disabled", migrate: "disabled", snapshot: "disabled", delete: "enabled" });
     expect(Object.values(states("Migrating")).every((state) => state === "disabled")).toBe(true);
     expect(states("Failed")).toEqual({ start: "enabled", stop: "disabled", restart: "disabled", migrate: "disabled", snapshot: "disabled", delete: "enabled" });
   });

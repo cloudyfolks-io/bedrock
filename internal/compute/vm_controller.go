@@ -90,7 +90,7 @@ func requeueAfter(vm v1alpha1.VirtualMachine, done outcome, obs observation, exp
 	if done.RequeueAfter > 0 {
 		return done.RequeueAfter
 	}
-	if awaitsPinnedAddress(vm, obs) || obs.Gated && obs.Phase == v1alpha1.VMPhaseStarting {
+	if awaitsPinnedAddress(vm, obs) || obs.Gated && obs.KubeVirt.Unplaced == nil && obs.Phase == v1alpha1.VMPhaseStarting {
 		return applyFailureRetry
 	}
 	if expiring || obs.Phase == v1alpha1.VMPhaseRunning || obs.Phase == v1alpha1.VMPhaseMigrating {
