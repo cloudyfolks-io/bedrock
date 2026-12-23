@@ -7,6 +7,7 @@ import (
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -320,6 +321,59 @@ func TestTenantUsageSumsProjectUsage(t *testing.T) {
 		usage := tenant.Status.Usage
 		return getInto(t, c, "acme", tenant) && usage.CPU != nil && usage.CPU.String() == "5" && usage.Memory.String() == "4Gi" && *usage.Projects == 2
 	})
+}
+
+type lateRole struct {
+	client.Client
+	t *testing.T
+}
+
+// Delete checks that the owner cannot write roles any more, and adds a role
+// behind the list of the teardown.
+func (c lateRole) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if role, ok := obj.(*iamv1.Role); ok && role.Name == "acme-dev" {
+		if err := c.Get(ctx, client.ObjectKey{Name: "tenant:acme:owner"}, &rbacv1.ClusterRoleBinding{}); !apierrors.IsNotFound(err) {
+			c.t.Errorf("the owner binding at the deletion of the roles: %v", err)
+		}
+		mustCreate(c.t, c.Client, roleOf("acme-late", "acme", startRule()))
+	}
+	return c.Client.Delete(ctx, obj, opts...)
+}
+
+func TestTenantDeletionWaitsForARoleMadeDuringTeardown(t *testing.T) {
+	c, _ := startEnv(t)
+	ctx := context.Background()
+	mustCreate(t, c, acmeWithOwners(defaultOwners()...))
+	reconciler := &TenantReconciler{Client: lateRole{c, t}, Reader: c}
+	request := reconcile.Request{NamespacedName: client.ObjectKey{Name: "acme"}}
+	reconcileOnce := func() reconcile.Result {
+		t.Helper()
+		result, err := reconciler.Reconcile(ctx, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	reconcileOnce()
+	mustCreate(t, c, roleOf("acme-dev", "acme", startRule()))
+	tenant := &iamv1.Tenant{}
+	if !getInto(t, c, "acme", tenant) {
+		t.Fatal("no tenant")
+	}
+	if err := c.Delete(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if reconcileOnce().RequeueAfter == 0 {
+			break
+		}
+	}
+	if getInto(t, c, "acme", &iamv1.Tenant{}) {
+		t.Fatal("the tenant is not gone")
+	}
+	if getInto(t, c, "acme-late", &iamv1.Role{}) {
+		t.Fatal("a role survives the tenant")
+	}
 }
 
 func TestTenantCountsElasticIPs(t *testing.T) {

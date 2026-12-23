@@ -234,11 +234,16 @@ func (r *TenantReconciler) teardown(ctx context.Context, tenant iamv1.Tenant) (c
 	if networks > 0 {
 		return r.waiting(ctx, tenant, ReasonWaitingForNetwork, fmt.Sprintf("%d networks remain", networks))
 	}
-	if err := r.removeRoles(ctx, tenant); err != nil {
-		return ctrl.Result{}, err
-	}
+	// The owner access goes first, so that no owner makes a role behind the list.
 	if err := r.removeOwnerAccess(ctx, tenant); err != nil {
 		return ctrl.Result{}, err
+	}
+	roles, err := r.removeRoles(ctx, tenant)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if roles > 0 {
+		return r.waiting(ctx, tenant, ReasonWaitingForRoles, fmt.Sprintf("%d roles remain", roles))
 	}
 	return ctrl.Result{}, r.releaseFinalizer(ctx, tenant)
 }
@@ -281,19 +286,24 @@ func (r *TenantReconciler) removeNetworks(ctx context.Context, tenant iamv1.Tena
 }
 
 // removeRoles deletes the roles of the tenant, so that a later tenant of the
-// same name does not get them.
-func (r *TenantReconciler) removeRoles(ctx context.Context, tenant iamv1.Tenant) error {
+// same name does not get them. It returns how many it found.
+func (r *TenantReconciler) removeRoles(ctx context.Context, tenant iamv1.Tenant) (int, error) {
 	var roles iamv1.RoleList
 	if err := r.Reader.List(ctx, &roles); err != nil {
-		return err
+		return 0, err
 	}
+	found := 0
 	deleteErrs := []error{}
 	for _, role := range roles.Items {
-		if role.Spec.TenantRef == tenant.Name {
+		if role.Spec.TenantRef != tenant.Name {
+			continue
+		}
+		found++
+		if role.DeletionTimestamp.IsZero() {
 			deleteErrs = append(deleteErrs, client.IgnoreNotFound(r.Client.Delete(ctx, &role)))
 		}
 	}
-	return errors.Join(deleteErrs...)
+	return found, errors.Join(deleteErrs...)
 }
 
 func (r *TenantReconciler) removeOwnerAccess(ctx context.Context, tenant iamv1.Tenant) error {

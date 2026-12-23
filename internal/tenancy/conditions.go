@@ -57,6 +57,7 @@ func withCondition(conditions []metav1.Condition, next metav1.Condition) []metav
 const (
 	ReasonWaitingForProjects   = "WaitingForProjects"
 	ReasonWaitingForNamespaces = "WaitingForNamespaces"
+	ReasonWaitingForRoles      = "WaitingForRoles"
 	ReasonSettled              = "Settled"
 	ReasonHealthy              = "Healthy"
 )
