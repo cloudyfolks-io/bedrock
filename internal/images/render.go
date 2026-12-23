@@ -28,7 +28,7 @@ func DataImportCron(s Subject) *unstructured.Unstructured {
 		"retentionPolicy":   "None",
 		"template": map[string]any{
 			"spec": map[string]any{
-				"source":  map[string]any{"registry": registrySource(*s.Spec.Source.Registry)},
+				"source":  map[string]any{"registry": registrySource(s)},
 				"storage": storageOf(SizeGi(s.Spec)),
 			},
 		},
@@ -113,7 +113,7 @@ func importSource(s Subject) map[string]any {
 	source := s.Spec.Source
 	switch {
 	case source.Registry != nil:
-		return map[string]any{"registry": registrySource(*source.Registry)}
+		return map[string]any{"registry": registrySource(s)}
 	case source.HTTP != nil:
 		return map[string]any{"http": httpSource(s, *source.HTTP)}
 	case source.VolumeRef != nil:
@@ -123,11 +123,18 @@ func importSource(s Subject) map[string]any {
 	}
 }
 
-func registrySource(r computev1.ImageRegistrySource) map[string]any {
-	if r.PullSecretRef == "" {
-		return map[string]any{"url": "docker://" + r.Image, "pullMethod": "node"}
+// registrySource names the CA for a node pull too: CDI looks a scheduled
+// image up from a pod of its own.
+func registrySource(s Subject) map[string]any {
+	r := *s.Spec.Source.Registry
+	source := map[string]any{"url": "docker://" + r.Image, "pullMethod": "node"}
+	if r.PullSecretRef != "" {
+		source = map[string]any{"url": "docker://" + untag(r.Image), "pullMethod": "pod", "secretRef": r.PullSecretRef}
 	}
-	return map[string]any{"url": "docker://" + untag(r.Image), "pullMethod": "pod", "secretRef": r.PullSecretRef}
+	if s.RegistryCA {
+		source["certConfigMap"] = RegistryCAConfigMap
+	}
+	return source
 }
 
 func untag(image string) string {

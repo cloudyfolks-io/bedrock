@@ -23,15 +23,19 @@ func AdditionalCAPEM(ctx context.Context, c client.Reader) (string, error) {
 var ErrForeignConfigMap = errors.New("a ConfigMap that Bedrock does not manage has the same name")
 
 func ApplyAdditionalCA(ctx context.Context, c client.Client, namespace, pem string) error {
+	return applyCA(ctx, c, namespace, AdditionalCAConfigMap, pem)
+}
+
+func applyCA(ctx context.Context, c client.Client, namespace, name, pem string) error {
 	var existing corev1.ConfigMap
-	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: AdditionalCAConfigMap}, &existing)
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &existing)
 	switch {
 	case apierrors.IsNotFound(err):
-		return c.Create(ctx, additionalCAConfigMap(namespace, pem), client.FieldOwner(computev1.ImagesFieldManager))
+		return c.Create(ctx, caConfigMap(namespace, name, pem), client.FieldOwner(computev1.ImagesFieldManager))
 	case err != nil:
 		return err
-	case !ownedByImages(existing):
-		return fmt.Errorf("configmap %s/%s: %w", namespace, AdditionalCAConfigMap, ErrForeignConfigMap)
+	case !ownedByImages(existing, name):
+		return fmt.Errorf("configmap %s/%s: %w", namespace, name, ErrForeignConfigMap)
 	case existing.Data[AdditionalCAKey] == pem:
 		return nil
 	}
@@ -40,11 +44,15 @@ func ApplyAdditionalCA(ctx context.Context, c client.Client, namespace, pem stri
 }
 
 func RemoveAdditionalCA(ctx context.Context, c client.Client, namespace string) error {
+	return removeCA(ctx, c, namespace, AdditionalCAConfigMap)
+}
+
+func removeCA(ctx context.Context, c client.Client, namespace, name string) error {
 	var existing corev1.ConfigMap
-	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: AdditionalCAConfigMap}, &existing); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &existing); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if !ownedByImages(existing) {
+	if !ownedByImages(existing, name) {
 		return nil
 	}
 	if err := c.Delete(ctx, &existing); err != nil && !apierrors.IsNotFound(err) {
@@ -53,27 +61,27 @@ func RemoveAdditionalCA(ctx context.Context, c client.Client, namespace string) 
 	return nil
 }
 
-func additionalCAConfigMap(namespace, pem string) *corev1.ConfigMap {
+func caConfigMap(namespace, name, pem string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      AdditionalCAConfigMap,
+			Name:      name,
 			Namespace: namespace,
-			Labels:    additionalCALabels(),
+			Labels:    caLabels(name),
 		},
 		Data: map[string]string{AdditionalCAKey: pem},
 	}
 }
 
-func additionalCALabels() map[string]string {
+func caLabels(name string) map[string]string {
 	return map[string]string{
 		commonv1.LabelKind: "ConfigMap",
-		commonv1.LabelName: AdditionalCAConfigMap,
+		commonv1.LabelName: name,
 	}
 }
 
-func ownedByImages(cm corev1.ConfigMap) bool {
-	for key, value := range additionalCALabels() {
+func ownedByImages(cm corev1.ConfigMap, name string) bool {
+	for key, value := range caLabels(name) {
 		if cm.Labels[key] != value {
 			return false
 		}

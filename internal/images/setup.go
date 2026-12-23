@@ -17,7 +17,9 @@ import (
 
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 	"github.com/cloudyfolks-io/bedrock/internal/kinds"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 type ImageReconciler struct {
@@ -81,18 +83,28 @@ func SetupWithManager(mgr ctrl.Manager) error {
 
 func setupControllers(mgr ctrl.Manager) error {
 	images := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("image").For(&computev1.Image{})).
-		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(platformSettings()))
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(platformSettings())).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(registriesSecret()))
 	if err := images.Complete(&ImageReconciler{Client: mgr.GetClient(), Now: time.Now}); err != nil {
 		return err
 	}
 	clusterImages := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("clusterimage").For(&computev1.ClusterImage{})).
-		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(platformSettings()))
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(platformSettings())).
+		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(registriesSecret()))
 	return clusterImages.Complete(&ClusterImageReconciler{Client: mgr.GetClient(), Now: time.Now})
 }
 
 func platformSettings() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return obj.GetName() == settingAdditionalCA || obj.GetName() == settingPlatformHost
+	})
+}
+
+// registriesSecret matches the list of registries to trust. The operator
+// watches Secrets in its own namespace only.
+func registriesSecret() predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return obj.GetNamespace() == release.SystemNamespace && obj.GetName() == hostruntime.RegistriesSecret
 	})
 }
 

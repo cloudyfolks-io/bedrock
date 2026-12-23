@@ -2,6 +2,7 @@ package images
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -34,6 +35,13 @@ func reconcileSubject(ctx context.Context, c client.Client, s Subject, prev comp
 		return Plan{}, err
 	}
 	s.ExtraCA = pem != "" && conflict == ""
+	s.RegistryCA, err = syncRegistryCA(ctx, c, s)
+	if errors.Is(err, ErrForeignConfigMap) {
+		return pending(computev1.ImagePhasePending, ReasonApplyFailed, err.Error(), 30*time.Second), nil
+	}
+	if err != nil {
+		return Plan{}, err
+	}
 	host, err := PlatformHost(ctx, c)
 	if err != nil {
 		return Plan{}, err
