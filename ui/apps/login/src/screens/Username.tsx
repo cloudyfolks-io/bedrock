@@ -51,6 +51,22 @@ export function Username({ challenge, onChallenge }: ScreenProps) {
             {t({ id: "login.saxess.start", message: "Sign in with sAxess Pro" })}
           </Button>
         ) : null}
+        {(challenge.signInMethods ?? []).map((method) => {
+          const displayName = method.displayName;
+          return (
+            <Button
+              key={method.name}
+              variant="secondary"
+              type="button"
+              disabled={!username.trim()}
+              onClick={() => {
+                submit(api.factor({ type: "factor-start", method: method.name, username }, challenge.csrf ?? ""));
+              }}
+            >
+              {t({ id: "login.factor.start", message: `Sign in with ${displayName}` })}
+            </Button>
+          );
+        })}
       </form>
       {(challenge.providers ?? []).map((provider) => (
         <Button

@@ -10,7 +10,7 @@ import { Username } from "./Username";
 
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
-  return { ...actual, answer: vi.fn() };
+  return { ...actual, answer: vi.fn(), factor: vi.fn() };
 });
 
 const challenge = fixtures.find((f) => f.name === "username")!.challenge as Challenge;
@@ -32,6 +32,25 @@ describe("Username", () => {
       await waitFor(() => {
         expect(api.answer).toHaveBeenCalledWith({ type: "username", username: "alice" }, challenge.csrf);
       });
+    });
+  }
+
+  for (const locale of locales) {
+    it(`offers the outside methods in ${locale} once there is a username`, async () => {
+      vi.mocked(api.factor).mockReset();
+      vi.mocked(api.factor).mockResolvedValue({ type: "username", csrf: "csrf-2", error: { code: "factor_unavailable" } });
+      const onChallenge = vi.fn();
+      const offered: Challenge = { ...challenge, signInMethods: [{ name: "sax", displayName: "sAxess Pro" }] };
+      renderWithLocale(<Username challenge={offered} onChallenge={onChallenge} />, locale);
+      const button = screen.getByRole("button", { name: expectedMessage(locale, "login.factor.start", { displayName: "sAxess Pro" }) });
+      expect(button.hasAttribute("disabled")).toBe(true);
+      fireEvent.change(screen.getByLabelText(expectedMessage(locale, "login.username.label")), { target: { value: "alice" } });
+      fireEvent.click(button);
+      await waitFor(() => {
+        expect(api.factor).toHaveBeenCalledWith({ type: "factor-start", method: "sax", username: "alice" }, challenge.csrf);
+      });
+      await waitFor(() => expect(onChallenge).toHaveBeenCalled());
+      expect(api.answer).not.toHaveBeenCalled();
     });
   }
 

@@ -34,6 +34,27 @@ msgstr "بررسی تأیید"
 msgid "login.saxess.restart"
 msgstr "اگر درخواست منقضی یا رد شد، به برنامه‌ای که ورود را از آن شروع کردید برگردید و دوباره تلاش کنید."
 
+msgid "login.factor.start"
+msgstr "ورود با {displayName}"
+
+msgid "login.factor.title"
+msgstr "تأیید ورود با {displayName}"
+
+msgid "login.factor.instructions"
+msgstr "این ورود را روی دستگاه خود تأیید کنید. سپس به اینجا برگردید و «بررسی تأیید» را بزنید."
+
+msgid "login.factor.code"
+msgstr "فقط در صورتی تأیید کنید که دستگاه شما همین کد را نشان دهد:"
+
+msgid "login.factor.check"
+msgstr "بررسی تأیید"
+
+msgid "login.factor.pending"
+msgstr "هنوز تأییدی دریافت نشده است. بعد از تأیید درخواست، می‌توانید دوباره بررسی کنید."
+
+msgid "login.factor.restart"
+msgstr "اگر درخواست منقضی یا رد شد، به برنامه‌ای که ورود را از آن شروع کردید برگردید و دوباره تلاش کنید."
+
 msgid "login.password.title"
 msgstr "رمز عبور خود را وارد کنید"
 
@@ -138,6 +159,15 @@ msgstr "ارائه‌دهنده هویت نتوانست ورود را کامل �
 
 msgid "login.error.disabled"
 msgstr "این حساب غیرفعال است."
+
+msgid "login.error.denied"
+msgstr "ورود رد شد."
+
+msgid "login.error.expired"
+msgstr "مهلت ورود تمام شد. دوباره از برنامه ورود را شروع کنید."
+
+msgid "login.error.factor_unavailable"
+msgstr "این روش ورود اکنون در دسترس نیست. از راه دیگری وارد شوید یا بعداً دوباره امتحان کنید."
 
 msgid "login.error.unknown"
 msgstr "خطایی رخ داد. دوباره امتحان کنید."

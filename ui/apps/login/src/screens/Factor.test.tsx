@@ -1,0 +1,64 @@
+import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
+import fixtures from "../fixtures/challenges.json";
+import { dirOf, locales } from "../i18n";
+import { expectedMessage } from "../test/expectedMessage";
+import { renderWithLocale } from "../test/renderWithLocale";
+import type { Challenge } from "../types";
+import { Factor } from "./Factor";
+
+vi.mock("../api", async () => {
+  const actual = await vi.importActual<typeof import("../api")>("../api");
+  return { ...actual, factor: vi.fn(), answer: vi.fn() };
+});
+
+const challenge = fixtures.find((f) => f.name === "factor")!.challenge as Challenge;
+const name = { displayName: "sAxess Pro" };
+
+describe("Factor", () => {
+  beforeEach(() => {
+    vi.mocked(api.factor).mockReset();
+    vi.mocked(api.answer).mockReset();
+  });
+
+  for (const locale of locales) {
+    it(`shows the match code in ${locale} and checks for the approval`, async () => {
+      vi.mocked(api.factor).mockResolvedValueOnce(challenge);
+      renderWithLocale(<Factor challenge={challenge} onChallenge={() => {}} />, locale);
+      expect(document.documentElement.dir).toBe(dirOf(locale));
+      expect(screen.getByRole("heading").textContent).toBe(expectedMessage(locale, "login.factor.title", name));
+      expect(screen.getByText("4271").getAttribute("dir")).toBe("ltr");
+      fireEvent.click(screen.getByText(expectedMessage(locale, "login.factor.check")));
+      await waitFor(() => {
+        expect(api.factor).toHaveBeenCalledWith({ type: "factor" }, challenge.csrf);
+      });
+      await screen.findByText(expectedMessage(locale, "login.factor.pending"));
+      expect(api.answer).not.toHaveBeenCalled();
+    });
+
+    it(`says in ${locale} that the add-on is not available and keeps the wait`, async () => {
+      const unavailable: Challenge = { ...challenge, error: { code: "factor_unavailable" } };
+      renderWithLocale(<Factor challenge={unavailable} onChallenge={() => {}} />, locale);
+      expect(screen.getByRole("alert").textContent).toBe(expectedMessage(locale, "login.error.factor_unavailable"));
+      expect(screen.getByText("4271")).not.toBeNull();
+    });
+  }
+
+  it("hands the next step to onChallenge", async () => {
+    const onChallenge = vi.fn();
+    const denied: Challenge = { type: "error", error: { code: "denied" } };
+    vi.mocked(api.factor).mockResolvedValueOnce(denied);
+    renderWithLocale(<Factor challenge={challenge} onChallenge={onChallenge} />, "en");
+    fireEvent.click(screen.getByText(expectedMessage("en", "login.factor.check")));
+    await waitFor(() => expect(onChallenge).toHaveBeenCalledWith(denied));
+  });
+
+  it("shows a rejected check", async () => {
+    vi.mocked(api.factor).mockRejectedValueOnce(new api.ApiError("rate_limited"));
+    renderWithLocale(<Factor challenge={challenge} onChallenge={() => {}} />, "en");
+    fireEvent.click(screen.getByText(expectedMessage("en", "login.factor.check")));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(expectedMessage("en", "login.error.rate_limited"));
+  });
+});

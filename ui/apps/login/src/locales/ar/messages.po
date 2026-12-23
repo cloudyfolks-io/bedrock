@@ -34,6 +34,27 @@ msgstr "التحقق من الموافقة"
 msgid "login.saxess.restart"
 msgstr "إذا انتهت صلاحية الطلب أو تم رفضه، فارجع إلى التطبيق الذي بدأت منه تسجيل الدخول وحاول مجددًا."
 
+msgid "login.factor.start"
+msgstr "تسجيل الدخول باستخدام {displayName}"
+
+msgid "login.factor.title"
+msgstr "وافق على تسجيل الدخول باستخدام {displayName}"
+
+msgid "login.factor.instructions"
+msgstr "وافق على تسجيل الدخول هذا من جهازك. ثم عُد إلى هنا واختر «التحقق من الموافقة»."
+
+msgid "login.factor.code"
+msgstr "وافق فقط إذا كان جهازك يعرض هذا الرمز:"
+
+msgid "login.factor.check"
+msgstr "التحقق من الموافقة"
+
+msgid "login.factor.pending"
+msgstr "لم يتم العثور على موافقة. يمكنك التحقق مرة أخرى بعد الموافقة على الطلب."
+
+msgid "login.factor.restart"
+msgstr "إذا انتهت صلاحية الطلب أو رُفض، فارجع إلى التطبيق الذي بدأت منه تسجيل الدخول وحاول مرة أخرى."
+
 msgid "login.password.title"
 msgstr "أدخل كلمة المرور الخاصة بك"
 
@@ -138,6 +159,15 @@ msgstr "تعذّر على مزوّد الهوية إتمام تسجيل الدخ
 
 msgid "login.error.disabled"
 msgstr "هذا الحساب معطّل."
+
+msgid "login.error.denied"
+msgstr "تم رفض تسجيل الدخول."
+
+msgid "login.error.expired"
+msgstr "انتهت صلاحية تسجيل الدخول. ابدأه من جديد من التطبيق."
+
+msgid "login.error.factor_unavailable"
+msgstr "طريقة تسجيل الدخول هذه غير متاحة الآن. استخدم طريقة أخرى أو حاول مرة أخرى لاحقًا."
 
 msgid "login.error.unknown"
 msgstr "حدث خطأ ما. حاول مرة أخرى."
