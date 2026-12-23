@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -21,6 +23,7 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
 )
@@ -35,6 +38,7 @@ type volumeOutcome struct {
 	Gate            *Gate
 	Phase           string
 	DataVolumePhase string
+	Type            string
 	AttachedTo      string
 	ActualGi        int32
 }
@@ -145,7 +149,11 @@ func (r *VolumeReconciler) converge(ctx context.Context, volume bedrockstoragev1
 	if err != nil || gate != nil {
 		return volumeOutcome{Gate: gate, AttachedTo: owner}, err
 	}
-	claim, err := VolumeClaim(volume, labels, source)
+	volumeType, class, gate, err := r.typeOf(ctx, volume)
+	if err != nil || gate != nil {
+		return volumeOutcome{Gate: gate, AttachedTo: owner}, err
+	}
+	claim, err := VolumeClaim(volume, labels, source, class)
 	if err != nil {
 		return volumeOutcome{Gate: gateOf(ReasonSourceNotReady, "%s", err.Error()), AttachedTo: owner}, nil
 	}
@@ -156,8 +164,62 @@ func (r *VolumeReconciler) converge(ctx context.Context, volume bedrockstoragev1
 		}
 		return volumeOutcome{}, fmt.Errorf("create the claim: %w", err)
 	}
+	done, err := r.claimed(ctx, volume, labels, owner)
+	done.Type = volumeType
+	return done, err
+}
+
+// typeOf is the VolumeType of the volume and the class of its claim. Both are
+// fixed once the claim exists, so a later default or source moves no disk.
+func (r *VolumeReconciler) typeOf(ctx context.Context, volume bedrockstoragev1.Volume) (string, string, *Gate, error) {
+	class, claimed, err := claimClass(ctx, r.Client, client.ObjectKeyFromObject(&volume))
+	if err != nil {
+		return "", "", nil, err
+	}
+	if claimed {
+		return cmp.Or(volume.Status.Type, bedrockstoragev1.TypeOfClass(class)), class, nil, nil
+	}
+	name := cmp.Or(volume.Status.Type, volume.Spec.Type)
+	sourceType, err := r.sourceType(ctx, volume)
+	if err != nil {
+		return "", "", nil, err
+	}
+	// A snapshot restores into its own type only. A clone may move to another.
+	if source := volume.Spec.Source; source != nil && source.SnapshotRef != "" && name != "" && sourceType != "" && name != sourceType {
+		return "", "", gateOf(ReasonTypeMismatch, "the snapshot %q is of the volume type %q, not %q", source.SnapshotRef, sourceType, name), nil
+	}
+	name = cmp.Or(name, sourceType)
+	if name == "" {
+		if name, err = defaultVolumeType(ctx, r.Client); err != nil {
+			return "", "", nil, err
+		}
+	}
+	gate, err := volumeTypeGate(ctx, r.Client, name)
+	return name, bedrockstoragev1.ClassOfType(name), gate, err
+}
+
+// sourceType is the VolumeType of the snapshot or the volume that the volume
+// copies, or empty for an image, a blank volume or an unknown type.
+func (r *VolumeReconciler) sourceType(ctx context.Context, volume bedrockstoragev1.Volume) (string, error) {
+	source := volume.Spec.Source
+	if source == nil {
+		return "", nil
+	}
+	if source.SnapshotRef != "" {
+		var snapshot bedrockstoragev1.VolumeSnapshot
+		err := r.Client.Get(ctx, client.ObjectKey{Namespace: volume.Namespace, Name: source.SnapshotRef}, &snapshot)
+		return snapshot.Status.VolumeType, client.IgnoreNotFound(err)
+	}
+	if source.VolumeRef == "" {
+		return "", nil
+	}
+	class, _, err := claimClass(ctx, r.Client, client.ObjectKey{Namespace: volume.Namespace, Name: source.VolumeRef})
+	return bedrockstoragev1.TypeOfClass(class), err
+}
+
+func (r *VolumeReconciler) claimed(ctx context.Context, volume bedrockstoragev1.Volume, labels map[string]string, owner string) (volumeOutcome, error) {
 	var pvc corev1.PersistentVolumeClaim
-	err = r.Client.Get(ctx, client.ObjectKeyFromObject(&volume), &pvc)
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(&volume), &pvc)
 	if apierrors.IsNotFound(err) {
 		return r.observe(ctx, volume, owner, nil)
 	}
@@ -339,6 +401,7 @@ func (r *VolumeReconciler) writeStatus(ctx context.Context, volume bedrockstorag
 		desired.Status.ObservedGeneration = current.Generation
 		desired.Status.AttachedTo, desired.Status.ActualSizeGi = done.AttachedTo, done.ActualGi
 		done.Phase = phaseOf(current, done)
+		desired.Status.Type = cmp.Or(done.Type, current.Status.Type)
 		desired.Status.Phase = done.Phase
 		desired.Status.Conditions = mergeConditions(current.Status.Conditions, []metav1.Condition{volumeCondition(current, done)}, metav1.Now().Time)
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
@@ -366,9 +429,26 @@ func (r *VolumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(emptyOf(dataVolumeGVK), handler.EnqueueRequestsFromMapFunc(sameName)).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(sameName)).
 		Watches(&computev1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(listedVolumes)).
+		Watches(&bedrockstoragev1.VolumeType{}, handler.EnqueueRequestsFromMapFunc(r.untyped)).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.untyped), builder.WithPredicates(defaultVolumeTypeSetting)).
 		Watches(&bedrockstoragev1.VolumeSnapshot{}, handler.EnqueueRequestsFromMapFunc(r.cloningFrom)).
 		Watches(emptyOf(kubeVirtVMIGVK), handler.EnqueueRequestsFromMapFunc(mountedVolumes)).
 		Complete(r)
+}
+
+// untyped lists the volumes that may still wait for a volume type.
+func (r *VolumeReconciler) untyped(ctx context.Context, _ client.Object) []reconcile.Request {
+	var volumes bedrockstoragev1.VolumeList
+	if err := r.Client.List(ctx, &volumes); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for index := range volumes.Items {
+		if volumes.Items[index].Status.Type == "" {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&volumes.Items[index])})
+		}
+	}
+	return requests
 }
 
 func mountedVolumes(_ context.Context, obj client.Object) []reconcile.Request {

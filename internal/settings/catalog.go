@@ -155,6 +155,7 @@ func Catalog() []Definition {
 		{"letsencrypt.solver", "http01", "ACME challenge solver.", oneOf("http01", "dns01")},
 		{"storage.replicas", "1", "Ceph pool replica count.", intMin(1)},
 		{"storage.cephx-cipher", "aes", "Key type of the Ceph cephx keys. aes256k needs Linux kernel 7.0 or newer on every host, because the CSI drivers mount with the kernel clients.", oneOf("aes", "aes256k")},
+		{StorageDefaultVolumeType, "block", "VolumeType of a Volume or a root disk that names none. A change moves no existing disk.", dnsLabelValue},
 		{"storage.network", "", "Not supported in this release: Ceph uses the pod network on the management network. Only the empty value is accepted.", unsupported("storage.network", "Ceph runs on the pod network and a dedicated storage network needs host addresses on it, which a VLAN id does not give")},
 		{"migration.parallel", "2", "Parallel live migrations per cluster.", intMin(1)},
 		{"virt.emulation", "false", "Run virtual machines with software emulation on hosts without KVM.", boolean},

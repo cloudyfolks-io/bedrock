@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -439,4 +440,41 @@ func TestRestoreReplaceWaitsForTheLocation(t *testing.T) {
 	setLocation(t, "Available")
 	reconcileVMR(t, r, projectNamespace, "nolocation-restore")
 	requireRestoreState(t, getVMR(t, "nolocation-restore"), storagev1.RestorePhaseInProgress, metav1.ConditionFalse, RestoreReasonPreparing)
+}
+
+func TestRestoreReplaceWaitsForAVolumeTypeThatIsGone(t *testing.T) {
+	fx := fixtureOf("typegone")
+	readyForRestore(t, fx)
+	annotateBackup(t, fx.backupID, map[string]string{VolumeTypesAnnotation: "block-kept,typegone"})
+	createReadyType(t, "block-kept")
+	createVM(t, fx.vm, fx.volume)
+	createKubeVirtObjects(t, fx)
+	createVMBWithBackups(t, projectNamespace, fx)
+	createVMR(t, "typegone-restore", projectNamespace, storagev1.VirtualMachineRestoreSpec{BackupRef: fx.vmb, BackupID: fx.backupID, Replace: true})
+	r := newRestoreReconciler()
+
+	reconcileVMR(t, r, projectNamespace, "typegone-restore")
+	vmr := getVMR(t, "typegone-restore")
+	requireRestoreState(t, vmr, storagev1.RestorePhasePending, metav1.ConditionFalse, RestoreReasonVolumeTypeMissing)
+	if message := vmr.Status.Conditions[0].Message; !strings.Contains(message, `"typegone"`) {
+		t.Fatalf("message %q", message)
+	}
+	requireUnderlyingIntact(t, fx)
+	requireNoRestore(t, "typegone-restore")
+
+	createReadyType(t, "typegone")
+	reconcileVMR(t, r, projectNamespace, "typegone-restore")
+	requireRestoreState(t, getVMR(t, "typegone-restore"), storagev1.RestorePhaseInProgress, metav1.ConditionFalse, RestoreReasonPreparing)
+}
+
+func createReadyType(t *testing.T, name string) {
+	t.Helper()
+	volumeType := &storagev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if err := k8sClient.Create(context.Background(), volumeType); err != nil {
+		t.Fatal(err)
+	}
+	meta.SetStatusCondition(&volumeType.Status.Conditions, metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Ready"})
+	if err := k8sClient.Status().Update(context.Background(), volumeType); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -61,7 +61,7 @@ func TestResolveImage(t *testing.T) {
 
 func TestRootClaimFromDataSource(t *testing.T) {
 	vm := claimVM()
-	claim := RootClaim(vm, claimLabels(), &ResolvedImage{Namespace: "bedrock-images", DataSource: "ubuntu-24-04", SizeGi: 3})
+	claim := RootClaim(vm, claimLabels(), &ResolvedImage{Namespace: "bedrock-images", DataSource: "ubuntu-24-04", SizeGi: 3}, "")
 	if claim.GetAPIVersion() != "cdi.kubevirt.io/v1beta1" || claim.GetKind() != "DataVolume" || claim.GetName() != "web-1-root" || claim.GetNamespace() != "acme-web" {
 		t.Fatalf("%+v", claim.Object)
 	}
@@ -73,9 +73,8 @@ func TestRootClaimFromDataSource(t *testing.T) {
 	if _, found, _ := unstructured.NestedString(claim.Object, "spec", "storage", "storageClassName"); size != "40Gi" || found {
 		t.Fatalf("storage %+v", claim.Object["spec"])
 	}
-	vm.Spec.RootDisk.StorageClass = "block-retain"
-	withClass := RootClaim(vm, claimLabels(), &ResolvedImage{Namespace: "acme-web", DataSource: "mine"})
-	if class, _, _ := unstructured.NestedString(withClass.Object, "spec", "storage", "storageClassName"); class != "block-retain" {
+	withClass := RootClaim(vm, claimLabels(), &ResolvedImage{Namespace: "acme-web", DataSource: "mine"}, "vt-fast")
+	if class, _, _ := unstructured.NestedString(withClass.Object, "spec", "storage", "storageClassName"); class != "vt-fast" {
 		t.Fatalf("class %q", class)
 	}
 	if ns, _, _ := unstructured.NestedString(withClass.Object, "spec", "sourceRef", "namespace"); ns != "acme-web" {
@@ -84,7 +83,7 @@ func TestRootClaimFromDataSource(t *testing.T) {
 }
 
 func TestRootClaimBlankWithoutImage(t *testing.T) {
-	claim := RootClaim(claimVM(), claimLabels(), nil)
+	claim := RootClaim(claimVM(), claimLabels(), nil, "")
 	if _, found, _ := unstructured.NestedMap(claim.Object, "spec", "source", "blank"); !found {
 		t.Fatalf("%+v", claim.Object["spec"])
 	}
@@ -94,7 +93,7 @@ func TestRootClaimBlankWithoutImage(t *testing.T) {
 }
 
 func TestRootClaimAllowsClaimAdoption(t *testing.T) {
-	claim := RootClaim(claimVM(), claimLabels(), nil)
+	claim := RootClaim(claimVM(), claimLabels(), nil, "")
 	if claim.GetAnnotations()["cdi.kubevirt.io/allowClaimAdoption"] != "true" {
 		t.Fatalf("%+v", claim.GetAnnotations())
 	}
@@ -102,7 +101,7 @@ func TestRootClaimAllowsClaimAdoption(t *testing.T) {
 
 func TestRootClaimOwnerAndLabels(t *testing.T) {
 	vm := claimVM()
-	claim := RootClaim(vm, claimLabels(), nil)
+	claim := RootClaim(vm, claimLabels(), nil, "")
 	if !reflect.DeepEqual(claim.GetLabels(), claimLabels()) {
 		t.Fatalf("%+v", claim.GetLabels())
 	}

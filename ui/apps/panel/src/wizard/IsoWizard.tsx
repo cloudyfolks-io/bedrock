@@ -41,7 +41,7 @@ const initial: IsoValues = {
   cores: null,
   memoryMiB: null,
   rootDiskGi: 40,
-  storageClass: "",
+  volumeType: "",
   firmware: { uefi: true, secureBoot: false, tpm: false },
   subnetRef: "",
   securityGroups: [],

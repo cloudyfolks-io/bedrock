@@ -184,6 +184,7 @@ func fixedRules() []rbacv1.PolicyRule {
 			"virtualmachinerestores", "virtualmachinerestores/status",
 			"volumes", "volumes/status",
 			"volumesnapshots", "volumesnapshots/status",
+			"volumetypes", "volumetypes/status",
 		}, Verbs: standardVerbs()},
 		{APIGroups: []string{databasev1.GroupVersion.Group}, Resources: []string{
 			"databaseclasses",
@@ -204,6 +205,9 @@ func fixedRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"create", "patch"}},
 		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: read},
 		{APIGroups: []string{"storage.k8s.io"}, Resources: []string{"volumeattachments"}, Verbs: []string{"delete", "list"}},
+		// A VolumeType has its own StorageClass and stays while a volume uses it.
+		{APIGroups: []string{"storage.k8s.io"}, Resources: []string{"storageclasses"}, Verbs: []string{"create", "delete", "get", "list", "patch", "watch"}},
+		{APIGroups: []string{""}, Resources: []string{"persistentvolumes"}, Verbs: read},
 		// The KubernetesCluster controller keeps a PodDisruptionBudget per
 		// highly available control plane and per etcd of one.
 		{APIGroups: []string{"policy"}, Resources: []string{"poddisruptionbudgets"}, Verbs: []string{"create", "delete", "get", "patch"}},

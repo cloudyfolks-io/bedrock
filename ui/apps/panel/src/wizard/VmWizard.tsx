@@ -41,7 +41,7 @@ const initial: DiskValues = {
   memoryMiB: null,
   preference: "",
   rootDiskGi: 20,
-  storageClass: "",
+  volumeType: "",
   extraVolumes: [],
   subnetRef: "",
   securityGroups: [],

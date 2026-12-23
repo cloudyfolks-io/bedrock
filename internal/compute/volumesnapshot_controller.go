@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sort"
@@ -35,11 +36,12 @@ type VolumeSnapshotReconciler struct {
 }
 
 type snapshotOutcome struct {
-	Gate      *Gate
-	Phase     string
-	SizeBytes int64
-	Message   string
-	Requeue   time.Duration
+	Gate       *Gate
+	Phase      string
+	VolumeType string
+	SizeBytes  int64
+	Message    string
+	Requeue    time.Duration
 }
 
 func SnapshotExpiry(created time.Time, retention *metav1.Duration) (time.Time, bool) {
@@ -106,7 +108,7 @@ func (r *VolumeSnapshotReconciler) converge(ctx context.Context, snapshot bedroc
 	if !ok {
 		return snapshotOutcome{Gate: gateOf(ReasonNotInProject, "the namespace is not a project namespace")}, nil
 	}
-	provisioner, gate, err := r.provisionerOf(ctx, snapshot)
+	class, gate, err := r.classOfSource(ctx, snapshot)
 	if err == nil && gate != nil && gate.Reason == ReasonVolumeNotFound {
 		return r.observeRetained(ctx, snapshot, gate)
 	}
@@ -118,11 +120,11 @@ func (r *VolumeSnapshotReconciler) converge(ctx context.Context, snapshot bedroc
 	if err := r.Client.List(ctx, &classes); err != nil && !notFound(err) {
 		return snapshotOutcome{}, err
 	}
-	class, err := SnapshotClassFor(provisioner, classes.Items)
+	snapshotClass, err := SnapshotClassFor(class.Provisioner, classes.Items)
 	if err != nil {
 		return snapshotOutcome{Gate: gateOf(ReasonNoSnapshotClass, "%s", err.Error())}, nil
 	}
-	claim := csiSnapshot(snapshot, labels, class)
+	claim := csiSnapshot(snapshot, labels, snapshotClass)
 	if err := createIfAbsent(ctx, r.Client, claim); err != nil {
 		var conflict nameConflict
 		if errors.As(err, &conflict) {
@@ -130,7 +132,9 @@ func (r *VolumeSnapshotReconciler) converge(ctx context.Context, snapshot bedroc
 		}
 		return snapshotOutcome{}, err
 	}
-	return r.observe(ctx, snapshot)
+	done, err := r.observe(ctx, snapshot)
+	done.VolumeType = bedrockstoragev1.TypeOfClass(class.Name)
+	return done, err
 }
 
 func (r *VolumeSnapshotReconciler) observeRetained(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot, missing *Gate) (snapshotOutcome, error) {
@@ -204,29 +208,29 @@ func (r *VolumeSnapshotReconciler) observeRetained(ctx context.Context, snapshot
 	return snapshotOutcome{Phase: computev1.VolumeSnapshotPhaseReady, SizeBytes: size}, nil
 }
 
-func (r *VolumeSnapshotReconciler) provisionerOf(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot) (string, *Gate, error) {
+func (r *VolumeSnapshotReconciler) classOfSource(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot) (storagev1.StorageClass, *Gate, error) {
+	var class storagev1.StorageClass
 	var volume bedrockstoragev1.Volume
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: snapshot.Namespace, Name: snapshot.Spec.VolumeRef}, &volume)
 	if apierrors.IsNotFound(err) {
-		return "", gateOf(ReasonVolumeNotFound, "the volume %q does not exist", snapshot.Spec.VolumeRef), nil
+		return class, gateOf(ReasonVolumeNotFound, "the volume %q does not exist", snapshot.Spec.VolumeRef), nil
 	}
 	if err != nil {
-		return "", nil, err
+		return class, nil, err
 	}
 	var pvc corev1.PersistentVolumeClaim
 	err = r.Client.Get(ctx, client.ObjectKeyFromObject(&volume), &pvc)
 	if apierrors.IsNotFound(err) || (err == nil && pvc.Spec.StorageClassName == nil) {
-		return "", gateOf(ReasonVolumeNotFound, "the claim of the volume %q does not exist yet", volume.Name), nil
+		return class, gateOf(ReasonVolumeNotFound, "the claim of the volume %q does not exist yet", volume.Name), nil
 	}
 	if err != nil {
-		return "", nil, err
+		return class, nil, err
 	}
-	var class storagev1.StorageClass
 	err = r.Client.Get(ctx, client.ObjectKey{Name: *pvc.Spec.StorageClassName}, &class)
 	if apierrors.IsNotFound(err) {
-		return "", gateOf(ReasonNoSnapshotClass, "the storage class of the volume does not exist"), nil
+		return class, gateOf(ReasonNoSnapshotClass, "the storage class of the volume does not exist"), nil
 	}
-	return class.Provisioner, nil, err
+	return class, nil, err
 }
 
 func csiSnapshot(snapshot bedrockstoragev1.VolumeSnapshot, labels map[string]string, class string) *unstructured.Unstructured {
@@ -343,6 +347,8 @@ func (r *VolumeSnapshotReconciler) writeStatus(ctx context.Context, snapshot bed
 		} else if desired.Status.Phase == "" {
 			desired.Status.Phase = computev1.VolumeSnapshotPhasePending
 		}
+		// The first answer stays: a later volume of the same name may have another type.
+		desired.Status.VolumeType = cmp.Or(current.Status.VolumeType, done.VolumeType)
 		desired.Status.Conditions = mergeConditions(current.Status.Conditions, []metav1.Condition{snapshotCondition(current, done)}, r.now())
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil

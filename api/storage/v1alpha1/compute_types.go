@@ -25,15 +25,19 @@ type VolumeDataSource struct {
 }
 
 // The wanted state of the volume.
+// +kubebuilder:validation:XValidation:rule="has(self.type) == has(oldSelf.type) && (!has(self.type) || self.type == oldSelf.type)",message="type cannot be added, changed or removed"
 type VolumeSpec struct {
 	// The size in GiB.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="sizeGi can only grow"
 	SizeGi int32 `json:"sizeGi"`
-	// The storage class of the volume.
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="storageClass is immutable"
+	// The VolumeType of the volume. Empty means the type of the source, or else
+	// the type that the Setting storage.default-volume-type names.
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="type is immutable"
 	// +optional
-	StorageClass string `json:"storageClass,omitempty"`
+	Type string `json:"type,omitempty"`
 	// The first content of the volume. Empty means a blank volume.
 	// +optional
 	Source *VolumeDataSource `json:"source,omitempty"`
@@ -50,6 +54,9 @@ type VolumeStatus struct {
 	// Pending, Available, InUse, Resizing or Failed.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// The VolumeType that the volume got when its claim was made.
+	// +optional
+	Type string `json:"type,omitempty"`
 	// The VM that uses the volume.
 	// +optional
 	AttachedTo string `json:"attachedTo,omitempty"`
@@ -99,6 +106,9 @@ type VolumeSnapshotStatus struct {
 	// Pending, Ready or Failed.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// The VolumeType of the volume that the snapshot copies.
+	// +optional
+	VolumeType string `json:"volumeType,omitempty"`
 	// The size of the snapshot in bytes.
 	// +optional
 	SizeBytes int64 `json:"sizeBytes,omitempty"`

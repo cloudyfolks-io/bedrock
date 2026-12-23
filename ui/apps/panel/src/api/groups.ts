@@ -61,6 +61,7 @@ const groups: Record<string, string> = {
   virtualmachines: "compute.cloudyfolks.io",
   volumes: "storage.cloudyfolks.io",
   volumesnapshots: "storage.cloudyfolks.io",
+  volumetypes: "storage.cloudyfolks.io",
 };
 
 export function groupOf(plural: string): string {

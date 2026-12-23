@@ -87,9 +87,13 @@ func VMFromSnapshot(raw, namespace, name string) (computev1.VirtualMachine, erro
 }
 
 func WithSnapshot(obj *unstructured.Unstructured, snapshot string) *unstructured.Unstructured {
+	return withAnnotation(obj, VMSnapshotAnnotation, snapshot)
+}
+
+func withAnnotation(obj *unstructured.Unstructured, key, value string) *unstructured.Unstructured {
 	annotations := map[string]string{}
 	maps.Copy(annotations, obj.GetAnnotations())
-	annotations[VMSnapshotAnnotation] = snapshot
+	annotations[key] = value
 	annotated := obj.DeepCopy()
 	annotated.SetAnnotations(annotations)
 	return annotated

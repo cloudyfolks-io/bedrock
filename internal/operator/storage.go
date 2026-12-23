@@ -89,7 +89,8 @@ func storageObjects(replicas int, hosts []platformv1.Host, dnsNames []string, si
 		openToTenants(blockStorageClass("block", "Delete", true), true),
 		// A retained image stays in the pool after its claim leaves the quota.
 		openToTenants(blockStorageClass("block-retain", "Retain", false), false),
-		openToTenants(filesystemStorageClass("filesystem"), true),
+		// A project gets shared files as a FileShare, not as a claim of its own.
+		openToTenants(filesystemStorageClass("filesystem"), false),
 		// The state of a VM with a persistent TPM or EFI. It is not a file share,
 		// so it does not count against the fileStorage quota.
 		openToTenants(filesystemStorageClass("vm-state"), false),

@@ -185,7 +185,7 @@ func TestSchemaRefusesVolumeShrink(t *testing.T) {
 	c, _ := startEnv(t)
 	ctx := context.Background()
 	ns := uniqueNamespace(t, c)
-	volume := schemaVolume(ns, func(v *storagev1.Volume) { v.Spec.StorageClass = "block" })
+	volume := schemaVolume(ns, func(v *storagev1.Volume) { v.Spec.Type = "block" })
 	requireAccepted(t, c, volume)
 	volume.Spec.SizeGi = 20
 	if err := c.Update(ctx, volume); err != nil {
@@ -196,8 +196,14 @@ func TestSchemaRefusesVolumeShrink(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(volume), volume); err != nil {
 		t.Fatal(err)
 	}
-	volume.Spec.StorageClass = "filesystem"
-	requireUpdateRefused(t, c, "storage class", volume)
+	volume.Spec.Type = "fast"
+	requireUpdateRefused(t, c, "type change", volume)
+	volume.Spec.Type = ""
+	requireUpdateRefused(t, c, "type removed", volume)
+	untyped := schemaVolume(ns, func(*storagev1.Volume) {})
+	requireAccepted(t, c, untyped)
+	untyped.Spec.Type = "block"
+	requireUpdateRefused(t, c, "type added", untyped)
 
 	snapshot := &storagev1.VolumeSnapshot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: schemaName("snap")},
@@ -207,7 +213,7 @@ func TestSchemaRefusesVolumeShrink(t *testing.T) {
 	snapshot.Spec.VolumeRef = "b"
 	requireUpdateRefused(t, c, "snapshot volume", snapshot)
 
-	vm := schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.RootDisk.StorageClass = "block" })
+	vm := schemaVM(ns, func(vm *computev1.VirtualMachine) { vm.Spec.RootDisk.Type = "block" })
 	requireAccepted(t, c, vm)
 	vm.Spec.RootDisk.SizeGi = 80
 	if err := c.Update(ctx, vm); err != nil {
@@ -218,8 +224,14 @@ func TestSchemaRefusesVolumeShrink(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(vm), vm); err != nil {
 		t.Fatal(err)
 	}
-	vm.Spec.RootDisk.StorageClass = "filesystem"
-	requireUpdateRefused(t, c, "root storage class", vm)
+	vm.Spec.RootDisk.Type = "fast"
+	requireUpdateRefused(t, c, "root type change", vm)
+	vm.Spec.RootDisk.Type = ""
+	requireUpdateRefused(t, c, "root type removed", vm)
+	rootless := schemaVM(ns, func(*computev1.VirtualMachine) {})
+	requireAccepted(t, c, rootless)
+	rootless.Spec.RootDisk.Type = "block"
+	requireUpdateRefused(t, c, "root type added", rootless)
 }
 
 func TestSchemaSSHKeyIsOneLine(t *testing.T) {
@@ -389,8 +401,8 @@ func TestSchemaRootDiskFromAVolume(t *testing.T) {
 	ns := uniqueNamespace(t, c)
 	requireAccepted(t, c, schemaVM(ns, fromVolume("boot1")))
 	cases := map[string]func(*computev1.VirtualMachine){
-		"with size":          func(vm *computev1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.RootDisk.SizeGi = 20 },
-		"with storage class": func(vm *computev1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.RootDisk.StorageClass = "block" },
+		"with size": func(vm *computev1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.RootDisk.SizeGi = 20 },
+		"with type": func(vm *computev1.VirtualMachine) { fromVolume("boot1")(vm); vm.Spec.RootDisk.Type = "block" },
 		"with image": func(vm *computev1.VirtualMachine) {
 			fromVolume("boot1")(vm)
 			vm.Spec.Image = &commonv1.ImageRef{Name: "ubuntu-24.04"}

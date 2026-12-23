@@ -132,6 +132,13 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if len(vm.Spec.Shares) > 0 {
 		desired = WithoutClaimCheck(desired)
 	}
+	volumeTypes, err := r.volumeTypesOf(ctx, scope, vm)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(volumeTypes) > 0 {
+		desired = withAnnotation(desired, VolumeTypesAnnotation, strings.Join(volumeTypes, ","))
+	}
 	problem := SnapshotProblem(len(snapshot))
 	if problem == nil {
 		desired = WithSnapshot(desired, snapshot)
@@ -292,6 +299,28 @@ func (r *BackupReconciler) markBackupTargets(ctx context.Context, vm *computev1.
 		}
 	}
 	return r.unlabelDetachedVolumes(ctx, vm)
+}
+
+// volumeTypesOf lists the volume types of the disks of the VM. The classes of
+// their claims go with a type, so a restore needs to know them.
+func (r *BackupReconciler) volumeTypesOf(ctx context.Context, scope Scope, vm *computev1.VirtualMachine) ([]string, error) {
+	var found []string
+	for _, selector := range underlyingSelectors(scope, vm) {
+		var claims corev1.PersistentVolumeClaimList
+		if err := r.Client.List(ctx, &claims, client.InNamespace(vm.Namespace), client.MatchingLabels(selector)); err != nil {
+			return nil, err
+		}
+		for _, claim := range claims.Items {
+			if claim.Spec.StorageClassName == nil {
+				continue
+			}
+			if volumeType := storagev1.TypeOfClass(*claim.Spec.StorageClassName); volumeType != "" {
+				found = append(found, volumeType)
+			}
+		}
+	}
+	slices.Sort(found)
+	return slices.Compact(found), nil
 }
 
 func (r *BackupReconciler) unlabelDetachedVolumes(ctx context.Context, vm *computev1.VirtualMachine) error {

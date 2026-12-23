@@ -53,8 +53,8 @@ export function ReviewStep({ values, object }: { values: DiskValues | IsoValues;
           <dl className={styles.facts}>
             <dt>{t({ id: "vmDetail.rootDisk", message: "Root disk" })}</dt>
             <dd><bdi dir="ltr">{values.rootDiskGi} GiB</bdi></dd>
-            <dt>{t({ id: "col.storageClass", message: "Storage class" })}</dt>
-            <dd>{values.storageClass ? <bdi dir="ltr">{values.storageClass}</bdi> : defaults}</dd>
+            <dt>{t({ id: "col.volumeType", message: "Volume type" })}</dt>
+            <dd>{values.volumeType ? <bdi dir="ltr">{values.volumeType}</bdi> : defaults}</dd>
             <dt>{isIso ? t({ id: "wizard.review.extraCdroms", message: "Additional CD-ROMs" }) : t({ id: "wizard.review.extraVolumes", message: "Existing volumes" })}</dt>
             <dd>{showNames(isIso ? values.extraCdroms : values.extraVolumes)}</dd>
           </dl>

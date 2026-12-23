@@ -72,16 +72,17 @@ func TestRetainedSnapshotWithoutItsSourceVolume(t *testing.T) {
 			if observed.Status.SizeBytes != 10<<30 {
 				t.Fatalf("restored size %d", observed.Status.SizeBytes)
 			}
+			ensureVolumeType(t, c, tc.name, metav1.ConditionTrue)
 			newVolume(t, c, ns, "restore", func(volume *storagev1.Volume) {
 				volume.Spec.Source = &storagev1.VolumeDataSource{SnapshotRef: snapshot.Name}
-				volume.Spec.StorageClass = tc.name + "-class"
+				volume.Spec.Type = tc.name
 			})
 			reconcileVolume(t, c, ns, "restore")
 			clone := requirePresent(t, c, dataVolumeGVK, ns, "restore")
 			input, _, _ := unstructured.NestedStringMap(clone.Object, "spec", "source", "snapshot")
 			size, _, _ := unstructured.NestedString(clone.Object, "spec", "storage", "resources", "requests", "storage")
 			class, _, _ := unstructured.NestedString(clone.Object, "spec", "storage", "storageClassName")
-			if !reflect.DeepEqual(input, map[string]string{"name": snapshot.Name, "namespace": ns}) || size != "10Gi" || class != tc.name+"-class" {
+			if !reflect.DeepEqual(input, map[string]string{"name": snapshot.Name, "namespace": ns}) || size != "10Gi" || class != "vt-"+tc.name {
 				t.Fatalf("restore specification %+v", clone.Object["spec"])
 			}
 			if tc.name == "static" {

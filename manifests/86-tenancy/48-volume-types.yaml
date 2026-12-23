@@ -1,0 +1,60 @@
+# The operator seeds the type block, and a disk that names no type gets it
+# unless an administrator sets another default.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-volume-type-block
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicy
+    bedrock.cloudyfolks.io/name: bedrock-volume-type-block
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [storage.cloudyfolks.io]
+        apiVersions: [v1alpha1]
+        operations: [DELETE]
+        resources: [volumetypes]
+  validations:
+    - expression: "oldObject.metadata.name != 'block'"
+      message: "the volume type block cannot be deleted"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-volume-type-block
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicyBinding
+    bedrock.cloudyfolks.io/name: bedrock-volume-type-block
+spec:
+  policyName: bedrock-volume-type-block
+  validationActions: [Deny]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: bedrock-volume-type-reader
+  labels:
+    bedrock.cloudyfolks.io/kind: ClusterRole
+    bedrock.cloudyfolks.io/name: bedrock-volume-type-reader
+rules:
+  - apiGroups: [storage.cloudyfolks.io]
+    resources: [volumetypes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: bedrock-volume-type-reader
+  labels:
+    bedrock.cloudyfolks.io/kind: ClusterRoleBinding
+    bedrock.cloudyfolks.io/name: bedrock-volume-type-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: bedrock-volume-type-reader
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:authenticated

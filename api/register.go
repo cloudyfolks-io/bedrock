@@ -80,6 +80,7 @@ var resources = map[string]schema.GroupVersion{
 	"virtualmachines":        computev1.GroupVersion,
 	"volumes":                storagev1.GroupVersion,
 	"volumesnapshots":        storagev1.GroupVersion,
+	"volumetypes":            storagev1.GroupVersion,
 }
 
 var kinds = func() *runtime.Scheme {

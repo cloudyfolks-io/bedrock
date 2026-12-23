@@ -58,13 +58,18 @@ spec:
         object.spec.?volumes.orValue(object.spec.?template.?spec.?volumes.orValue(object.spec.?jobTemplate.?spec.?template.?spec.?volumes.orValue([])))
         .filter(v, has(v.ephemeral)).map(v, v.ephemeral.volumeClaimTemplate) +
         object.spec.?volumeClaimTemplates.orValue([])
+    # A Volume or a root disk names a VolumeType, which stands for the class block or vt-<type>.
+    - name: typed
+      expression: >-
+        [object.spec.?type.orValue(''), object.spec.?rootDisk.?type.orValue('')].filter(t, t != '')
+        .map(t, t == 'block' ? t : 'vt-' + t)
     # The beta annotation names a class too, and it wins over storageClassName.
     - name: named
       expression: >-
         variables.claims.filter(c, c.?spec.?storageClassName.hasValue()).map(c, c.spec.storageClassName) +
         variables.claims.filter(c, c.?metadata.?annotations[?'volume.beta.kubernetes.io/storage-class'].hasValue())
         .map(c, c.metadata.annotations['volume.beta.kubernetes.io/storage-class']) +
-        [object.spec.?storageClass.orValue(''), object.spec.?rootDisk.?storageClass.orValue('')].filter(c, c != '')
+        variables.typed
     - name: claimsBefore
       expression: >-
         request.operation != 'UPDATE' ? [] :
@@ -80,12 +85,16 @@ spec:
         variables.claimsBefore.filter(c, c.?spec.?storageClassName.hasValue()).map(c, c.spec.storageClassName) +
         variables.claimsBefore.filter(c, c.?metadata.?annotations[?'volume.beta.kubernetes.io/storage-class'].hasValue())
         .map(c, c.metadata.annotations['volume.beta.kubernetes.io/storage-class']) +
-        [oldObject.spec.?storageClass.orValue(''), oldObject.spec.?rootDisk.?storageClass.orValue('')].filter(c, c != '')
+        [oldObject.spec.?type.orValue(''), oldObject.spec.?rootDisk.?type.orValue('')].filter(t, t != '')
+        .map(t, t == 'block' ? t : 'vt-' + t)
     - name: refused
       expression: "variables.named.filter(c, !(c in variables.open) && !(c in variables.namedBefore))"
   validations:
     - expression: "size(variables.refused) == 0"
       messageExpression: >-
+        variables.refused[0] in variables.typed ?
+        'volume type "' + (variables.refused[0] == 'block' ? 'block' : variables.refused[0].substring(3)) +
+        '" is not open to projects: an administrator opens it with the label storage.bedrock.cloudyfolks.io/open-to-tenants=true on the StorageClass ' + variables.refused[0] :
         'storage class "' + variables.refused[0] + '" is not open to projects: use ' +
         (size(variables.open) > 0 ? variables.open.join(', ') : 'no name') +
         ' or leave it empty for the default class; an administrator opens a class with the label storage.bedrock.cloudyfolks.io/open-to-tenants=true'

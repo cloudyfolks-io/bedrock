@@ -24,6 +24,7 @@ const (
 	ExcludeFromBackup     = "velero.io/exclude-from-backup"
 	MetadataBackupLabel   = "velero.kubevirt.io/metadataBackup"
 	VMSnapshotAnnotation  = "bedrock.cloudyfolks.io/virtual-machine"
+	VolumeTypesAnnotation = "bedrock.cloudyfolks.io/volume-types"
 	BackupFinalizer       = "bedrock.cloudyfolks.io/backup"
 	RestoreFinalizer      = "bedrock.cloudyfolks.io/restore"
 	MinScheduleInterval   = time.Hour

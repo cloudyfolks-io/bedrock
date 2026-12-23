@@ -1115,6 +1115,8 @@ rules:
   - volumes/status
   - volumesnapshots
   - volumesnapshots/status
+  - volumetypes
+  - volumetypes/status
   verbs:
   - create
   - delete
@@ -1131,6 +1133,17 @@ rules:
   - volumesnapshots/finalizers
   verbs:
   - update
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - storageclasses
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - storage.k8s.io
   resources:
@@ -1375,6 +1388,7 @@ rules:
   resources:
   - namespaces
   - persistentvolumeclaims
+  - persistentvolumes
   verbs:
   - get
   - list
