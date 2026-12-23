@@ -37,6 +37,7 @@ func ValidateVirtualMachine(vm computev1.VirtualMachine) []Issue {
 	issues = append(issues, rootDiskIssues(vm.Spec.RootDisk)...)
 	issues = append(issues, diskIssues(vm.Spec.Disks)...)
 	issues = append(issues, cdromIssues(vm.Spec.CDROMs)...)
+	issues = append(issues, shareIssues(vm.Spec)...)
 	issues = append(issues, networkIssues(vm.Spec.Networks)...)
 	issues = append(issues, cloudInitIssues(vm.Spec.CloudInit)...)
 	issues = append(issues, keyIssues(vm.Spec.SSHKeys)...)
