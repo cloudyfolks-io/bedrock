@@ -174,6 +174,7 @@ func withDadehatDifferences(objects []*unstructured.Unstructured) []*unstructure
 		}
 		obj.SetAPIVersion("ps.percona.com/v1alpha1")
 		obj.SetFinalizers(nil)
+		unstructured.RemoveNestedField(obj.Object, "spec", "mysql", "autoRecovery")
 		unstructured.RemoveNestedField(obj.Object, "spec", "proxy", "router")
 		unstructured.RemoveNestedField(obj.Object, "spec", "proxy", "haproxy", "labels")
 		unstructured.RemoveNestedField(obj.Object, "spec", "backup", "resources")
@@ -206,6 +207,7 @@ func TestRenderClusterRules(t *testing.T) {
 	raw, _ := json.Marshal(cluster)
 	text := string(raw)
 	for _, want := range []string{
+		`"autoRecovery":true`,
 		`"clusterType":"group-replication"`, `"unsafeFlags":{"mysqlSize":true,"proxy":true}`, `partial_revokes=ON`,
 		`"secretsName":"` + testUID + `-superuser"`, `"prefix":"` + testUID + `"`, `"storageName":"rgw"`,
 		`"schedule":"0 2 * * *"`, `"keep":7`, `"crVersion":"1.2.0"`,
