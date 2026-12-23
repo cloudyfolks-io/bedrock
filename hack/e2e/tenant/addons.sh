@@ -32,7 +32,7 @@ addons_no_legacy_runtime() {
     return
   fi
   local namespace crd versions
-  for namespace in cnpg ps-operator bedrock-dbaas bedrock-registry; do
+  for namespace in cnpg ps-operator bedrock-dbaas; do
     expect_refused NotFound kubectl get namespace "$namespace"
   done
   for crd in clusters.postgresql.cnpg.io objectstores.barmancloud.cnpg.io perconaservermysqls.ps.percona.com; do

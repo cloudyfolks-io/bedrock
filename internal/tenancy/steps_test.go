@@ -30,10 +30,13 @@ func TestQuotaStep(t *testing.T) {
 }
 
 func TestAccessStep(t *testing.T) {
-	if got := accessStep(nil); got != (Step{Ready: true, Reason: ReasonBound}) {
+	if got := accessStep(nil, nil); got != (Step{Ready: true, Reason: ReasonBound}) {
 		t.Fatalf("got %+v", got)
 	}
-	if got := accessStep(errors.New("boom")); got != (Step{Reason: ReasonApplyFailed, Message: "boom"}) {
+	if got := accessStep([]string{"dev", "ops"}, nil); got != (Step{Reason: ReasonRoleNotFound, Message: "no Ready role of this tenant is named dev, ops"}) {
+		t.Fatalf("got %+v", got)
+	}
+	if got := accessStep([]string{"dev"}, errors.New("boom")); got != (Step{Reason: ReasonApplyFailed, Message: "boom"}) {
 		t.Fatalf("got %+v", got)
 	}
 }

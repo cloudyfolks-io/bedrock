@@ -149,8 +149,9 @@ type ProjectQuota struct {
 type ProjectMember struct {
 	// The user or group.
 	Ref SubjectRef `json:"ref"`
-	// owner, editor or viewer.
-	// +kubebuilder:validation:Enum=owner;editor;viewer
+	// owner, editor, viewer or the name of a Role.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Role string `json:"role"`
 }
 

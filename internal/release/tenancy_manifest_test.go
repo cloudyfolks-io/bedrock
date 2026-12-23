@@ -3,6 +3,7 @@ package release
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var platformPlurals = []string{"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "groups", "identityproviders", "oauthclients", "refreshtokens", "sessions", "signingkeys", "users"}
+var platformPlurals = []string{"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "factorproviders", "groups", "identityproviders", "oauthclients", "refreshtokens", "sessions", "signingkeys", "users"}
 
 type roleRule struct {
 	groups, resources, names, verbs []string
@@ -235,7 +236,7 @@ func TestProjectRolesGrantNothingOnPlatformKinds(t *testing.T) {
 
 func TestProjectRolesAreLabelled(t *testing.T) {
 	objects := tenancyManifest(t, "10-project-roles.yaml")
-	if len(objects) != 3 {
+	if len(objects) != 4 {
 		t.Fatalf("objects = %d", len(objects))
 	}
 	for _, obj := range objects {
@@ -243,6 +244,13 @@ func TestProjectRolesAreLabelled(t *testing.T) {
 		if labels["bedrock.cloudyfolks.io/kind"] != "ClusterRole" || labels["bedrock.cloudyfolks.io/name"] != obj.GetName() {
 			t.Errorf("%s: labels %v", obj.GetName(), labels)
 		}
+	}
+}
+
+func TestTheProjectMemberRoleReadsOnlyTheQuota(t *testing.T) {
+	want := []roleRule{{groups: []string{""}, resources: []string{"resourcequotas"}, names: []string{}, verbs: []string{"get", "list", "watch"}}}
+	if got := projectRoles(t)["bedrock-project-member"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("rules = %+v", got)
 	}
 }
 

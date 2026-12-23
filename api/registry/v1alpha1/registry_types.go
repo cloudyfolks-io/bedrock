@@ -54,12 +54,7 @@ type RegistryWebhook struct {
 }
 
 // The settings of a container registry.
-// +kubebuilder:validation:XValidation:rule="has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name == oldSelf.name)",message="name is immutable"
 type RegistryProjectSpec struct {
-	// The name of the registry project. Empty means a generated name.
-	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$`
-	// +optional
-	Name string `json:"name,omitempty"`
 	// The storage limit in GB.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
@@ -81,15 +76,9 @@ type RegistryStatus struct {
 	// The host name of the registry.
 	// +optional
 	Host string `json:"host,omitempty"`
-	// The project path of the images on the host.
+	// The path of the images on the host.
 	// +optional
-	ProjectName string `json:"projectName,omitempty"`
-	// When the operator reserved the project name.
-	// +optional
-	ProjectMarkedAt *metav1.Time `json:"projectMarkedAt,omitempty"`
-	// The ID of the project in the registry server.
-	// +optional
-	ProjectID int64 `json:"projectID,omitempty"`
+	Path string `json:"path,omitempty"`
 	// The storage in use.
 	// +optional
 	UsedBytes int64 `json:"usedBytes,omitempty"`
@@ -99,9 +88,6 @@ type RegistryStatus struct {
 	// The number of repositories.
 	// +optional
 	RepositoryCount int64 `json:"repositoryCount,omitempty"`
-	// Whether the retention rules are in force.
-	// +optional
-	RetentionApplied bool `json:"retentionApplied,omitempty"`
 }
 
 // A private container registry of a project.
@@ -109,7 +95,7 @@ type RegistryStatus struct {
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.status.host`
-// +kubebuilder:printcolumn:name="Project",type=string,JSONPath=`.status.projectName`
+// +kubebuilder:printcolumn:name="Path",type=string,JSONPath=`.status.path`
 // +kubebuilder:printcolumn:name="Used",type=integer,JSONPath=`.status.usedBytes`
 // +kubebuilder:printcolumn:name="Repositories",type=integer,JSONPath=`.status.repositoryCount`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
@@ -144,11 +130,6 @@ type RegistryCredentialSpec struct {
 	// pull, pushPull or manage.
 	// +kubebuilder:validation:Enum=pull;pushPull;manage
 	Permission string `json:"permission"`
-	// The name of the robot account. Empty means a generated name.
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]+([._-][a-z0-9]+)*$`
-	// +kubebuilder:validation:MaxLength=100
-	// +optional
-	RobotName string `json:"robotName,omitempty"`
 }
 
 // The observed state of the registry login.
@@ -160,15 +141,6 @@ type RegistryCredentialStatus struct {
 	// The user name for docker login.
 	// +optional
 	Username string `json:"username,omitempty"`
-	// The robot account in the registry server.
-	// +optional
-	RobotName string `json:"robotName,omitempty"`
-	// When the operator reserved the robot name.
-	// +optional
-	RobotMarkedAt *metav1.Time `json:"robotMarkedAt,omitempty"`
-	// The ID of the robot account.
-	// +optional
-	RobotID int64 `json:"robotID,omitempty"`
 	// The last password reset request that was handled.
 	// +optional
 	SecretReset string `json:"secretReset,omitempty"`

@@ -62,7 +62,7 @@ const L = {
   owners: msg({ id: "col.owners", message: "Owners" }),
   permission: msg({ id: "col.permission", message: "Permission" }),
   policy: msg({ id: "col.policy", message: "On delete" }),
-  project: msg({ id: "detail.field.projectName", message: "Project name" }),
+  path: msg({ id: "detail.field.path", message: "Path" }),
   providerNetwork: msg({ id: "col.providerNetwork", message: "Provider network" }),
   quota: msg({ id: "col.quota", message: "Quota" }),
   records: msg({ id: "col.records", message: "Records" }),
@@ -309,8 +309,8 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
         gi(L.minStorage, "spec.minStorageGi"), gi(L.maxStorage, "spec.maxStorageGi"), fact(L.highAvailability, valueAt(obj, "spec.highAvailability") === true),
         fact(L.enabled, valueAt(obj, "spec.enabled") === true)];
     case "registries":
-      return [field(L.host, "status.host", copy), fact(L.project, text(obj, "status.projectName") || text(obj, "spec.name"), copy),
-        bytes(L.usage, "status.usedBytes"), valueAt(obj, "spec.quotaGB") === 0 ? fact(L.quota, L.unlimited) : gi(L.quota, "spec.quotaGB"),
+      return [field(L.host, "status.host", copy), field(L.path, "status.path", copy),
+        bytes(L.usage, "status.usedBytes"), valueAt(obj, "spec.quotaGB") === undefined ? fact(L.quota, L.unlimited) : gi(L.quota, "spec.quotaGB"),
         field(L.repositories, "status.repositoryCount")];
     case "registrycredentials":
       return [ref(L.registry, "spec.registryRef.name", "registries"), field(L.username, "status.username", copy), field(L.permission, "spec.permission")];

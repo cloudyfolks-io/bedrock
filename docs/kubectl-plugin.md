@@ -52,6 +52,10 @@ viewer connects, other users of your machine can connect instead.
 Both commands work with the roles `editor` and `owner` of the project,
 not with `viewer`. The VM must be running.
 
+An open console, SSH connection or port forward ends within about a minute
+when you lose the role, your user is disabled or your API token is revoked.
+The command then prints `access ended`.
+
 The consoles go through the Bedrock proxy at `https://api.<platform.host>`
 on port 443. `kubectl` itself uses port 6443. Your kubeconfig must name
 `api.<platform.host>` and sign in with a token: a client certificate does
@@ -140,9 +144,8 @@ Add the name of the group to `spec.networks[0].securityGroups` of the VM.
 
 The connection reaches the VM on its first network. Each replica of the
 proxy allows a user 8 open connections. A connection ends after 12 hours,
-or when your machine is silent for 60 seconds. The proxy checks your right
-every 30 seconds: a connection also ends when you leave the project or lose
-the role, or when your account is disabled. An idle connection stays open,
+or when your machine is silent for 60 seconds. It also ends when you lose
+your access, as above. An idle connection stays open,
 and so does one whose output you pause. A program that closes only its
 sending side, such as `nc -N`, still gets the answer. `docs/compute.md`
 describes how the platform carries the connection and what it records.

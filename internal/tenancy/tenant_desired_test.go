@@ -109,7 +109,7 @@ func TestDefaultNetworkOfPicksTheNetworkWithTheTenantName(t *testing.T) {
 }
 
 func TestOwnerRoleRules(t *testing.T) {
-	got := OwnerRole(acmeTenant(), []string{"web", "data"}, []string{"acme-lab", "acme"})
+	got := OwnerRole(acmeTenant(), []string{"web", "data"}, []string{"acme-lab", "acme"}, []string{"auditor", "acme-dev"})
 	if got.Kind != "ClusterRole" || got.Name != "tenant:acme:owner" || !reflect.DeepEqual(got.Labels, commonv1.TenantLabels("Tenant", "acme", "acme", "")) {
 		t.Fatalf("got %+v", got.ObjectMeta)
 	}
@@ -118,8 +118,10 @@ func TestOwnerRoleRules(t *testing.T) {
 		{APIGroups: iam, Resources: []string{"tenants"}, ResourceNames: []string{"acme"}, Verbs: []string{"get", "list", "watch", "manage"}},
 		{APIGroups: iam, Resources: []string{"projects"}, Verbs: []string{"create", "update", "patch", "delete"}},
 		{APIGroups: network, Resources: []string{"networks"}, Verbs: []string{"create", "update", "patch", "delete"}},
+		{APIGroups: iam, Resources: []string{"roles"}, Verbs: []string{"create", "update", "patch", "delete"}},
 		{APIGroups: iam, Resources: []string{"projects"}, ResourceNames: []string{"data", "web"}, Verbs: []string{"get", "list", "watch"}},
 		{APIGroups: network, Resources: []string{"networks"}, ResourceNames: []string{"acme", "acme-lab"}, Verbs: []string{"get", "list", "watch"}},
+		{APIGroups: iam, Resources: []string{"roles"}, ResourceNames: []string{"acme-dev", "auditor"}, Verbs: []string{"get", "list", "watch"}},
 	}
 	if !reflect.DeepEqual(got.Rules, want) {
 		t.Fatalf("rules = %+v", got.Rules)
@@ -127,8 +129,8 @@ func TestOwnerRoleRules(t *testing.T) {
 }
 
 func TestOwnerRoleOmitsEmptyNameRules(t *testing.T) {
-	got := OwnerRole(acmeTenant(), nil, nil)
-	if len(got.Rules) != 3 {
+	got := OwnerRole(acmeTenant(), nil, nil, nil)
+	if len(got.Rules) != 4 {
 		t.Fatalf("rules = %+v", got.Rules)
 	}
 	for _, rule := range got.Rules {
@@ -248,12 +250,12 @@ type errTest string
 func (e errTest) Error() string { return string(e) }
 
 func TestOwnerRoleTouchesNoPlatformKinds(t *testing.T) {
-	role := OwnerRole(acmeTenant(), []string{"web"}, []string{"acme"})
-	forbiddenResources := []string{"namespaces", "roles", "rolebindings", "clusterroles", "clusterrolebindings", "secrets"}
+	role := OwnerRole(acmeTenant(), []string{"web"}, []string{"acme"}, []string{"auditor"})
+	forbiddenResources := []string{"namespaces", "rolebindings", "clusterroles", "clusterrolebindings", "secrets"}
 	forbiddenVerbs := []string{"bind", "escalate", "impersonate", "*"}
 	for _, rule := range role.Rules {
 		for _, resource := range rule.Resources {
-			if slices.Contains(forbiddenResources, resource) {
+			if slices.Contains(forbiddenResources, resource) || (resource == "roles" && !slices.Equal(rule.APIGroups, []string{iamv1.GroupVersion.Group})) {
 				t.Fatalf("rule %+v touches %s", rule, resource)
 			}
 		}

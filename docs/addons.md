@@ -2,14 +2,14 @@
 
 An addon is an optional part of Bedrock. An admin turns an addon on or off
 with an `Addon` object. This page describes the core addons `kata`, `loki`,
-`clusters` and `descheduler`, the API server audit log, monitoring and metering.
-Core releases exclude managed databases and Harbor. The sections for `cnpg`,
-`percona-ps` and the Harbor `registry` addon apply only to legacy releases.
+`clusters`, `descheduler` and `registry`, the API server audit log, monitoring and metering.
+Core releases exclude managed databases. The sections for `cnpg` and
+`percona-ps` apply only to legacy releases.
 
 ## Addons
 
 The `Addon` kind has no namespace. The name of the object is the name of
-the addon. The core release provides `kata`, `loki`, `clusters` and `descheduler`.
+the addon. The core release provides `kata`, `loki`, `clusters`, `descheduler` and `registry`.
 
 List the addons:
 
@@ -29,13 +29,13 @@ Turn an addon off:
 kubectl patch addon loki --type merge -p '{"spec":{"enabled":false}}'
 ```
 
-The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled` and `descheduler.enabled` set the first state of the
+The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled`, `descheduler.enabled` and `registry.enabled` set the first state of the
 `Addon` objects when Bedrock creates them. After that, only the `Addon`
 object counts. A change of the Setting does not change a live addon.
 Bedrock never changes `spec.enabled` by itself.
 
 Bedrock applies the addon objects in a namespace. `kata` and `descheduler` use
-`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. Bedrock records the objects of
+`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. Bedrock records the objects of
 each addon in the ConfigMap `bedrock-system/bedrock-addon-<name>-inventory`.
 Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
@@ -44,7 +44,7 @@ Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 The addons `kata`, `loki`, `clusters` and `descheduler` have versions. A
 version is the minor line of the upstream release, for example `3.7` for
 Loki 3.7. Patch releases arrive with the Bedrock release. The addon
-`registry-native` and the legacy addons have no versions.
+`registry` and the legacy addons have no versions.
 
 A release carries one version of each of these addons:
 
@@ -239,113 +239,23 @@ kubectl patch addon cnpg --type merge -p '{"spec":{"enabled":true}}'
 
 ## Registry
 
-**Legacy releases only.** The core release does not provide the Harbor `registry` addon.
+The addon `registry` installs CNCF Distribution with the Bedrock object store
+as its storage, a token service and an optional pull-through cache, in the
+namespace `bedrock-registry`. It serves the kinds `Registry` and
+`RegistryCredential`. The addon is off by default. The Setting
+`registry.enabled` sets the first state.
 
-The addon `registry` installs one shared Harbor in the namespace
-`bedrock-registry`. The kinds `Registry` and `RegistryCredential` use it.
-The addon is off by default. The Setting `registry.enabled` sets the first
-state of the `Addon` object.
+The preflight waits for the Setting `registry.host` (`HostNotSet`) and for
+cert-manager (`CertManagerNotReady`).
 
-The addon needs four things. The `Preflight` condition names each missing
-one with a reason, and Bedrock changes nothing until all four are there:
-
-- The Setting `registry.host` has a DNS name (`HostNotSet`).
-- The addon `cnpg` is on (`CNPGAddonOff`).
-- The Setting `database.enabled` is `true` (`DatabaseDisabled`).
-- cert-manager is ready (`CertManagerNotReady`).
-
-Bedrock does not turn on `cnpg` or `database.enabled` for you.
-
-Turn the addon on:
-
-```
-kubectl patch setting registry.host --type merge -p '{"spec":{"value":"registry.example.com"}}'
-kubectl patch setting database.enabled --type merge -p '{"spec":{"value":"true"}}'
-kubectl patch addon cnpg --type merge -p '{"spec":{"enabled":true}}'
-kubectl patch addon registry --type merge -p '{"spec":{"enabled":true}}'
-```
-
-The chart `harbor` version 1.18.4 installs Harbor with the core, registry,
-jobservice, portal and exporter services, an internal Redis, no scanner and
-an external database. A controller of Bedrock makes the other objects in
-`bedrock-registry`:
-
-- The namespace. Turning the addon off keeps it, so no data is lost.
-- The Secrets that the chart reads: `harbor-admin`, `harbor-core-keys`,
-  `harbor-jobservice-keys`, `harbor-registry-keys`,
-  `harbor-registry-credentials` and `harbor-db-credentials`. Bedrock makes a
-  Secret only when it does not exist. A Secret that you made before stays as
-  it is.
-- The CloudNativePG cluster `harbor-db`, with the instances from
-  `registry.db-instances`. A daily backup goes to the bucket of
-  `database.backup.bucket` under the prefix `registry/`.
-- The object store user `bedrock-registry` and the bucket of
-  `registry.bucket` for the image data.
-- The certificate `harbor-token`, from the issuer `bedrock-selfsigned`.
-- A certificate and Traefik routes for `registry.host` and each name of
-  `registry.aliases`. Harbor makes the token address from one URL. Each alias
-  route rewrites the header `WWW-Authenticate` so that a client asks the
-  alias for its token.
-- A route for the Harbor portal only when `registry.admin-host` and
-  `registry.admin-allow-cidrs` are both set. Only the listed networks can
-  open it.
-
-The condition `RuntimeReady` shows the state of these objects.
-
-| Reason of `RuntimeReady` | Meaning |
-|---|---|
-| `Ready` | All objects are applied. |
-| `Held` | The Setting `registry.hold` is `true`. Bedrock made every object, and `harbor-core`, `harbor-jobservice` and `harbor-exporter` stay at zero replicas. |
-| `InvalidSettings` | A Setting of the registry has a wrong value. |
-| `StorePending` | A user of the object store is not ready yet. |
-| `BucketNotOwned` | The bucket exists and another identity owns it. Bedrock never changes the owner. An administrator links the bucket to the user `bedrock-registry` with `radosgw-admin bucket link`. |
-| `MissingCRD` | The kind of cert-manager, Traefik or CloudNativePG is not in the cluster. |
-| the reasons of `Preflight` | A prerequisite is missing. |
-
-| Setting | Default | Meaning |
-|---|---|---|
-| `registry.enabled` | `false` | First state of the addon. |
-| `registry.host` | empty | DNS name of the registry. |
-| `registry.aliases` | empty | Comma list of extra DNS names. |
-| `registry.admin-host` | empty | DNS name of the Harbor portal. |
-| `registry.admin-allow-cidrs` | empty | Networks that can open the portal. |
-| `registry.replicas` | `2` | Replicas of core, registry and jobservice (1 to 5). |
-| `registry.hold` | `false` | While `true`, core, jobservice and exporter stay at zero replicas. |
-| `registry.db-instances` | `2` | Instances of `harbor-db` (1 to 3). |
-| `registry.storage-class` | `block` | StorageClass of the database and Redis. |
-| `registry.bucket` | `bedrock-registry` | Bucket of the image data. |
-| `registry.http-proxy` | empty | Proxy for the pull-through caches. |
-| `registry.robot-prefix` | `robot$` | Prefix of each robot login. |
-| `registry.gc-cron` | `0 0 3 * * *` | Garbage collection schedule. |
-| `registry.proxy-caches` | empty | JSON list of pull-through caches. |
-| `registry.webhook-blocked-cidrs` | private, shared, link-local and loopback ranges | Networks that the jobservice cannot reach, so a webhook cannot call into the cluster. |
-| `database.enabled` | `false` | Turns on the database platform. |
-| `database.backup.bucket` | `bedrock-database-backups` | Bucket of the platform database backups. |
-
-## Native registry
-
-**Optional component.** The addon `registry-native` is not in `release/components.yaml`.
-The published release is built with `release/optional/registry-native.yaml`, so it ships the addon, off by default.
-A local `make release` without `RELEASE_OPTIONAL=release/optional/registry-native.yaml` does not have it.
-
-The addon installs CNCF Distribution with the Bedrock object store as its
-storage, a token service and an optional pull-through cache, in the namespace
-`bedrock-oci-registry`. It serves the kinds `Registry` and
-`RegistryCredential` without Harbor. The addon is off by default. The Setting
-`registry-native.enabled` sets the first state.
-
-The preflight waits for the Setting `registry-native.host` (`HostNotSet`),
-for the addon `registry` to be off (`HarborEnabled`) and for cert-manager
-(`CertManagerNotReady`).
-
-See `docs/registry-native.md` for the Settings, the logins, the seed command,
+See [Registry](registry.md) for the Settings, the logins, the seed command,
 the cache and the key rotation.
 
 ## Egress proxy
 
 Some upstream services are reachable only through an HTTP proxy.
 Bedrock does not run this proxy. It points cert-manager and CDI at the proxy that you give.
-The value has the same format as `registry.http-proxy`: an `http` or `https` URL with a host.
+The value is an `http` or `https` URL with a host.
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -357,7 +267,6 @@ With `egress.http-proxy` set, the cert-manager controller gets the variables `HT
 The CDI object gets `spec.config.importProxy` with `HTTPProxy`, `HTTPSProxy` and `noProxy`.
 Bedrock always adds the pod network, the service network, the API address, `localhost`, `127.0.0.1`, `cluster.local` and `.svc` to the no-proxy list.
 `egress.no-proxy` adds more entries, for example your own domains.
-`registry.http-proxy` stays a separate Setting.
 
 With `letsencrypt.dns01-nameservers` set, cert-manager asks only these servers for the DNS-01 self check.
 An empty value keeps the resolver of the node.

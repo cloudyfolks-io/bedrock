@@ -44,6 +44,8 @@ const (
 	ReasonQuotaRequired        = "QuotaRequired"
 	ReasonPending              = "Pending"
 	ReasonSettingInvalid       = "SettingInvalid"
+	ReasonRuleNotAllowed       = "RuleNotAllowed"
+	ReasonRoleNotFound         = "RoleNotFound"
 )
 
 func withCondition(conditions []metav1.Condition, next metav1.Condition) []metav1.Condition {
@@ -55,6 +57,7 @@ func withCondition(conditions []metav1.Condition, next metav1.Condition) []metav
 const (
 	ReasonWaitingForProjects   = "WaitingForProjects"
 	ReasonWaitingForNamespaces = "WaitingForNamespaces"
+	ReasonWaitingForRoles      = "WaitingForRoles"
 	ReasonSettled              = "Settled"
 	ReasonHealthy              = "Healthy"
 )

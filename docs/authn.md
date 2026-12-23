@@ -382,6 +382,22 @@ invites, and approvals before accepting traffic.
 Do not enable this feature for real administrators until enrollment and
 approval pass end-to-end with the intended mobile release and a real card.
 
+## Sign-in cookies
+
+The sign-in pages on `sso.<platform.host>` use three cookies.
+`__Host-bedrock_login` binds an open sign-in to one browser.
+`__Host-bedrock_upstream` lives during a sign-in at an OIDC provider.
+`__Host-bedrock_session` holds the login session.
+Each cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, and has no `Domain`.
+
+Other hostnames next to `sso.<platform.host>` can run applications.
+Because of the `__Host-` prefix, a browser does not accept one of these
+cookies from another hostname. A browser names such a request
+`Sec-Fetch-Site: same-site`. `bedrock-authn` refuses a login or account
+request that changes state when this header is `same-site` or
+`cross-site`. A link or a redirect from another hostname to a sign-in
+page or to the callback of an OIDC provider still works.
+
 ## Network exposure
 
 The `bedrock-authn` pods carry a `NetworkPolicy`. This policy allows
@@ -423,8 +439,8 @@ signature and expiry. It never reads the `User` object to check
 
 kube-apiserver checks a token only when a request starts. A watch, a
 `kubectl exec`, a port forward or a log stream that is already open
-goes on until it ends. The [proxy](proxy.md) closes the streams of a
-panel session.
+goes on until it ends. The [proxy](proxy.md#open-connections) does close
+such connections that go through it.
 
 A password change on the account page revokes all of the user's API
 tokens, their other sessions and those sessions' refresh tokens. The browser

@@ -53,10 +53,17 @@ rules:
   - apiGroups: [iam.cloudyfolks.io]
     resources: [sessions, users]
     verbs: [get]
-  # An open port forward checks the groups of its user again.
+  # An open stream checks its API token and the groups and the identity
+  # provider of its user again.
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [apitokens]
+    verbs: [get]
   - apiGroups: [iam.cloudyfolks.io]
     resources: [groups]
     verbs: [list]
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [identityproviders]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
