@@ -23,6 +23,8 @@ func Kubeconfig(server string, ca []byte, issuer, caFile string) ([]byte, error)
 		InstallHint:     "Install the kubectl plugin of Bedrock: put kubectl-bedrock on your PATH.",
 		Args:            execArgs(issuer, caFile),
 		InteractiveMode: clientcmdapi.IfAvailableExecInteractiveMode,
+		// The CA of the API signs sso.<host> too.
+		ProvideClusterInfo: true,
 	}}
 	config.Contexts[contextName] = &clientcmdapi.Context{Cluster: contextName, AuthInfo: contextName}
 	config.CurrentContext = contextName

@@ -119,8 +119,11 @@ traffic between the hosts on the management network. The hosts use these
 ports among others: 6443 (Kubernetes API), 9443 (k0s controller join), 2380
 (etcd peers), 10250 (kubelet), UDP 6081 (Geneve between hosts), 6641 and 6642
 (OVN databases), 3300 and 6789 (Ceph monitors), 6800 to 7300 (Ceph OSDs), and
-the live-migration ports of KubeVirt. Clients need 443 and 80 on the VIP for
-the panel, sign-in and API, and 6443 for `kubectl`.
+the live-migration ports of KubeVirt. Clients need only 443 and 80 on the VIP,
+for the panel, sign-in, the API and `kubectl`. A firewall
+in front of the cluster can keep 6443 away from users. A user who reaches 6443
+passes the [proxy](proxy.md#open-connections) by, and an open `exec` or
+`logs -f` there does not end when the user loses the right.
 
 ### Host names
 
@@ -249,7 +252,9 @@ sudo bedrock init -f cluster.yaml --bundle bedrock-<version>-bundle-<arch>.tar.z
 with a kubelet, puts the VIP on the management interface, installs the
 release and waits until the Cluster reports the version. The default timeout
 is 30 minutes (`--timeout`). It prints the password of the user `admin` once:
-store it. The admin kubeconfig is `/var/lib/k0s/pki/admin.conf`.
+store it. The admin kubeconfig is `/var/lib/k0s/pki/admin.conf`. It goes to
+the API server of its host and does not pass the
+[proxy](proxy.md#kubectl-and-scripts), so it works when the proxy is down.
 
 A new cluster encrypts the OVN database connections of Fabric with TLS.
 Set `spec.network.fabric.ovnTLS: false` to keep plain TCP. See

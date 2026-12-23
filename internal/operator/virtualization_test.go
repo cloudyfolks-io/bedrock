@@ -112,7 +112,7 @@ func TestRenderVirtualizationTuning(t *testing.T) {
 	configuration := spec["configuration"].(map[string]any)
 	developer := configuration["developerConfiguration"].(map[string]any)
 	gates, _, _ := unstructured.NestedStringSlice(developer, "featureGates")
-	if developer["cpuAllocationRatio"] != int64(8) || developer["memoryOvercommit"] != int64(150) || developer["useEmulation"] != false || !slices.Equal(gates, []string{"CPUManager", "HostDevices"}) {
+	if developer["cpuAllocationRatio"] != int64(8) || developer["memoryOvercommit"] != int64(150) || developer["useEmulation"] != false || !slices.Equal(gates, []string{"CPUManager", "HostDevices", "EnableVirtioFsStorageVolumes"}) {
 		t.Fatalf("developer configuration %+v", developer)
 	}
 	if got, _, _ := unstructured.NestedInt64(configuration, "migrations", "parallelMigrationsPerCluster"); got != 3 {

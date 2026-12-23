@@ -158,12 +158,12 @@ func clusterAPI(t *testing.T, e env) apiServer {
 	if err := json.Unmarshal(body, &info); err != nil {
 		t.Fatalf("cluster info: %v: %s", err, body)
 	}
-	if info.Server != "https://api."+e.host+":6443" || info.CertificateAuthority == "" {
-		t.Fatalf("cluster info: server %q with a %d byte CA, want https://api.%s:6443 with a CA", info.Server, len(info.CertificateAuthority), e.host)
+	if info.Server != "https://api."+e.host || info.CertificateAuthority == "" {
+		t.Fatalf("cluster info: server %q with a %d byte CA, want https://api.%s with the platform CA", info.Server, len(info.CertificateAuthority), e.host)
 	}
 	caFile := filepath.Join(t.TempDir(), "kube-ca.crt")
 	if err := os.WriteFile(caFile, []byte(info.CertificateAuthority), 0o600); err != nil {
-		t.Fatalf("write cluster CA: %v", err)
+		t.Fatalf("write the CA of the API: %v", err)
 	}
 	return apiServer{server: info.Server, caFile: caFile}
 }
@@ -544,6 +544,20 @@ func testDeviceFlowAndKubeconfig(t *testing.T, e env, state totpState) totpState
 	}
 	if !slices.Contains(whoami.Status.UserInfo.Groups, "bedrock:bedrock-admins") {
 		t.Fatalf("device flow kubeconfig: whoami groups = %v, want bedrock:bedrock-admins", whoami.Status.UserInfo.Groups)
+	}
+	// Streams go through Traefik and the proxy to a kubelet, also with the
+	// kubeconfig of the panel, which names no CA file.
+	status, body := c.roundTrip(t, jsonRequest(t, http.MethodGet, "https://api."+e.host+"/kubeconfig", "", nil))
+	if status != http.StatusOK {
+		t.Fatalf("download the kubeconfig: status %d: %s", status, body)
+	}
+	downloaded := filepath.Join(t.TempDir(), "downloaded")
+	if err := os.WriteFile(downloaded, body, 0o600); err != nil {
+		t.Fatalf("write the downloaded kubeconfig: %v", err)
+	}
+	kubectlWithKubeconfig(t, e, downloaded, "logs", "-n", "authn-e2e", "deploy/openldap", "--tail=1")
+	if out := kubectlWithKubeconfig(t, e, downloaded, "exec", "-n", "authn-e2e", "deploy/openldap", "--", "echo", "through the proxy"); !strings.Contains(out, "through the proxy") {
+		t.Fatalf("kubectl exec through the proxy printed %q", out)
 	}
 	return next
 }

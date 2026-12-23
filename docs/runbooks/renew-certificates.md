@@ -391,7 +391,9 @@ cmctl renew --all -A
 `cmctl renew` makes cert-manager issue the platform certificates again, so
 their Secrets carry the renewed CA in `ca.crt`. Give the renewed CA to the
 external clients that trust the old one (browsers with the platform CA,
-database clients) before the old one expires.
+database clients) before the old one expires. In the `SelfSigned` mode, each
+kubeconfig for `api.<host>` carries this CA too: users download their
+kubeconfig again, and tools with an API token get the renewed CA.
 
 ## fabric-tls
 

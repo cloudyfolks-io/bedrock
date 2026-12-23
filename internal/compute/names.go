@@ -63,6 +63,8 @@ const (
 	ReasonExpansionUnsupported   = "ExpansionNotSupported"
 	ReasonInUse                  = "InUse"
 	ReasonNoSnapshotClass        = "NoSnapshotClass"
+	ReasonShareNotFound          = "ShareNotFound"
+	ReasonShareNotReady          = "ShareNotReady"
 )
 
 func RootClaimName(vm string) string {

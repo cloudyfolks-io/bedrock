@@ -25,7 +25,7 @@ func APIPassThrough(u *Upstream) http.Handler {
 func passThrough(u *Upstream, strip func(http.Header)) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Rewrite:        rewriteRequest(u, strip),
-		Transport:      u.transport,
+		Transport:      u.passing(),
 		FlushInterval:  -1,
 		ModifyResponse: sanitizeResponse,
 		ErrorLog:       log.New(io.Discard, "", 0),

@@ -1268,6 +1268,29 @@ spec:
                     description: The labels that the host must have.
                     type: object
                 type: object
+              shares:
+                description: |-
+                  The file shares that the guest mounts over virtiofs. A change applies at
+                  the next start of the VM.
+                items:
+                  description: A file share that a VM mounts over virtiofs.
+                  properties:
+                    shareRef:
+                      description: The name of the FileShare. It is also the virtiofs
+                        tag in the guest.
+                      maxLength: 36
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - shareRef
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: a file share can be listed once
+                  rule: self.all(a, self.exists_one(b, b.shareRef == a.shareRef))
               sshKeys:
                 description: The names of the SSHKeys that the guest accepts.
                 items:

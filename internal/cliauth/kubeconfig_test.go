@@ -13,7 +13,7 @@ import (
 )
 
 func TestKubeconfigGolden(t *testing.T) {
-	data, err := Kubeconfig("https://api.example.com:6443", []byte("-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n"), "https://sso.example.com", "")
+	data, err := Kubeconfig("https://api.example.com", []byte("-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n"), "https://sso.example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestKubeconfigGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	cluster, ok := config.Clusters["bedrock"]
-	if !ok || cluster.Server != "https://api.example.com:6443" || len(cluster.CertificateAuthorityData) == 0 {
+	if !ok || cluster.Server != "https://api.example.com" || len(cluster.CertificateAuthorityData) == 0 {
 		t.Fatalf("cluster %+v", cluster)
 	}
 	authInfo, ok := config.AuthInfos["bedrock"]
@@ -44,7 +44,7 @@ func TestKubeconfigGolden(t *testing.T) {
 }
 
 func TestKubeconfigCarriesTheCAFile(t *testing.T) {
-	data, err := Kubeconfig("https://api.example.com:6443", nil, "https://sso.example.com", "/etc/bedrock/ca.crt")
+	data, err := Kubeconfig("https://api.example.com", nil, "https://sso.example.com", "/etc/bedrock/ca.crt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,14 +89,14 @@ func TestClusterInfo(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]string{"server": "https://api.example.com:6443", "certificateAuthority": "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n"})
+		json.NewEncoder(w).Encode(map[string]string{"server": "https://api.example.com", "certificateAuthority": "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n"})
 	}))
 	defer ts.Close()
 	server, ca, err := ClusterInfo(context.Background(), ts.Client(), ts.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if server != "https://api.example.com:6443" || string(ca) != "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n" {
+	if server != "https://api.example.com" || string(ca) != "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n" {
 		t.Fatalf("server %q ca %q", server, ca)
 	}
 }
