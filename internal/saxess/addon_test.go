@@ -116,6 +116,7 @@ type addon struct {
 	ca      testCA
 	core    *factor.Client
 	coreDir string
+	caFile  string
 	address string
 	mobile  *httptest.Server
 }
@@ -132,11 +133,12 @@ func startAddon(t *testing.T) *addon {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.caFile = filepath.Join(serverDir, "ca.crt")
 	server := httptest.NewUnstartedServer(NewFactorHandler(a.backend, "https://saxess.example.com"))
 	// StartTLS of httptest adds a certificate of its own to a config without one.
 	server.TLS = FactorTLSConfig(
 		func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &pair, nil },
-		filepath.Join(serverDir, "ca.crt"), coreDNSName,
+		a.caFile, coreDNSName,
 	)
 	server.TLS.Certificates = []tls.Certificate{pair}
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -763,6 +765,24 @@ func TestFactorAPIRefusesOtherCertificates(t *testing.T) {
 	}
 	if status := a.status(http.MethodGet, "/v1/subjects/subject-1", ""); status != http.StatusNotFound {
 		t.Fatalf("the certificate of the core: %d", status)
+	}
+}
+
+func TestFactorAPITakesARenewedCAWithoutARestart(t *testing.T) {
+	a := startAddon(t)
+	renewed := newTestCA(t).issue(t, coreDNSName, x509.ExtKeyUsageClientAuth)
+	ca, err := os.ReadFile(filepath.Join(renewed, "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.caFile, ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := a.raw(renewed, http.MethodGet, "/v1/subjects/subject-1", ""); err != nil || status != http.StatusNotFound {
+		t.Fatalf("a certificate of the renewed CA: %d %v", status, err)
+	}
+	if status, err := a.raw(a.coreDir, http.MethodGet, "/v1/subjects/subject-1", ""); err == nil {
+		t.Fatalf("a certificate of the old CA: %d", status)
 	}
 }
 
