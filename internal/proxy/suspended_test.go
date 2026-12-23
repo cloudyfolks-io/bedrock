@@ -82,6 +82,32 @@ func TestASuspendedProjectTakesOnlyReadsOfSubresources(t *testing.T) {
 	}
 }
 
+// The answers that open connections share are too old for a new request.
+func TestANewSubresourceRequestReadsTheSuspensionAfresh(t *testing.T) {
+	subs := NewSubresources()
+	if err := subs.Register("virtualmachines", "start", (&calledHandler{}).handler(http.StatusOK)); err != nil {
+		t.Fatal(err)
+	}
+	api := newReviewAPI(t, allowAll)
+	api.username = "bedrock:alice"
+	rights := suspendedRights(t)
+	router := asCaller(SubresourceRouter(subs, api.upstream(t), rights, shareAnswers(rights, time.Hour), http.NotFoundHandler()), "caller-token")
+	for _, c := range []struct {
+		label string
+		want  int
+	}{{"null", http.StatusOK}, {`"true"`, http.StatusForbidden}, {"null", http.StatusOK}} {
+		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme-web"}}
+		patch := client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"`+commonv1.LabelSuspended+`":`+c.label+`}}}`))
+		if err := rights.Patch(context.Background(), namespace, patch); err != nil {
+			t.Fatal(err)
+		}
+		answer := do(router, httptest.NewRequest(http.MethodPost, "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/start", nil))
+		if answer.Code != c.want {
+			t.Errorf("label %s: %d %s", c.label, answer.Code, answer.Body.String())
+		}
+	}
+}
+
 func TestAnOpenStreamIntoASuspendedProjectEnds(t *testing.T) {
 	rights := suspendedRights(t)
 	pods := func(verb, subresource string) authorizationv1.ResourceAttributes {
