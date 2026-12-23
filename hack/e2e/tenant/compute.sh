@@ -138,6 +138,76 @@ compute_console() {
   "$test_bin" -test.count=1 -test.v -test.timeout 15m -test.run '^TestConsoleSerial$'
 }
 
+# The kubeconfig of a user of the project, which reaches the cluster and the
+# port forwards of the VMs through the Bedrock proxy.
+compute_ssh_kubeconfig() {
+  local user=$1 config=$workdir/$1.kubeconfig
+  kubectl config --kubeconfig "$config" set-cluster e2e --server "https://api.$HOST" --certificate-authority "$BEDROCK_CA" --embed-certs
+  kubectl config --kubeconfig "$config" set-credentials "$user" --token "$(cat "$TOKEN_DIR/$user")"
+  kubectl config --kubeconfig "$config" set-context e2e --cluster e2e --user "$user" --namespace "$NS"
+  kubectl config --kubeconfig "$config" use-context e2e
+}
+
+# The plugin trusts the system CAs, and here the CA of the platform.
+compute_ssh_plugin() {
+  local user=$1
+  shift
+  SSL_CERT_FILE="$BEDROCK_CA" timeout 120 "$workdir/kubectl-bedrock" --kubeconfig "$workdir/$user.kubeconfig" "$@" </dev/null
+}
+
+compute_ssh_banner() {
+  local out
+  out=$(SSL_CERT_FILE="$BEDROCK_CA" timeout 20 "$workdir/kubectl-bedrock" --kubeconfig "$workdir/dana.kubeconfig" port-forward --stdio vm1 22 </dev/null || true)
+  [[ $out == SSH-2.0-* ]]
+}
+
+# cirros reads no SSH key from a #cloud-config document, so this signs in with
+# its default password.
+compute_ssh_run() {
+  SSH_ASKPASS="$workdir/askpass" SSH_ASKPASS_REQUIRE=force compute_ssh_plugin dana ssh cirros@vm1 -n "$NS" -- -o UserKnownHostsFile="$workdir/known_hosts" -o PubkeyAuthentication=no "$@"
+}
+
+compute_ssh_audited() {
+  grep -F '"bedrock-port-forward-relay/user":"bedrock:dana"' /var/log/bedrock/audit/audit.log |
+    grep -F "\"bedrock-port-forward-relay/virtual-machine\":\"$NS/vm1\"" |
+    grep -qF '"bedrock-port-forward-relay/port":"22"'
+}
+
+compute_ssh() {
+  local out
+  install -m 0755 "${KUBECTL_BEDROCK_BIN:-dist/e2e-kubectl-bedrock}" "$workdir/kubectl-bedrock"
+  printf '#!/bin/sh\necho gocubsgo\n' >"$workdir/askpass"
+  chmod 0700 "$workdir/askpass"
+  compute_ssh_kubeconfig dana
+  compute_ssh_kubeconfig carol
+
+  # The security group of vm1 does not allow TCP 22 yet.
+  if out=$(compute_ssh_plugin dana port-forward --stdio vm1 22 2>&1); then
+    echo "a port that no security group allows opened: $out" >&2
+    return 1
+  fi
+  # A guest that does not listen yet refuses with another message.
+  expect_contains "$out" "A security group of the virtual machine must allow TCP 22" "the refusal of a closed port"
+  kubectl -n "$NS" patch securitygroups.network.cloudyfolks.io web --type json -p '[{"op":"add","path":"/spec/ingress/-","value":{"protocol":"tcp","port":22,"cidr":"0.0.0.0/0"}}]'
+  retry_until 180 compute_ssh_banner
+
+  expect_equal Linux "$(compute_ssh_run -o StrictHostKeyChecking=accept-new uname -s)" "a command over ssh"
+  # Ubuntu hashes the names in known_hosts.
+  ssh-keygen -F "vm1.$NS.bedrock" -f "$workdir/known_hosts" >/dev/null
+  expect_equal Linux "$(compute_ssh_run -o StrictHostKeyChecking=yes uname -s)" "a second ssh with the known host key"
+
+  if out=$(compute_ssh_plugin carol port-forward --stdio vm1 22 2>&1); then
+    echo "a viewer forwarded a port: $out" >&2
+    return 1
+  fi
+  expect_contains "$out" "virtualmachines/portforward" "the refusal of a viewer"
+
+  retry_until 60 compute_ssh_audited
+  expect_contains "$(kubectl -n bedrock-system logs -l app=bedrock-proxy --tail=-1 | grep -F 'port forward opened')" bedrock:dana "the proxy log"
+  wait_empty 60 -n "$NS" get pods -l bedrock.cloudyfolks.io/component=port-forward
+  kubectl -n "$NS" patch securitygroups.network.cloudyfolks.io web --type json -p '[{"op":"remove","path":"/spec/ingress/2"}]'
+}
+
 compute_guest_script() {
   cat <<'SCRIPT'
 #!/bin/sh

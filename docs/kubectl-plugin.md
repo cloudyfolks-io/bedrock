@@ -1,8 +1,8 @@
 # The kubectl plugin
 
 Users work with `kubectl`. The plugin `kubectl bedrock` adds what
-`kubectl` cannot do: sign-in, the consoles of a VM and the host
-operations.
+`kubectl` cannot do: sign-in, the consoles of a VM, SSH and TCP ports of
+a VM, and the host operations.
 
 ## Install
 
@@ -58,8 +58,94 @@ on port 443. `kubectl` itself uses port 6443. Your kubeconfig must name
 not pass the proxy. The plugin trusts the system CAs and the CA of
 `login --ca-file`.
 
-The plugin has no `ssh` command. For SSH, give the VM an ElasticIP and
-use `ssh` with its address.
+## SSH
+
+```sh
+kubectl bedrock ssh [user@]<vm> -n <namespace> [-p port] [-i key] [-- ssh args]
+```
+
+The VM needs no public address and you need no VPN. The connection goes
+through the Bedrock proxy with your sign-in and your rights in the
+project.
+
+The command runs the `ssh` of your system, so your keys, your agent and
+your `~/.ssh/config` work as always. Put other options of `ssh` and the
+remote command after `--`:
+
+```sh
+kubectl bedrock ssh ubuntu@web-1 -n web -i ~/.ssh/id_ed25519 -- -L 8080:localhost:80
+kubectl bedrock ssh ubuntu@web-1 -n web -- uptime
+```
+
+For `ssh`, the host is named `<vm>.<namespace>.bedrock`. No DNS knows the
+name, and none has to. Put the options of one VM in your `~/.ssh/config`
+under this name, such as `Host web-1.web.bedrock`. A `Host web-1` block
+does not apply.
+
+`ssh` keeps the host key of the VM in `known_hosts` under this name. The
+name stays when the address of the VM changes. After you delete a VM and
+make one with the same name, remove the old key with
+`ssh-keygen -R web-1.web.bedrock`. Two installations that have a VM of the
+same namespace and name share this entry, so `ssh` reports a changed key.
+
+The command never shares a connection with another `ssh`
+(`ControlPath=none`), so it cannot run on the VM of another installation.
+
+`scp`, `sftp`, `rsync` and editors use the same connection through your
+`~/.ssh/config`:
+
+```
+Host web-1.web.bedrock
+  User ubuntu
+  ProxyCommand kubectl bedrock port-forward --stdio -n web web-1 %p
+```
+
+Then `scp file web-1.web.bedrock:` works. Add `--context` or
+`--kubeconfig` to the `ProxyCommand` when you do not use the default.
+
+## TCP ports
+
+```sh
+kubectl bedrock port-forward <vm> [local:]remote -n <namespace>
+```
+
+The command listens on the `local` port of `127.0.0.1`. Without `local`,
+it takes the number of the remote port. `0` takes a free port. A local
+port below 1024 needs rights on your machine, so write `2222:22` rather
+than `22`. Each connection to the port opens one to the VM. The port asks
+for no password: other users of your machine can connect while the
+command runs. Ctrl-C ends it. Only TCP works.
+
+### What SSH and port forwards need
+
+- The role `editor` or `owner` of the project, not `viewer`.
+- A running VM.
+- A security group of the VM that allows the TCP port from the Subnet of
+  the VM. The default security group allows no inbound traffic.
+
+```yaml
+apiVersion: network.cloudyfolks.io/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: ssh
+  namespace: web
+spec:
+  ingress:
+    - protocol: tcp
+      port: 22
+      cidr: 10.0.0.0/24 # the CIDR of the Subnet of the VM
+```
+
+Add the name of the group to `spec.networks[0].securityGroups` of the VM.
+
+The connection reaches the VM on its first network. Each replica of the
+proxy allows a user 8 open connections. A connection ends after 12 hours,
+or when your machine is silent for 60 seconds. The proxy checks your right
+every 30 seconds: a connection also ends when you leave the project or lose
+the role, or when your account is disabled. An idle connection stays open,
+and so does one whose output you pause. A program that closes only its
+sending side, such as `nc -N`, still gets the answer. `docs/compute.md`
+describes how the platform carries the connection and what it records.
 
 ## Host operations
 

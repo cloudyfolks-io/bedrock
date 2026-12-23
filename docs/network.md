@@ -221,7 +221,8 @@ The flag accepts 576 to 9000 only.
 Only the platform may add, change or remove network selection annotations on a pod.
 The annotations are all keys with the prefix `k8s.v1.cni.cncf.io/`, `v1.multus-cni.io/` or `ovn.kubernetes.io/`, and all keys with the text `cloudyfolks.io/`.
 The admission policy `bedrock-network-attachments` refuses every other identity in a project namespace.
-The allowed identities are the service accounts `kubevirt-controller` (namespace `kubevirt`), `ovn`, `fabric-cni`, `multus`, `replicaset-controller`, `statefulset-controller` and `job-controller` (namespace `kube-system`) and `bedrock-operator` (namespace `bedrock-system`).
+The allowed identities are the service accounts `kubevirt-controller` (namespace `kubevirt`), `ovn`, `fabric-cni`, `multus`, `replicaset-controller`, `statefulset-controller` and `job-controller` (namespace `kube-system`) and `bedrock-operator` and `bedrock-proxy` (namespace `bedrock-system`).
+The proxy makes only the relay pods of port forwards (`docs/compute.md`).
 The controllers of Kubernetes create the pods of a workload.
 They copy the annotations from the pod template of the workload.
 

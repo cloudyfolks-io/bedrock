@@ -27,7 +27,7 @@ spec:
         !((has(request.userInfo.groups) && ('system:masters' in request.userInfo.groups || 'system:nodes' in request.userInfo.groups)) ||
         ['kubevirt', 'cdi', 'aaq', 'rook-ceph', 'velero'].exists(n, request.userInfo.username.startsWith('system:serviceaccount:' + n + ':')) ||
         (request.userInfo.username.startsWith('system:serviceaccount:kube-system:') && !(request.userInfo.username in ['system:serviceaccount:kube-system:replicaset-controller', 'system:serviceaccount:kube-system:statefulset-controller', 'system:serviceaccount:kube-system:daemonset-controller', 'system:serviceaccount:kube-system:job-controller'])) ||
-        request.userInfo.username in ['system:kube-scheduler', 'system:kube-controller-manager'])
+        request.userInfo.username in ['system:kube-scheduler', 'system:kube-controller-manager', 'system:serviceaccount:bedrock-system:bedrock-proxy'])
   variables:
     - name: annotations
       expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
