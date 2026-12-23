@@ -27,7 +27,7 @@ import (
 
 type LoginDeps struct {
 	Home string
-	HTTP func(caFile string) (*http.Client, error)
+	HTTP func(caFile string, ca []byte) (*http.Client, error)
 	Open func(url string) error
 	Now  func() time.Time
 	// Kubeconfig is --kubeconfig and KubeconfigEnv is $KUBECONFIG: they
@@ -83,6 +83,15 @@ func loopbackFlow(deps LoginDeps) flowFunc {
 }
 
 var errSignInExpired = errors.New("the sign-in expired and kubectl has no terminal to sign in again")
+
+// clusterCAOf returns the CA of the kubeconfig that asks for a token.
+func clusterCAOf(execInfo string) []byte {
+	var info clientauthenticationv1.ExecCredential
+	if err := json.Unmarshal([]byte(execInfo), &info); err != nil || info.Spec.Cluster == nil {
+		return nil
+	}
+	return info.Spec.Cluster.CertificateAuthorityData
+}
 
 // interactive is false when kubectl says that nobody can answer a sign-in.
 func interactive(execInfo string) bool {
@@ -298,7 +307,11 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 		fmt.Fprintln(stderr, "--server is required")
 		return 2
 	}
-	client, err := deps.HTTP(*caFile)
+	var clusterCA []byte
+	if *execCredential {
+		clusterCA = clusterCAOf(deps.ExecInfo)
+	}
+	client, err := deps.HTTP(*caFile, clusterCA)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -366,22 +379,41 @@ func subjectOf(idToken string) string {
 	return claims.Subject
 }
 
-func httpClientWithCA(caFile string) (*http.Client, error) {
-	if caFile == "" {
-		return http.DefaultClient, nil
-	}
-	pem, err := os.ReadFile(caFile)
+func httpClientWithCA(caFile string, ca []byte) (*http.Client, error) {
+	config, err := trust(caFile, ca)
 	if err != nil {
 		return nil, err
+	}
+	if config.RootCAs == nil {
+		return http.DefaultClient, nil
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSClientConfig = config
+	return &http.Client{Transport: transport}, nil
+}
+
+// trust adds the CA of the file and the CA ca to the system CAs.
+func trust(caFile string, ca []byte) (*tls.Config, error) {
+	if caFile == "" && len(ca) == 0 {
+		return &tls.Config{}, nil
 	}
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
 	}
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("no certificates found in %s", caFile)
+	if len(ca) > 0 && !pool.AppendCertsFromPEM(ca) {
+		return nil, errors.New("no certificates found in the CA of the kubeconfig")
 	}
-	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}, nil
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, err
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("no certificates found in %s", caFile)
+		}
+	}
+	return &tls.Config{RootCAs: pool}, nil
 }
 
 // openURL hands a URL to the handler of the desktop.

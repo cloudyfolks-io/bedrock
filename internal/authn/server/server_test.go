@@ -250,14 +250,22 @@ func TestClusterInfoEndpoint(t *testing.T) {
 	seedCluster(t, c)
 	server := newTestServer(t, cfg, time.Now)
 	info := readJSON[map[string]string](t, request(t, server.Client(), server, http.MethodGet, "sso."+testHost, "/api/v1/cluster", nil, nil), http.StatusOK)
-	if !reflect.DeepEqual(info, map[string]string{"server": "https://api.example.test:6443", "certificateAuthority": testCA}) {
+	if !reflect.DeepEqual(info, map[string]string{"server": "https://api.example.test", "certificateAuthority": testCA}) {
 		t.Fatalf("cluster info %v", info)
 	}
-	if err := c.Delete(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: release.SystemNamespace}}); err != nil {
+	public := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-platform-ca", Namespace: release.SystemNamespace}, Data: map[string]string{"ca.crt": ""}}
+	if err := c.Update(context.Background(), public); err != nil {
+		t.Fatal(err)
+	}
+	info = readJSON[map[string]string](t, request(t, server.Client(), server, http.MethodGet, "sso."+testHost, "/api/v1/cluster", nil, nil), http.StatusOK)
+	if info["certificateAuthority"] != "" {
+		t.Fatalf("a public certificate: %v", info)
+	}
+	if err := c.Delete(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-platform-ca", Namespace: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
 	missing := request(t, server.Client(), server, http.MethodGet, "sso."+testHost, "/api/v1/cluster", nil, nil)
-	if code := readJSON[map[string]string](t, missing, http.StatusServiceUnavailable)["error"]; code != "cluster_ca_unavailable" {
+	if code := readJSON[map[string]string](t, missing, http.StatusServiceUnavailable)["error"]; code != "platform_ca_unavailable" {
 		t.Fatalf("missing CA: %q", code)
 	}
 }
@@ -409,7 +417,7 @@ func TestServerLogsNoSecrets(t *testing.T) {
 	if code := readJSON[map[string]string](t, failed, http.StatusInternalServerError)["error"]; code != "internal" {
 		t.Fatalf("a login without its client: %q", code)
 	}
-	if err := c.Delete(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: release.SystemNamespace}}); err != nil {
+	if err := c.Delete(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-platform-ca", Namespace: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
 	request(t, browser, server, http.MethodGet, host, "/api/v1/cluster", nil, nil)
@@ -419,7 +427,7 @@ func TestServerLogsNoSecrets(t *testing.T) {
 			t.Fatalf("secret %d reached the log", index)
 		}
 	}
-	for _, cause := range []string{"login request failed", "cluster_ca_unavailable"} {
+	for _, cause := range []string{"login request failed", "platform_ca_unavailable"} {
 		if !strings.Contains(written, cause) {
 			t.Fatalf("the log misses %q: %s", cause, written)
 		}

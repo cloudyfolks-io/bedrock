@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -71,12 +70,9 @@ const (
 	startsPerMinute   = 600
 	lookupsPerMinute  = 600
 	upstreamTimeout   = 15 * time.Second
-	clusterCAConfig   = "kube-root-ca.crt"
-	apiServerPort     = "6443"
+	platformCAConfig  = "bedrock-platform-ca"
 	crossSite         = "cross-site"
 )
-
-var errCAMissing = errors.New("the cluster CA bundle is empty")
 
 type Config struct {
 	RestConfig     *rest.Config
@@ -202,16 +198,13 @@ func ClusterHandler(reader client.Reader, host func(context.Context) (string, er
 			return
 		}
 		var ca corev1.ConfigMap
-		if err := reader.Get(r.Context(), client.ObjectKey{Namespace: release.SystemNamespace, Name: clusterCAConfig}, &ca); err != nil {
-			unavailable(w, r, "cluster_ca_unavailable", err)
+		if err := reader.Get(r.Context(), client.ObjectKey{Namespace: release.SystemNamespace, Name: platformCAConfig}, &ca); err != nil {
+			unavailable(w, r, "platform_ca_unavailable", err)
 			return
 		}
-		if ca.Data["ca.crt"] == "" {
-			unavailable(w, r, "cluster_ca_unavailable", errCAMissing)
-			return
-		}
+		// The API name is the proxy. The CA is empty for a public certificate.
 		httpjson.Write(w, http.StatusOK, map[string]string{
-			"server":               "https://api." + current + ":" + apiServerPort,
+			"server":               "https://api." + current,
 			"certificateAuthority": ca.Data["ca.crt"],
 		})
 	})

@@ -75,7 +75,7 @@ rules:
     verbs: [create, get, list, watch, update, patch, delete]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [kube-root-ca.crt]
+    resourceNames: [bedrock-platform-ca]
     verbs: [get]
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
