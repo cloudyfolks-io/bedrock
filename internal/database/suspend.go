@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,12 +29,12 @@ type suspension struct {
 // suspensionOf is the one place that decides it. spec.suspended stays as the
 // user wrote it.
 func suspensionOf(ctx context.Context, c client.Reader, db databasev1.Database) (suspension, error) {
-	ns := &metav1.PartialObjectMetadata{}
-	ns.SetGroupVersionKind(NamespaceGVK)
-	if err := c.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); client.IgnoreNotFound(err) != nil {
+	// The typed Namespace, so that the read is as new as the watch that asked for it.
+	var ns corev1.Namespace
+	if err := c.Get(ctx, client.ObjectKey{Name: db.Namespace}, &ns); client.IgnoreNotFound(err) != nil {
 		return suspension{}, err
 	}
-	byProject := commonv1.Suspended(ns)
+	byProject := commonv1.Suspended(&ns)
 	return suspension{stopped: db.Spec.Suspended || byProject, byProject: byProject}, nil
 }
 

@@ -110,7 +110,7 @@ A database is stopped when `spec.suspended` is `true` or when its [project is su
 | Backups | The PostgreSQL schedule is suspended, the MySQL schedule skips a paused cluster, and a requested backup stays `Pending`. A PostgreSQL or MySQL backup that runs when the engine stops fails. The next schedule makes a new one. Backups and their retention stay. |
 | Volumes, Secrets, address, SecurityGroup | Stay. |
 
-While an engine waits to stop, the phase is `Suspended` and the message of `Ready` says so. A MySQL engine that never gets healthy runs on without a gate and a proxy.
+While an engine waits to stop, the phase is `Suspended` and the message of `Ready` says so. A PostgreSQL or MySQL engine that never gets healthy runs on without a gate and a proxy.
 
 A stop does not need a spec that renders: a database with a disabled area, a missing class or a refused change stops too. A stopped engine does not change. A change of the class, the version, the storage or the restart annotation starts after the resume. A new database that is already stopped is created without a running engine; a new PostgreSQL database first runs its setup or restore.
 
