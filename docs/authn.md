@@ -497,11 +497,18 @@ The answer holds an `access_token` that lives 10 minutes, and no refresh
 token. Get a new token with the secret.
 
 ```sh
-kubectl --token="$token" --server=https://api.<platform.host>:6443 -n acme-web get virtualmachines
+kubectl --kubeconfig=/dev/null --token="$token" --server=https://api.<platform.host> -n acme-web get virtualmachines
 ```
 
-Do not use a kubeconfig that holds a client certificate for this call:
-the certificate wins over the token.
+This call goes through the [proxy](proxy.md#use-the-api-from-scripts), on
+port 443. When the platform has its own CA, add
+`--certificate-authority` with the CA file that `curl` uses. Do not use a
+kubeconfig that holds a client certificate: the certificate wins over the
+token.
+
+Do not use port 6443 for automation. A connection to that port does not
+pass the proxy, so an open `exec`, port forward, log stream or watch there
+does not end when the account is stopped.
 
 A wrong, short or expired secret, a disabled account and an unknown
 account get `invalid_client`. An account whose role its project does not
@@ -528,8 +535,9 @@ kubectl -n acme-web patch bsa ci --type merge -p '{"spec":{"disabled":true}}'
 A disabled or deleted account gets no new token. Its last token works at
 the API server for 10 minutes at most. The
 [proxy](proxy.md#open-connections) ends open connections of the account
-sooner. It also ends a connection when the secret of its token is removed
-or expires.
+that go through it sooner. It also ends such a connection when the secret
+of its token is removed or expires. A connection that is open on port 6443
+does not end.
 
 An account and its secrets stay when the member who made them leaves the
 project. The project owners and the tenant owners list and delete the
