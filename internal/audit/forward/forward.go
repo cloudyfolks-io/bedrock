@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -47,20 +48,27 @@ type Config struct {
 	TokenFile string
 }
 
+var (
+	errTooLarge = errors.New("the receiver refuses a body of this size")
+	errSmaller  = errors.New("the next batch is smaller")
+)
+
 type state struct {
 	position
 	LostAt int64 `json:"lostAt,omitempty"`
 }
 
 type Forwarder struct {
-	config                             Config
-	client                             *http.Client
-	state                              state
-	poll, minBackoff, maxBackoff       time.Duration
-	maxEvents, maxBytes                int
-	registry                           *prometheus.Registry
-	pending, lastSuccess, lastLoss     prometheus.Gauge
-	events, failures, skipped, batches prometheus.Counter
+	config                       Config
+	client                       *http.Client
+	state                        state
+	poll, minBackoff, maxBackoff time.Duration
+	maxEvents, maxBytes          int
+	// limit is below maxEvents while the receiver does not take full batches.
+	limit                                       int
+	registry                                    *prometheus.Registry
+	pending, lastSuccess, lastLoss              prometheus.Gauge
+	events, failures, skipped, batches, trimmed prometheus.Counter
 }
 
 func New(config Config) (*Forwarder, error) {
@@ -87,14 +95,15 @@ func New(config Config) (*Forwarder, error) {
 		maxEvents: 1000, maxBytes: 4 << 20,
 		registry:    prometheus.NewRegistry(),
 		pending:     gauge("pending_bytes", "Bytes of the audit log that the receiver has not taken."),
-		lastSuccess: gauge("last_success_timestamp_seconds", "Time of the last batch that the receiver took."),
+		lastSuccess: gauge("last_success_timestamp_seconds", "Time of the last batch that the receiver took, or of the start of the pod."),
 		lastLoss:    gauge("last_loss_timestamp_seconds", "Time when a log file rotated away before it was sent."),
 		events:      counter("events_total", "Events that the receiver took."),
 		batches:     counter("batches_total", "Batches that the receiver took."),
 		failures:    counter("failures_total", "Attempts that sent nothing."),
 		skipped:     counter("skipped_lines_total", "Lines of the log that are no event."),
+		trimmed:     counter("trimmed_events_total", "Events that were sent without requestObject and responseObject."),
 	}
-	f.registry.MustRegister(f.pending, f.lastSuccess, f.lastLoss, f.events, f.batches, f.failures, f.skipped)
+	f.registry.MustRegister(f.pending, f.lastSuccess, f.lastLoss, f.events, f.batches, f.failures, f.skipped, f.trimmed)
 	raw, err := os.ReadFile(config.StateFile)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -104,6 +113,8 @@ func New(config Config) (*Forwarder, error) {
 		f.state = state{}
 	}
 	f.lastLoss.Set(float64(f.state.LostAt))
+	// At 0 the receiver would look stalled for decades right after a start.
+	f.lastSuccess.SetToCurrentTime()
 	return f, nil
 }
 
@@ -126,6 +137,10 @@ func (f *Forwarder) Run(ctx context.Context) {
 		moved, err := f.step(ctx)
 		wait := f.poll
 		switch {
+		case errors.Is(err, errSmaller):
+			f.failures.Inc()
+			slog.Warn("forward the audit log", "error", err)
+			wait = 0
 		case err != nil:
 			f.failures.Inc()
 			slog.Warn("forward the audit log", "error", err, "retry", backoff)
@@ -156,8 +171,19 @@ func (f *Forwarder) step(ctx context.Context) (moved bool, err error) {
 			return false, err
 		}
 	}
+	// Without a position, a file that rotates away before the first delivery
+	// would not count as lost.
+	if f.state.File == "" && len(files) > 0 {
+		if err := f.save(state{position: position{File: files[0].id}, LostAt: f.state.LostAt}); err != nil {
+			return false, err
+		}
+	}
 	f.pending.Set(float64(pendingBytes(files, f.state.position)))
-	next, err := read(files, f.state.position, f.maxEvents, f.maxBytes)
+	maxEvents := f.maxEvents
+	if f.limit > 0 {
+		maxEvents = min(f.limit, f.maxEvents)
+	}
+	next, err := read(files, f.state.position, maxEvents, f.maxBytes)
 	if err != nil {
 		return false, err
 	}
@@ -165,7 +191,7 @@ func (f *Forwarder) step(ctx context.Context) (moved bool, err error) {
 		return false, nil
 	}
 	if len(next.events) > 0 {
-		if err := f.send(ctx, next.events); err != nil {
+		if err := f.deliver(ctx, next.events); err != nil {
 			return false, err
 		}
 		f.events.Add(float64(len(next.events)))
@@ -177,11 +203,62 @@ func (f *Forwarder) step(ctx context.Context) (moved bool, err error) {
 	return true, f.save(state{position: next.next, LostAt: f.state.LostAt})
 }
 
-func (f *Forwarder) send(ctx context.Context, events []json.RawMessage) error {
-	body, err := json.Marshal(map[string]any{"apiVersion": "audit.k8s.io/v1", "kind": "EventList", "items": events})
-	if err != nil {
-		return err
+// deliver sends one batch. A batch that is too large for the receiver or for
+// the link gets smaller, and a single event that is too large loses its bodies.
+// The log file on the host keeps them.
+func (f *Forwarder) deliver(ctx context.Context, events []json.RawMessage) error {
+	err := f.send(ctx, events)
+	if errors.Is(err, errTooLarge) && len(events) == 1 {
+		if short, ok := withoutObjects(events[0]); ok {
+			if err = f.send(ctx, []json.RawMessage{short}); err == nil {
+				f.trimmed.Inc()
+				slog.Warn("sent an audit event without its objects, the receiver refuses its size", "bytes", len(events[0]))
+			}
+		}
 	}
+	var network net.Error
+	switch {
+	case err == nil:
+		// Doubling finds the full size again without a jump back to it.
+		if f.limit *= 2; f.limit >= f.maxEvents {
+			f.limit = 0
+		}
+	case len(events) == 1:
+	case errors.Is(err, errTooLarge):
+		f.limit = len(events) / 2
+		return fmt.Errorf("%w: %w", errSmaller, err)
+	case errors.As(err, &network) && network.Timeout():
+		f.limit = len(events) / 2
+	}
+	return err
+}
+
+func withoutObjects(event json.RawMessage) (json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(event, &fields) != nil || fields["requestObject"] == nil && fields["responseObject"] == nil {
+		return nil, false
+	}
+	delete(fields, "requestObject")
+	delete(fields, "responseObject")
+	short, err := json.Marshal(fields)
+	return short, err == nil
+}
+
+// eventList joins the lines as they are. json.Marshal would escape <, > and &,
+// and the body would grow far beyond the size of the batch.
+func eventList(events []json.RawMessage) []byte {
+	body := []byte(`{"apiVersion":"audit.k8s.io/v1","kind":"EventList","items":[`)
+	for i, event := range events {
+		if i > 0 {
+			body = append(body, ',')
+		}
+		body = append(body, event...)
+	}
+	return append(body, "]}"...)
+}
+
+func (f *Forwarder) send(ctx context.Context, events []json.RawMessage) error {
+	body := eventList(events)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, f.config.URL, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -195,11 +272,19 @@ func (f *Forwarder) send(ctx context.Context, events []json.RawMessage) error {
 		request.Header.Set("Authorization", "Bearer "+value)
 	}
 	response, err := f.client.Do(request)
+	// The URL can carry a key in its query, and errors go to the log.
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return fmt.Errorf("post to the receiver: %w", failed.Err)
+	}
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+	if response.StatusCode == http.StatusRequestEntityTooLarge {
+		return fmt.Errorf("%w: %s", errTooLarge, response.Status)
+	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return fmt.Errorf("the receiver answers %s", response.Status)
 	}

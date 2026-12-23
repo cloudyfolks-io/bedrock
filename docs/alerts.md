@@ -160,7 +160,8 @@ receiver.
 
 ### BedrockAuditExportStalled
 
-The pod has events to send and no batch arrived for one hour. The log of the
+The pod has events to send and no batch arrived for one hour, counted from the
+last delivery or from the start of the pod. The log of the
 pod names the answer of the receiver or the error of the connection. An answer
 outside 2xx, also a redirect, counts as not delivered.
 

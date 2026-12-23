@@ -24,6 +24,12 @@ type receiver struct {
 	ids    []string
 	tokens []string
 	bodies []int
+	sizes  []int
+	// maxBody is the largest body that is taken, 0 means any.
+	maxBody int
+	// slowAbove holds the answer to a batch of more events until the sender
+	// gives up, 0 means never.
+	slowAbove int
 }
 
 func newReceiver(t *testing.T) *receiver {
@@ -40,7 +46,16 @@ func newReceiver(t *testing.T) *receiver {
 		}
 		err := json.Unmarshal(raw, &list)
 		r.mu.Lock()
+		if r.slowAbove > 0 && len(list.Items) > r.slowAbove {
+			r.mu.Unlock()
+			<-req.Context().Done()
+			return
+		}
 		defer r.mu.Unlock()
+		if r.maxBody > 0 && len(raw) > r.maxBody {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
 		if err != nil || list.APIVersion != "audit.k8s.io/v1" || list.Kind != "EventList" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -51,6 +66,7 @@ func newReceiver(t *testing.T) *receiver {
 			}
 			r.tokens = append(r.tokens, req.Header.Get("Authorization"))
 			r.bodies = append(r.bodies, len(list.Items))
+			r.sizes = append(r.sizes, len(raw))
 		}
 		if r.status/100 == 3 {
 			w.Header().Set("Location", "/elsewhere")
@@ -206,8 +222,8 @@ func TestKeepsThePositionUntilTheReceiverAccepts(t *testing.T) {
 			t.Fatalf("status %d counts as delivered", status)
 		}
 	}
-	if _, err := os.Stat(l.state); !os.IsNotExist(err) {
-		t.Fatalf("a position was saved without a delivery: %v", err)
+	if f.state.Offset != 0 {
+		t.Fatalf("the position moved without a delivery: %+v", f.state)
 	}
 	r.answer(http.StatusAccepted)
 	drain(t, l.forwarder(t, r))
@@ -295,6 +311,133 @@ func TestReportsFilesThatRotatedAwayUnsent(t *testing.T) {
 	}
 	if value(t, l.forwarder(t, r), "bedrock_audit_forward_last_loss_timestamp_seconds") == 0 {
 		t.Fatal("a restart forgets the loss")
+	}
+}
+
+func TestReportsFilesThatRotatedAwayBeforeTheFirstDelivery(t *testing.T) {
+	l, r := newLog(t), newReceiver(t)
+	f := l.forwarder(t, r)
+	r.answer(http.StatusUnauthorized)
+	l.write(t, 3)
+	_, _ = f.step(context.Background())
+	gone := l.roll(t)
+	want := l.write(t, 3)
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	r.answer(http.StatusOK)
+	f = l.forwarder(t, r)
+	drain(t, f)
+	expect(t, r, want)
+	if value(t, f, "bedrock_audit_forward_last_loss_timestamp_seconds") == 0 {
+		t.Fatal("the loss is not reported")
+	}
+}
+
+// run lets the forwarder work until the receiver has the events.
+func run(t *testing.T, f *Forwarder, r *receiver, want []string) {
+	t.Helper()
+	f.poll, f.minBackoff, f.maxBackoff = time.Millisecond, time.Millisecond, 5*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); f.Run(ctx) }()
+	deadline := time.Now().Add(20 * time.Second)
+	for len(r.received()) < len(want) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	expect(t, r, want)
+}
+
+func TestSendsSmallerBatchesToAReceiverThatRefusesTheirSize(t *testing.T) {
+	l, r := newLog(t), newReceiver(t)
+	r.maxBody = 2000
+	run(t, l.forwarder(t, r), r, l.write(t, 200))
+}
+
+func TestSendsSmallerBatchesOverASlowLink(t *testing.T) {
+	l, r := newLog(t), newReceiver(t)
+	r.slowAbove = 10
+	f := l.forwarder(t, r)
+	f.client.Timeout = 200 * time.Millisecond
+	run(t, f, r, l.write(t, 40))
+}
+
+func TestGoesBackToFullBatches(t *testing.T) {
+	l, r := newLog(t), newReceiver(t)
+	f := l.forwarder(t, r)
+	f.maxEvents = 8
+	want := l.write(t, 8)
+	r.maxBody = 300
+	if _, err := f.step(context.Background()); err == nil {
+		t.Fatal("accepted")
+	}
+	r.maxBody = 0
+	want = append(want, l.write(t, 20)...)
+	drain(t, f)
+	expect(t, r, want)
+	if !slices.Equal(r.bodies, []int{4, 8, 8, 8}) {
+		t.Fatalf("batches %v", r.bodies)
+	}
+}
+
+func TestSendsAnEventThatIsTooLargeWithoutItsObjects(t *testing.T) {
+	l, r := newLog(t), newReceiver(t)
+	r.maxBody = 1000
+	f := l.forwarder(t, r)
+	big := strings.Repeat("x", 2000)
+	l.append(t, `{"auditID":"big","requestObject":{"a":"`+big+`"},"responseObject":{"a":"`+big+`"}}`+"\n")
+	want := append([]string{"big"}, l.write(t, 1)...)
+	run(t, f, r, want)
+	if got := value(t, f, "bedrock_audit_forward_trimmed_events_total"); got != 1 {
+		t.Fatalf("trimmed %v", got)
+	}
+}
+
+func TestKeepsAnEventThatIsRefusedWithoutItsObjectsToo(t *testing.T) {
+	l, r := newLog(t), newReceiver(t)
+	r.maxBody = 10
+	f := l.forwarder(t, r)
+	l.append(t, `{"auditID":"big","requestObject":{}}`+"\n")
+	for range 3 {
+		if _, err := f.step(context.Background()); err == nil {
+			t.Fatal("accepted")
+		}
+	}
+	if f.state.Offset != 0 {
+		t.Fatalf("the position moved past an event that nobody took: %+v", f.state)
+	}
+}
+
+func TestBodyIsNotLargerThanTheLinesOfTheBatch(t *testing.T) {
+	l, r := newLog(t), newReceiver(t)
+	f := l.forwarder(t, r)
+	line := `{"auditID":"amp","requestURI":"` + strings.Repeat("&<>", 500) + `"}` + "\n"
+	l.append(t, line+line)
+	drain(t, f)
+	if len(r.sizes) != 1 || r.sizes[0] > 2*len(line)+100 {
+		t.Fatalf("bodies of %v bytes for lines of %d", r.sizes, len(line))
+	}
+}
+
+func TestErrorsDoNotHoldTheURL(t *testing.T) {
+	l := newLog(t)
+	f, err := New(Config{Dir: l.dir, StateFile: l.state, URL: "https://127.0.0.1:1/collect?token=SECRET123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.write(t, 1)
+	if _, err := f.step(context.Background()); err == nil || strings.Contains(err.Error(), "SECRET123") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestLastSuccessStartsAtTheStartOfThePod(t *testing.T) {
+	l, r := newLog(t), newReceiver(t)
+	before := float64(time.Now().Unix())
+	if got := value(t, l.forwarder(t, r), "bedrock_audit_forward_last_success_timestamp_seconds"); got < before {
+		t.Fatalf("last success %v, started at %v", got, before)
 	}
 }
 

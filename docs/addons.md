@@ -612,11 +612,25 @@ no restart. A value that the Setting refuses changes nothing: the export runs
 on with what it has.
 
 The receiver gets `POST` requests with an `audit.k8s.io/v1` `EventList` in
-JSON, with up to 1000 events. A single event larger than 4 MiB travels alone.
-Only a 2xx answer counts. A redirect is not followed. After another answer the
+JSON, with up to 1000 events. A batch holds up to 4 MiB of the log, so its
+body is just over 4 MiB at most. A single event larger than that travels alone,
+and its two objects can make it several MiB. Let the receiver accept bodies of
+8 MiB. With a smaller limit the export sends smaller batches. Only a
+2xx answer counts. A redirect is not followed. After another answer the
 export tries again, first after 1 second and then at most once a minute,
 without an end. Delivery is at least once: the receiver drops duplicates by
 `auditID` and `stage`.
+
+After a 413 answer, or when a request takes longer than 30 seconds, the export
+sends half as many events. After a success the batches grow again. When the
+receiver answers 413 to a single event, the export sends this event without
+`requestObject` and `responseObject` and counts it in
+`bedrock_audit_forward_trimmed_events_total`. The log file keeps the whole
+event. When the receiver refuses it also then, the export waits and drops
+nothing.
+
+The URL is visible in the Setting and in the pods. Do not put a key into it.
+Use the token Secret.
 
 The first start sends the log files that are on the host, also the events from
 before the export was on. Each host keeps its position in
@@ -624,7 +638,8 @@ before the export was on. Each host keeps its position in
 of that position are removed in the meantime, the export starts at the oldest
 file and the alert `BedrockAuditEventsLost` fires.
 
-What leaves the cluster is every event of the log, unchanged:
+What leaves the cluster is every event of the log, unchanged except for the
+trimmed events above:
 
 - For each request: the user, groups, source addresses, user agent, time,
   verb, object and result, and the request URL. The URL of an `exec` holds the
@@ -649,6 +664,7 @@ and 256 MiB.
 
 The pods serve the metrics `bedrock_audit_forward_pending_bytes`,
 `_events_total`, `_batches_total`, `_failures_total`, `_skipped_lines_total`,
+`_trimmed_events_total`,
 `_last_success_timestamp_seconds` and `_last_loss_timestamp_seconds` on port
 8080. The [alerts](alerts.md#audit-export) fire before unsent files are
 removed. A line of the log that is not JSON is not sent and is counted in
