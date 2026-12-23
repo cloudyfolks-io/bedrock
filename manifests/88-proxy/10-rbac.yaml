@@ -96,6 +96,10 @@ rules:
   - apiGroups: [iam.cloudyfolks.io]
     resources: [projects]
     verbs: [list]
+  # An open stream of a service account checks it again.
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [serviceaccounts]
+    verbs: [get]
   # And the right of its user.
   - apiGroups: [authorization.k8s.io]
     resources: [subjectaccessreviews]

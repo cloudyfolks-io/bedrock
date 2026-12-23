@@ -193,6 +193,16 @@ kubectl get prole <name>
 A manifest with `apiVersion: iam.cloudyfolks.io/v1alpha1` needs no group in
 the command.
 
+Bedrock and Kubernetes also both have a kind `ServiceAccount`. In `kubectl`,
+the names `serviceaccounts` and `sa` mean the ServiceAccounts of Kubernetes,
+through the proxy and at the API server. The
+[service accounts of Bedrock](authn.md#service-accounts) are `bsa`, or
+`serviceaccounts.iam.cloudyfolks.io`:
+
+```sh
+kubectl -n acme-web get bsa
+```
+
 A kubeconfig that goes to the API server directly, such as `admin.conf` or
 `k0s kubectl`, gets the list as it is, sorted by name. Write the group
 there:
@@ -260,6 +270,7 @@ A connection ends when the user loses the right, is disabled or is cut off by it
 The proxy sends a `SubjectAccessReview` for the user and the current groups.
 It does not use the token, because a sign-in token expires while the right stays.
 For an API token, it also reads the `APIToken`, so a revoked or expired token ends the connection.
+For a [service account](authn.md#service-accounts), it reads the `ServiceAccount`. The connection ends when the account is deleted or disabled, when the secret of the token is removed or expires, and when a new role or new groups take the right away.
 An outage of authn ends no connection.
 For a request with `Impersonate-User`, it checks that the caller may still impersonate and that the other user still has the right.
 A review that fails ends nothing.

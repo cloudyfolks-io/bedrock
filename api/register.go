@@ -67,6 +67,7 @@ var resources = map[string]schema.GroupVersion{
 	"registrycredentials":    registryv1.GroupVersion,
 	"roles":                  iamv1.GroupVersion,
 	"securitygroups":         networkv1.GroupVersion,
+	"serviceaccounts":        iamv1.GroupVersion,
 	"sessions":               iamv1.GroupVersion,
 	"settings":               platformv1.GroupVersion,
 	"signingkeys":            iamv1.GroupVersion,
