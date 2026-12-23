@@ -102,3 +102,16 @@ func TestMapGroups(t *testing.T) {
 		t.Fatalf("MapGroups(nil) = %v, want empty", got)
 	}
 }
+
+func TestServiceAccountGroups(t *testing.T) {
+	system := iamv1.ServiceAccount{Spec: iamv1.ServiceAccountSpec{Groups: []string{"ops", "scope:acme-web:owner"}, Role: "owner"}}
+	system.Namespace = "bedrock-system"
+	if got, want := ServiceAccountGroups(system), []string{"ops"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("in bedrock-system: %v, want %v", got, want)
+	}
+	project := iamv1.ServiceAccount{Spec: iamv1.ServiceAccountSpec{Groups: []string{iamv1.GroupAdmins}, Role: "viewer"}}
+	project.Namespace = "acme-web"
+	if got, want := ServiceAccountGroups(project), []string{"scope:acme-web:viewer"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("in a project: %v, want %v", got, want)
+	}
+}
