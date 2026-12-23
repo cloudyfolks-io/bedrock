@@ -65,7 +65,7 @@ The ref `User alice` becomes the Kubernetes user `bedrock:alice`.
 The ref `Group ops` becomes the Kubernetes group `bedrock:ops`.
 The prefix stops a name such as `system:masters` from binding a built-in group.
 
-A project has three roles.
+A project has three built-in roles. A member can also have a [custom role](#custom-roles).
 
 | Role | Can do |
 |---|---|
@@ -76,11 +76,72 @@ A project has three roles.
 No project role can migrate a VM.
 Only a cluster administrator can migrate a VM.
 
+Every member also reads the resource quotas of the project, through the ClusterRole `bedrock-project-member`. A member with a custom role sees the project this way.
+
 The owners of a tenant are owners of every project of the tenant.
 The operator creates the RoleBindings only after it applies the project quota.
 Without the quota component, the project has no member access.
 If the quota object or its CRD disappears later, the operator removes the RoleBindings.
 It creates them again when the quota is back.
+
+## Custom roles
+
+A Role of `iam.cloudyfolks.io` is a set of rights that members of a project can have.
+It is cluster scoped. Its short name is `prole`.
+
+```yaml
+apiVersion: iam.cloudyfolks.io/v1alpha1
+kind: Role
+metadata:
+  name: acme-vm-operator
+spec:
+  tenantRef: acme
+  description: Starts and stops VMs.
+  rules:
+    - apiGroups: [compute.cloudyfolks.io]
+      resources: [virtualmachines]
+      verbs: [get, list, watch]
+    - apiGroups: [compute.cloudyfolks.io]
+      resources: [virtualmachines/start, virtualmachines/stop]
+      verbs: [update]
+```
+
+Give a member the role by its name.
+
+```yaml
+  members:
+    - ref: {kind: User, name: erin}
+      role: acme-vm-operator
+```
+
+A role with `tenantRef` is for the projects of that tenant. Its name starts with the tenant name and a hyphen. A tenant owner creates, changes and deletes the roles of the tenant.
+A role without `tenantRef` is for every tenant. Only a user who has the right `escalate` on `clusterroles`, such as a cluster administrator, writes it. Every tenant owner can read it.
+The name is a DNS label and is not `owner`, `editor`, `viewer` or `member`. The field `tenantRef` cannot change.
+
+The editor role is the limit. A role grants only rights that the ClusterRole `bedrock-project-editor` has. A wildcard is not such a right. For example, a role can grant `fileshares` and `virtualmachines/portforward`, and cannot grant the migration of a VM.
+A right that a later version adds to the editor role is also open to custom roles.
+
+For a role within the limit, the operator creates the ClusterRole `bedrock:role:<name>`.
+For any other role there is no ClusterRole, and the condition `Ready` is False with the reason `RuleNotAllowed`. The message names rights that the editor role does not have.
+A rule has at most 16 apiGroups, 64 resources, 16 verbs and 64 resourceNames.
+The rules of a role name at most 4096 combinations of apiGroup, resource, verb and resourceName. A role above this has the reason `RuleNotAllowed` too.
+The operator checks every role again when the editor role changes.
+
+Kubernetes RBAC has a kind `Role` too, and the name `roles` in `kubectl` means that kind. Only a cluster administrator lists the custom roles, with `kubectl get prole`. A tenant owner reads one role by its name, with `kubectl get prole <name>`. See [Names in kubectl](proxy.md#names-in-kubectl).
+
+A role can give more than it names. A member who can create Pods or Deployments, or another object that starts a pod, can mount every Secret of the project in that pod, with or without the right to read Secrets.
+
+For rights above the editor role, a cluster administrator writes a ClusterRole and binds it with a RoleBinding in the namespace of the project. This is not a custom role.
+
+## Scope groups
+
+Each role in a project also binds a group:
+
+```
+bedrock:scope:<namespace>:<role>
+```
+
+The role is `owner`, `editor`, `viewer` or the name of a custom role. An identity in this group has that role in that project and no other. Its token names the group without the prefix `bedrock:`, for example `scope:acme-web:viewer`.
 
 ## Storage classes
 
@@ -172,7 +233,7 @@ The operator creates these objects:
 - The Namespace.
 - A Subnet `default`.
 - An ApplicationAwareResourceQuota `project-quota`.
-- A RoleBinding for each role that has subjects.
+- A RoleBinding for each built-in role and for each custom role that the tenant may use, and one for `bedrock-project-member`.
 - A NetworkPolicy `default`.
 
 If the tenant limits `cpu`, `memory`, `storage` or `fileStorage`, the project must set that resource.
@@ -335,12 +396,12 @@ Before that, every tenant Pod breaks the rules.
 ## Deletion
 
 Delete a Project to remove its namespace and all objects in it.
-Delete a Tenant to remove its Projects, its Network and its owner role.
+Delete a Tenant to remove its Projects, its Network, its custom roles and its owner role.
 The Tenant has a finalizer.
 The operator first deletes the Projects and waits until they and their namespaces are gone.
 Then it deletes the Networks and waits until they are gone.
-Then it deletes the owner role and releases the finalizer.
-While it waits, the Tenant condition `Ready` is False with the reason `WaitingForProjects`, `WaitingForNamespaces` or `WaitingForNetwork`.
+Then it deletes the owner role, and after it the custom roles of the tenant. When no custom role of the tenant remains, it releases the finalizer.
+While it waits, the Tenant condition `Ready` is False with the reason `WaitingForProjects`, `WaitingForNamespaces`, `WaitingForNetwork` or `WaitingForRoles`.
 The message gives the count of objects that remain.
 
 ## Conditions
@@ -373,7 +434,16 @@ The Project has these conditions.
 | AccessReady | QuotaUnavailable | Wait until the project quota is enforced. |
 | QuotaReady | TenantQuotaExceeded | Lower the project quota or raise the tenant ceiling. |
 | AccessReady | ApplyFailed | Read the message and fix the cause. |
+| AccessReady | RoleNotFound | A member names a role that does not exist, is not Ready or belongs to another tenant. That member gets no access from it. Fix the role or the member. |
 | Ready | Ready | None. |
+
+A Role has these conditions.
+
+| Condition | Reason | Action |
+|---|---|---|
+| Ready | Applied | None. |
+| Ready | RuleNotAllowed | Remove the rights that the message names, or make the lists of the rules shorter. |
+| Ready | ApplyFailed | Read the message and fix the cause. |
 
 The conditions `Progressing` and `Degraded` show a wait or a fault.
 

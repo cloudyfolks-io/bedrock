@@ -155,7 +155,7 @@ class PlanTest(unittest.TestCase):
         job = re.split(r"\n  [a-z0-9-]+:\n", job, maxsplit=1)[0]
         self.assertIn("    needs: plan\n", job)
         self.assertIn("    if: contains(fromJSON(needs.plan.outputs.jobs), 'kind')\n", job)
-        self.assertIn("go test -tags registryintegration -run Integration -count=1 -v ./internal/registry/native", job)
+        self.assertIn("go test -tags registryintegration -run Integration -count=1 -v ./internal/registry\n", job)
         self.assertRegex(job, r"REGTEST_S3_IMAGE: docker\.io/chrislusf/seaweedfs:[0-9.]+@sha256:[0-9a-f]{64}\n")
 
     def test_aggregate_requires_exact_selected_jobs(self):

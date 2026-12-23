@@ -149,6 +149,7 @@ func fixedRules() []rbacv1.PolicyRule {
 			"oauthclients", "oauthclients/status",
 			"projects", "projects/status",
 			"refreshtokens", "refreshtokens/status",
+			"roles", "roles/status",
 			"sessions", "sessions/status",
 			"signingkeys", "signingkeys/status",
 			"tenants", "tenants/status",

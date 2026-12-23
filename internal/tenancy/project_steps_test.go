@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -161,8 +162,8 @@ func TestProjectBindsMembers(t *testing.T) {
 	c, _ := projectWorld(t)
 	mustCreate(t, c, aliceTenant(), membersProject())
 	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionTrue, ReasonBound))
-	desired := DesiredRoleBindings(*fetchProject(t, c, "shop"), aliceTenant().Spec.Owners)
-	if len(desired) != 3 {
+	desired := DesiredRoleBindings(*fetchProject(t, c, "shop"), aliceTenant().Spec.Owners, nil)
+	if len(desired) != 4 {
 		t.Fatalf("desired = %v", desired)
 	}
 	for _, want := range desired {
@@ -178,19 +179,24 @@ func TestProjectBindsMembers(t *testing.T) {
 	}
 }
 
-func TestProjectDeletesBindingsOfEmptyRoles(t *testing.T) {
+func TestProjectUnbindsARemovedMember(t *testing.T) {
 	c, _ := projectWorld(t)
 	mustCreate(t, c, aliceTenant(), membersProject())
 	waitFor(t, func() bool { return roleBindingNamed(c, "bedrock-project-viewer") != nil })
 	waitFor(t, func() bool {
 		project := fetchProject(t, c, "shop")
-		project.Spec.Members = project.Spec.Members[:1]
-		project.Spec.Members = append(project.Spec.Members, member("Group", "ops", "owner"))
+		project.Spec.Members = []iamv1.ProjectMember{member("User", "bob", "editor")}
 		return c.Update(context.Background(), project) == nil
 	})
-	waitFor(t, func() bool { return roleBindingNamed(c, "bedrock-project-viewer") == nil })
-	if roleBindingNamed(c, "bedrock-project-owner") == nil || roleBindingNamed(c, "bedrock-project-editor") == nil {
-		t.Fatal("the other bindings were removed")
+	bound := func(binding, name string) bool {
+		found := roleBindingNamed(c, binding)
+		return found != nil && slices.ContainsFunc(found.Subjects, func(subject rbacv1.Subject) bool { return subject.Name == name })
+	}
+	waitFor(t, func() bool {
+		return !bound("bedrock-project-viewer", "bedrock:carol") && !bound("bedrock-project-member", "bedrock:carol")
+	})
+	if !bound("bedrock-project-editor", "bedrock:bob") || !bound("bedrock-project-member", "bedrock:bob") {
+		t.Fatal("the other members were removed")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -30,9 +31,12 @@ func quotaStep(decision Decision, applyErr error) Step {
 	return Step{Ready: true, Reason: ReasonApplied}
 }
 
-func accessStep(err error) Step {
+func accessStep(missing []string, err error) Step {
 	if err != nil {
 		return failedStep(err)
+	}
+	if len(missing) > 0 {
+		return Step{Reason: ReasonRoleNotFound, Message: "no Ready role of this tenant is named " + strings.Join(missing, ", ")}
 	}
 	return Step{Ready: true, Reason: ReasonBound}
 }
@@ -95,12 +99,16 @@ func parseUsed(quota *unstructured.Unstructured) corev1.ResourceList {
 }
 
 func (r *ProjectReconciler) ensureAccess(ctx context.Context, project iamv1.Project, tenant iamv1.Tenant) Step {
-	desired := DesiredRoleBindings(project, tenant.Spec.Owners)
+	var roles iamv1.RoleList
+	if err := r.Client.List(ctx, &roles); err != nil {
+		return failedStep(err)
+	}
+	desired := DesiredRoleBindings(project, tenant.Spec.Owners, roles.Items)
 	applyErrs := make([]error, 0, len(desired))
 	for _, binding := range desired {
 		applyErrs = append(applyErrs, ssa.Apply(ctx, r.Client, WithOwner(&binding, &project, projectGVK), iamv1.TenancyFieldManager))
 	}
-	return accessStep(errors.Join(append(applyErrs, r.deleteStaleBindings(ctx, project, desired))...))
+	return accessStep(missingRoles(project, roles.Items), errors.Join(append(applyErrs, r.deleteStaleBindings(ctx, project, desired))...))
 }
 
 func (r *ProjectReconciler) deleteStaleBindings(ctx context.Context, project iamv1.Project, desired []rbacv1.RoleBinding) error {

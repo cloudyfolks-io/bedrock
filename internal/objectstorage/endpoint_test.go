@@ -172,8 +172,8 @@ func TestEndpointReconcilerKeepsAForeignCertificate(t *testing.T) {
 func TestParseRulesRefusesAHostThatCoversAnotherBedrockHost(t *testing.T) {
 	cases := []map[string]string{
 		{"objectstorage.public-host": "example.test", "registry.host": "registry.example.test"},
-		{"objectstorage.public-host": "s3.example.test", "objectstorage.public-aliases": "example.test", "registry.aliases": "r.example.test"},
-		{"objectstorage.public-host": "example.test", "registry.admin-host": "admin.example.test"},
+		{"objectstorage.public-host": "s3.example.test", "objectstorage.public-aliases": "example.test", "registry.host": "r.example.test"},
+		{"objectstorage.public-host": "example.test", "registry.cache-host": "mirror.example.test"},
 		{"objectstorage.public-host": "example.test", "platform.host": "example.test"},
 		{"objectstorage.public-host": "example.test", "platform.host": "platform.example.test"},
 	}

@@ -187,6 +187,11 @@ components:
               - quay.io/k0sproject/k0s:v1.36.8-k0s.0
               # The etcd of a highly available KubernetesCluster (internal/clusters.EtcdImage).
               - quay.io/k0sproject/etcd:v3.7.1
+  # The registry is on or off. It has no version choice.
+  - name: registry
+    addon: true
+    version: 3.1.5
+    dirs: [manifests/addons/registry]
   # The optional Build product. It has no manifests of its own: the component
   # carries the build images, and the operator starts the Build controllers
   # only when a release lists it. Delete this entry for a release without Build.

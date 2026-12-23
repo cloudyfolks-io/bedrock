@@ -329,7 +329,7 @@ func (r Resolver) stepPullSecrets(ctx context.Context, c computev1.Container, in
 			return in, nil, err
 		}
 		if !hasDockerConfig(secret) {
-			return in, gateOf(ReasonSecretTypeInvalid, "the pull secret %q must have the type %s with the key %s, or the type %s with the key %s; a registry credential that adopted a robot has no password until the annotation bedrock.cloudyfolks.io/reset-secret gets a new value", name, corev1.SecretTypeDockerConfigJson, corev1.DockerConfigJsonKey, corev1.SecretTypeDockercfg, corev1.DockerConfigKey), nil
+			return in, gateOf(ReasonSecretTypeInvalid, "the pull secret %q must have the type %s with the key %s, or the type %s with the key %s", name, corev1.SecretTypeDockerConfigJson, corev1.DockerConfigJsonKey, corev1.SecretTypeDockercfg, corev1.DockerConfigKey), nil
 		}
 	}
 	return in, nil, nil

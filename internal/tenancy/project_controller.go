@@ -207,6 +207,18 @@ func (r *ProjectReconciler) waitingSiblingsOf(ctx context.Context, obj client.Ob
 	return requestsFor(waiting)
 }
 
+func (r *ProjectReconciler) projectsOfRole(ctx context.Context, obj client.Object) []reconcile.Request {
+	role, ok := obj.(*iamv1.Role)
+	if !ok {
+		return nil
+	}
+	var projects iamv1.ProjectList
+	if err := r.Client.List(ctx, &projects); err != nil {
+		return nil
+	}
+	return requestsFor(slices.DeleteFunc(projects.Items, func(project iamv1.Project) bool { return !roleOfTenant(*role, project.Spec.TenantRef) }))
+}
+
 func requestsFor(projects []iamv1.Project) []reconcile.Request {
 	requests := make([]reconcile.Request, 0, len(projects))
 	for _, project := range projects {
@@ -226,6 +238,7 @@ func (r *ProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.RoleBinding{}).
 		Watches(&iamv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.projectsOfTenantObject)).
 		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(r.waitingSiblingsOf)).
+		Watches(&iamv1.Role{}, handler.EnqueueRequestsFromMapFunc(r.projectsOfRole)).
 		Complete(r)
 }
 

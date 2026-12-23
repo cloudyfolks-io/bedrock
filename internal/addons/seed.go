@@ -43,7 +43,7 @@ func Seed(ctx context.Context, c client.Client, bundle release.Bundle) error {
 	}
 	for _, def := range Known() {
 		switch def.Name {
-		case CNPG, PerconaPS, Registry, RegistryNative:
+		case CNPG, PerconaPS, Registry:
 			if _, included := bundle.Addons[def.Name]; !included {
 				continue
 			}

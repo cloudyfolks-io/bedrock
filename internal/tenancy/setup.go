@@ -13,6 +13,9 @@ func SetupWithManager(mgr ctrl.Manager) error {
 	if err := projects.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	if err := (&RoleReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	if err := (&RuntimeRulesReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
