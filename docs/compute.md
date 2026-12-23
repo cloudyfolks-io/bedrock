@@ -408,6 +408,44 @@ If a VM cannot migrate, the operator refuses maintenance unless its KubeVirt Vir
 `kubectl -n <namespace> annotate virtualmachines.kubevirt.io <vm> bedrock.cloudyfolks.io/allow-shutdown=true`.
 With that annotation the operator can stop the VM, and KubeVirt starts it on another host that can take it.
 
+## KubeVirt upgrades
+
+A Bedrock release can bring a new KubeVirt version.
+A running VM stays in the launcher pod of the version that started it.
+After the update, KubeVirt moves VMs into new launcher pods by live migration only.
+It never stops a VM for this.
+
+- A VM that can migrate is migrated. The Setting `migration.parallel` limits how many migrations run at the same time.
+- A paused VM is migrated in the same way and stays paused.
+- A VM that cannot migrate (its `LiveMigratable` condition is `False`) keeps running on the old launcher until it is restarted.
+- A VM whose migration fails keeps running on the old launcher, and KubeVirt tries again with no limit. It waits 20 seconds after the first failure and doubles the wait up to about five minutes. It keeps the last five finished migrations of a VM with their target pods, and deletes older ones.
+
+The upgrade does not wait for these VMs: the Cluster can record the new version while VMs still run on an old launcher.
+
+### Before the next KubeVirt version
+
+Do not install a release with another KubeVirt version while a VM runs on an old launcher.
+Bedrock does not check this.
+
+1. Compare the running KubeVirt version with the `kubevirt` component of the new release:
+
+   ```sh
+   kubectl -n kubevirt get kubevirt kubevirt -o jsonpath='{.status.observedKubeVirtVersion}{"\n"}'
+   tar --zstd -xOf <new bundle> release/release.yaml
+   ```
+
+   With the same version, there is nothing more to do.
+2. List the VMs on an old launcher:
+
+   ```sh
+   kubectl get virtualmachineinstances.kubevirt.io -A -l kubevirt.io/outdatedLauncherImage \
+     -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,MIGRATABLE:.status.conditions[?(@.type=="LiveMigratable")].status,REASON:.status.conditions[?(@.type=="LiveMigratable")].message'
+   ```
+
+3. For a VM that can migrate, wait for the migration. When it keeps failing, read `status.migration.message` of the VM (see [Live migration status](#live-migration-status)) and remove the cause, or restart the VM.
+4. For a VM that cannot migrate, agree on a time with its owner and restart it with the `restart` action (see [Actions, consoles and ports](#actions-consoles-and-ports)). A reboot from inside the guest keeps the old launcher.
+5. Install the release when the list is empty.
+
 ## Host failure
 
 A VM with `running: true` has the KubeVirt `runStrategy: Always`. When its
