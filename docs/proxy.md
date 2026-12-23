@@ -84,7 +84,7 @@ The proxy checks the authn `Session` and the `User` of each record every 15 seco
 A deleted session or a disabled user ends the proxy session at once.
 An open console, terminal or log stream of the panel closes when its session ends.
 The proxy checks that every 30 seconds.
-A stream of a script on `api.<host>` stays open until it ends.
+[Open connections](#open-connections) end with the right of the user too.
 The proxy keeps the access token in the record.
 It runs the refresh grant only when less than 60 seconds remain.
 One replica holds a claim on the record while it refreshes.
@@ -159,11 +159,44 @@ These pairs are different:
 - `restart` with `POST` on `containers` uses `update`.
 
 The roles of the projects must grant these verbs.
-The proxy checks an open `portforward` again every 30 seconds and ends it when the right is gone (`docs/compute.md`).
+An open subresource ends with the right of the user (see [Open connections](#open-connections)).
 The handler gets the client of the proxy service account.
 The handler does no access check of its own.
 A handler that needs more rights ships a ClusterRole with the label `bedrock.cloudyfolks.io/aggregate-to-proxy: "true"`.
 The proxy role collects every ClusterRole with this label.
+
+## Open connections
+
+The API server checks a caller only when a request starts.
+So the proxy checks an open connection again, every 30 seconds.
+This holds for the panel and for scripts.
+
+The proxy checks these connections:
+
+- Each subresource of a Bedrock kind, such as the consoles and port forwards of a VM, `exec` and `logs` of a container and `logs` of a build.
+- `exec`, `attach`, `port-forward`, `log` and `proxy` requests that go to the API server.
+- Each other request to the API server that upgrades the connection, such as a console of KubeVirt.
+
+A connection ends when the user loses the right, is disabled or is cut off by its identity provider, or when the API token is revoked.
+For a sign-in token, the proxy sends a `SubjectAccessReview` for the user and the current groups, because the token expires while the right stays.
+For an API token, it reviews with the token, so a revoked token ends the connection.
+For a request with `Impersonate-User`, it checks that the caller may still impersonate and that the other user still has the right.
+A review that fails ends nothing.
+A new answer can take up to a minute: the check runs every 30 seconds, and the API server keeps the answer of a token for up to 30 seconds.
+
+A WebSocket closes with the code `4403` and the reason `access ended`.
+Other connections end without a reason: the protocol has no place for one.
+The log of the proxy names the user and the path.
+
+The proxy does not review a watch, because thousands of watches can be open.
+Instead it sets `timeoutSeconds` of each watch to 300 at most.
+The watch then ends in the normal way, and the API server authorizes the next one.
+A client that lost the right gets `401` or `403` there.
+So `kubectl get -w` through the proxy ends after 5 minutes.
+
+A connection to the API server on port 6443 does not pass the proxy.
+The API server does not check it again.
+The kubeconfig of the platform uses that port, so this holds for `kubectl exec`, `kubectl logs -f` and `kubectl get -w` with it.
 
 ## Access checks and visible projects
 
@@ -213,7 +246,7 @@ It never shares a watch between users.
 When the API server ends a watch, the proxy opens it again from the last version.
 It asks for watches of 5 minutes, so a change of groups or roles reaches an open stream.
 
-The server closes the socket with these codes:
+The server closes the socket of the stream with these codes:
 
 | Code | Meaning |
 |---|---|

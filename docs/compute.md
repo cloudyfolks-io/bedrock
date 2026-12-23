@@ -289,6 +289,11 @@ The VM status shows the console paths in `status.console`.
 From a terminal, use `kubectl bedrock console` and `kubectl bedrock vnc`
 (`docs/kubectl-plugin.md`).
 
+Every 30 seconds the proxy checks the right of each open console and port
+forward. It ends one whose user lost the right or is disabled, or whose API
+token is revoked. The WebSocket closes with the code `4403` and the reason
+`access ended` (`docs/proxy.md`).
+
 ### Port forwards
 
 `portforward` carries one TCP connection to the VM. Each binary WebSocket
@@ -324,12 +329,8 @@ silent for 60 seconds. The plugin also sends a pong every 20 seconds, so a
 paused output does not end a connection. The proxy ends the connections of
 a panel session when the session ends.
 
-Every 30 seconds the proxy checks the right of each open connection. It
-sends a `SubjectAccessReview` for the user and the current groups, and it
-reads whether the User is disabled. It does not use the token of the user,
-which expires after an hour. An API token is the exception: the proxy
-reviews it with the token, so a revoked token ends the connection. A review
-that fails ends nothing.
+An open port forward ends when its user loses the right, as a console
+does.
 
 The admission policy `bedrock-port-forward-relay` lets the proxy make and
 delete relay pods only. It adds the annotations

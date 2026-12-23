@@ -223,6 +223,8 @@ Exec takes `pod` (the default is the first ready pod), `command` (repeat it for 
 The proxy checks the `Origin` header and refuses a pod of another container.
 The WebSocket uses the sub-protocols of the Kubernetes API server, for example `v5.channel.k8s.io`.
 
+An open exec or followed log ends when the caller loses the right (see [Open connections](proxy.md#open-connections)).
+
 ## Settings
 
 | Setting | Default | Meaning |
