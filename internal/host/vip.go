@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const vipUnitTemplate = `[Unit]
 Description=Bedrock API VIP
-Before=k0scontroller.service
+Before=` + hostpaths.ControllerUnit + `
 After=network-online.target
 Wants=network-online.target
 
@@ -29,12 +31,12 @@ func VIPUnit(vip, iface string) string {
 	return fmt.Sprintf(vipUnitTemplate, vip, vip, iface)
 }
 
-const vipUnitName = "bedrock-vip.service"
+const vipUnitName = hostpaths.VIPUnit
 
 var vipUnitAddress = regexp.MustCompile(`ip addr replace (\S+/32) dev (\S+)'`)
 
 func vipUnitPath(root string) string {
-	return filepath.Join(root, "etc", "systemd", "system", vipUnitName)
+	return filepath.Join(root, hostpaths.SystemdUnitDir, vipUnitName)
 }
 
 func EnsureVIPUnit(ctx context.Context, e Exec, root, vip, iface string) error {
@@ -48,7 +50,7 @@ func EnsureVIPUnit(ctx context.Context, e Exec, root, vip, iface string) error {
 	if _, err := e.Run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	_, err := e.Run(ctx, "systemctl", "enable", "bedrock-vip.service")
+	_, err := e.Run(ctx, "systemctl", "enable", vipUnitName)
 	return err
 }
 

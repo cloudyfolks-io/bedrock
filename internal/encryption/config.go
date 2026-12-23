@@ -15,10 +15,11 @@ import (
 	"sigs.k8s.io/yaml"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
-	Dir             = "/etc/bedrock/encryption"
+	Dir             = hostpaths.EncryptionDir
 	FileName        = "encryption.yaml"
 	File            = Dir + "/" + FileName
 	SecretNamespace = "kube-system"

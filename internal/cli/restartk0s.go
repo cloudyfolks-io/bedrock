@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 type restartK0sOptions struct {
@@ -34,7 +35,7 @@ func restartK0sCommand(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("restart-k0s", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var o restartK0sOptions
-	flags.StringVar(&o.root, "root", "/", "host root that holds var/lib/k0s")
+	flags.StringVar(&o.root, "root", "/", "host root that holds "+hostpaths.Rel(hostpaths.K0sDataDir))
 	flags.StringVar(&o.node, "node", "", "node name, default is the lowercase hostname")
 	flags.DurationVar(&o.timeout, "timeout", agent.K0sRestartTimeout, "time for the restart, and again for k0s to be ready")
 	flags.BoolVar(&o.withoutMaintenance, "without-maintenance", false, "restart a host that is not in maintenance and drained; VMs on it can stop")
@@ -72,9 +73,9 @@ func restartK0s(ctx context.Context, o restartK0sOptions, deps restartK0sDeps, s
 		return err
 	}
 	// A worker reads with the identity of its kubelet.
-	kubeconfig := "var/lib/k0s/kubelet.conf"
+	kubeconfig := hostpaths.Rel(hostpaths.KubeletKubeconfig(hostpaths.K0sDataDir))
 	if controller {
-		kubeconfig = "var/lib/k0s/pki/admin.conf"
+		kubeconfig = hostpaths.Rel(hostpaths.AdminKubeconfig(hostpaths.K0sDataDir))
 	}
 	c, err := deps.Client(filepath.Join(o.root, kubeconfig))
 	if err != nil {

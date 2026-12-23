@@ -11,6 +11,7 @@ import (
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -192,7 +193,7 @@ func cephClusterSpec(image string, hosts []platformv1.Host, mons int64, replicas
 	return map[string]any{
 		"disruptionManagement": disruptionManagement(len(hosts)),
 		"cephVersion":          map[string]any{"image": image},
-		"dataDirHostPath":      "/var/lib/rook",
+		"dataDirHostPath":      hostpaths.RookDataDir,
 		"mon":                  map[string]any{"count": mons, "allowMultiplePerNode": len(hosts) < 3},
 		"mgr":                  map[string]any{"count": mgrs, "allowMultiplePerNode": len(hosts) < 2},
 		"dashboard":            map[string]any{"enabled": false},

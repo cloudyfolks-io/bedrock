@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 // OVNDatabaseFiles are the clustered OVN databases that Fabric's ovn-central
@@ -22,7 +24,7 @@ func RemoveOVNDatabases(root string) ([]string, error) {
 	var removed []string
 	var errs []error
 	for _, name := range OVNDatabaseFiles {
-		path := filepath.Join(root, "etc", "origin", "ovn", name)
+		path := filepath.Join(root, hostpaths.OVNDir, name)
 		err := os.Remove(path)
 		switch {
 		case err == nil:
@@ -37,7 +39,7 @@ func RemoveOVNDatabases(root string) ([]string, error) {
 // OVSDatabaseFiles are the Open vSwitch configuration database of the ovs-ovn
 // DaemonSet and its lock, relative to the root. The system id
 // (system-id.conf) stays: it names the chassis, not a bridge.
-var OVSDatabaseFiles = []string{"etc/origin/openvswitch/conf.db", "etc/origin/openvswitch/.conf.db.~lock~"}
+var OVSDatabaseFiles = []string{hostpaths.Rel(hostpaths.OVSDir + "/conf.db"), hostpaths.Rel(hostpaths.OVSDir + "/.conf.db.~lock~")}
 
 // RemoveOVSDatabase removes the Open vSwitch database of a host that leaves its
 // cluster. ovs-ovn keeps it on the host and loads it again at the next start,
@@ -64,10 +66,10 @@ func RemoveOVSDatabase(root string) ([]string, error) {
 // CNIConfigPaths are the CNI configurations that the multus and Fabric
 // DaemonSets write on every host, relative to the root.
 var CNIConfigPaths = []string{
-	"etc/cni/net.d/00-multus.conf",
-	"etc/cni/net.d/multus.d",
-	"etc/cni/net.d/01-fabric.conflist",
-	"etc/cni/multus",
+	hostpaths.Rel(hostpaths.CNINetworkDir + "/00-multus.conf"),
+	hostpaths.Rel(hostpaths.CNINetworkDir + "/multus.d"),
+	hostpaths.Rel(hostpaths.CNINetworkDir + "/01-fabric.conflist"),
+	hostpaths.Rel(hostpaths.CNIConfigDir + "/multus"),
 }
 
 // RemoveCNIConfig removes the CNI configuration of multus and Fabric from a
@@ -93,7 +95,7 @@ func RemoveCNIConfig(root string) ([]string, error) {
 }
 
 // RookDataDir is dataDirHostPath of the CephCluster, relative to the root.
-const RookDataDir = "var/lib/rook"
+var RookDataDir = hostpaths.Rel(hostpaths.RookDataDir)
 
 // RemoveRookState removes the Ceph monitor stores and the Rook files of a
 // host that leaves its cluster. Rook names the monitors of a new cluster a,
@@ -115,7 +117,7 @@ func RemoveRookState(root string) (bool, error) {
 
 // ImageArchiveDir is where the agent files the image tarballs of each
 // release, relative to the root.
-const ImageArchiveDir = "var/lib/bedrock/images"
+var ImageArchiveDir = hostpaths.Rel(hostpaths.ImageArchiveDir)
 
 // RemoveImageArchive removes the image archive of the old cluster and the
 // image list of an unfinished join. The agent moves a tarball that k0s

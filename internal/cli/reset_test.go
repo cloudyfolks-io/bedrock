@@ -77,7 +77,7 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	// The kubelet directory of bedrock init and join is /var/lib/kubelet:
 	// k0s reset keeps it (and the kubelet serving certificate of the old
 	// cluster CA) unless it is named.
-	if !slices.Contains(exec.Calls, "/usr/local/bin/k0s reset --kubelet-root-dir /var/lib/kubelet") {
+	if !slices.Contains(exec.Calls, "/usr/local/bin/k0s reset --data-dir /var/lib/k0s --kubelet-root-dir /var/lib/kubelet") {
 		t.Fatalf("k0s reset must clean the kubelet root directory: %v", exec.Calls)
 	}
 	// A new cluster on the host must not start ovn-central with the raft

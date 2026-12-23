@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
-	DefaultKubeletRootDir = "/var/lib/kubelet"
-	DefaultBinary         = "/usr/local/bin/k0s"
+	DefaultKubeletRootDir = hostpaths.KubeletRootDir
+	DefaultBinary         = hostpaths.K0sBinary
 )
 
 type InstallOptions struct {

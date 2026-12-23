@@ -10,12 +10,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
+var ovnBackupStateFile = hostpaths.Rel(hostpaths.OVNBackupState)
+
 const (
 	ovnBackupTextfile  = "bedrock_ovn_backup.prom"
-	ovnBackupStateFile = "var/lib/bedrock/ovn-backup-ok"
 	ovnBackupErrorFile = "ovn-backup-error.txt"
 	ovnBackupHeader    = "OVSDB JSON "
 	ovnCentralLabel    = "app=ovn-central"

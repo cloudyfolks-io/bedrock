@@ -20,15 +20,19 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
+)
+
+var (
+	etcdPKIDir          = hostpaths.Rel(hostpaths.PKIDir(hostpaths.K0sDataDir))
+	etcdDefragStateFile = hostpaths.Rel(hostpaths.EtcdDefragState)
 )
 
 const (
 	etcdDefaultEndpoint   = "https://127.0.0.1:2379"
-	etcdPKIDir            = "var/lib/k0s/pki"
 	etcdClientCert        = "apiserver-etcd-client.crt"
 	etcdClientKey         = "apiserver-etcd-client.key"
 	etcdCA                = "etcd/ca.crt"
-	etcdDefragStateFile   = "var/lib/bedrock/etcd-defrag"
 	minReclaimBytes       = 268435456
 	defragSlotMinutes     = 15
 	defragSlotCount       = 4

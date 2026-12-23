@@ -20,16 +20,20 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
+var (
+	installedStateDir = hostpaths.Rel(hostpaths.StateDir)
+	unitFileDir       = hostpaths.Rel(hostpaths.SystemdUnitDir)
+)
+
 const (
 	bundleInstallUsage = "usage: bedrock bundle install <file> [--images-only]"
-	installedStateDir  = "var/lib/bedrock"
-	unitFileDir        = "etc/systemd/system"
-	controllerUnit     = "k0scontroller.service"
-	workerUnit         = "k0sworker.service"
+	controllerUnit     = hostpaths.ControllerUnit
+	workerUnit         = hostpaths.WorkerUnit
 	airgapTarball      = "k0s-airgap.tar"
 )
 
@@ -179,8 +183,8 @@ func installedRole(root string) (controller bool, err error) {
 		_, err := os.Stat(filepath.Join(root, unitFileDir, unit))
 		return err == nil
 	}
-	if !has("bedrock-agent.service") || !has(controllerUnit) && !has(workerUnit) {
-		return false, errors.New("Bedrock did not install this host (no bedrock-agent and k0s service); use bedrock init or bedrock join")
+	if !has(hostpaths.AgentUnit) || !has(controllerUnit) && !has(workerUnit) {
+		return false, errors.New("Bedrock did not install this host (no " + hostpaths.AgentUnitName + " and k0s service); use bedrock init or bedrock join")
 	}
 	return has(controllerUnit), nil
 }
@@ -268,7 +272,7 @@ func checkSpace(contents release.BundleContents, imagesOnly bool, deps BundleIns
 		if !isImage {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(deps.Root, "var/lib/bedrock/images", contents.Spec.Version, contents.Spec.Arch, file))
+		info, err := os.Stat(filepath.Join(deps.Root, hostpaths.ImageArchiveDir, contents.Spec.Version, contents.Spec.Arch, file))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -285,7 +289,7 @@ func checkSpace(contents release.BundleContents, imagesOnly bool, deps BundleIns
 	for _, need := range []struct {
 		dir   string
 		bytes int64
-	}{{installedStateDir, contents.Size + imported + binaries}, {"var/lib/k0s", imported}, {"usr/local/bin", binaries}} {
+	}{{installedStateDir, contents.Size + imported + binaries}, {hostpaths.Rel(hostpaths.K0sDataDir), imported}, {hostpaths.Rel(hostpaths.BinDir), binaries}} {
 		if need.bytes == 0 {
 			continue
 		}
