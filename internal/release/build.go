@@ -152,6 +152,9 @@ func checkVersions(component ComponentConfig) error {
 	if !reflect.DeepEqual(component, ComponentConfig{Name: component.Name, Addon: true, Versions: component.Versions}) {
 		return fmt.Errorf("an addon with versions sets charts, dirs, images and the rest in its parts")
 	}
+	if len(component.Versions) > 3 {
+		return fmt.Errorf("an addon has at most three versions")
+	}
 	for i, version := range component.Versions {
 		if !addonVersionPattern.MatchString(version.Version) {
 			return fmt.Errorf("version %q is not a minor line such as 1.21", version.Version)
@@ -167,10 +170,6 @@ func checkVersions(component ComponentConfig) error {
 		if err := checkParts(version, i == len(component.Versions)-1); err != nil {
 			return fmt.Errorf("version %s: %w", version.Version, err)
 		}
-	}
-	// A second version needs rules for the change from one to the other.
-	if len(component.Versions) > 1 {
-		return fmt.Errorf("an addon has one version until version changes have rules")
 	}
 	return nil
 }
