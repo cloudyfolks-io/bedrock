@@ -29,6 +29,7 @@ import (
 const (
 	URLEnv      = "BEDROCK_AUDIT_EXPORT_URL"
 	CAEnv       = "BEDROCK_AUDIT_EXPORT_CA"
+	ObjectsEnv  = "BEDROCK_AUDIT_EXPORT_OBJECTS"
 	SecretName  = "bedrock-audit-export"
 	TokenKey    = "token"
 	TokenDir    = "/var/run/secrets/bedrock-audit-export"
@@ -44,6 +45,9 @@ type Config struct {
 	URL       string
 	// CA is a PEM bundle that is trusted besides the system roots.
 	CA []byte
+	// Objects sends requestObject and responseObject too. They can hold
+	// secrets of users, such as the user data of a virtual machine.
+	Objects bool
 	// TokenFile is sent as bearer token when it exists.
 	TokenFile string
 }
@@ -191,7 +195,7 @@ func (f *Forwarder) step(ctx context.Context) (moved bool, err error) {
 		return false, nil
 	}
 	if len(next.events) > 0 {
-		if err := f.deliver(ctx, next.events); err != nil {
+		if err := f.deliver(ctx, f.allowed(next.events)); err != nil {
 			return false, err
 		}
 		f.events.Add(float64(len(next.events)))
@@ -231,6 +235,21 @@ func (f *Forwarder) deliver(ctx context.Context, events []json.RawMessage) error
 		f.limit = len(events) / 2
 	}
 	return err
+}
+
+// allowed is what may leave the cluster.
+func (f *Forwarder) allowed(events []json.RawMessage) []json.RawMessage {
+	if f.config.Objects {
+		return events
+	}
+	out := make([]json.RawMessage, len(events))
+	for i, event := range events {
+		out[i] = event
+		if short, ok := withoutObjects(event); ok {
+			out[i] = short
+		}
+	}
+	return out
 }
 
 func withoutObjects(event json.RawMessage) (json.RawMessage, bool) {

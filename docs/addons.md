@@ -600,6 +600,7 @@ it off. kube-apiserver and k0s are not changed and do not restart.
 |---|---|
 | `audit.export-url` | The receiver. It is an `https` URL without user information. |
 | `audit.export-ca` | PEM certificates of the CA of the receiver. The system CAs and `platform.additional-ca` are trusted too. |
+| `audit.export-objects` | `true` also exports the contents of the objects. The default is `false`. |
 | Secret `bedrock-system/bedrock-audit-export`, key `token` | Optional. Sent as `Authorization: Bearer <token>`. |
 
 ```
@@ -613,9 +614,9 @@ on with what it has.
 
 The receiver gets `POST` requests with an `audit.k8s.io/v1` `EventList` in
 JSON, with up to 1000 events. A batch holds up to 4 MiB of the log, so its
-body is just over 4 MiB at most. A single event larger than that travels alone,
-and its two objects can make it several MiB. Let the receiver accept bodies of
-8 MiB. With a smaller limit the export sends smaller batches. Only a
+body is just over 4 MiB at most. With `audit.export-objects` a single event can
+be larger: its two objects can make it several MiB, and it travels alone. Let
+the receiver accept bodies of 8 MiB. With a smaller limit the export sends smaller batches. Only a
 2xx answer counts. A redirect is not followed. After another answer the
 export tries again, first after 1 second and then at most once a minute,
 without an end. Delivery is at least once: the receiver drops duplicates by
@@ -638,18 +639,21 @@ before the export was on. Each host keeps its position in
 of that position are removed in the meantime, the export starts at the oldest
 file and the alert `BedrockAuditEventsLost` fires.
 
-What leaves the cluster is every event of the log, unchanged except for the
-trimmed events above:
+What leaves the cluster is, for each request of the log: the user, groups,
+source addresses, user agent, time, verb, object name and result, and the
+request URL. The URL of an `exec` holds the command and its arguments, so a
+password on a command line leaves the cluster.
 
-- For each request: the user, groups, source addresses, user agent, time,
-  verb, object and result, and the request URL. The URL of an `exec` holds the
-  command and its arguments.
-- For each write on a Bedrock kind that has the level `RequestResponse`: the
+The contents of the objects stay in the cluster. The log files on the hosts
+hold them. To export them too, set `audit.export-objects` to `true`. They can
+hold secrets of users:
+
+- A write on a Bedrock kind that has the level `RequestResponse` holds the
   object as sent and as stored. A VirtualMachine holds `cloudInit.userData`,
   which can set passwords. A Container holds the values of its environment
   variables. A DatabaseUser holds a digest of its password.
-- With `audit.level` set to `RequestResponse`: also the answers to reads of
-  all other kinds, for example Pods with their environment variables and
+- With `audit.level` set to `RequestResponse`, reads of all other kinds hold
+  the answers too, for example Pods with their environment variables and
   KubeVirt VirtualMachines with their cloud-init data.
 - Never the body of a Secret, a ConfigMap, a service account token, a
   TokenReview, a Setting or one of the kinds with the level `Metadata` above.

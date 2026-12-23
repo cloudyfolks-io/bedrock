@@ -53,7 +53,7 @@ func (r *ObservabilityReconciler) applyAuditExport(ctx context.Context, values m
 			bundle.WriteString(strings.TrimSpace(certificates) + "\n")
 		}
 	}
-	if err := ssa.Apply(ctx, r.Client, auditForwardDaemonSet(r.Image, url, bundle.String()), platformv1.AddonsFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, auditForwardDaemonSet(r.Image, url, bundle.String(), values[settings.AuditExportObjects] == "true"), platformv1.AddonsFieldManager); err != nil {
 		return fmt.Errorf("audit export: %w", err)
 	}
 	return nil
@@ -63,11 +63,14 @@ func (r *ObservabilityReconciler) applyAuditExport(ctx context.Context, values m
 // its environment and the kubelet mounts the token. kube-apiserver writes the
 // log with mode 0600 as a user of its own, so the forwarder is root with the
 // one capability that reads files of other users and cannot write them.
-func auditForwardDaemonSet(image, url, ca string) *appsv1.DaemonSet {
+func auditForwardDaemonSet(image, url, ca string, objects bool) *appsv1.DaemonSet {
 	selector := map[string]string{"app": auditForwardName}
 	env := []corev1.EnvVar{{Name: forward.URLEnv, Value: url}}
 	if ca != "" {
 		env = append(env, corev1.EnvVar{Name: forward.CAEnv, Value: ca})
+	}
+	if objects {
+		env = append(env, corev1.EnvVar{Name: forward.ObjectsEnv, Value: "true"})
 	}
 	env = append(env, corev1.EnvVar{Name: "GOMEMLIMIT", Value: "200MiB"})
 	hostDirectory := func(path string, kind corev1.HostPathType) corev1.VolumeSource {

@@ -78,6 +78,13 @@ func TestAuditExportFollowsTheURL(t *testing.T) {
 	if env["BEDROCK_AUDIT_EXPORT_URL"] != "https://siem.example/audit" {
 		t.Errorf("env %v", env)
 	}
+	if _, set := env["BEDROCK_AUDIT_EXPORT_OBJECTS"]; set {
+		t.Error("the objects can hold secrets and stay in the cluster by default")
+	}
+	setSetting(t, c, settings.AuditExportObjects, "true")
+	if set = run(); !slices.Contains(set.Spec.Template.Spec.Containers[0].Env, corev1.EnvVar{Name: "BEDROCK_AUDIT_EXPORT_OBJECTS", Value: "true"}) {
+		t.Errorf("env %v", set.Spec.Template.Spec.Containers[0].Env)
+	}
 
 	setSetting(t, c, "platform.additional-ca", "platform-ca")
 	setSetting(t, c, settings.AuditExportCA, "")
@@ -103,7 +110,7 @@ func TestAuditExportFollowsTheURL(t *testing.T) {
 }
 
 func TestAuditExportPodsHaveNoRightsAndReadTheLogOnly(t *testing.T) {
-	set := auditForwardDaemonSet(testImage, "https://siem.example", "")
+	set := auditForwardDaemonSet(testImage, "https://siem.example", "", false)
 	spec := set.Spec.Template.Spec
 	if spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken || spec.ServiceAccountName != "" || spec.HostNetwork {
 		t.Error("the pod needs no access to the cluster or to the host network")

@@ -33,6 +33,7 @@ func auditCommand(args []string, _, stderr io.Writer) int {
 		StateFile: filepath.Join(hostpaths.AuditForwardDir, forward.StateFile),
 		URL:       os.Getenv(forward.URLEnv),
 		CA:        []byte(os.Getenv(forward.CAEnv)),
+		Objects:   os.Getenv(forward.ObjectsEnv) == "true",
 		TokenFile: filepath.Join(forward.TokenDir, forward.TokenKey),
 	})
 	if err != nil {

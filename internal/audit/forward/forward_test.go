@@ -24,6 +24,7 @@ type receiver struct {
 	ids    []string
 	tokens []string
 	bodies []int
+	last   string
 	sizes  []int
 	// maxBody is the largest body that is taken, 0 means any.
 	maxBody int
@@ -67,6 +68,7 @@ func newReceiver(t *testing.T) *receiver {
 			r.tokens = append(r.tokens, req.Header.Get("Authorization"))
 			r.bodies = append(r.bodies, len(list.Items))
 			r.sizes = append(r.sizes, len(raw))
+			r.last = string(raw)
 		}
 		if r.status/100 == 3 {
 			w.Header().Set("Location", "/elsewhere")
@@ -146,7 +148,7 @@ func (l *log) roll(t *testing.T) string {
 
 func (l *log) forwarder(t *testing.T, r *receiver) *Forwarder {
 	t.Helper()
-	f, err := New(Config{Dir: l.dir, StateFile: l.state, URL: r.server.URL, CA: r.ca(), TokenFile: filepath.Join(l.dir, "..", "no-token")})
+	f, err := New(Config{Dir: l.dir, StateFile: l.state, URL: r.server.URL, CA: r.ca(), Objects: true, TokenFile: filepath.Join(l.dir, "..", "no-token")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,6 +381,24 @@ func TestGoesBackToFullBatches(t *testing.T) {
 	expect(t, r, want)
 	if !slices.Equal(r.bodies, []int{4, 8, 8, 8}) {
 		t.Fatalf("batches %v", r.bodies)
+	}
+}
+
+func TestSendsObjectsOnlyWhenAskedTo(t *testing.T) {
+	line := `{"auditID":"a","verb":"create","requestObject":{"spec":{"userData":"secret"}},"responseObject":{"spec":{"userData":"secret"}}}` + "\n"
+	for _, objects := range []bool{false, true} {
+		l, r := newLog(t), newReceiver(t)
+		f := l.forwarder(t, r)
+		f.config.Objects = objects
+		l.append(t, line+`{"auditID":"b","verb":"get"}`+"\n")
+		drain(t, f)
+		expect(t, r, []string{"a", "b"})
+		if got := strings.Contains(r.last, "secret"); got != objects || !strings.Contains(r.last, `"verb":"create"`) {
+			t.Fatalf("objects %v, sent %s", objects, r.last)
+		}
+		if got := value(t, f, "bedrock_audit_forward_trimmed_events_total"); got != 0 {
+			t.Fatalf("trimmed %v: only a refusal of the receiver counts", got)
+		}
 	}
 }
 
