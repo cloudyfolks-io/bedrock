@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -196,6 +197,13 @@ func TestAnOpenPortForwardEndsWithTheRightOfItsUser(t *testing.T) {
 	stop()
 	update(alice, func() { alice.Spec.Disabled = false })
 
+	// The identity provider of the user is gone, which cuts the user off.
+	ended, stop = open()
+	update(alice, func() { alice.Spec.Source = "gone" })
+	endsSoon(t, ended)
+	stop()
+	update(alice, func() { alice.Spec.Source = "" })
+
 	ended, stop = open()
 	if err := testClient.Delete(context.Background(), binding); err != nil {
 		t.Fatal(err)
@@ -247,4 +255,66 @@ func TestAFailedAccessReviewKeepsTheConnection(t *testing.T) {
 		t.Fatal("the connection ended")
 	}
 	cancel()
+}
+
+// An open stream of a caller that impersonates ends when the caller may no
+// longer do that, or the other user loses the right.
+func TestTheAccessOfAnImpersonatingCaller(t *testing.T) {
+	startEnv(t)
+	privileged := proxyRights(t)
+	createIfMissing(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "impersonate-web"}})
+	actor := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "impersonate-bob"},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"users"}, ResourceNames: []string{"bob"}, Verbs: []string{"impersonate"}}},
+	}
+	mayImpersonate := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "impersonate-bob"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "impersonate-bob"},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "carol"}},
+	}
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: "exec", Namespace: "impersonate-web"},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods/exec"}, Verbs: []string{"create"}}},
+	}
+	mayExec := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "exec", Namespace: "impersonate-web"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "exec"},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "bob"}},
+	}
+	for _, obj := range []client.Object{actor, mayImpersonate, role, mayExec} {
+		createIfMissing(t, obj)
+		t.Cleanup(func() { _ = testClient.Delete(context.Background(), obj) })
+	}
+	exec := []authorizationv1.ResourceAttributes{{Namespace: "impersonate-web", Verb: "create", Version: "v1", Resource: "pods", Subresource: "exec", Name: "p1"}}
+	check, err := impersonatedAccessLeft(privileged, testCfg, "jwt", User{Name: "carol"}, rest.ImpersonationConfig{UserName: "bob"}, exec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	becomes := func(want bool) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			got, err := check(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("access = %v, want %v", got, want)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	becomes(true)
+	for _, binding := range []client.Object{mayImpersonate, mayExec} {
+		if err := testClient.Delete(context.Background(), binding); err != nil {
+			t.Fatal(err)
+		}
+		becomes(false)
+		binding.SetResourceVersion("")
+		createIfMissing(t, binding)
+		becomes(true)
+	}
 }
