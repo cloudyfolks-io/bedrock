@@ -7,6 +7,16 @@ const catalog: Record<string, MessageDescriptor> = {
   invalid_code: { id: "login.error.invalid_code", message: "That code is not correct." },
   provider_error: { id: "login.error.provider_error", message: "The identity provider could not complete sign-in." },
   disabled: { id: "login.error.disabled", message: "This account is disabled." },
+  denied: { id: "login.error.denied", message: "The sign-in was denied. Start it again from the application." },
+  expired: { id: "login.error.expired", message: "The sign-in expired. Start it again from the application." },
+  method_revoked: {
+    id: "login.error.method_revoked",
+    message: "This sign-in method can no longer be used for this sign-in. Start it again from the application.",
+  },
+  factor_unavailable: {
+    id: "login.error.factor_unavailable",
+    message: "This sign-in method is not available now. Use another way to sign in or try again later.",
+  },
 };
 
 const passwordCatalog: Record<string, MessageDescriptor> = {

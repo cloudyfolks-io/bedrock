@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var platformPlurals = []string{"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "groups", "identityproviders", "oauthclients", "refreshtokens", "sessions", "signingkeys", "users"}
+var platformPlurals = []string{"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "factorproviders", "groups", "identityproviders", "oauthclients", "refreshtokens", "sessions", "signingkeys", "users"}
 
 type roleRule struct {
 	groups, resources, names, verbs []string
@@ -205,7 +205,8 @@ func TestProjectRolesCoverEveryTenantKind(t *testing.T) {
 
 	roles := projectRoles(t)
 	for _, plural := range namespacedBedrockPlurals(t) {
-		if slices.Contains(platformPlurals, plural) {
+		// TestOnlyProjectOwnersWriteServiceAccounts covers serviceaccounts.
+		if slices.Contains(platformPlurals, plural) || plural == "serviceaccounts" {
 			continue
 		}
 		wanted := []struct{ role, verb string }{
@@ -221,13 +222,28 @@ func TestProjectRolesCoverEveryTenantKind(t *testing.T) {
 	}
 }
 
+func TestOnlyProjectOwnersWriteServiceAccounts(t *testing.T) {
+	roles := projectRoles(t)
+	for _, role := range []string{"viewer", "editor", "owner"} {
+		for _, verb := range []string{"get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"} {
+			want := role == "owner" || verb == "get" || verb == "list" || verb == "watch"
+			if got := roleAllows(roles["bedrock-project-"+role], "iam.cloudyfolks.io", "serviceaccounts", verb); got != want {
+				t.Errorf("%s %s serviceaccounts: got %v, want %v", role, verb, got, want)
+			}
+		}
+	}
+}
+
 func TestProjectRolesGrantNothingOnPlatformKinds(t *testing.T) {
-	forbidden := slices.Concat(platformPlurals, []string{"roles", "rolebindings", "serviceaccounts", "nodes", "namespaces", "tenants", "projects", "networks"})
+	forbidden := slices.Concat(platformPlurals, []string{"roles", "rolebindings", "nodes", "namespaces", "tenants", "projects", "networks"})
 	for name, rules := range projectRoles(t) {
 		for _, rule := range rules {
 			for _, resource := range rule.resources {
 				if slices.Contains(forbidden, strings.SplitN(resource, "/", 2)[0]) {
 					t.Errorf("%s: resource %q is a platform kind", name, resource)
+				}
+				if resource == "serviceaccounts" && !slices.Equal(rule.groups, []string{"iam.cloudyfolks.io"}) {
+					t.Errorf("%s: serviceaccounts of %v", name, rule.groups)
 				}
 			}
 		}

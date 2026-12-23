@@ -81,7 +81,7 @@ func seedCluster(t *testing.T, c client.Client) {
 			Spec:       platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10"}},
 		},
 		&corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: release.SystemNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: "bedrock-platform-ca", Namespace: release.SystemNamespace},
 			Data:       map[string]string{"ca.crt": testCA},
 		},
 	}

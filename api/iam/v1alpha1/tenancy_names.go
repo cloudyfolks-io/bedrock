@@ -12,9 +12,18 @@ func CustomClusterRole(role string) string {
 	return "bedrock:role:" + role
 }
 
-// ScopeGroup is the group that has a role in one project.
+// ScopeGroupPrefix starts the name of a scope group. The groups of users and of
+// identity providers must not start with it.
+const ScopeGroupPrefix = "scope:"
+
+// ScopeClaim names the scope group of a role in one project, as a token does.
+func ScopeClaim(namespace, role string) string {
+	return ScopeGroupPrefix + namespace + ":" + role
+}
+
+// ScopeGroup is the group that has a role in one project, as Kubernetes does.
 func ScopeGroup(namespace, role string) string {
-	return AuthnPrefix + "scope:" + namespace + ":" + role
+	return AuthnPrefix + ScopeClaim(namespace, role)
 }
 
 func TenantOwnerClusterRole(tenant string) string {

@@ -1,10 +1,10 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -29,6 +29,7 @@ import (
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/account"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/factor"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
@@ -58,6 +59,7 @@ const (
 	pathLogin                = "/api/v1/login/"
 	pathLoginChallenge       = pathLogin + "challenge"
 	pathLoginAnswer          = pathLogin + "answer"
+	pathLoginFactor          = pathLogin + "factor"
 	pathAccount              = "/api/v1/account"
 	pathAccountPassword      = pathAccount + "/password"
 	pathAccountTOTPVerify    = pathAccount + "/totp/verify"
@@ -71,12 +73,13 @@ const (
 	startsPerMinute   = 600
 	lookupsPerMinute  = 600
 	upstreamTimeout   = 15 * time.Second
-	clusterCAConfig   = "kube-root-ca.crt"
-	apiServerPort     = "6443"
-	crossSite         = "cross-site"
+	factorStartWindow = 10 * time.Minute
+	// Sign-in starts of one username with an outside method, from any address.
+	factorStartsPerUsername = 10
+	platformCAConfig        = "bedrock-platform-ca"
+	crossSite               = "cross-site"
+	sameSite                = "same-site"
 )
-
-var errCAMissing = errors.New("the cluster CA bundle is empty")
 
 type Config struct {
 	RestConfig     *rest.Config
@@ -85,6 +88,11 @@ type Config struct {
 	UI             fs.FS
 	WebhookBearers func(context.Context) ([]string, error)
 	SAxess         *saxess.Backend
+	// FactorCertDir holds the client certificate for the add-ons of factor
+	// providers. Empty means the mount of the Deployment.
+	FactorCertDir string
+	// FactorDial replaces how add-ons are reached, for tests.
+	FactorDial factor.Dialer
 }
 
 type keyCache struct {
@@ -154,7 +162,7 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 	}
 	withIssuer := op.NewIssuerInterceptor(issuerFromRequest).Handler
 	credentials := newCredentialGate(credentialGateSlots, credentialGateWait)
-	loginHandler := refuseCrossSite(withIssuer(credentials.middleware(isLoginCredentialCheck, login.Handler(login.Deps{
+	loginHandler := refuseOtherOrigins(withIssuer(credentials.middleware(isLoginCredentialCheck, login.Handler(login.Deps{
 		Store:    st,
 		Client:   direct,
 		Methods:  registry,
@@ -166,8 +174,12 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 		Callback: op.AuthCallbackURL(provider),
 		LDAPDial: methods.DialLDAP,
 		SAxess:   saxessLogin,
+
+		FactorStarts:  methods.NewRateLimiter(factorStartsPerUsername, factorStartWindow),
+		FactorCertDir: cmp.Or(cfg.FactorCertDir, factor.CertDir),
+		FactorDial:    cfg.FactorDial,
 	}))))
-	accountHandler := refuseCrossSite(withIssuer(credentials.middleware(isAccountCredentialCheck, account.Handler(account.Deps{
+	accountHandler := refuseOtherOrigins(withIssuer(credentials.middleware(isAccountCredentialCheck, account.Handler(account.Deps{
 		Store:    st,
 		Client:   direct,
 		Methods:  registry,
@@ -202,16 +214,13 @@ func ClusterHandler(reader client.Reader, host func(context.Context) (string, er
 			return
 		}
 		var ca corev1.ConfigMap
-		if err := reader.Get(r.Context(), client.ObjectKey{Namespace: release.SystemNamespace, Name: clusterCAConfig}, &ca); err != nil {
-			unavailable(w, r, "cluster_ca_unavailable", err)
+		if err := reader.Get(r.Context(), client.ObjectKey{Namespace: release.SystemNamespace, Name: platformCAConfig}, &ca); err != nil {
+			unavailable(w, r, "platform_ca_unavailable", err)
 			return
 		}
-		if ca.Data["ca.crt"] == "" {
-			unavailable(w, r, "cluster_ca_unavailable", errCAMissing)
-			return
-		}
+		// The API name is the proxy. The CA is empty for a public certificate.
 		httpjson.Write(w, http.StatusOK, map[string]string{
-			"server":               "https://api." + current + ":" + apiServerPort,
+			"server":               "https://api." + current,
 			"certificateAuthority": ca.Data["ca.crt"],
 		})
 	})
@@ -249,14 +258,19 @@ func sessionMatches(hash string, r *http.Request) bool {
 	return err == nil && hash != "" && cookie.Value != "" && secret.Equal(hash, secret.SHA256Hex(cookie.Value))
 }
 
-func refuseCrossSite(next http.Handler) http.Handler {
+func refuseOtherOrigins(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Sec-Fetch-Site") == crossSite && changesState(r) {
+		if fromOtherOrigin(r) && changesState(r) {
 			httpjson.WriteError(w, http.StatusForbidden, "csrf")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func fromOtherOrigin(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == crossSite || site == sameSite
 }
 
 func changesState(r *http.Request) bool {

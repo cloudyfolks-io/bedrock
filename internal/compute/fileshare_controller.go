@@ -186,7 +186,7 @@ func (r *FileShareReconciler) addFinalizer(ctx context.Context, share storagev1.
 	return share, err
 }
 
-// release holds a deleted share while a container names it: the claim and the
+// release holds a deleted share while a workload uses it: the claim and the
 // data go with the share.
 func (r *FileShareReconciler) release(ctx context.Context, share storagev1.FileShare) error {
 	if !controllerutil.ContainsFinalizer(&share, FinalizerShareInUse) {
@@ -199,12 +199,19 @@ func (r *FileShareReconciler) release(ctx context.Context, share storagev1.FileS
 	var users []string
 	for _, item := range containers.Items {
 		if container.UsesShare(item, share.Name) {
-			users = append(users, fmt.Sprintf("%q", item.Name))
+			users = append(users, fmt.Sprintf("container %q", item.Name))
 		}
+	}
+	machines, err := shareMachines(ctx, r.Client, share.Namespace, share.Name)
+	if err != nil {
+		return err
+	}
+	for _, name := range machines {
+		users = append(users, fmt.Sprintf("virtual machine %q", name))
 	}
 	if len(users) > 0 {
 		slices.Sort(users)
-		return r.writeStatus(ctx, share, shareOutcome{Gate: gateOf(ReasonInUse, "these containers use the file share: %s", strings.Join(users, ", "))})
+		return r.writeStatus(ctx, share, shareOutcome{Gate: gateOf(ReasonInUse, "these workloads use the file share: %s", strings.Join(users, ", "))})
 	}
 	claim := client.ObjectKey{Namespace: share.Namespace, Name: storagev1.FileShareClaimName(share.Name)}
 	if err := deleteClaims(ctx, r.Client, claim, "FileShare", share.Name, &corev1.PersistentVolumeClaim{}); err != nil {
@@ -263,12 +270,14 @@ func (r *FileShareReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("compute-fileshare").
 		For(&storagev1.FileShare{}).
-		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(claimedShare)).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, claim client.Object) []reconcile.Request { return claimedShare(ctx, claim) })).
 		Watches(&computev1.Container{}, handler.EnqueueRequestsFromMapFunc(mountedShares)).
+		Watches(&computev1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(listedShares)).
+		Watches(emptyOf(kubeVirtVMIGVK), handler.EnqueueRequestsFromMapFunc(instanceShares)).
 		Complete(r)
 }
 
-func claimedShare(_ context.Context, obj client.Object) []reconcile.Request {
+func claimedShare(_ context.Context, obj metav1.Object) []reconcile.Request {
 	name, found := strings.CutPrefix(obj.GetName(), storagev1.FileShareClaimName(""))
 	if !found {
 		return nil
@@ -284,6 +293,30 @@ func mountedShares(_ context.Context, obj client.Object) []reconcile.Request {
 	requests := make([]reconcile.Request, 0, len(mounting.Spec.Shares))
 	for _, share := range mounting.Spec.Shares {
 		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: mounting.Namespace, Name: share.ShareRef}})
+	}
+	return requests
+}
+
+func listedShares(_ context.Context, obj client.Object) []reconcile.Request {
+	vm, ok := obj.(*computev1.VirtualMachine)
+	if !ok {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(vm.Spec.Shares))
+	for _, share := range vm.Spec.Shares {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: vm.Namespace, Name: share.ShareRef}})
+	}
+	return requests
+}
+
+func instanceShares(ctx context.Context, obj client.Object) []reconcile.Request {
+	instance, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return nil
+	}
+	var requests []reconcile.Request
+	for _, claim := range claimsOfVolumes(instance, "spec", "volumes") {
+		requests = append(requests, claimedShare(ctx, &metav1.ObjectMeta{Namespace: instance.GetNamespace(), Name: claim})...)
 	}
 	return requests
 }

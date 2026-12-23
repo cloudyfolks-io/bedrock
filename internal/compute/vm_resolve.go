@@ -64,7 +64,7 @@ func (r *VirtualMachineReconciler) resolve(ctx context.Context, vm computev1.Vir
 			return step(ctx, vm, in, holders)
 		}
 	}
-	steps := []resolveStep{r.stepRootImage, r.stepRootDisk, withHolders(r.stepRootVolume), r.stepCompute, r.stepEvictionStrategy, r.stepCDROMs, r.stepInstanceType, r.stepPreference, r.stepLegacyDiskBus, r.stepSubnets, r.stepAddresses, r.stepSecurityGroups, r.stepDefaultGroup, r.stepSSHKeys, r.stepCloudInit, withHolders(r.stepVolumes)}
+	steps := []resolveStep{r.stepRootImage, r.stepRootDisk, withHolders(r.stepRootVolume), r.stepCompute, r.stepEvictionStrategy, r.stepCDROMs, r.stepInstanceType, r.stepPreference, r.stepLegacyDiskBus, r.stepSubnets, r.stepAddresses, r.stepSecurityGroups, r.stepDefaultGroup, r.stepSSHKeys, r.stepCloudInit, withHolders(r.stepVolumes), r.stepShares}
 	for _, step := range steps {
 		next, gate, err := step(ctx, vm, in)
 		if err != nil || gate != nil {

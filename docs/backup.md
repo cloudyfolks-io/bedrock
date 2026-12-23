@@ -8,6 +8,10 @@ backs up a VM with `VirtualMachineBackup`. A tenant restores a VM with
 
 The claim of a [file share](storage.md#file-shares) has the label `velero.io/exclude-from-backup: "true"`.
 No backup holds it.
+The Velero plugin for KubeVirt refuses a VM with a claim that a backup excludes.
+So the backups of a VM with a file share carry the label `velero.kubevirt.io/metadataBackup`, which skips that check.
+The data of the disks is backed up as for any other VM.
+A restored VM mounts the share that has that name at that time.
 
 A backup of a VM contains these objects:
 

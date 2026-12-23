@@ -1,0 +1,82 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"slices"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
+)
+
+// ErrOutsideRevoked means that the outside method of a sign-in no longer holds.
+var ErrOutsideRevoked = fmt.Errorf("%w: its outside method no longer holds", errLoginNotDone)
+
+// BuiltInSAxess reports a sign-in with the built-in sAxess. A FactorProvider
+// can have the same name, and its sign-in has a PrimaryCredential.
+func BuiltInSAxess(state iamv1.LoginState) bool {
+	return state.Primary == iamv1.MethodSAxess && state.PrimaryCredential == ""
+}
+
+// OutsideCredential returns the Credential with which the user can use an
+// outside method now, and false when the user cannot.
+func OutsideCredential(ctx context.Context, reader client.Reader, user iamv1.User, groups []string, method, use string) (iamv1.Credential, bool, error) {
+	var none iamv1.Credential
+	var provider iamv1.FactorProvider
+	if err := reader.Get(ctx, objectKey(method), &provider); err != nil {
+		return none, false, client.IgnoreNotFound(err)
+	}
+	member := func(group string) bool { return slices.Contains(groups, group) }
+	if !slices.Contains(provider.Spec.Uses, use) || (len(provider.Spec.Groups) > 0 && !slices.ContainsFunc(provider.Spec.Groups, member)) {
+		return none, false, nil
+	}
+	var credential iamv1.Credential
+	if err := reader.Get(ctx, objectKey(iamv1.CredentialName(user.Name, method)), &credential); err != nil {
+		return none, false, client.IgnoreNotFound(err)
+	}
+	if credential.Spec.UserRef != user.Name || credential.Spec.Method != method || credential.UID == "" ||
+		credential.Status.EnrolledAt == nil || !credential.DeletionTimestamp.IsZero() || !ownedBy(credential, user) {
+		return none, false, nil
+	}
+	return credential, true, nil
+}
+
+// A user that is created again under the same name has another UID and does not
+// get the factor.
+func ownedBy(credential iamv1.Credential, user iamv1.User) bool {
+	for _, owner := range credential.OwnerReferences {
+		if owner.APIVersion == iamv1.GroupVersion.String() && owner.Kind == "User" && user.UID != "" && owner.UID == user.UID {
+			return true
+		}
+	}
+	return false
+}
+
+func checkOutsideSignIn(ctx context.Context, reader client.Reader, subject string, state iamv1.LoginState) error {
+	var user iamv1.User
+	if err := reader.Get(ctx, objectKey(subject), &user); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ErrOutsideRevoked
+		}
+		return err
+	}
+	if user.Spec.Username != state.Username || user.Spec.Disabled || !user.DeletionTimestamp.IsZero() {
+		return ErrOutsideRevoked
+	}
+	var groups iamv1.GroupList
+	if err := reader.List(ctx, &groups, client.InNamespace(release.SystemNamespace)); err != nil {
+		return err
+	}
+	credential, usable, err := OutsideCredential(ctx, reader, user, policy.EffectiveGroups(user, groups.Items), state.Primary, iamv1.FactorUseSignIn)
+	if err != nil {
+		return err
+	}
+	if !usable || string(credential.UID) != state.PrimaryCredential {
+		return ErrOutsideRevoked
+	}
+	return nil
+}

@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -86,7 +88,7 @@ func accessLeft(privileged client.Client, token string, user User, attributes ..
 				return false, err
 			}
 		}
-		groups, mayUse, err := currentGroups(ctx, privileged, user)
+		groups, mayUse, err := currentGroups(ctx, privileged, token, user)
 		if err != nil || !mayUse {
 			return false, err
 		}
@@ -155,8 +157,12 @@ func userMay(ctx context.Context, privileged client.Client, user string, groups 
 }
 
 // currentGroups returns the groups that a new sign-in of user would have, and
-// false for a User that is disabled, gone or cut off by its identity provider.
-func currentGroups(ctx context.Context, reader client.Reader, user User) ([]string, bool, error) {
+// false for a User that is disabled, gone or cut off by its identity provider,
+// and for a ServiceAccount that no longer takes the secret of token.
+func currentGroups(ctx context.Context, reader client.Reader, token string, user User) ([]string, bool, error) {
+	if account, found := strings.CutPrefix(user.Name, iamv1.AuthnPrefix+iamv1.SubjectServiceAccount); found {
+		return serviceAccountGroups(ctx, reader, token, account, user.Groups)
+	}
 	name, isUser := strings.CutPrefix(user.Name, iamv1.AuthnPrefix)
 	if !isUser {
 		return user.Groups, true, nil
@@ -176,9 +182,45 @@ func currentGroups(ctx context.Context, reader client.Reader, user User) ([]stri
 	if err := reader.List(ctx, &groups, client.InNamespace(release.SystemNamespace)); err != nil {
 		return nil, false, err
 	}
-	current := slices.DeleteFunc(slices.Clone(user.Groups), func(group string) bool { return strings.HasPrefix(group, iamv1.AuthnPrefix) })
-	for _, group := range policy.EffectiveGroups(stored, groups.Items) {
+	return withBedrockGroups(user.Groups, policy.EffectiveGroups(stored, groups.Items)), true, nil
+}
+
+// withBedrockGroups replaces the Bedrock groups among groups.
+func withBedrockGroups(groups, bedrock []string) []string {
+	current := slices.DeleteFunc(slices.Clone(groups), func(group string) bool { return strings.HasPrefix(group, iamv1.AuthnPrefix) })
+	for _, group := range bedrock {
 		current = append(current, iamv1.AuthnPrefix+group)
 	}
-	return current, true, nil
+	return current
+}
+
+// serviceAccountGroups is currentGroups for the account <namespace>:<name>.
+func serviceAccountGroups(ctx context.Context, reader client.Reader, token, account string, groups []string) ([]string, bool, error) {
+	namespace, name, _ := strings.Cut(account, ":")
+	var stored iamv1.ServiceAccount
+	err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &stored)
+	if apierrors.IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil || !policy.ServiceAccountHolds(stored, secretOfToken(token), time.Now()) {
+		return nil, false, err
+	}
+	return withBedrockGroups(groups, policy.ServiceAccountGroups(stored)), true, nil
+}
+
+// secretOfToken names the secret that the token of a ServiceAccount was issued
+// for. The API server has checked the token by the time the proxy reads it.
+func secretOfToken(token string) string {
+	_, rest, _ := strings.Cut(token, ".")
+	payload, _, _ := strings.Cut(rest, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return ""
+	}
+	var claims map[string]any
+	if json.Unmarshal(raw, &claims) != nil {
+		return ""
+	}
+	id, _ := claims[iamv1.ClaimServiceAccountSecret].(string)
+	return id
 }
