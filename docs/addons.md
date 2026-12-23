@@ -585,9 +585,74 @@ The API server reads the policy only when it starts. After a change of
 restart grant of the operator, as for the authn files. The API server is
 down for about one minute during the restart.
 
-A `RequestResponse` body can hold cloud-init data and other secrets. Keep
-the audit file and the access to Loki under control when you use this
-level.
+A `RequestResponse` body can hold cloud-init data and other secrets. Writes
+on Bedrock kinds have this level at both values of `audit.level`. Keep the
+audit file, the access to Loki and the audit receiver under control.
+
+### Export of the audit log
+
+The files stay the record. The export sends a copy of them to a receiver
+outside the cluster, so the log survives the loss of a host. Set
+`audit.export-url` to an `https` URL to turn it on. Empty the Setting to turn
+it off. kube-apiserver and k0s are not changed and do not restart.
+
+| Setting or object | Content |
+|---|---|
+| `audit.export-url` | The receiver. It is an `https` URL without user information. |
+| `audit.export-ca` | PEM certificates of the CA of the receiver. The system CAs and `platform.additional-ca` are trusted too. |
+| Secret `bedrock-system/bedrock-audit-export`, key `token` | Optional. Sent as `Authorization: Bearer <token>`. |
+
+```
+kubectl -n bedrock-system create secret generic bedrock-audit-export --from-file=token=./token
+kubectl patch setting.platform.cloudyfolks.io audit.export-url --type merge -p '{"spec":{"value":"https://siem.example.com/audit"}}'
+```
+
+A change of the URL or the CA replaces the pods. A change of the token needs
+no restart. A value that the Setting refuses changes nothing: the export runs
+on with what it has.
+
+The receiver gets `POST` requests with an `audit.k8s.io/v1` `EventList` in
+JSON, with up to 1000 events. A single event larger than 4 MiB travels alone.
+Only a 2xx answer counts. A redirect is not followed. After another answer the
+export tries again, first after 1 second and then at most once a minute,
+without an end. Delivery is at least once: the receiver drops duplicates by
+`auditID` and `stage`.
+
+The first start sends the log files that are on the host, also the events from
+before the export was on. Each host keeps its position in
+`/var/lib/bedrock/audit-forward`, also while the export is off. When the files
+of that position are removed in the meantime, the export starts at the oldest
+file and the alert `BedrockAuditEventsLost` fires.
+
+What leaves the cluster is every event of the log, unchanged:
+
+- For each request: the user, groups, source addresses, user agent, time,
+  verb, object and result, and the request URL. The URL of an `exec` holds the
+  command and its arguments.
+- For each write on a Bedrock kind that has the level `RequestResponse`: the
+  object as sent and as stored. A VirtualMachine holds `cloudInit.userData`,
+  which can set passwords. A Container holds the values of its environment
+  variables. A DatabaseUser holds a digest of its password.
+- With `audit.level` set to `RequestResponse`: also the answers to reads of
+  all other kinds, for example Pods with their environment variables and
+  KubeVirt VirtualMachines with their cloud-init data.
+- Never the body of a Secret, a ConfigMap, a service account token, a
+  TokenReview, a Setting or one of the kinds with the level `Metadata` above.
+
+The pods `bedrock-audit-forward` run the Bedrock image on the control plane
+hosts. They have no right in the cluster and no service account token. They
+mount the log directory read-only and write only their position. kube-apiserver
+writes the log as its own user with mode 0600, so a pod runs as user 0 with
+the one capability `DAC_READ_SEARCH`. This capability reads any file that the
+pod can reach, so treat the pods as privileged. A pod uses at most half a CPU
+and 256 MiB.
+
+The pods serve the metrics `bedrock_audit_forward_pending_bytes`,
+`_events_total`, `_batches_total`, `_failures_total`, `_skipped_lines_total`,
+`_last_success_timestamp_seconds` and `_last_loss_timestamp_seconds` on port
+8080. The [alerts](alerts.md#audit-export) fire before unsent files are
+removed. A line of the log that is not JSON is not sent and is counted in
+`_skipped_lines_total`.
 
 ## Monitoring
 
