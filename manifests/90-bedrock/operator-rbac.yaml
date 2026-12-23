@@ -95,6 +95,17 @@ rules:
   - deployments
   verbs:
   - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - create
   - get
   - list
   - patch
@@ -120,7 +131,6 @@ rules:
   resources:
   - controllerrevisions
   - daemonsets
-  - deployments
   verbs:
   - get
   - list
@@ -319,6 +329,15 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - cert-manager.io
+  resources:
+  - certificates
+  verbs:
+  - create
+  - delete
+  - get
+  - patch
 - apiGroups:
   - cert-manager.io
   resources:
@@ -836,6 +855,15 @@ rules:
   - update
   - watch
 - apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - patch
+- apiGroups:
   - node.k8s.io
   resources:
   - runtimeclasses
@@ -1200,6 +1228,15 @@ rules:
   - traefik.io
   resources:
   - ingressroutes
+  verbs:
+  - create
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - traefik.io
+  resources:
+  - ingressroutes
   - ingressroutetcps
   - ingressrouteudps
   - middlewares
@@ -1299,7 +1336,9 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - configmaps
   - secrets
+  - services
   verbs:
   - create
   - delete

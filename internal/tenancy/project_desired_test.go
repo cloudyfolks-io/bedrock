@@ -32,7 +32,7 @@ func member(kind, name, role string) iamv1.ProjectMember {
 }
 
 func TestDesiredNamespace(t *testing.T) {
-	got := DesiredNamespace(shopProject())
+	got := DesiredNamespace(shopProject(), false)
 	want := commonv1.TenantLabels("Project", "shop", "acme", "shop")
 	want[GatingLabel] = ""
 	if got.APIVersion != "v1" || got.Kind != "Namespace" || got.Name != "acme-shop" || !reflect.DeepEqual(got.Labels, want) || len(got.OwnerReferences) != 0 {
@@ -225,7 +225,7 @@ func TestProjectStatusNotAdmitted(t *testing.T) {
 	got := ProjectStatus(in)
 	requireCondition(t, got.Conditions, ConditionAdmitted, metav1.ConditionFalse, ReasonProjectQuotaExceeded)
 	requireCondition(t, got.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonProjectQuotaExceeded)
-	if got.Namespace != "" || got.Subnet != "" || len(got.Conditions) != 4 {
+	if got.Namespace != "" || got.Subnet != "" || len(got.Conditions) != 5 {
 		t.Fatalf("got %+v", got)
 	}
 }

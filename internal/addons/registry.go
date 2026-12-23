@@ -1,11 +1,15 @@
 package addons
 
 import (
+	"context"
 	"fmt"
-	"strconv"
-	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -14,7 +18,8 @@ const (
 	registryHost          = "registry.host"
 	registryCacheHost     = "registry.cache-host"
 	registryCacheUpstream = "registry.cache-upstream"
-	registryCachePrefix   = "registry-cache"
+	// The condition that the registry controller writes on the Addon.
+	registryRuntime = "RuntimeReady"
 )
 
 func registryDefinition() Definition {
@@ -23,7 +28,7 @@ func registryDefinition() Definition {
 		EnabledSetting: "registry.enabled",
 		Check:          RegistryCheck,
 		Vars:           registryVars,
-		Adjust:         registryAdjust,
+		Done:           registryRolledOut,
 	}
 }
 
@@ -59,30 +64,19 @@ func registryVars(_, settings map[string]string) (map[string]string, error) {
 	}, nil
 }
 
-// registryAdjust leaves the pull-through cache out of a cluster without
-// an upstream, and its public route out of a cluster without a cache host.
-func registryAdjust(objects []*unstructured.Unstructured, settings map[string]string) ([]*unstructured.Unstructured, error) {
-	replicas, err := strconv.ParseInt(settings["registry.replicas"], 10, 64)
-	if err != nil || replicas < 1 {
-		return nil, fmt.Errorf("setting registry.replicas must be a positive whole number, got %q", settings["registry.replicas"])
+// registryRolledOut reads what the registry controller says: the add-on
+// manifests hold no workload, the controller renders them.
+func registryRolledOut(ctx context.Context, c client.Reader, _ []*unstructured.Unstructured) (bool, string, error) {
+	var addon platformv1.Addon
+	if err := c.Get(ctx, client.ObjectKey{Name: Registry}, &addon); err != nil {
+		return false, "", err
 	}
-	cached := settings[registryCacheUpstream] != ""
-	routed := cached && settings[registryCacheHost] != ""
-	adjusted := make([]*unstructured.Unstructured, 0, len(objects))
-	for _, obj := range objects {
-		if strings.HasPrefix(obj.GetName(), registryCachePrefix) {
-			edge := obj.GetKind() == "Certificate" || obj.GetKind() == "IngressRoute"
-			if !cached || (edge && !routed) {
-				continue
-			}
-		}
-		copied := obj.DeepCopy()
-		if copied.GetKind() == "Deployment" {
-			if err := unstructured.SetNestedField(copied.Object, replicas, "spec", "replicas"); err != nil {
-				return nil, err
-			}
-		}
-		adjusted = append(adjusted, copied)
+	runtime := meta.FindStatusCondition(addon.Status.Conditions, registryRuntime)
+	switch {
+	case runtime == nil || runtime.ObservedGeneration != addon.Generation:
+		return false, "waiting for the registry controller", nil
+	case runtime.Status != metav1.ConditionTrue:
+		return false, runtime.Message, nil
 	}
-	return adjusted, nil
+	return true, "", nil
 }

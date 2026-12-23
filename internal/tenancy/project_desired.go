@@ -23,20 +23,24 @@ type Step struct {
 }
 
 type ProjectObservation struct {
-	Project     iamv1.Project
-	TenantFound bool
-	Decision    Decision
-	Namespace   Step
-	Subnet      Step
-	Quota       Step
-	Access      Step
-	SubnetCIDR  string
-	Used        corev1.ResourceList
+	Project         iamv1.Project
+	TenantFound     bool
+	TenantSuspended bool
+	Decision        Decision
+	Namespace       Step
+	Subnet          Step
+	Quota           Step
+	Access          Step
+	SubnetCIDR      string
+	Used            corev1.ResourceList
 }
 
-func DesiredNamespace(project iamv1.Project) corev1.Namespace {
+func DesiredNamespace(project iamv1.Project, suspended bool) corev1.Namespace {
 	labels := ProjectObjectLabels(project)
 	labels[GatingLabel] = ""
+	if suspended {
+		labels[commonv1.LabelSuspended] = "true"
+	}
 	return corev1.Namespace{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
 		ObjectMeta: metav1.ObjectMeta{Name: projectNamespace(project), Labels: labels},
@@ -173,10 +177,11 @@ func ProjectStatus(in ProjectObservation) iamv1.ProjectStatus {
 	observed := append(append([]metav1.Condition{admitted}, steps...), ready)
 	progressing := flagged(generation, commonv1.ConditionProgressing, ReasonSettled, observed, ReasonWaitingForSubnet, ReasonNamespaceTerminating, ReasonQuotaUnavailable)
 	degraded := flagged(generation, commonv1.ConditionDegraded, ReasonHealthy, observed, ReasonApplyFailed, ReasonNamespaceConflict, ReasonCIDRExhausted, ReasonTenantQuotaExceeded, ReasonRoleNotFound)
+	suspended := suspendedCondition(generation, in.Project.Spec.Suspended, in.TenantSuspended)
 	return iamv1.ProjectStatus{
 		CommonStatus: commonv1.CommonStatus{
 			ObservedGeneration: generation,
-			Conditions:         withConditions(in.Project.Status.Conditions, append(observed, progressing, degraded)...),
+			Conditions:         withConditions(in.Project.Status.Conditions, append(observed, suspended, progressing, degraded)...),
 		},
 		Namespace: statusNamespace(in),
 		Subnet:    in.SubnetCIDR,

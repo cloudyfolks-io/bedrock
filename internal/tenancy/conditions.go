@@ -17,6 +17,7 @@ const (
 	ConditionSubnetReady    = "SubnetReady"
 	ConditionQuotaReady     = "QuotaReady"
 	ConditionAccessReady    = "AccessReady"
+	ConditionSuspended      = "Suspended"
 
 	ConditionProviderNetworksKnown = "ProviderNetworksKnown"
 )
@@ -46,6 +47,9 @@ const (
 	ReasonSettingInvalid       = "SettingInvalid"
 	ReasonRuleNotAllowed       = "RuleNotAllowed"
 	ReasonRoleNotFound         = "RoleNotFound"
+	ReasonProjectSuspended     = "ProjectSuspended"
+	ReasonTenantSuspended      = "TenantSuspended"
+	ReasonNotSuspended         = "NotSuspended"
 )
 
 func withCondition(conditions []metav1.Condition, next metav1.Condition) []metav1.Condition {
@@ -72,6 +76,16 @@ func withConditions(base []metav1.Condition, next ...metav1.Condition) []metav1.
 		merged = withCondition(merged, condition)
 	}
 	return merged
+}
+
+func suspendedCondition(generation int64, project, tenant bool) metav1.Condition {
+	switch {
+	case project:
+		return conditionOn(generation, ConditionSuspended, metav1.ConditionTrue, ReasonProjectSuspended, "")
+	case tenant:
+		return conditionOn(generation, ConditionSuspended, metav1.ConditionTrue, ReasonTenantSuspended, "")
+	}
+	return conditionOn(generation, ConditionSuspended, metav1.ConditionFalse, ReasonNotSuspended, "")
 }
 
 func firstNotTrue(generation int64, dependencies ...metav1.Condition) metav1.Condition {

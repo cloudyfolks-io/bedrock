@@ -62,12 +62,18 @@ func defaultNetworkOf(tenant string, networks []networkv1.Network) *networkv1.Ne
 	return &networks[index]
 }
 
+// OwnerRole is what the owners of the tenant may do. A suspended tenant leaves
+// them only what they may read.
 func OwnerRole(tenant iamv1.Tenant, projectNames, networkNames, roleNames []string) rbacv1.ClusterRole {
-	rules := []rbacv1.PolicyRule{
-		{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"tenants"}, ResourceNames: []string{tenant.Name}, Verbs: []string{"get", "list", "watch", ManageVerb}},
-		{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"projects"}, Verbs: []string{"create", "update", "patch", "delete"}},
-		{APIGroups: []string{networkv1.GroupVersion.Group}, Resources: []string{"networks"}, Verbs: []string{"create", "update", "patch", "delete"}},
-		{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"roles"}, Verbs: []string{"create", "update", "patch", "delete"}},
+	own := rbacv1.PolicyRule{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"tenants"}, ResourceNames: []string{tenant.Name}, Verbs: []string{"get", "list", "watch"}}
+	rules := []rbacv1.PolicyRule{own}
+	if !tenant.Spec.Suspended {
+		rules[0].Verbs = append(rules[0].Verbs, ManageVerb)
+		rules = append(rules,
+			rbacv1.PolicyRule{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"projects"}, Verbs: []string{"create", "update", "patch", "delete"}},
+			rbacv1.PolicyRule{APIGroups: []string{networkv1.GroupVersion.Group}, Resources: []string{"networks"}, Verbs: []string{"create", "update", "patch", "delete"}},
+			rbacv1.PolicyRule{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"roles"}, Verbs: []string{"create", "update", "patch", "delete"}},
+		)
 	}
 	rules = append(rules, readNamed("projects", projectNames)...)
 	rules = append(rules, readNamed("networks", networkNames)...)
@@ -94,6 +100,7 @@ func TenantStatus(in TenantObservation) iamv1.TenantStatus {
 	owners := ownersCondition(generation, in.OwnersErr)
 	quota := tenantQuotaCondition(generation, in.Tenant, in.Projects)
 	ready := firstNotTrue(generation, network, owners)
+	suspended := suspendedCondition(generation, false, in.Tenant.Spec.Suspended)
 	checked := []metav1.Condition{network, owners, quota, ready}
 	progressing := flagged(generation, commonv1.ConditionProgressing, ReasonSettled, checked, ReasonWaitingForNetwork)
 	degraded := flagged(generation, commonv1.ConditionDegraded, ReasonHealthy, checked, ReasonApplyFailed)
@@ -102,7 +109,7 @@ func TenantStatus(in TenantObservation) iamv1.TenantStatus {
 		ProviderNetworks: in.ProviderNetworks,
 		CommonStatus: commonv1.CommonStatus{
 			ObservedGeneration: generation,
-			Conditions:         withConditions(in.Tenant.Status.Conditions, network, owners, quota, providerNetworksCondition(generation, in.ProviderNetworksErr), ready, progressing, degraded),
+			Conditions:         withConditions(in.Tenant.Status.Conditions, network, owners, quota, providerNetworksCondition(generation, in.ProviderNetworksErr), suspended, ready, progressing, degraded),
 		},
 	}
 	if in.Network != nil {

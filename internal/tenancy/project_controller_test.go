@@ -111,7 +111,7 @@ func TestProjectCreatesALabelledNamespace(t *testing.T) {
 	namespace := &corev1.Namespace{}
 	waitFor(t, func() bool { return getInto(t, c, "acme-shop", namespace) })
 	project := fetchProject(t, c, "shop")
-	for key, value := range DesiredNamespace(*project).Labels {
+	for key, value := range DesiredNamespace(*project, false).Labels {
 		if got, found := namespace.Labels[key]; !found || got != value {
 			t.Fatalf("label %s = %q, labels = %v", key, got, namespace.Labels)
 		}

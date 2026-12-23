@@ -92,7 +92,11 @@ func accessLeft(privileged client.Client, token string, user User, attributes ..
 		if err != nil || !mayUse {
 			return false, err
 		}
-		return userMay(ctx, privileged, user.Name, groups, attributes)
+		allowed, err := userMay(ctx, privileged, user.Name, groups, attributes)
+		if err != nil || !allowed {
+			return false, err
+		}
+		return suspensionAllows(ctx, privileged, user.Name, groups, false, attributes)
 	}
 }
 
@@ -125,7 +129,11 @@ func impersonatedAccessLeft(privileged client.Client, token string, user User, a
 		if err != nil || !allowed {
 			return false, err
 		}
-		return userMay(ctx, privileged, as.UserName, groups, attributes)
+		allowed, err = userMay(ctx, privileged, as.UserName, groups, attributes)
+		if err != nil || !allowed {
+			return false, err
+		}
+		return suspensionAllows(ctx, privileged, as.UserName, groups, actsOnBehalf(as), attributes)
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"strings"
 
@@ -34,6 +36,9 @@ import (
 // bearer token that the API server accepts, and the username is ignored. The
 // API server decides what the identity may do. Reading a Registry grants pull,
 // updating it grants push, and deleting it grants delete.
+//
+// In a suspended project a robot has no login, and a user who may not suspend
+// projects gets pull at most.
 type Directory struct {
 	Reader  client.Reader
 	Reviews client.Client
@@ -92,9 +97,16 @@ func (d *Directory) robot(ctx context.Context, login, password string) (tokenser
 	if subtle.ConstantTimeCompare(presented[:], stored) != 1 {
 		return tokenserver.Identity{}, tokenserver.ErrUnauthenticated
 	}
+	suspended, err := d.suspended(ctx, namespace)
+	if err != nil {
+		return tokenserver.Identity{}, err
+	}
+	if suspended {
+		return tokenserver.Identity{}, tokenserver.ErrUnauthenticated
+	}
 
 	var registry registryv1.Registry
-	err := d.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: credential.Spec.RegistryRef.Name}, &registry)
+	err = d.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: credential.Spec.RegistryRef.Name}, &registry)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return tokenserver.Identity{}, err
 	}
@@ -161,12 +173,39 @@ func (d *Directory) user(ctx context.Context, bearer string) (tokenserver.Identi
 					return "", err
 				}
 				if ok {
-					return grant.permission, nil
+					return d.whileSuspended(ctx, registry.Namespace, grant.permission, user, allowed)
 				}
 			}
 			return "", nil
 		},
 	}, nil
+}
+
+// whileSuspended lowers permission to pull in a suspended project, unless the
+// user may suspend projects and acts for no customer.
+func (d *Directory) whileSuspended(ctx context.Context, namespace, permission string, user authenticationv1.UserInfo, allowed func(authorizationv1.ResourceAttributes) (bool, error)) (string, error) {
+	suspended, err := d.suspended(ctx, namespace)
+	if err != nil {
+		return "", err
+	}
+	if !suspended {
+		return permission, nil
+	}
+	if len(user.Extra[iamv1.ExtraOnBehalfOf]) == 0 {
+		may, err := allowed(authorizationv1.ResourceAttributes{Group: iamv1.GroupVersion.Group, Resource: "projects", Verb: iamv1.VerbSuspend})
+		if err != nil || may {
+			return permission, err
+		}
+	}
+	return token.PermissionPull, nil
+}
+
+func (d *Directory) suspended(ctx context.Context, namespace string) (bool, error) {
+	var stored corev1.Namespace
+	if err := d.Reader.Get(ctx, client.ObjectKey{Name: namespace}, &stored); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return stored.Labels[commonv1.LabelSuspended] == "true", nil
 }
 
 // registryOf finds the Registry that owns a repository namespace.

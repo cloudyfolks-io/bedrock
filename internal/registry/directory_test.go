@@ -10,6 +10,8 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -18,6 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
@@ -55,7 +59,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		corev1.AddToScheme, appsv1.AddToScheme, authenticationv1.AddToScheme, authorizationv1.AddToScheme, bedrockapi.AddToScheme,
+		corev1.AddToScheme, appsv1.AddToScheme, networkingv1.AddToScheme, policyv1.AddToScheme, authenticationv1.AddToScheme, authorizationv1.AddToScheme, bedrockapi.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
@@ -255,6 +259,45 @@ func TestNoLoginReachesARegistryBeforeItsPathIsSet(t *testing.T) {
 		}
 		if got := permissions(t, identity, "acme/images", "acme/tools", "acme/old", "globex/images"); !slices.Equal(got, []string{"", "", "", ""}) {
 			t.Errorf("%s holds %q", login, got)
+		}
+	}
+}
+
+func TestASuspendedProjectIsNoRegistryWriter(t *testing.T) {
+	mine := "acme/images"
+	access := &reviews{
+		tokens: map[string]authenticationv1.UserInfo{
+			"token-owner":  {Username: "bedrock:olga"},
+			"token-viewer": {Username: "bedrock:vic"},
+			"token-none":   {Username: "bedrock:nobody"},
+			"token-admin":  {Username: "bedrock:root"},
+			"token-behalf": {Username: "bedrock:root", Extra: map[string]authenticationv1.ExtraValue{iamv1.ExtraOnBehalfOf: {"cust-7"}}},
+		},
+		allowed: map[string][]string{
+			"bedrock:olga": {"get registries acme/images", "update registries acme/images", "delete registries acme/images"},
+			"bedrock:vic":  {"get registries acme/images"},
+			"bedrock:root": {"get registries acme/images", "update registries acme/images", "delete registries acme/images", "suspend projects /"},
+		},
+	}
+	suspended := namespace("acme", "ns-a")
+	suspended.Labels = map[string]string{commonv1.LabelSuspended: "true"}
+	objects := []client.Object{suspended, registry("acme", "images", "reg-a")}
+	objects = append(objects, robot("acme", "ci", "cred-a", "images", "pushPull", "s3cret-a")...)
+	cluster := fakeCluster(t, access, objects...)
+	directory := &Directory{Reader: cluster, Reviews: cluster}
+
+	if _, err := directory.Authenticate(t.Context(), "robot+acme+ci", "s3cret-a"); !errors.Is(err, tokenserver.ErrUnauthenticated) {
+		t.Errorf("robot of a suspended project: %v", err)
+	}
+	for bearer, want := range map[string]string{
+		"token-owner": "pull", "token-viewer": "pull", "token-none": "", "token-admin": "manage", "token-behalf": "pull",
+	} {
+		identity, err := directory.Authenticate(t.Context(), "user", bearer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := permissions(t, identity, mine)[0]; got != want {
+			t.Errorf("%s holds %q, want %q", bearer, got, want)
 		}
 	}
 }

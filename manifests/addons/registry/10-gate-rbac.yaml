@@ -1,16 +1,20 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: registry-token
+  name: registry-gate
   namespace: bedrock-registry
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: bedrock-registry-token
+  name: bedrock-registry-gate
 rules:
   - apiGroups: [registry.cloudyfolks.io]
     resources: [registries, registrycredentials]
+    verbs: [get, list, watch]
+  # A suspended project has no login and takes no push.
+  - apiGroups: [""]
+    resources: [namespaces]
     verbs: [get, list, watch]
   - apiGroups: [authentication.k8s.io]
     resources: [tokenreviews]
@@ -22,20 +26,20 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: bedrock-registry-token
+  name: bedrock-registry-gate
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: bedrock-registry-token
+  name: bedrock-registry-gate
 subjects:
   - kind: ServiceAccount
-    name: registry-token
+    name: registry-gate
     namespace: bedrock-registry
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: registry-token
+  name: registry-gate
   namespace: bedrock-registry
 rules:
   - apiGroups: [""]
@@ -45,13 +49,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: registry-token
+  name: registry-gate
   namespace: bedrock-registry
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: registry-token
+  name: registry-gate
 subjects:
   - kind: ServiceAccount
-    name: registry-token
+    name: registry-gate
     namespace: bedrock-registry

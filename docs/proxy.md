@@ -248,6 +248,8 @@ These pairs are different:
 - `restart` with `POST` on `containers` uses `update`.
 
 The roles of the projects must grant these verbs.
+
+In a [suspended project](tenancy.md#suspend-a-tenant-or-a-project), the proxy takes only `logs` and `snapshot` with `GET`. It answers `403` with `project_suspended` to every other subresource, unless the user may suspend projects.
 An open subresource ends with the right of the user (see [Open connections](#open-connections)).
 The handler gets the client of the proxy service account.
 The handler does no access check of its own.
@@ -267,6 +269,7 @@ The proxy checks these connections:
 - Each other request to the API server that upgrades the connection, such as a console of KubeVirt.
 
 A connection ends when the user loses the right, is disabled or is cut off by its identity provider, or when the API token is revoked.
+It also ends when its project is [suspended](tenancy.md#suspend-a-tenant-or-a-project), except a log and the connection of a user who may suspend projects.
 The proxy sends a `SubjectAccessReview` for the user and the current groups.
 It does not use the token, because a sign-in token expires while the right stays.
 For an API token, it also reads the `APIToken`, so a revoked or expired token ends the connection.

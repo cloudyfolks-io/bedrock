@@ -1,12 +1,16 @@
 package registry
 
 import (
+	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
@@ -42,6 +46,10 @@ func builtAddon(t *testing.T) release.Bundle {
 	return bundle
 }
 
+const gateImage = "ghcr.io/cloudyfolks-io/bedrock:v9.9.9"
+
+// rendered is what an enabled add-on runs: the objects of its manifests and
+// the workloads of the controller.
 func rendered(t *testing.T, bundle release.Bundle, overrides map[string]string) []*unstructured.Unstructured {
 	t.Helper()
 	values := map[string]string{}
@@ -64,9 +72,19 @@ func rendered(t *testing.T, bundle release.Bundle, overrides map[string]string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if objects, err = def.Adjust(objects, values); err != nil {
+	for _, obj := range objects {
+		if obj.GetKind() == "Deployment" {
+			t.Errorf("the add-on manifests run %s", obj.GetName())
+		}
+	}
+	workloads, _, err := renderWorkloads(workloadInput{
+		Settings: values, Image: componentImage(bundle), GateImage: gateImage, JWKSHash: "hash",
+		JoinCIDR: "100.64.0.0/16", HostSources: []string{"10.0.0.11/32"},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	objects = append(objects, workloads...)
 	for _, obj := range objects {
 		raw, _ := obj.MarshalJSON()
 		if release.Placeholder.Match(raw) {
@@ -267,18 +285,58 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 		t.Fatalf("trust volume %v", trust)
 	}
 
-	tokenPod, _, _ := unstructured.NestedMap(named(t, objects, "Deployment", "registry-token").Object, "spec", "template", "spec")
+	tokenPod, _, _ := unstructured.NestedMap(named(t, objects, "Deployment", "registry-gate").Object, "spec", "template", "spec")
 	args := tokenPod["containers"].([]any)[0].(map[string]any)["args"].([]any)
-	for _, want := range []string{"registry", "token-server", "--key-file=/keys/" + KeyCurrent, "--service=" + Service, "--cache-service=" + CacheService} {
+	for _, want := range []string{"registry", "gate", "--upstream=http://registry:5000", "--realm=https://registry.example.com/token", "--jwks=/trust/" + JWKSFile, "--key-file=/keys/" + KeyCurrent, "--service=" + Service, "--cache-service=" + CacheService} {
 		if !slices.Contains(args, any(want)) {
-			t.Errorf("token service args %v miss %s", args, want)
+			t.Errorf("gate args %v miss %s", args, want)
 		}
 	}
 	keys := tokenPod["volumes"].([]any)[0].(map[string]any)["secret"].(map[string]any)
 	if keys["secretName"] != KeysSecret || len(keys["items"].([]any)) != 1 || keys["items"].([]any)[0].(map[string]any)["key"] != KeyCurrent {
-		t.Fatalf("the token service must mount the current key only: %v", keys)
+		t.Fatalf("the gate must mount the current key only: %v", keys)
 	}
-	rules := named(t, objects, "ClusterRole", "bedrock-registry-token").Object["rules"].([]any)
+	gatePod := named(t, objects, "Deployment", "registry-gate").Object["spec"].(map[string]any)["template"].(map[string]any)
+	spec := gatePod["spec"].(map[string]any)
+	if image := spec["containers"].([]any)[0].(map[string]any)["image"]; image != gateImage {
+		t.Fatalf("gate image %v", image)
+	}
+	// Uploads that run get ten minutes when a gate stops.
+	if grace, _, _ := unstructured.NestedInt64(spec, "terminationGracePeriodSeconds"); grace <= 600 {
+		t.Fatalf("gate grace period %d", grace)
+	}
+	for _, name := range []string{"registry", "registry-cache"} {
+		if hash, _, _ := unstructured.NestedString(named(t, objects, "Deployment", name).Object, "spec", "template", "metadata", "annotations", AnnotationJWKS); hash != "hash" {
+			t.Errorf("%s: trust annotation %q", name, hash)
+		}
+	}
+	policy := named(t, objects, "NetworkPolicy", "registry")
+	raw, err := policy.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var admitted networkingv1.NetworkPolicy
+	if err := json.Unmarshal(raw, &admitted); err != nil {
+		t.Fatal(err)
+	}
+	var sources []string
+	for _, rule := range admitted.Spec.Ingress {
+		for _, peer := range rule.From {
+			switch {
+			case peer.IPBlock != nil:
+				sources = append(sources, peer.IPBlock.CIDR)
+			case peer.NamespaceSelector != nil:
+				sources = append(sources, peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]+"/"+peer.PodSelector.MatchLabels["app.kubernetes.io/name"])
+			default:
+				sources = append(sources, peer.PodSelector.MatchLabels["app"])
+			}
+		}
+	}
+	if !maps.Equal(admitted.Spec.PodSelector.MatchLabels, map[string]string{"app": "registry"}) ||
+		!slices.Equal(sources, []string{"registry-gate", "traefik/traefik", "100.64.0.0/16", "10.0.0.11/32"}) {
+		t.Fatalf("policy selects %v and admits %v", admitted.Spec.PodSelector, sources)
+	}
+	rules := named(t, objects, "ClusterRole", "bedrock-registry-gate").Object["rules"].([]any)
 	for _, item := range rules {
 		rule := item.(map[string]any)
 		for _, resource := range rule["resources"].([]any) {
@@ -295,9 +353,20 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 
 	route := named(t, objects, "IngressRoute", "registry")
 	routes, _, _ := unstructured.NestedSlice(route.Object, "spec", "routes")
-	if len(routes) != 2 || routes[0].(map[string]any)["match"] != "Host(`registry.example.com`) && PathPrefix(`/v2/`)" ||
-		routes[1].(map[string]any)["match"] != "Host(`registry.example.com`) && Path(`/token`)" {
-		t.Fatalf("routes %v", routes)
+	// Only a read goes around the gate.
+	var got []string
+	for _, item := range routes {
+		entry := item.(map[string]any)
+		service := entry["services"].([]any)[0].(map[string]any)["name"]
+		got = append(got, fmt.Sprintf("%v %v %v", entry["priority"], entry["match"], service))
+	}
+	want := []string{
+		"20 Host(`registry.example.com`) && PathPrefix(`/v2/`) registry-gate",
+		"25 Host(`registry.example.com`) && PathPrefix(`/v2/`) && (Method(`GET`) || Method(`HEAD`)) registry",
+		"30 Host(`registry.example.com`) && Path(`/token`) registry-gate",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("routes %v", got)
 	}
 	if !has(objects, "IngressRoute", "registry-cache") || !has(objects, "Certificate", "registry-cache-public") {
 		t.Fatal("a cache with a host has no public route")
@@ -316,7 +385,7 @@ func TestAirGappedClusterRunsNoCache(t *testing.T) {
 			t.Errorf("a cluster without an upstream runs %s %s", obj.GetKind(), obj.GetName())
 		}
 	}
-	if !has(airgapped, "Deployment", "registry") || !has(airgapped, "Deployment", "registry-token") {
+	if !has(airgapped, "Deployment", "registry") || !has(airgapped, "Deployment", "registry-gate") {
 		t.Fatal("the hosted registry is missing")
 	}
 	internal := rendered(t, bundle, map[string]string{"registry.host": "registry.example.com", "registry.cache-upstream": "https://registry-1.docker.io"})

@@ -597,6 +597,8 @@ An admission policy refuses an account in any other namespace, a role in
 `bedrock-system` and groups in a project. In a project, only the owners
 write accounts. Editors and viewers read them.
 
+In a [suspended project](tenancy.md#suspend-a-tenant-or-a-project), an account still gets a token and can only read.
+
 Kubernetes sees the account as the user `bedrock:sa:<namespace>:<name>`.
 A project account is in the [scope group](tenancy.md#scope-groups) of its
 role.

@@ -63,12 +63,12 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	observation := ProjectObservation{Project: project, TenantFound: true, Decision: decision, SubnetCIDR: project.Status.Subnet}
+	observation := ProjectObservation{Project: project, TenantFound: true, TenantSuspended: tenant.Spec.Suspended, Decision: decision, SubnetCIDR: project.Status.Subnet}
 	if !decision.Admitted && project.Status.Namespace == "" {
 		r.writeStatus(ctx, observation)
 		return ctrl.Result{}, nil
 	}
-	observation.Namespace = r.ensureNamespace(ctx, project)
+	observation.Namespace = r.ensureNamespace(ctx, project, project.Spec.Suspended || tenant.Spec.Suspended)
 	if observation.Namespace.Ready {
 		observation.SubnetCIDR, observation.Subnet = r.ensureSubnet(ctx, project, tenant)
 		var state quotaState
@@ -122,26 +122,26 @@ func (r *ProjectReconciler) decide(ctx context.Context, tenant iamv1.Tenant, pro
 	return Decide(tenant.Spec.Quota, projectsOfTenant(tenant.Name, projects.Items), project.Name), nil
 }
 
-func (r *ProjectReconciler) ensureNamespace(ctx context.Context, project iamv1.Project) Step {
+func (r *ProjectReconciler) ensureNamespace(ctx context.Context, project iamv1.Project, suspended bool) Step {
 	var existing corev1.Namespace
 	err := r.Reader.Get(ctx, client.ObjectKey{Name: iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name)}, &existing)
 	if apierrors.IsNotFound(err) {
-		return r.applyNamespace(ctx, project)
+		return r.applyNamespace(ctx, project, suspended)
 	}
 	if err != nil {
 		return failedStep(err)
 	}
 	switch classifyNamespace(&existing, project) {
 	case namespaceOwned:
-		return r.applyNamespace(ctx, project)
+		return r.applyNamespace(ctx, project, suspended)
 	case namespaceTerminating:
 		return Step{Reason: ReasonNamespaceTerminating, Message: "namespace " + existing.Name + " is terminating"}
 	}
 	return Step{Reason: ReasonNamespaceConflict, Message: "namespace " + existing.Name + " exists and the project does not own it"}
 }
 
-func (r *ProjectReconciler) applyNamespace(ctx context.Context, project iamv1.Project) Step {
-	namespace, policy := DesiredNamespace(project), DesiredNetworkPolicy(project)
+func (r *ProjectReconciler) applyNamespace(ctx context.Context, project iamv1.Project, suspended bool) Step {
+	namespace, policy := DesiredNamespace(project, suspended), DesiredNetworkPolicy(project)
 	err := errors.Join(
 		ssa.Apply(ctx, r.Client, WithOwner(&namespace, &project, projectGVK), iamv1.TenancyFieldManager),
 		ssa.Apply(ctx, r.Client, WithOwner(&policy, &project, projectGVK), iamv1.TenancyFieldManager),
