@@ -22,6 +22,7 @@ const (
 	HoldAnnotation        = commonv1.AnnotationRestoreHold
 	BackupVMLabel         = "bedrock.cloudyfolks.io/backup-vm"
 	ExcludeFromBackup     = "velero.io/exclude-from-backup"
+	MetadataBackupLabel   = "velero.kubevirt.io/metadataBackup"
 	VMSnapshotAnnotation  = "bedrock.cloudyfolks.io/virtual-machine"
 	BackupFinalizer       = "bedrock.cloudyfolks.io/backup"
 	RestoreFinalizer      = "bedrock.cloudyfolks.io/restore"
