@@ -538,7 +538,7 @@ func TestVMRefusesAClaimOfAnotherOwner(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	newVolume(t, c, ns, "web-1-root", func(v *storagev1.Volume) {})
-	volume := reconcileVolume(t, c, ns, "web-1-root")
+	reconcileVolume(t, c, ns, "web-1-root")
 	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = nil })
 	result := reconcileVM(t, newVMReconciler(c), ns, "web-1")
 	requireReason(t, getVM(t, c, ns, "web-1"), "NameConflict")
@@ -547,7 +547,7 @@ func TestVMRefusesAClaimOfAnotherOwner(t *testing.T) {
 	}
 	claim := requirePresent(t, c, dataVolumeGVK, ns, "web-1-root")
 	refs := claim.GetOwnerReferences()
-	if len(refs) != 1 || refs[0].UID != volume.UID || claim.GetLabels()[commonv1.LabelKind] != "Volume" {
+	if len(refs) != 0 || claim.GetLabels()[commonv1.LabelKind] != "Volume" {
 		t.Fatalf("the claim was taken over: %+v", claim.Object["metadata"])
 	}
 	requireAbsent(t, c, kubeVirtVMGVK, ns, "web-1")

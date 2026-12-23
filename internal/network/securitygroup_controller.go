@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -10,7 +11,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -18,6 +18,7 @@ import (
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
+	"github.com/cloudyfolks-io/bedrock/internal/platform"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -46,6 +47,11 @@ func (r *SecurityGroupReconciler) Reconcile(ctx context.Context, req reconcile.R
 	var group networkv1.SecurityGroup
 	if err := r.Client.Get(ctx, req.NamespacedName, &group); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
+	}
+	// No ownerReference on the NetworkPolicy (see platform.Disown).
+	policy := client.ObjectKey{Namespace: group.Namespace, Name: policyNamePrefix + group.Name}
+	if err := platform.Disown(ctx, r.Client, &networkingv1.NetworkPolicy{}, policy, group.UID, OwnerAnnotations(&group)); err != nil {
+		return reconcile.Result{}, err
 	}
 	if !group.DeletionTimestamp.IsZero() {
 		return r.finalize(ctx, &group)
@@ -157,10 +163,7 @@ func (r *SecurityGroupReconciler) applyPolicy(ctx context.Context, group network
 	}
 	np := PolicyFor(group.Namespace, group.Name, ingress, egress, names)
 	np.Labels = ObjectLabels("SecurityGroup", group.Name, tenant, project)
-	np.OwnerReferences = []metav1.OwnerReference{{
-		APIVersion: networkv1.GroupVersion.String(), Kind: "SecurityGroup", Name: group.Name, UID: group.UID,
-		Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),
-	}}
+	maps.Copy(np.Annotations, OwnerAnnotations(&group))
 	return ssa.Apply(ctx, r.Client, np, networkv1.NetworkFieldManager)
 }
 

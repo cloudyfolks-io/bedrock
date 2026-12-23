@@ -30,7 +30,7 @@ type claimBase struct {
 	Namespace, Name string
 	Labels          map[string]string
 	Annotations     map[string]string
-	Owner           metav1.OwnerReference
+	Owners          []metav1.OwnerReference
 	SizeGi          int32
 	StorageClass    string
 }
@@ -85,7 +85,7 @@ func dataVolume(base claimBase, source map[string]any) *unstructured.Unstructure
 	}}
 	obj.SetLabels(copyOf(base.Labels))
 	obj.SetAnnotations(base.Annotations)
-	obj.SetOwnerReferences([]metav1.OwnerReference{base.Owner})
+	obj.SetOwnerReferences(base.Owners)
 	return obj
 }
 
@@ -115,7 +115,7 @@ func RootClaim(vm computev1.VirtualMachine, labels map[string]string, image *Res
 		Name:         RootClaimName(vm.Name),
 		Labels:       labels,
 		Annotations:  map[string]string{annotationClaimAdoption: "true"},
-		Owner:        OwnerRef(vm),
+		Owners:       []metav1.OwnerReference{OwnerRef(vm)},
 		SizeGi:       vm.Spec.RootDisk.SizeGi,
 		StorageClass: vm.Spec.RootDisk.StorageClass,
 	}, source)
@@ -127,7 +127,7 @@ func CDROMClaim(vm computev1.VirtualMachine, labels map[string]string, index int
 		Name:        CDROMClaimName(vm.Name, index),
 		Labels:      labels,
 		Annotations: map[string]string{annotationClaimAdoption: "true", images.AnnotationAttach: images.AttachReadOnly},
-		Owner:       OwnerRef(vm),
+		Owners:      []metav1.OwnerReference{OwnerRef(vm)},
 		SizeGi:      max(1, image.SizeGi),
 	}, sourceRefOf(image))
 }

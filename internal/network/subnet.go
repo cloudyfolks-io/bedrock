@@ -7,9 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/utils/ptr"
 
 	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
@@ -134,13 +132,6 @@ func DesiredAttachment(in SubnetInput) *unstructured.Unstructured {
 	u.SetNamespace(subnet.Namespace)
 	u.SetName(subnet.Name)
 	u.SetLabels(ObjectLabels("Subnet", subnet.Name, in.Tenant, in.Project))
-	u.SetOwnerReferences([]metav1.OwnerReference{{
-		APIVersion:         networkv1.GroupVersion.String(),
-		Kind:               "Subnet",
-		Name:               subnet.Name,
-		UID:                subnet.UID,
-		Controller:         ptr.To(true),
-		BlockOwnerDeletion: ptr.To(true),
-	}})
+	u.SetAnnotations(OwnerAnnotations(&subnet))
 	return u
 }
