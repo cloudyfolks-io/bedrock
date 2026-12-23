@@ -32,7 +32,8 @@ import (
 const leaderRoleName = "bedrock-operator-leader"
 
 func OperatorRole(bundle release.Bundle) (rbacv1.ClusterRole, error) {
-	objects := releaseObjects(bundle)
+	// The operator applies the objects of every version of every addon.
+	objects := slices.Concat(releaseObjects(bundle), addonObjects(bundle))
 	addonKinds, err := renderedAddonKinds(bundle)
 	if err != nil {
 		return rbacv1.ClusterRole{}, err

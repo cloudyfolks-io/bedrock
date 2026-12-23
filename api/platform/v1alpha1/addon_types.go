@@ -10,6 +10,11 @@ import (
 type AddonSpec struct {
 	// Whether the addon is installed.
 	Enabled bool `json:"enabled"`
+	// The version of the addon, the minor line of its upstream release such as
+	// 1.21. Empty keeps the installed version, or installs the newest one.
+	// +kubebuilder:validation:MaxLength=32
+	// +optional
+	Version string `json:"version,omitempty"`
 	// Settings of the addon.
 	// +kubebuilder:validation:Type=object
 	// +kubebuilder:pruning:PreserveUnknownFields
@@ -20,6 +25,12 @@ type AddonSpec struct {
 // The state of an addon.
 type AddonStatus struct {
 	commonv1.CommonStatus `json:",inline"`
+	// The installed version.
+	// +optional
+	Version string `json:"version,omitempty"`
+	// What spec.version may be set to now.
+	// +optional
+	AvailableVersions []string `json:"availableVersions,omitempty"`
 }
 
 // An optional component of the platform.
@@ -27,6 +38,7 @@ type AddonStatus struct {
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Enabled",type=boolean,JSONPath=`.spec.enabled`
+// +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.version`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type Addon struct {

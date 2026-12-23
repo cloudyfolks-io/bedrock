@@ -38,8 +38,11 @@ func WithRunningImage(bundle Bundle, running string) (Bundle, error) {
 		out.Groups[i].Objects = rewriteObjectImages(group.Objects, match)
 	}
 	out.Addons = maps.Clone(bundle.Addons)
-	for name, objects := range bundle.Addons {
-		out.Addons[name] = rewriteObjectImages(objects, match)
+	for name, versions := range bundle.Addons {
+		out.Addons[name] = maps.Clone(versions)
+		for version, objects := range versions {
+			out.Addons[name][version] = rewriteObjectImages(objects, match)
+		}
 	}
 	return out, nil
 }

@@ -89,7 +89,7 @@ func TestAddonControllerReactsOnlyToRelevantHostAndSettingChanges(t *testing.T) 
 	setSetting(t, c, "loki.retention-days", "14")
 	createAddon(t, c, "kata", true, "")
 	startManager(t, func(mgr ctrl.Manager) error {
-		r := &Reconciler{Client: countingClient{Client: mgr.GetClient(), gets: &gets, kind: "Addon"}, Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}
+		r := &Reconciler{Client: countingClient{Client: mgr.GetClient(), gets: &gets, kind: "Addon"}, Reader: mgr.GetAPIReader(), Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}
 		return r.SetupWithManager(mgr)
 	})
 	base := settled(&gets)
@@ -173,7 +173,7 @@ func TestDeletedAddonWorkloadTurnsReadyFalseBeforeTheReadyInterval(t *testing.T)
 	t.Cleanup(func() { resetEnv(t, c) })
 	setClusterVersion(t, c, testBundle.Spec.Version)
 	createAddon(t, c, "loki", true, "")
-	r := &Reconciler{Client: c, Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}
+	r := &Reconciler{Client: c, Reader: c, Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}
 	runReconcile(t, r, "loki")
 	markWorkloadsReady(t, c, "loki")
 	runReconcile(t, r, "loki")
@@ -181,7 +181,7 @@ func TestDeletedAddonWorkloadTurnsReadyFalseBeforeTheReadyInterval(t *testing.T)
 		t.Fatalf("before: %+v", got)
 	}
 	startManager(t, func(mgr ctrl.Manager) error {
-		return (&Reconciler{Client: mgr.GetClient(), Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}).SetupWithManager(mgr)
+		return (&Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}).SetupWithManager(mgr)
 	})
 	if err := c.Delete(context.Background(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "loki"}}); err != nil {
 		t.Fatal(err)

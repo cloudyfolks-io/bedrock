@@ -126,7 +126,7 @@ spec:
 				if err != nil {
 					t.Fatal(err)
 				}
-				bundle.Addons = map[string][]*unstructured.Unstructured{"test": addon}
+				bundle.Addons = map[string]map[string][]*unstructured.Unstructured{"test": {"": addon}}
 			}
 			err = VerifyFabricPair(bundle, test.expectedImage)
 			if test.wantError == "" && err != nil || test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {

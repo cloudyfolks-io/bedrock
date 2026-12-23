@@ -62,7 +62,7 @@ func rendered(t *testing.T, bundle release.Bundle, overrides map[string]string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	objects, err := addons.Render(addons.RegistryNative, bundle.Addons[addons.RegistryNative], vars)
+	objects, err := addons.Render(addons.RegistryNative, bundle.AddonObjects(addons.RegistryNative), vars)
 	if err != nil {
 		t.Fatal(err)
 	}

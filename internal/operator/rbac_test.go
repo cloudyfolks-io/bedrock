@@ -10,6 +10,7 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
@@ -180,5 +181,28 @@ func TestOperatorRoleCoversAuthnAddon(t *testing.T) {
 	}
 	if !allows(committed, "traefik.io", "ingressroutes", "patch") || !allows(committed, "apps", "deployments", "watch") {
 		t.Fatal("run make rbac: the committed ClusterRole lacks the authn addon")
+	}
+}
+
+func TestOperatorRoleCoversEveryAddonVersion(t *testing.T) {
+	object := func(apiVersion, kind string, spec map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": map[string]any{"name": "x"}, "spec": spec}}
+	}
+	crd := object("apiextensions.k8s.io/v1", "CustomResourceDefinition", map[string]any{"group": "old.example.com", "names": map[string]any{"kind": "Gizmo", "plural": "gizmata"}})
+	bundle := rbacBundle(t)
+	bundle.Addons = map[string]map[string][]*unstructured.Unstructured{"demo": {
+		"1.0": {crd, object("old.example.com/v1", "Gizmo", nil)},
+		"1.1": {object("new.example.com/v1", "Widget", nil)},
+	}}
+	role, err := OperatorRole(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ group, resource string }{{"old.example.com", "gizmata"}, {"new.example.com", "widgets"}} {
+		for _, verb := range []string{"create", "patch", "delete", "watch"} {
+			if !allows(role, want.group, want.resource, verb) {
+				t.Errorf("operator role lacks %s on %s of %s", verb, want.resource, want.group)
+			}
+		}
 	}
 }

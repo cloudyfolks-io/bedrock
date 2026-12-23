@@ -30,7 +30,7 @@ func TestLoadKeepsAddonManifestsOutOfGroups(t *testing.T) {
 	if len(bundle.Groups) != 1 || bundle.Groups[0].Name != "base" {
 		t.Fatalf("groups %+v", bundle.Groups)
 	}
-	if len(bundle.Addons["demo"]) != 1 {
+	if len(bundle.AddonObjects("demo")) != 1 {
 		t.Fatalf("addons %+v", bundle.Addons)
 	}
 }
@@ -40,7 +40,7 @@ func TestLoadAddonObjectsCarryTheComponentLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := bundle.Addons["demo"][0].GetLabels()[ComponentLabel]; got != "demo" {
+	if got := bundle.AddonObjects("demo")[0].GetLabels()[ComponentLabel]; got != "demo" {
 		t.Fatalf("label %q", got)
 	}
 }
@@ -54,7 +54,7 @@ func TestSubstituteLeavesAddonsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	value, _, _ := unstructured.NestedString(out.Addons["demo"][0].Object, "data", "size")
+	value, _, _ := unstructured.NestedString(out.AddonObjects("demo")[0].Object, "data", "size")
 	if value != "${BEDROCK_DEMO_X}" {
 		t.Fatalf("value %q", value)
 	}
@@ -133,12 +133,12 @@ func kinds(objects []*unstructured.Unstructured) []string {
 
 func TestBuildNoHooksDropsHookManifests(t *testing.T) {
 	without, _ := buildAddonTree(t, unchanged)
-	if slices.Contains(kinds(without.Addons["demo"]), "Job") {
-		t.Fatalf("hook kept: %v", kinds(without.Addons["demo"]))
+	if slices.Contains(kinds(without.AddonObjects("demo")), "Job") {
+		t.Fatalf("hook kept: %v", kinds(without.AddonObjects("demo")))
 	}
 	with, _ := buildAddonTree(t, hooksAllowed)
-	if !slices.Contains(kinds(with.Addons["demo"]), "Job") {
-		t.Fatalf("hook missing: %v", kinds(with.Addons["demo"]))
+	if !slices.Contains(kinds(with.AddonObjects("demo")), "Job") {
+		t.Fatalf("hook missing: %v", kinds(with.AddonObjects("demo")))
 	}
 }
 

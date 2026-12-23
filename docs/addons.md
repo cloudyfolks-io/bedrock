@@ -39,6 +39,55 @@ Bedrock applies the addon objects in a namespace. `kata` and `descheduler` use
 each addon in the ConfigMap `bedrock-system/bedrock-addon-<name>-inventory`.
 Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
+### Versions
+
+The addons `kata`, `loki`, `clusters` and `descheduler` have versions. A
+version is the minor line of the upstream release, for example `3.7` for
+Loki 3.7. Patch releases arrive with the Bedrock release. The addon
+`registry-native` and the legacy addons have no versions.
+
+A release carries one version of each of these addons:
+
+| Addon | Version |
+|---|---|
+| `kata` | `4.2` |
+| `loki` | `3.7` |
+| `clusters` | `2.1` |
+| `descheduler` | `0.35` |
+
+`status.version` is the installed version. A version counts as installed only
+after all its workloads were ready. Until then, a new release applies its
+newest version over the objects. Bedrock clears `status.version` when it has
+removed the objects of an addon that is off. A failed preflight keeps it.
+`status.availableVersions` lists what `spec.version` can be now.
+`kubectl get addons` shows the installed version.
+
+Choose a version with `spec.version`:
+
+```
+kubectl patch addon loki --type merge -p '{"spec":{"version":"3.7"}}'
+```
+
+An empty `spec.version` keeps the installed version. If none is installed,
+Bedrock installs the newest version of the release.
+
+The condition `VersionCurrent` shows whether the installed version is the
+wanted one.
+
+| Reason of `VersionCurrent` | Status | Meaning |
+|---|---|---|
+| `Current` | `True` | The wanted version is installed. |
+| `Progressing` | `False` | The version is not ready yet. |
+| `UnknownVersion` | `False` | The release has no version `spec.version`. Bedrock keeps the installed version. With none installed, it installs nothing. An addon without versions ignores `spec.version` and is applied. |
+| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. To install the version of the release, turn the addon off and on again. |
+
+The file `release/components.yaml` lists the versions. Each version has
+parts, and each part says what it installs. `bedrock release build` writes
+the objects to `manifests/addons/<name>/<version>/` and lists the versions
+in `release.yaml`. It refuses a second version of an addon. A second version
+needs its own chart directory, values file, manifest directories and test
+CRDs.
+
 ### Values
 
 An addon can have values. Put them in `spec.values` as flat keys.
@@ -72,7 +121,8 @@ when the operator starts, with the first state from the Settings.
 
 ### Conditions
 
-The `Addon` has the condition `Ready`. The addons `kata` and `descheduler` also have `Preflight`. The
+The `Addon` has the condition `Ready`. The addons `kata` and `descheduler` also have `Preflight`. An
+addon with versions also has [`VersionCurrent`](#versions). The
 field `status.observedGeneration` shows the last generation that Bedrock
 read.
 
@@ -85,6 +135,8 @@ read.
 | `PreflightPending` | A host did not report yet. Bedrock changes nothing. |
 | `InvalidValues` | `spec.values` has an error. Bedrock changes nothing. |
 | `UnknownAddon` | This release has no addon with this name. |
+| `UnknownVersion` | The release has no version `spec.version`, and none is installed. |
+| `VersionNotInRelease` | The release does not have the installed version. Bedrock changes nothing. |
 | `WaitingForCluster` | The cluster has no settled version, or the operator applies a release. |
 | `ApplyFailed` | The API server refused an object. The message names it. |
 | `MissingCRD` | A kind that the addon needs does not exist. |
@@ -789,6 +841,8 @@ Loki keeps logs for the number of days in the Setting
 ## Troubleshooting
 
 - `kubectl get addon <name> -o yaml` shows the conditions and the message.
+- `VersionCurrent` is `False` with `UnknownVersion`: set `spec.version` to a
+  value of `status.availableVersions`, or remove it.
 - `Ready` is `False` with `ApplyFailed`: read the message. It names the
   object. A new `persistence.size` on a running StatefulSet gives this
   error.
