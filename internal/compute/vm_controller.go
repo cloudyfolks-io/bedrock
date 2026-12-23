@@ -57,14 +57,19 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.Client.Get(ctx, req.NamespacedName, &vm); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !vm.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
-	}
 	var ns corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: vm.Namespace}, &ns); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	suspended := commonv1.Suspended(&ns)
+	if !vm.DeletionTimestamp.IsZero() {
+		// A finalizer of a user keeps the object, and the guest runs on.
+		labels, ok := OwnerLabels("VirtualMachine", vm.Name, ns)
+		if !suspended || !ok {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, r.halt(ctx, vm, labels)
+	}
 	vm = effective(vm, suspended)
 	done, err := r.converge(ctx, vm, ns, suspended)
 	if err != nil {
@@ -129,6 +134,13 @@ func (r *VirtualMachineReconciler) converge(ctx context.Context, vm computev1.Vi
 	if holder, held := commonv1.RestoreHolder(&vm); held {
 		return outcome{Gate: gateOf(ReasonRestoreInProgress, "the restore %q holds the virtual machine", holder)}, nil
 	}
+	// A gate keeps converge from the apply, so the start cannot wait for it.
+	if !suspended {
+		if err := r.resume(ctx, vm, labels); err != nil {
+			logf.FromContext(ctx).Error(err, "cannot start the virtual machine", "virtualMachine", client.ObjectKeyFromObject(&vm))
+			return outcome{Gate: gateOf(ReasonApplyFailed, "the virtual machine of the resumed project cannot be started"), RequeueAfter: applyFailureRetry}, nil
+		}
+	}
 	if issues := ValidateVirtualMachine(vm); len(issues) > 0 {
 		return outcome{Gate: gateOf(ReasonInvalidSpec, "%s", issueMessage(issues))}, nil
 	}
@@ -139,20 +151,50 @@ func (r *VirtualMachineReconciler) converge(ctx context.Context, vm computev1.Vi
 	return r.apply(ctx, in)
 }
 
-// halt sets the KubeVirt VM of vm to Halted and changes nothing else.
+// halt sets the KubeVirt VM of vm to Halted and marks it for the resume.
 func (r *VirtualMachineReconciler) halt(ctx context.Context, vm computev1.VirtualMachine, labels map[string]string) error {
-	existing := emptyOf(kubeVirtVMGVK)
-	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), existing); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	mine := &metav1.ObjectMeta{Name: vm.Name, Labels: labels, OwnerReferences: []metav1.OwnerReference{OwnerRef(vm)}}
-	if ensureOwned(existing, mine, kubeVirtVMGVK.Kind) != nil {
-		return nil
+	existing, err := r.ownedKubeVirtVM(ctx, vm, labels)
+	if err != nil || existing == nil {
+		return err
 	}
 	if strategy, _, _ := unstructured.NestedString(existing.Object, "spec", "runStrategy"); strategy == runStrategyOf(false) {
 		return nil
 	}
-	patch, err := rawMergePatch(map[string]any{"spec": map[string]any{"runStrategy": runStrategyOf(false)}})
+	return r.setRunStrategy(ctx, existing, false, "true")
+}
+
+// resume gives the KubeVirt VM that halt stopped the run strategy of the spec.
+func (r *VirtualMachineReconciler) resume(ctx context.Context, vm computev1.VirtualMachine, labels map[string]string) error {
+	existing, err := r.ownedKubeVirtVM(ctx, vm, labels)
+	if err != nil || existing == nil {
+		return err
+	}
+	if _, stopped := existing.GetAnnotations()[commonv1.AnnotationStoppedBySuspension]; !stopped {
+		return nil
+	}
+	return r.setRunStrategy(ctx, existing, vm.Spec.Running, nil)
+}
+
+// ownedKubeVirtVM is nil when vm has no KubeVirt VM of its own.
+func (r *VirtualMachineReconciler) ownedKubeVirtVM(ctx context.Context, vm computev1.VirtualMachine, labels map[string]string) (*unstructured.Unstructured, error) {
+	existing := emptyOf(kubeVirtVMGVK)
+	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), existing); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	mine := &metav1.ObjectMeta{Name: vm.Name, Labels: labels, OwnerReferences: []metav1.OwnerReference{OwnerRef(vm)}}
+	if ensureOwned(existing, mine, kubeVirtVMGVK.Kind) != nil {
+		return nil, nil
+	}
+	return existing, nil
+}
+
+// setRunStrategy writes the run strategy and the mark of the suspension, which
+// a nil stopped removes.
+func (r *VirtualMachineReconciler) setRunStrategy(ctx context.Context, existing *unstructured.Unstructured, running bool, stopped any) error {
+	patch, err := rawMergePatch(map[string]any{
+		"metadata": map[string]any{"annotations": map[string]any{commonv1.AnnotationStoppedBySuspension: stopped}},
+		"spec":     map[string]any{"runStrategy": runStrategyOf(running)},
+	})
 	if err != nil {
 		return err
 	}

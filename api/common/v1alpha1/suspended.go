@@ -8,6 +8,10 @@ import (
 // its project is suspended.
 const ReasonProjectSuspended = "ProjectSuspended"
 
+// AnnotationStoppedBySuspension is on a workload that the suspension stopped, so
+// that a resume starts what ran and nothing else.
+const AnnotationStoppedBySuspension = "bedrock.cloudyfolks.io/stopped-by-suspension"
+
 // Suspended says whether the namespace is the one of a suspended project.
 func Suspended(namespace metav1.Object) bool {
 	return namespace.GetLabels()[LabelSuspended] == "true"

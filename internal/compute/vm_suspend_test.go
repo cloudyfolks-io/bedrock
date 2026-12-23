@@ -109,3 +109,56 @@ func TestSuspensionShowsAStopThatFails(t *testing.T) {
 		t.Fatalf("condition %+v, requeue %v", condition, result.RequeueAfter)
 	}
 }
+
+func TestAResumeStartsAVMBehindAGate(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	createVM(t, c, ns, "web-1", noMutation)
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+	vm := getVM(t, c, ns, "web-1")
+	vm.Spec.SSHKeys = []string{"gone"}
+	must(t, c.Update(context.Background(), &vm))
+	setSuspended(t, c, ns, true)
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+
+	setSuspended(t, c, ns, false)
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+
+	requireRunStrategy(t, c, ns, "web-1", "Always")
+	if _, marked := requirePresent(t, c, kubeVirtVMGVK, ns, "web-1").GetAnnotations()[commonv1.AnnotationStoppedBySuspension]; marked {
+		t.Fatal("the mark of the suspension stays")
+	}
+}
+
+func TestAResumeWaitsForTheRestoreThatHoldsTheVM(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	createVM(t, c, ns, "web-1", noMutation)
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+	vm := getVM(t, c, ns, "web-1")
+	vm.Annotations = map[string]string{commonv1.AnnotationRestoreHold: "recover"}
+	must(t, c.Update(context.Background(), &vm))
+	setSuspended(t, c, ns, true)
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+
+	setSuspended(t, c, ns, false)
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+
+	requireRunStrategy(t, c, ns, "web-1", "Halted")
+}
+
+func TestSuspensionHaltsAVMThatWaitsForItsDeletion(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	createVM(t, c, ns, "web-1", noMutation)
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+	vm := getVM(t, c, ns, "web-1")
+	vm.Finalizers = []string{"example.com/keep"}
+	must(t, c.Update(context.Background(), &vm))
+	must(t, c.Delete(context.Background(), &vm))
+
+	setSuspended(t, c, ns, true)
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+
+	requireRunStrategy(t, c, ns, "web-1", "Halted")
+}
