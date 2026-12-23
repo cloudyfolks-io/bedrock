@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -123,6 +124,20 @@ func TestRoleValidation(t *testing.T) {
 	createInvalid(t, c, customRole("urls", "", rbacv1.PolicyRule{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}), "a rule names apiGroups, resources and verbs")
 	createInvalid(t, c, customRole("mixed", "", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}), "a rule has no nonResourceURLs")
 	createInvalid(t, c, customRole("noverbs", "", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{}}), "a rule names apiGroups, resources and verbs")
+
+	names := func(n int) []string { return slices.Repeat([]string{"a"}, n) }
+	widest := rbacv1.PolicyRule{APIGroups: names(16), Resources: names(64), Verbs: names(16), ResourceNames: names(64)}
+	createValid(t, c, customRole("widest", "", widest))
+	for name, widen := range map[string]func(*rbacv1.PolicyRule){
+		"groups":    func(r *rbacv1.PolicyRule) { r.APIGroups = names(17) },
+		"resources": func(r *rbacv1.PolicyRule) { r.Resources = names(65) },
+		"verbs":     func(r *rbacv1.PolicyRule) { r.Verbs = names(17) },
+		"names":     func(r *rbacv1.PolicyRule) { r.ResourceNames = names(65) },
+	} {
+		wide := *widest.DeepCopy()
+		widen(&wide)
+		createInvalid(t, c, customRole("wide-"+name, "", wide), "a rule has at most 16 apiGroups")
+	}
 
 	moved := tenant.DeepCopy()
 	moved.Spec.TenantRef = ""

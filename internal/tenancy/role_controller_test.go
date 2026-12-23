@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -151,6 +152,23 @@ func TestACoveredRoleBecomesAClusterRole(t *testing.T) {
 	if message := meta.FindStatusCondition(fresh.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, "delete nodes") {
 		t.Fatalf("message = %q", message)
 	}
+}
+
+func TestARoleWithTooManyCombinationsIsRefused(t *testing.T) {
+	c := customRoleWorld(t)
+	repeat := func(value string, n int) []string { return slices.Repeat([]string{value}, n) }
+	mustCreate(t, c, roleOf("wide", "", rbacv1.PolicyRule{APIGroups: repeat("compute.cloudyfolks.io", 16), Resources: repeat("virtualmachines", 64), Verbs: repeat("get", 16)}))
+	waitFor(t, func() bool { return roleState(c, "wide", metav1.ConditionFalse, ReasonRuleNotAllowed) })
+	if clusterRoleNamed(c, "bedrock:role:wide") != nil {
+		t.Fatal("a ClusterRole for a refused role")
+	}
+	var role iamv1.Role
+	getInto(t, c, "wide", &role)
+	if message := meta.FindStatusCondition(role.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, "16384 combinations") {
+		t.Fatalf("message = %q", message)
+	}
+	mustCreate(t, c, roleOf("long", "", policyRule("", strings.Repeat("x", 40000), "get")))
+	waitFor(t, func() bool { return roleState(c, "long", metav1.ConditionFalse, ReasonRuleNotAllowed) })
 }
 
 func TestARoleFollowsTheCeiling(t *testing.T) {

@@ -24,7 +24,13 @@ import (
 
 var roleGVK = iamv1.GroupVersion.WithKind("Role")
 
-const listedRefusals = 5
+const (
+	listedRefusals = 5
+	// The check holds one part in memory for each apiGroup, resource, verb
+	// and resourceName of a rule together.
+	maxRuleParts      = 4096
+	maxRefusalMessage = 1024
+)
 
 // RoleReconciler makes the ClusterRole of a custom role. The operator may
 // write any rule, so this check is the limit of what a tenant can grant.
@@ -55,11 +61,11 @@ func (r *RoleReconciler) ensureClusterRole(ctx context.Context, role iamv1.Role,
 		return conditionOn(role.Generation, commonv1.ConditionReady, status, reason, message)
 	}
 	desired := DesiredClusterRole(role)
-	if refused := refusedRules(ceiling, role.Spec.Rules); len(refused) > 0 {
+	if refusal := refusal(ceiling, role.Spec.Rules); refusal != "" {
 		if err := client.IgnoreNotFound(r.Client.Delete(ctx, &desired)); err != nil {
 			return condition(metav1.ConditionFalse, ReasonApplyFailed, err.Error()), err
 		}
-		return condition(metav1.ConditionFalse, ReasonRuleNotAllowed, refusalMessage(refused)), nil
+		return condition(metav1.ConditionFalse, ReasonRuleNotAllowed, refusal), nil
 	}
 	if err := ssa.Apply(ctx, r.Client, WithOwner(&desired, &role, roleGVK), iamv1.TenancyFieldManager); err != nil {
 		return condition(metav1.ConditionFalse, ReasonApplyFailed, err.Error()), err
@@ -75,6 +81,25 @@ func DesiredClusterRole(role iamv1.Role) rbacv1.ClusterRole {
 		ObjectMeta: metav1.ObjectMeta{Name: iamv1.CustomClusterRole(role.Name), Labels: map[string]string{commonv1.LabelKind: roleGVK.Kind, commonv1.LabelName: role.Name}},
 		Rules:      role.Spec.Rules,
 	}
+}
+
+// refusal says why the rules are not allowed. It is empty for allowed rules.
+func refusal(ceiling, rules []rbacv1.PolicyRule) string {
+	if parts := ruleParts(rules); parts > maxRuleParts {
+		return fmt.Sprintf("the rules name %d combinations of apiGroup, resource, verb and resourceName, the limit is %d", parts, maxRuleParts)
+	}
+	if refused := refusedRules(ceiling, rules); len(refused) > 0 {
+		return refusalMessage(refused)
+	}
+	return ""
+}
+
+func ruleParts(rules []rbacv1.PolicyRule) int {
+	parts := 0
+	for _, rule := range rules {
+		parts += len(rule.APIGroups) * len(rule.Resources) * len(rule.Verbs) * max(1, len(rule.ResourceNames))
+	}
+	return parts
 }
 
 // refusedRules returns the parts of the rules that the ceiling does not have.
@@ -96,7 +121,8 @@ func refusalMessage(refused []rbacv1.PolicyRule) string {
 	if rest := len(refused) - len(named); rest > 0 {
 		message += fmt.Sprintf("; and %d more", rest)
 	}
-	return message
+	// A status with a longer message than the API allows is not written.
+	return strings.ToValidUTF8(message[:min(len(message), maxRefusalMessage)], "")
 }
 
 func (r *RoleReconciler) writeStatus(ctx context.Context, role iamv1.Role, ready metav1.Condition) {

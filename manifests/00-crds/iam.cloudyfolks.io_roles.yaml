@@ -115,6 +115,11 @@ spec:
                 - message: a rule has no nonResourceURLs
                   rule: self.all(r, !has(r.nonResourceURLs) || size(r.nonResourceURLs)
                     == 0)
+                - message: a rule has at most 16 apiGroups, 64 resources, 16 verbs
+                    and 64 resourceNames
+                  rule: self.all(r, (!has(r.apiGroups) || size(r.apiGroups) <= 16)
+                    && (!has(r.resources) || size(r.resources) <= 64) && size(r.verbs)
+                    <= 16 && (!has(r.resourceNames) || size(r.resourceNames) <= 64))
               tenantRef:
                 description: The Tenant that owns the role. A role with no tenant
                   is for every tenant.

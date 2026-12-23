@@ -22,6 +22,7 @@ type RoleSpec struct {
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:XValidation:rule="self.all(r, has(r.apiGroups) && size(r.apiGroups) > 0 && has(r.resources) && size(r.resources) > 0 && size(r.verbs) > 0)",message="a rule names apiGroups, resources and verbs"
 	// +kubebuilder:validation:XValidation:rule="self.all(r, !has(r.nonResourceURLs) || size(r.nonResourceURLs) == 0)",message="a rule has no nonResourceURLs"
+	// +kubebuilder:validation:XValidation:rule="self.all(r, (!has(r.apiGroups) || size(r.apiGroups) <= 16) && (!has(r.resources) || size(r.resources) <= 64) && size(r.verbs) <= 16 && (!has(r.resourceNames) || size(r.resourceNames) <= 64))",message="a rule has at most 16 apiGroups, 64 resources, 16 verbs and 64 resourceNames"
 	// +listType=atomic
 	Rules []rbacv1.PolicyRule `json:"rules"`
 }
