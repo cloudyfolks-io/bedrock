@@ -15,10 +15,8 @@ import (
 )
 
 const (
-	clusterCAConfigMap  = "kube-root-ca.crt"
 	platformCAConfigMap = "bedrock-platform-ca"
 	caKey               = "ca.crt"
-	apiServerPort       = "6443"
 )
 
 type sessionUser struct {
@@ -71,13 +69,15 @@ func KubeconfigHandler(reader client.Reader, host func(context.Context) (string,
 			hostUnavailable(w, r, err)
 			return
 		}
-		ca, err := configMapValue(r.Context(), reader, clusterCAConfigMap)
-		if err != nil || ca == "" {
-			slog.ErrorContext(r.Context(), "cluster CA unavailable", "error", err)
+		// The CA of the certificate that the API name serves. It is empty for a
+		// public one, and kubectl then trusts the system CAs.
+		ca, err := configMapValue(r.Context(), reader, platformCAConfigMap)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "platform CA unavailable", "error", err)
 			httpjson.WriteError(w, http.StatusServiceUnavailable, "upstream_unavailable")
 			return
 		}
-		kubeconfig, err := cliauth.Kubeconfig("https://api."+current+":"+apiServerPort, []byte(ca), "https://sso."+current, "")
+		kubeconfig, err := cliauth.Kubeconfig("https://api."+current, []byte(ca), "https://sso."+current, "")
 		if err != nil {
 			httpjson.Internal(w, r, "render the kubeconfig", err)
 			return

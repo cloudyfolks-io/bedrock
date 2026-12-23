@@ -8,7 +8,7 @@ Each job starts a real single-node cluster and checks the product from the outsi
 | Job | What it proves |
 | --- | --- |
 | `e2e-kind` | The operator and the CRDs work in a kind cluster. |
-| `e2e-authn` | Offline bundle installation, local, LDAP and OIDC login, tokens and the Kubernetes API webhook. |
+| `e2e-authn` | Offline bundle installation, local, LDAP and OIDC login, tokens, the Kubernetes API webhook, and `kubectl logs` and `exec` through the proxy. |
 | `e2e-tenant` | Tenants, projects, images, VMs, networks, backups, object storage, the panel and the metering, all together. |
 
 ## Run a job

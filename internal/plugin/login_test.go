@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -68,7 +69,7 @@ func newFakeOP(t *testing.T, tokenResponse func(*http.Request) map[string]any) *
 		json.NewEncoder(w).Encode(tokenResponse(r))
 	})
 	mux.HandleFunc("/api/v1/cluster", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"server": "https://api.test:6443", "certificateAuthority": "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n"})
+		json.NewEncoder(w).Encode(map[string]string{"server": "https://api.test", "certificateAuthority": "-----BEGIN CERTIFICATE-----\nMA==\n-----END CERTIFICATE-----\n"})
 	})
 	ts := httptest.NewServer(mux)
 	issuer = ts.URL
@@ -91,7 +92,7 @@ func TestLoginUsesFreshCache(t *testing.T) {
 	}
 	deps := LoginDeps{
 		Home: home,
-		HTTP: func(string) (*http.Client, error) { return &http.Client{Transport: failingTransport{}}, nil },
+		HTTP: func(string, []byte) (*http.Client, error) { return &http.Client{Transport: failingTransport{}}, nil },
 		Open: func(string) error { t.Fatal("must not open a browser"); return nil },
 		Now:  time.Now,
 	}
@@ -112,7 +113,7 @@ func TestLoginRefreshes(t *testing.T) {
 	if err := cliauth.WriteCache(path, stale); err != nil {
 		t.Fatal(err)
 	}
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -123,10 +124,47 @@ func TestLoginRefreshes(t *testing.T) {
 	}
 }
 
+// kubectl hands the CA of the kubeconfig to the plugin, so a kubeconfig that
+// names no --ca-file signs in to sso.<host> with a private certificate.
+func TestExecCredentialTrustsTheCAOfTheKubeconfig(t *testing.T) {
+	op := httptest.NewTLSServer(newFakeOP(t, successTokens("alice")).Config.Handler)
+	defer op.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: op.Certificate().Raw})
+	info := `{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","spec":{"interactive":true,"cluster":{"server":"https://api.test","certificate-authority-data":"` + base64.StdEncoding.EncodeToString(ca) + `"}}}`
+	deps := LoginDeps{Home: t.TempDir(), HTTP: httpClientWithCA, Open: func(string) error { return nil }, Now: time.Now, ExecInfo: info}
+	var stdout, stderr bytes.Buffer
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+}
+
+// A plain login gets no CA from kubectl, so the hint of a kubectl without a
+// terminal has to name one.
+func TestLoginOfTheHintTrustsTheCAOfTheKubeconfig(t *testing.T) {
+	op := httptest.NewTLSServer(newFakeOP(t, successTokens("alice")).Config.Handler)
+	defer op.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: op.Certificate().Raw})
+	info := `{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","spec":{"interactive":false,"cluster":{"server":"https://api.test","certificate-authority-data":"` + base64.StdEncoding.EncodeToString(ca) + `"}}}`
+	deps := LoginDeps{Home: t.TempDir(), HTTP: httpClientWithCA, Open: func(string) error { return nil }, Now: time.Now, ExecInfo: info}
+	var stdout, stderr bytes.Buffer
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+	_, caFile, found := strings.Cut(strings.TrimSpace(stderr.String()), " --ca-file ")
+	if !found {
+		t.Fatalf("the hint names no CA: %q", stderr.String())
+	}
+	deps.ExecInfo = ""
+	stderr.Reset()
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--ca-file", strings.Trim(caFile, "'")}, deps, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+}
+
 func TestLoginDeviceFlowPrintsCode(t *testing.T) {
 	op := newFakeOP(t, successTokens("alice"))
 	home := t.TempDir()
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("device flow must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("device flow must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -145,7 +183,7 @@ func TestLoginBrowserFlow(t *testing.T) {
 	client := op.Client()
 	deps := LoginDeps{
 		Home: home,
-		HTTP: func(string) (*http.Client, error) { return client, nil },
+		HTTP: func(string, []byte) (*http.Client, error) { return client, nil },
 		Open: func(url string) error {
 			resp, err := client.Get(url)
 			if err != nil {
@@ -166,7 +204,7 @@ func TestLoginBrowserFlow(t *testing.T) {
 
 func TestLoginNeedsServer(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string) (*http.Client, error) { return http.DefaultClient, nil }, Open: func(string) error { return nil }, Now: time.Now}
+	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string, []byte) (*http.Client, error) { return http.DefaultClient, nil }, Open: func(string) error { return nil }, Now: time.Now}
 	if code := RunLogin(context.Background(), nil, deps, &stdout, &stderr); code != 2 {
 		t.Fatalf("exit %d", code)
 	}
@@ -179,7 +217,7 @@ func TestLoginWritesTheKubeconfigThatKubectlWouldUse(t *testing.T) {
 	op := newFakeOP(t, successTokens("alice"))
 	dir := t.TempDir()
 	flagPath, envPath := filepath.Join(dir, "flag"), filepath.Join(dir, "env")
-	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now, KubeconfigEnv: envPath + string(os.PathListSeparator) + filepath.Join(dir, "second")}
+	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Now: time.Now, KubeconfigEnv: envPath + string(os.PathListSeparator) + filepath.Join(dir, "second")}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig"}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -215,7 +253,7 @@ func TestKubeconfigMergeKeepsOtherContexts(t *testing.T) {
 	if err := clientcmd.WriteToFile(*existing, kubeconfigPath); err != nil {
 		t.Fatal(err)
 	}
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig"}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -238,7 +276,7 @@ func TestKubeconfigMergeKeepsOtherContexts(t *testing.T) {
 func TestWriteKubeconfigExplicitTrueUsesDefaultPath(t *testing.T) {
 	op := newFakeOP(t, successTokens("alice"))
 	home := t.TempDir()
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig=true"}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -252,7 +290,7 @@ func TestWriteKubeconfigExplicitTrueUsesDefaultPath(t *testing.T) {
 func TestWriteKubeconfigFalseDisablesWrite(t *testing.T) {
 	op := newFakeOP(t, successTokens("alice"))
 	home := t.TempDir()
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	deps.Kubeconfig = filepath.Join(home, "named")
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig=false"}, deps, &stdout, &stderr); code != 0 {
@@ -275,7 +313,7 @@ func TestWriteKubeconfigFalseDisablesWrite(t *testing.T) {
 func TestWriteKubeconfigPathAfterASpaceIsRefused(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(t.TempDir(), "custom", "kubeconfig")
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { t.Fatal("must not reach the server"); return nil, nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { t.Fatal("must not reach the server"); return nil, nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", "https://sso.test", "--write-kubeconfig", path}, deps, &stdout, &stderr); code != 2 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -294,7 +332,7 @@ func TestWriteKubeconfigExplicitPath(t *testing.T) {
 	op := newFakeOP(t, successTokens("alice"))
 	home := t.TempDir()
 	path := filepath.Join(t.TempDir(), "custom", "kubeconfig")
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig=" + path}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -307,7 +345,7 @@ func TestWriteKubeconfigExplicitPath(t *testing.T) {
 func TestWriteKubeconfigModeIsPrivate(t *testing.T) {
 	op := newFakeOP(t, successTokens("alice"))
 	home := t.TempDir()
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig"}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -339,7 +377,7 @@ func TestWriteKubeconfigFollowsSymlink(t *testing.T) {
 	if err := os.Symlink(realPath, kubeconfigPath); err != nil {
 		t.Fatal(err)
 	}
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig"}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -378,7 +416,7 @@ func TestExecCredentialRefreshes(t *testing.T) {
 	if err := cliauth.WriteCache(path, stale); err != nil {
 		t.Fatal(err)
 	}
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
@@ -412,7 +450,7 @@ func TestExecCredentialRefreshesOnceForParallelCalls(t *testing.T) {
 	if err := cliauth.WriteCache(cliauth.CachePath(home, ts.URL), stale); err != nil {
 		t.Fatal(err)
 	}
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return ts.Client(), nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return ts.Client(), nil }, Now: time.Now}
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)
@@ -439,7 +477,7 @@ func TestExecCredentialFailsAtOnceWithoutATerminal(t *testing.T) {
 	if err := cliauth.WriteCache(cliauth.CachePath(home, op.URL), stale); err != nil {
 		t.Fatal(err)
 	}
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now,
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Now: time.Now,
 		ExecInfo: `{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","spec":{"interactive":false}}`}
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -455,7 +493,7 @@ func TestExecCredentialFailsAtOnceWithoutATerminal(t *testing.T) {
 // With a terminal kubectl shows the code and the sign-in goes on.
 func TestExecCredentialSignsInOnATerminal(t *testing.T) {
 	op := newFakeOP(t, successTokens("alice"))
-	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Now: time.Now,
+	deps := LoginDeps{Home: t.TempDir(), HTTP: func(string, []byte) (*http.Client, error) { return op.Client(), nil }, Now: time.Now,
 		ExecInfo: `{"spec":{"interactive":true}}`}
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "ABCD-EFGH") {
@@ -495,7 +533,7 @@ func staleLogin(t *testing.T, status int, body string) (LoginDeps, string) {
 		t.Fatal(err)
 	}
 	client := &http.Client{Transport: refreshAnswers{next: op.Client().Transport, status: status, body: body}}
-	return LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return client, nil }, Now: time.Now}, op.URL
+	return LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return client, nil }, Now: time.Now}, op.URL
 }
 
 func TestExecCredentialDoesNotSignInWhenARenewalFails(t *testing.T) {
@@ -550,7 +588,7 @@ func TestFreshTokenDoesNotWaitForTheCacheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unlock()
-	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return &http.Client{Transport: failingTransport{}}, nil }, Now: time.Now}
+	deps := LoginDeps{Home: home, HTTP: func(string, []byte) (*http.Client, error) { return &http.Client{Transport: failingTransport{}}, nil }, Now: time.Now}
 	done := make(chan string, 1)
 	go func() {
 		var stdout, stderr bytes.Buffer
