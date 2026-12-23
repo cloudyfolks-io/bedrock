@@ -175,6 +175,10 @@ The project role decides the access to each Registry of a project:
 
 One token covers at most 4 registry paths and 16 scopes. The path `seed` counts as one.
 
+## Suspended projects
+
+In a [suspended project](tenancy.md#suspend-a-tenant-or-a-project), the token service gives a robot no login. A user gets pull at most, unless the user may suspend projects. A request on behalf of a customer gets pull at most too. A token that was issued before lives for at most one minute. The images stay.
+
 ## Seed images without upstream access
 
 A cluster without upstream access gets its images from an OCI layout that an operator carries in.
