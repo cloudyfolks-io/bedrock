@@ -112,8 +112,8 @@ func TestFileShareCreatesItsClaim(t *testing.T) {
 	if !reflect.DeepEqual(claim.Labels, want) {
 		t.Fatalf("labels %v", claim.Labels)
 	}
-	if owner := metav1.GetControllerOf(&claim); owner == nil || owner.Kind != "FileShare" || owner.UID != share.UID {
-		t.Fatalf("owner %+v", claim.OwnerReferences)
+	if len(claim.OwnerReferences) != 0 {
+		t.Fatalf("a foreground delete would take the claim: %+v", claim.OwnerReferences)
 	}
 	if !containsString(share.Finalizers, FinalizerShareInUse) {
 		t.Fatalf("finalizers %v", share.Finalizers)

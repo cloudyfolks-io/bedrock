@@ -20,6 +20,7 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
+	"github.com/cloudyfolks-io/bedrock/internal/platform"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -31,6 +32,11 @@ func (r *SubnetReconciler) Reconcile(ctx context.Context, req reconcile.Request)
 	var subnet networkv1.Subnet
 	if err := r.Client.Get(ctx, req.NamespacedName, &subnet); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
+	}
+	// No ownerReference on the attachment (see platform.Disown).
+	key := client.ObjectKey{Namespace: subnet.Namespace, Name: subnet.Name}
+	if err := platform.Disown(ctx, r.Client, newObject(attachmentGVK, ""), key, subnet.UID, OwnerAnnotations(&subnet)); err != nil {
+		return reconcile.Result{}, err
 	}
 	if !subnet.DeletionTimestamp.IsZero() {
 		return r.finalize(ctx, &subnet)
@@ -202,7 +208,7 @@ func (r *SubnetReconciler) conflicts(ctx context.Context, desired, attachment *u
 		return false, err
 	}
 	nad, err := r.attachment(ctx, subnet)
-	if err == nil && !controlledBy(nad, subnet.UID) {
+	if err == nil && !ownedBy(nad, &subnet) {
 		return true, nil
 	}
 	return false, client.IgnoreNotFound(err)
@@ -211,15 +217,6 @@ func (r *SubnetReconciler) conflicts(ctx context.Context, desired, attachment *u
 func (r *SubnetReconciler) attachment(ctx context.Context, subnet networkv1.Subnet) (*unstructured.Unstructured, error) {
 	nad := newObject(attachmentGVK, subnet.Name)
 	return nad, r.Client.Get(ctx, client.ObjectKey{Namespace: subnet.Namespace, Name: subnet.Name}, nad)
-}
-
-func controlledBy(u *unstructured.Unstructured, uid types.UID) bool {
-	for _, ref := range u.GetOwnerReferences() {
-		if ref.UID == uid {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *SubnetReconciler) publish(ctx context.Context, subnet networkv1.Subnet, cond metav1.Condition, requeue time.Duration) (reconcile.Result, error) {
@@ -265,7 +262,7 @@ func (r *SubnetReconciler) finalize(ctx context.Context, subnet *networkv1.Subne
 
 func (r *SubnetReconciler) deleteAttachment(ctx context.Context, subnet *networkv1.Subnet) (bool, error) {
 	nad, err := r.attachment(ctx, *subnet)
-	if err != nil || !controlledBy(nad, subnet.UID) {
+	if err != nil || !ownedBy(nad, subnet) {
 		return false, client.IgnoreNotFound(err)
 	}
 	if err := client.IgnoreNotFound(r.Client.Delete(ctx, nad)); err != nil {
