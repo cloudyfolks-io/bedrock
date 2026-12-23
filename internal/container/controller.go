@@ -148,7 +148,7 @@ func (r *Reconciler) halt(ctx context.Context, c computev1.Container) error {
 }
 
 // start gives the Deployment its replicas back after a halt. The apply does not
-// do it where the spec leaves replicas to the default or to the autoscaler, and
+// write replicas that the spec leaves to the default or to the autoscaler, and
 // an autoscaler leaves a Deployment with no replicas alone.
 func (r *Reconciler) start(ctx context.Context, c computev1.Container) error {
 	wanted := desiredOf(c, nil)

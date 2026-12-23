@@ -90,6 +90,27 @@ func TestSuspensionStopsAContainerThatNoLongerRenders(t *testing.T) {
 	requireReady(t, getContainer(t, c, ns, "web"), metav1.ConditionFalse, ReasonShareNotFound)
 }
 
+// A resume after a stop behind a gate: no apply wrote the zero.
+func TestAResumeStartsAContainerThatWasStoppedBehindAGate(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	createContainer(t, c, ns, "web", func(*computev1.ContainerSpec) {})
+	reconcileContainer(t, newReconciler(c), ns, "web")
+	container := getContainer(t, c, ns, "web")
+	container.Spec.Shares = []computev1.ContainerShare{{ShareRef: "gone", MountPath: "/data"}}
+	must(t, c.Update(context.Background(), &container))
+	setSuspended(t, c, ns, true)
+	reconcileContainer(t, newReconciler(c), ns, "web")
+
+	setSuspended(t, c, ns, false)
+	container = getContainer(t, c, ns, "web")
+	container.Spec.Shares = nil
+	must(t, c.Update(context.Background(), &container))
+	reconcileContainer(t, newReconciler(c), ns, "web")
+
+	requireReplicas(t, c, ns, "web", 1)
+}
+
 func TestSuspensionFailsARunningBuildAndStartsNoNewOne(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedBuildPlatform(t, c)
