@@ -332,7 +332,7 @@ The gate reads the new key without a restart.
 
 - No quota, retention or webhook. See `SpecSupported`.
 - A `Registry` reports no storage use and no repository count. The panel shows these columns empty.
-- No garbage collection. A deleted manifest frees no space. Run `registry garbage-collect` by hand, with the registry stopped or read-only.
+- No garbage collection. A deleted manifest frees no space. To free it, turn the add-on off and run `registry garbage-collect` by hand against the bucket. Bedrock starts a registry again that is stopped in another way.
 - No limit on failed logins in the gate. Limit them at the edge.
 - The NetworkPolicy guards only the hosted registry. The cache and the gate accept connections from every pod.
 - One upstream per cache.
