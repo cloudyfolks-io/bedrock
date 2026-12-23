@@ -23,7 +23,7 @@ func TestRenderVirtualizationDefaults(t *testing.T) {
 	emulation, _, _ := unstructured.NestedBool(kv.Object, "spec", "configuration", "developerConfiguration", "useEmulation")
 	methods, _, _ := unstructured.NestedStringSlice(kv.Object, "spec", "workloadUpdateStrategy", "workloadUpdateMethods")
 	pull, _, _ := unstructured.NestedString(kv.Object, "spec", "imagePullPolicy")
-	if emulation || !slices.Equal(methods, []string{"LiveMigrate", "Evict"}) || pull != "IfNotPresent" {
+	if emulation || !slices.Equal(methods, []string{"LiveMigrate"}) || pull != "IfNotPresent" {
 		t.Fatalf("kubevirt spec %+v", kv.Object["spec"])
 	}
 	cdi := findObject(out.Objects, "CDI", "cdi")
@@ -125,7 +125,7 @@ func TestRenderVirtualizationTuning(t *testing.T) {
 		t.Fatalf("vm state storage class %+v", configuration)
 	}
 	methods, _, _ := unstructured.NestedStringSlice(spec, "workloadUpdateStrategy", "workloadUpdateMethods")
-	if !slices.Equal(methods, []string{"LiveMigrate", "Evict"}) || spec["imagePullPolicy"] != "IfNotPresent" {
+	if !slices.Equal(methods, []string{"LiveMigrate"}) || spec["imagePullPolicy"] != "IfNotPresent" {
 		t.Fatalf("spec %+v", spec)
 	}
 }
