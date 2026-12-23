@@ -152,15 +152,6 @@ type integration struct {
 	upstreamContainer string
 }
 
-func writeFile(t *testing.T, dir, name, body string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func (i *integration) password(namespace, credential string) string {
 	i.t.Helper()
 	var secret corev1.Secret
@@ -332,7 +323,7 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatal(err)
 	}
 	i.signer = ed25519.NewKeyFromSeed(keys[KeyNext])
-	keyFile := writeFile(t, work, "current", string(keys[KeyCurrent]))
+	keyFile := writeFileIn(t, work, "current", string(keys[KeyCurrent]))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +341,7 @@ func newIntegration(t *testing.T) *integration {
 	identities := fmt.Sprintf(`{"identities":[{"name":"registry","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]}]}`,
 		credentials.AccessKey, credentials.SecretKey)
 	d.pull(storeImage)
-	storeAddress := d.start("s3", 8333, "-v", writeFile(t, work, "s3.json", identities)+":/etc/seaweedfs/s3.json:ro", storeImage,
+	storeAddress := d.start("s3", 8333, "-v", writeFileIn(t, work, "s3.json", identities)+":/etc/seaweedfs/s3.json:ro", storeImage,
 		"server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=64", "-volume.max=40")
 	store := &s3.Client{}
 	eventually(t, "create the bucket", 90*time.Second, func() error {
@@ -431,7 +422,7 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatalf("fill the upstream: %v", err)
 	}
 
-	trust := writeFile(t, work, JWKSFile, string(jwks))
+	trust := writeFileIn(t, work, JWKSFile, string(jwks))
 	start := func(configMap string) string {
 		raw, _, _ := unstructured.NestedString(named(t, objects, "ConfigMap", configMap).Object, "data", "config.yml")
 		for from, to := range map[string]string{
@@ -445,7 +436,7 @@ func newIntegration(t *testing.T) *integration {
 		if strings.Contains(raw, credentials.SecretKey) || strings.Contains(raw, credentials.AccessKey) {
 			t.Fatal("the registry configuration holds store credentials")
 		}
-		config := writeFile(t, work, configMap+".yml", raw)
+		config := writeFileIn(t, work, configMap+".yml", raw)
 		// The same identity and root file system as the Deployment.
 		address := d.start(configMap, 5000, "--user", "10000:10000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 			"-v", config+":/etc/registry/config/config.yml:ro", "-v", trust+":/etc/registry/trust/"+JWKSFile+":ro",
