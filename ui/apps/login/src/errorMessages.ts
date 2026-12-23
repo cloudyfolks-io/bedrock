@@ -32,6 +32,40 @@ export function passwordErrorDescriptor(code: string): MessageDescriptor | undef
   return passwordCatalog[code];
 }
 
+const factorCatalog: Record<string, MessageDescriptor> = {
+  proof_required: { id: "account.factor.error.proof_required", message: "Enter your password to continue." },
+  sign_in_again: {
+    id: "account.factor.error.sign_in_again",
+    message: "Your sign-in is older than 5 minutes. Sign out, sign in again and repeat this.",
+  },
+  invalid_credentials: { id: "account.factor.error.invalid_credentials", message: "That password is not correct." },
+  factor_unavailable: {
+    id: "account.factor.error.factor_unavailable",
+    message: "This method is not available now. Try again later.",
+  },
+  email_required: {
+    id: "account.factor.error.email_required",
+    message: "This method needs an email address. Ask an administrator to add one to your account.",
+  },
+  email_taken: {
+    id: "account.factor.error.email_taken",
+    message: "Another user of this method has your email address. Ask an administrator.",
+  },
+  enrolment_lost: {
+    id: "account.factor.error.enrolment_lost",
+    message: "The setup expired or changed. Set up the method again.",
+  },
+  not_allowed: { id: "account.factor.error.not_allowed", message: "You cannot use this method." },
+  second_factor_required: {
+    id: "account.factor.error.second_factor_required",
+    message: "You need a second factor, and no other one works now. You cannot remove this one.",
+  },
+};
+
+export function factorErrorDescriptor(code: string): MessageDescriptor {
+  return factorCatalog[code] ?? errorDescriptor(code);
+}
+
 export function errorDescriptor(code: string): MessageDescriptor {
   return catalog[code] ?? { id: "login.error.unknown", message: "Something went wrong. Try again." };
 }

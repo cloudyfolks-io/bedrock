@@ -4,6 +4,7 @@ import { Card } from "@bedrock/design";
 import * as api from "../api";
 import { loginPath } from "../router";
 import type { Account as AccountData } from "../types";
+import { FactorsSection } from "./FactorsSection";
 import { PasswordSection } from "./PasswordSection";
 import { RecoverySection } from "./RecoverySection";
 import { SessionsSection } from "./SessionsSection";
@@ -41,6 +42,13 @@ export function Account() {
         <PasswordSection csrf={account.csrf} onSessionExpired={onSessionExpired} />
       ) : null}
       <TotpSection csrf={account.csrf} methods={account.methods} onChanged={load} onSessionExpired={onSessionExpired} />
+      <FactorsSection
+        csrf={account.csrf}
+        factors={account.factors}
+        proof={account.proof}
+        onChanged={load}
+        onSessionExpired={onSessionExpired}
+      />
       <RecoverySection csrf={account.csrf} onSessionExpired={onSessionExpired} />
       <TokensSection csrf={account.csrf} onSessionExpired={onSessionExpired} />
       <SessionsSection csrf={account.csrf} onSessionExpired={onSessionExpired} />

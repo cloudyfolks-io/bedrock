@@ -31,6 +31,8 @@ vi.mock("../api", () => ({
 const account = {
   user: { name: "alice", username: "alice", displayName: "Alice", email: "alice@bedrock.test", source: "", groups: [] },
   methods: [],
+  factors: [],
+  proof: "password" as const,
   csrf: "csrf-acct",
 };
 

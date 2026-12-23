@@ -244,6 +244,75 @@ msgstr "Enter the 6-digit code"
 msgid "account.totp.verify"
 msgstr "Verify"
 
+msgid "account.factor.enrolled"
+msgstr "Enabled"
+
+msgid "account.factor.pending"
+msgstr "Waiting for confirmation"
+
+msgid "account.factor.notEnrolled"
+msgstr "Not set up"
+
+msgid "account.factor.add"
+msgstr "Set up"
+
+msgid "account.factor.addAnother"
+msgstr "Add a device"
+
+msgid "account.factor.remove"
+msgstr "Remove"
+
+msgid "account.factor.confirm"
+msgstr "Confirm"
+
+msgid "account.factor.notApproved"
+msgstr "No device is approved yet. Try again after the approval."
+
+msgid "account.factor.code"
+msgstr "Enter the 6-digit code of your authenticator app"
+
+msgid "account.factor.password"
+msgstr "Your password"
+
+msgid "account.factor.continue"
+msgstr "Continue"
+
+msgid "account.factor.cancel"
+msgstr "Cancel"
+
+msgid "account.factor.message"
+msgstr "Message from {displayName}"
+
+msgid "account.factor.copy"
+msgstr "Copy"
+
+msgid "account.factor.error.proof_required"
+msgstr "Enter your password to continue."
+
+msgid "account.factor.error.sign_in_again"
+msgstr "Your sign-in is older than 5 minutes. Sign out, sign in again and repeat this."
+
+msgid "account.factor.error.invalid_credentials"
+msgstr "That password is not correct."
+
+msgid "account.factor.error.factor_unavailable"
+msgstr "This method is not available now. Try again later."
+
+msgid "account.factor.error.email_required"
+msgstr "This method needs an email address. Ask an administrator to add one to your account."
+
+msgid "account.factor.error.email_taken"
+msgstr "Another user of this method has your email address. Ask an administrator."
+
+msgid "account.factor.error.enrolment_lost"
+msgstr "The setup expired or changed. Set up the method again."
+
+msgid "account.factor.error.not_allowed"
+msgstr "You cannot use this method."
+
+msgid "account.factor.error.second_factor_required"
+msgstr "You need a second factor, and no other one works now. You cannot remove this one."
+
 msgid "account.recovery.title"
 msgstr "Recovery codes"
 
