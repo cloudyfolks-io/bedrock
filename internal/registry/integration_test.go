@@ -5,22 +5,26 @@ package registry
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
@@ -150,15 +154,6 @@ type integration struct {
 	docker            docker
 	upstream          string
 	upstreamContainer string
-}
-
-func writeFile(t *testing.T, dir, name, body string) string {
-	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func (i *integration) password(namespace, credential string) string {
@@ -332,16 +327,17 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatal(err)
 	}
 	i.signer = ed25519.NewKeyFromSeed(keys[KeyNext])
-	keyFile := writeFile(t, work, "current", string(keys[KeyCurrent]))
+	keyFile := writeFileIn(t, work, "current", string(keys[KeyCurrent]))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewUnstartedServer(&tokenserver.Handler{
-		Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
-		Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
-	})
+	// The public address of the registry, which routes as its IngressRoute
+	// does: reads to the registry, everything else to the gate.
+	var route http.Handler
+	server := httptest.NewUnstartedServer(nil)
 	server.Listener = listener
+	server.Config = NewGateServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { route.ServeHTTP(w, r) }))
 	server.Start()
 	t.Cleanup(server.Close)
 	i.realm = server.URL + tokenserver.Path
@@ -350,7 +346,7 @@ func newIntegration(t *testing.T) *integration {
 	identities := fmt.Sprintf(`{"identities":[{"name":"registry","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]}]}`,
 		credentials.AccessKey, credentials.SecretKey)
 	d.pull(storeImage)
-	storeAddress := d.start("s3", 8333, "-v", writeFile(t, work, "s3.json", identities)+":/etc/seaweedfs/s3.json:ro", storeImage,
+	storeAddress := d.start("s3", 8333, "-v", writeFileIn(t, work, "s3.json", identities)+":/etc/seaweedfs/s3.json:ro", storeImage,
 		"server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=64", "-volume.max=40")
 	store := &s3.Client{}
 	eventually(t, "create the bucket", 90*time.Second, func() error {
@@ -431,7 +427,7 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatalf("fill the upstream: %v", err)
 	}
 
-	trust := writeFile(t, work, JWKSFile, string(jwks))
+	trust := writeFileIn(t, work, JWKSFile, string(jwks))
 	start := func(configMap string) string {
 		raw, _, _ := unstructured.NestedString(named(t, objects, "ConfigMap", configMap).Object, "data", "config.yml")
 		for from, to := range map[string]string{
@@ -445,7 +441,7 @@ func newIntegration(t *testing.T) *integration {
 		if strings.Contains(raw, credentials.SecretKey) || strings.Contains(raw, credentials.AccessKey) {
 			t.Fatal("the registry configuration holds store credentials")
 		}
-		config := writeFile(t, work, configMap+".yml", raw)
+		config := writeFileIn(t, work, configMap+".yml", raw)
 		// The same identity and root file system as the Deployment.
 		address := d.start(configMap, 5000, "--user", "10000:10000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 			"-v", config+":/etc/registry/config/config.yml:ro", "-v", trust+":/etc/registry/trust/"+JWKSFile+":ro",
@@ -465,7 +461,23 @@ func newIntegration(t *testing.T) *integration {
 		})
 		return address
 	}
-	i.hosted, i.cache = start("registry"), start("registry-cache")
+	direct := &url.URL{Scheme: "http", Host: start("registry")}
+	gate := NewGate(GateConfig{
+		Upstream: direct, JWKSFile: trust, Realm: i.realm,
+		Tokens: &tokenserver.Handler{
+			Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
+			Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
+		},
+	})
+	reads := httputil.NewSingleHostReverseProxy(direct)
+	route = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != tokenserver.Path && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			reads.ServeHTTP(w, r)
+			return
+		}
+		gate.ServeHTTP(w, r)
+	})
+	i.hosted, i.cache = listener.Addr().String(), start("registry-cache")
 	return i
 }
 
@@ -609,6 +621,95 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		// The next key is already trusted, so a rotation rejects no token.
 		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, sign(TokenIssuer, i.signer), accept, nil); status != http.StatusOK {
 			t.Fatalf("a token of the next key: HTTP %d", status)
+		}
+	})
+
+	t.Run("the gate refuses a forged and an expired token and a blob delete", func(t *testing.T) {
+		uploads := "/v2/" + acme + "/app/blobs/uploads/"
+		_, unknown, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, refused := range map[string]string{
+			"forged":  signedFor(t, unknown, time.Now()),
+			"expired": signedFor(t, i.signer, time.Now().Add(-3*time.Minute)),
+		} {
+			status, header, _ := i.call(http.MethodPost, i.hosted, uploads, refused, nil, nil)
+			if challenge := header.Get("WWW-Authenticate"); status != http.StatusUnauthorized || !strings.Contains(challenge, `scope="repository:`+acme+`/app:pull,push"`) {
+				t.Fatalf("%s token: HTTP %d, challenge %q", name, status, challenge)
+			}
+		}
+		// The same hand-made token passes while it lives.
+		if status, _, _ := i.call(http.MethodPost, i.hosted, uploads, signedFor(t, i.signer, time.Now()), nil, nil); status != http.StatusAccepted {
+			t.Fatalf("a live token: HTTP %d", status)
+		}
+		manage, _ := i.bearer(Service, ownerUser, ownerPassword, scope(acme+"/app", "pull,push,delete"))
+		if status, _, _ := i.call(http.MethodDelete, i.hosted, "/v2/"+acme+"/app/blobs/"+i.blob.String(), manage, nil, nil); status != http.StatusMethodNotAllowed {
+			t.Fatalf("a blob delete: HTTP %d", status)
+		}
+		// Without a token the challenge is the one of the registry.
+		status, header, _ := i.call(http.MethodPost, i.hosted, uploads, "", nil, nil)
+		if status != http.StatusUnauthorized || !strings.Contains(header.Get("WWW-Authenticate"), `realm="`+i.realm+`"`) {
+			t.Fatalf("no token: HTTP %d, %v", status, header)
+		}
+	})
+
+	t.Run("a push through the gate lasts longer than 90 seconds", func(t *testing.T) {
+		chunk := bytes.Repeat([]byte("bedrock "), 8<<10)
+		const chunks = 19
+		reader, writer := io.Pipe()
+		go func() {
+			for range chunks {
+				time.Sleep(5 * time.Second)
+				if _, err := writer.Write(chunk); err != nil {
+					return
+				}
+			}
+			_ = writer.Close()
+		}()
+		token := func() string {
+			bearer, status := i.bearer(Service, ciUser, ciPassword, scope(acme+"/slow", "pull,push"))
+			if status != http.StatusOK {
+				t.Fatalf("token: HTTP %d", status)
+			}
+			return bearer
+		}
+		status, header, _ := i.call(http.MethodPost, i.hosted, "/v2/"+acme+"/slow/blobs/uploads/", token(), nil, nil)
+		if status != http.StatusAccepted {
+			t.Fatalf("start: HTTP %d", status)
+		}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "http://"+i.hosted+header.Get("Location"), reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token())
+		req.Header.Set("Content-Type", "application/octet-stream")
+		started := time.Now()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if took := time.Since(started); resp.StatusCode != http.StatusAccepted || took < 90*time.Second {
+			t.Fatalf("patch: HTTP %d after %s", resp.StatusCode, took)
+		}
+		digest, _, err := v1.SHA256(bytes.NewReader(bytes.Repeat(chunk, chunks)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		finish, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := finish.Query()
+		query.Set("digest", digest.String())
+		finish.RawQuery = query.Encode()
+		if status, _, raw := i.call(http.MethodPut, i.hosted, finish.RequestURI(), token(), nil, nil); status != http.StatusCreated {
+			t.Fatalf("finish: HTTP %d: %s", status, raw)
+		}
+		status, _, raw := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/slow/blobs/"+digest.String(), token(), nil, nil)
+		if got, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || got != digest {
+			t.Fatalf("pull of the slow push: HTTP %d", status)
 		}
 	})
 
@@ -779,4 +880,27 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 			t.Fatalf("a purged blob: HTTP %d", status)
 		}
 	})
+}
+
+// signedFor is a push token of acme/images/app, signed at a time of the test's
+// choice.
+func signedFor(t *testing.T, key ed25519.PrivateKey, issued time.Time) string {
+	t.Helper()
+	id, err := (&jose.JSONWebKey{Key: key.Public()}).Thumbprint(crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.EdDSA, Key: key},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", base64.RawURLEncoding.EncodeToString(id)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := jwt.Signed(signer).Claims(jwt.Claims{
+		Issuer: TokenIssuer, Subject: "test", Audience: jwt.Audience{Service},
+		IssuedAt: jwt.NewNumericDate(issued), NotBefore: jwt.NewNumericDate(issued), Expiry: jwt.NewNumericDate(issued.Add(time.Minute)),
+	}).Claims(map[string]any{"access": []map[string]any{{"type": "repository", "name": "acme/images/app", "actions": []string{"pull", "push"}}}}).Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signed
 }

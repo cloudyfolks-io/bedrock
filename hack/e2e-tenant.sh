@@ -141,7 +141,7 @@ dump_workloads() {
   echo "--- registry"
   kubectl -n bedrock-registry get pods,certificate,ingressroute -o wide || true
   kubectl -n bedrock-registry logs deploy/registry --tail=150 || true
-  kubectl -n bedrock-registry logs deploy/registry-token --tail=150 || true
+  kubectl -n bedrock-registry logs deploy/registry-gate --tail=150 || true
   echo "--- object storage"
   kubectl -n rook-ceph get pods,cephobjectstore,cephobjectstoreaccount,cephobjectstoreuser -o wide || true
   kubectl -n rook-ceph logs deploy/rook-ceph-operator --tail=150 || true

@@ -34,10 +34,13 @@ import (
 )
 
 const (
-	registryUsage = "usage: bedrock registry token-server [--listen :8080] [--key-file /keys/current] [--service name] [--cache-service name]\n" +
+	registryUsage = "usage: bedrock registry gate --upstream <url> --realm <url> [--listen :8080] [--key-file /keys/current] [--jwks /trust/jwks.json] [--service name] [--cache-service name]\n" +
 		"       bedrock registry seed --layout <dir> --target <host>/<repository>@sha256:<digest> --username <login> --password-file <file> [--ca-file <pem>] [--token-realm <url>] [--plain-http] [--max-bytes <n>]"
 	registryPasswordEnv = "BEDROCK_REGISTRY_PASSWORD"
 	registryMaxSecret   = 8 << 10
+	// An upload that runs when the gate stops gets this long to end. The pod
+	// has a grace period that is a little longer.
+	gateDrain = 10 * time.Minute
 )
 
 type RegistryDeps struct {
@@ -49,8 +52,8 @@ type RegistryDeps struct {
 
 func registryCommand(args []string, stdout, stderr io.Writer) int {
 	deps := RegistryDeps{RestConfig: ctrl.GetConfig, Listen: net.Listen, Transport: registryTransport}
-	if len(args) > 0 && args[0] == "token-server" {
-		return RunRegistryTokenServer(ctrl.SetupSignalHandler(), args[1:], deps, stdout, stderr)
+	if len(args) > 0 && args[0] == "gate" {
+		return RunRegistryGate(ctrl.SetupSignalHandler(), args[1:], deps, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "seed" {
 		return RunRegistrySeed(ctrl.SetupSignalHandler(), args[1:], deps, stdout, stderr)
@@ -71,14 +74,22 @@ func registryTransport(roots *x509.CertPool) http.RoundTripper {
 	}
 }
 
-func RunRegistryTokenServer(ctx context.Context, args []string, deps RegistryDeps, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("registry token-server", flag.ContinueOnError)
+func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("registry gate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	listen := flags.String("listen", ":8080", "address to serve HTTP on; TLS ends at the ingress")
 	keyFile := flags.String("key-file", "/keys/"+registry.KeyCurrent, "file with the Ed25519 seed that signs tokens")
 	service := flags.String("service", registry.Service, "service name of the registry")
 	cacheService := flags.String("cache-service", "", "service name of the pull-through cache; empty means none")
+	jwksFile := flags.String("jwks", "/trust/"+registry.JWKSFile, "trust file of the registry, which checks the tokens of writes")
+	upstream := flags.String("upstream", "", "address of the hosted registry, which takes the writes")
+	realm := flags.String("realm", "", "public address of the token endpoint")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || *service == "" || *service == *cacheService {
+		fmt.Fprintln(stderr, registryUsage)
+		return 2
+	}
+	target, err := url.Parse(*upstream)
+	if err != nil || target.Scheme == "" || target.Host == "" || *realm == "" {
 		fmt.Fprintln(stderr, registryUsage)
 		return 2
 	}
@@ -113,7 +124,10 @@ func RunRegistryTokenServer(ctx context.Context, args []string, deps RegistryDep
 	go func() { background <- objects.Start(ctx) }()
 	directory := &registry.Directory{Reader: objects.GetClient(), Reviews: objects.GetClient()}
 	mux := http.NewServeMux()
-	mux.Handle(tokenserver.Path, &tokenserver.Handler{Auth: directory, Services: keys})
+	mux.Handle("/", registry.NewGate(registry.GateConfig{
+		Upstream: target, JWKSFile: *jwksFile, Realm: *realm,
+		Tokens: &tokenserver.Handler{Auth: directory, Services: keys},
+	}))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		wait, cancel := context.WithTimeout(r.Context(), time.Second)
@@ -128,20 +142,17 @@ func RunRegistryTokenServer(ctx context.Context, args []string, deps RegistryDep
 	if err != nil {
 		return fail(stderr, err)
 	}
-	server := &http.Server{
-		Handler: mux, ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: 30 * time.Second, WriteTimeout: time.Minute,
-		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10,
-	}
+	server := registry.NewGateServer(mux)
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
-	fmt.Fprintf(stdout, "registry token service on %s\n", listener.Addr())
+	fmt.Fprintf(stdout, "registry gate on %s\n", listener.Addr())
 	var stopped error
 	select {
 	case stopped = <-served:
 	case stopped = <-background:
 	case <-ctx.Done():
 	}
-	drain, cancel := context.WithTimeout(context.Background(), drainTimeout)
+	drain, cancel := context.WithTimeout(context.Background(), gateDrain)
 	defer cancel()
 	if err := server.Shutdown(drain); err != nil {
 		return fail(stderr, err)

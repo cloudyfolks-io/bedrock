@@ -20,9 +20,16 @@ metadata:
 spec:
   entryPoints: [websecure]
   routes:
+    # Every request passes the gate, except the reads: they go to the registry.
     - match: Host(`${BEDROCK_REGISTRY_HOST}`) && PathPrefix(`/v2/`)
       kind: Rule
       priority: 20
+      services:
+        - name: registry-gate
+          port: 8080
+    - match: Host(`${BEDROCK_REGISTRY_HOST}`) && PathPrefix(`/v2/`) && (Method(`GET`) || Method(`HEAD`))
+      kind: Rule
+      priority: 25
       services:
         - name: registry
           port: 5000
@@ -30,7 +37,7 @@ spec:
       kind: Rule
       priority: 30
       services:
-        - name: registry-token
+        - name: registry-gate
           port: 8080
   tls:
     secretName: registry-public-tls
