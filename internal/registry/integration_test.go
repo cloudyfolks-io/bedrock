@@ -83,6 +83,22 @@ func (d docker) try(args ...string) (string, error) {
 	return string(out), err
 }
 
+// pull gets an image before a container needs it. A registry on the internet
+// drops a connection now and then.
+func (d docker) pull(image string) {
+	d.t.Helper()
+	if _, err := d.try("image", "inspect", image); err == nil {
+		return
+	}
+	eventually(d.t, "pull "+image, 3*time.Minute, func() error {
+		out, err := d.try("pull", "--quiet", image)
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	})
+}
+
 // start runs a detached container on the test network and returns the
 // loopback address of its published port.
 func (d docker) start(name string, port int, args ...string) string {
@@ -326,6 +342,7 @@ func newIntegration(t *testing.T) *integration {
 	credentials := s3.Credentials{AccessKey: "regtestaccess", SecretKey: "regtest-secret-key-not-in-any-config"}
 	identities := fmt.Sprintf(`{"identities":[{"name":"registry","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]}]}`,
 		credentials.AccessKey, credentials.SecretKey)
+	d.pull(storeImage)
 	storeAddress := d.start("s3", 8333, "-v", writeFile(t, work, "s3.json", identities)+":/etc/seaweedfs/s3.json:ro", storeImage,
 		"server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=64", "-volume.max=40")
 	store := &s3.Client{}
@@ -363,6 +380,7 @@ func newIntegration(t *testing.T) *integration {
 	registryImage := containers[0].(map[string]any)["image"].(string)
 
 	// An upstream without credentials stands in for a public registry.
+	d.pull(registryImage)
 	upstream := d.start("upstream", 5000, registryImage)
 	i.upstream, i.upstreamContainer, i.docker = upstream, d.prefix+"-upstream", d
 	eventually(t, "upstream registry", 60*time.Second, func() error {
