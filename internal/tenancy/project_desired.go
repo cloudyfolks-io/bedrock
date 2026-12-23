@@ -31,8 +31,10 @@ type ProjectObservation struct {
 	Subnet          Step
 	Quota           Step
 	Access          Step
-	SubnetCIDR      string
-	Used            corev1.ResourceList
+	// Workloads says why a bare workload is not stopped or not restored.
+	Workloads  error
+	SubnetCIDR string
+	Used       corev1.ResourceList
 }
 
 func DesiredNamespace(project iamv1.Project, suspended bool) corev1.Namespace {
@@ -178,6 +180,9 @@ func ProjectStatus(in ProjectObservation) iamv1.ProjectStatus {
 	progressing := flagged(generation, commonv1.ConditionProgressing, ReasonSettled, observed, ReasonWaitingForSubnet, ReasonNamespaceTerminating, ReasonQuotaUnavailable)
 	degraded := flagged(generation, commonv1.ConditionDegraded, ReasonHealthy, observed, ReasonApplyFailed, ReasonNamespaceConflict, ReasonCIDRExhausted, ReasonTenantQuotaExceeded, ReasonRoleNotFound)
 	suspended := suspendedCondition(generation, in.Project.Spec.Suspended, in.TenantSuspended)
+	if in.Workloads != nil {
+		suspended.Message = in.Workloads.Error()
+	}
 	return iamv1.ProjectStatus{
 		CommonStatus: commonv1.CommonStatus{
 			ObservedGeneration: generation,

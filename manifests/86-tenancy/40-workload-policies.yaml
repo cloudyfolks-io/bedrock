@@ -373,3 +373,48 @@ spec:
       matchExpressions:
         - key: bedrock.cloudyfolks.io/tenant
           operator: Exists
+---
+# A suspension stops the pods and Deployments that have no owner. An owner that
+# a user adds would keep them running.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-tenant-owners
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicy
+    bedrock.cloudyfolks.io/name: bedrock-tenant-owners
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments]
+  matchConditions:
+    - name: a-user
+      expression: "request.userInfo.username.startsWith('bedrock:')"
+  validations:
+    - expression: "object.metadata.?ownerReferences.orValue([]) == (request.operation == 'CREATE' ? [] : oldObject.metadata.?ownerReferences.orValue([]))"
+      message: "a user may not set or change the owner references of a pod or a deployment"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-tenant-owners
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicyBinding
+    bedrock.cloudyfolks.io/name: bedrock-tenant-owners
+spec:
+  policyName: bedrock-tenant-owners
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: bedrock.cloudyfolks.io/tenant
+          operator: Exists
