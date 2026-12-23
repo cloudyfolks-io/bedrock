@@ -79,11 +79,9 @@ spec:
                       - name
                       type: object
                     role:
-                      description: owner, editor or viewer.
-                      enum:
-                      - owner
-                      - editor
-                      - viewer
+                      description: owner, editor, viewer or the name of a Role.
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                   required:
                   - ref

@@ -114,6 +114,18 @@ the name. The proxy puts the groups of Bedrock first in that list, so
 `subnets` means the Subnets of Bedrock. The names of the built-in kinds of
 Kubernetes do not change.
 
+Bedrock and Kubernetes RBAC both have a kind `Role`. `kubectl get roles` lists
+the Roles of RBAC, through the proxy and at the API server. A member of a
+project has no right to list them. The custom roles of the projects are
+`prole`, or `roles.iam.cloudyfolks.io`:
+
+```sh
+kubectl get prole
+```
+
+A manifest with `apiVersion: iam.cloudyfolks.io/v1alpha1` needs no group in
+the command.
+
 A kubeconfig that goes to the API server directly, such as `admin.conf` or
 `k0s kubectl`, gets the list as it is, sorted by name. Write the group
 there:

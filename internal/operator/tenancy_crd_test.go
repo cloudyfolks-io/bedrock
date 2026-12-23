@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -81,10 +82,10 @@ func TestProjectValidation(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "bad-role"},
 		Spec: iamv1.ProjectSpec{
 			TenantRef: "acme",
-			Members:   []iamv1.ProjectMember{{Ref: iamv1.SubjectRef{Kind: iamv1.SubjectKindUser, Name: "bob"}, Role: "admin"}},
+			Members:   []iamv1.ProjectMember{{Ref: iamv1.SubjectRef{Kind: iamv1.SubjectKindUser, Name: "bob"}, Role: "Admin"}},
 		},
 	}
-	createInvalid(t, c, badRole, "Unsupported value")
+	createInvalid(t, c, badRole, "spec.members[0].role")
 
 	negative := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "negative"}, Spec: iamv1.ProjectSpec{TenantRef: "acme", Quota: iamv1.ProjectQuota{Registries: ptr.To(int32(-1))}}}
 	createInvalid(t, c, negative, "registries")
@@ -94,6 +95,47 @@ func TestProjectValidation(t *testing.T) {
 
 	longName := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: strings.Repeat("p", 31)}, Spec: iamv1.ProjectSpec{TenantRef: "acme"}}
 	createInvalid(t, c, longName, "the name must have at most 30 characters")
+}
+
+func customRole(name, tenant string, rules ...rbacv1.PolicyRule) *iamv1.Role {
+	if len(rules) == 0 {
+		rules = []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}}
+	}
+	return &iamv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: iamv1.RoleSpec{TenantRef: tenant, Rules: rules}}
+}
+
+func TestRoleValidation(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx := context.Background()
+
+	global := customRole("auditor", "")
+	createValid(t, c, global)
+	tenant := customRole("acme-operator", "acme")
+	createValid(t, c, tenant)
+
+	for _, reserved := range []string{"owner", "editor", "viewer", "member"} {
+		createInvalid(t, c, customRole(reserved, ""), "is a built-in role")
+	}
+	createInvalid(t, c, customRole("with.dot", ""), "the name must be a DNS label")
+	createInvalid(t, c, customRole("operator", "acme"), "must start with the tenant name and a hyphen")
+	createInvalid(t, c, customRole("acmex-operator", "acme"), "must start with the tenant name and a hyphen")
+	createInvalid(t, c, &iamv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "no-rules"}}, "spec.rules")
+	createInvalid(t, c, customRole("urls", "", rbacv1.PolicyRule{NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}), "a rule names apiGroups, resources and verbs")
+	createInvalid(t, c, customRole("mixed", "", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, NonResourceURLs: []string{"/metrics"}, Verbs: []string{"get"}}), "a rule has no nonResourceURLs")
+	createInvalid(t, c, customRole("noverbs", "", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{}}), "a rule names apiGroups, resources and verbs")
+
+	moved := tenant.DeepCopy()
+	moved.Spec.TenantRef = ""
+	updateInvalid(t, c, moved, "tenantRef is immutable")
+	claimed := global.DeepCopy()
+	claimed.Spec.TenantRef = "auditor"
+	updateInvalid(t, c, claimed, "tenantRef")
+
+	edited := tenant.DeepCopy()
+	edited.Spec.Description = "Starts and stops VMs"
+	if err := c.Update(ctx, edited); err != nil {
+		t.Fatalf("the description and the rules can change: %v", err)
+	}
 }
 
 func TestNetworkValidation(t *testing.T) {

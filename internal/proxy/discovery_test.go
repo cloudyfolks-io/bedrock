@@ -77,6 +77,10 @@ func TestKubectlFindsTheKindsOfBedrockByTheirShortNames(t *testing.T) {
 				continue
 			}
 			for _, name := range append([]string{resource.Name, resource.SingularName}, resource.ShortNames...) {
+				// kubectl keeps these two for the Roles of Kubernetes, and prole for those of Bedrock.
+				if name == "role" || name == "roles" {
+					continue
+				}
 				names++
 				if got := group(name); got != gv.Group {
 					t.Errorf("%s is of %s, want %s", name, got, gv.Group)
@@ -114,8 +118,8 @@ func TestDiscoveryConfirmsNoCachedList(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("ETag") != "" {
 		t.Fatalf("%d, ETag %q", rec.Code, rec.Header().Get("ETag"))
 	}
-	if names := groupNames(t, rec.Body.Bytes(), "items"); !bedrockapi.Serves(names[0]) {
-		t.Fatalf("first group %s", names[0])
+	if names := groupNames(t, rec.Body.Bytes(), "items"); !bedrockapi.Serves(names[1]) {
+		t.Fatalf("groups %v", names[:2])
 	}
 }
 
@@ -193,10 +197,10 @@ func groupNames(t *testing.T, body []byte, list string) []string {
 }
 
 func TestDiscoveryListsTheGroupsOfBedrockFirst(t *testing.T) {
-	want := []string{"network.cloudyfolks.io", "storage.cloudyfolks.io", "apps", "fabric.cloudyfolks.io"}
+	want := []string{"rbac.authorization.k8s.io", "network.cloudyfolks.io", "storage.cloudyfolks.io", "apps", "fabric.cloudyfolks.io"}
 	for name, test := range map[string]struct{ accept, list, body string }{
-		"group list": {acceptGroupList, "groups", `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"apps"},{"name":"fabric.cloudyfolks.io"},{"name":"network.cloudyfolks.io","versions":[{"groupVersion":"network.cloudyfolks.io/v1alpha1"}]},{"name":"storage.cloudyfolks.io"}]}`},
-		"aggregated": {acceptAggregated, "items", `{"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","metadata":{},"items":[{"metadata":{"name":"apps"}},{"metadata":{"name":"fabric.cloudyfolks.io"}},{"metadata":{"name":"network.cloudyfolks.io"},"versions":[{"version":"v1alpha1"}]},{"metadata":{"name":"storage.cloudyfolks.io"}}]}`},
+		"group list": {acceptGroupList, "groups", `{"kind":"APIGroupList","apiVersion":"v1","groups":[{"name":"apps"},{"name":"rbac.authorization.k8s.io"},{"name":"fabric.cloudyfolks.io"},{"name":"network.cloudyfolks.io","versions":[{"groupVersion":"network.cloudyfolks.io/v1alpha1"}]},{"name":"storage.cloudyfolks.io"}]}`},
+		"aggregated": {acceptAggregated, "items", `{"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","metadata":{},"items":[{"metadata":{"name":"apps"}},{"metadata":{"name":"rbac.authorization.k8s.io"}},{"metadata":{"name":"fabric.cloudyfolks.io"}},{"metadata":{"name":"network.cloudyfolks.io"},"versions":[{"version":"v1alpha1"}]},{"metadata":{"name":"storage.cloudyfolks.io"}}]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
