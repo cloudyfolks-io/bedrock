@@ -25,6 +25,11 @@ type Subject struct {
 	Owner     metav1.OwnerReference
 	Spec      computev1.ImageSpec
 	ExtraCA   bool
+	// RegistryCA says that the source is the hosted registry and that its
+	// certificate needs the CA of RegistryCAConfigMap.
+	RegistryCA bool
+	// Hosted says that the source is the hosted registry.
+	Hosted bool
 }
 
 func SubjectOfImage(img computev1.Image, tenant, project string) Subject {

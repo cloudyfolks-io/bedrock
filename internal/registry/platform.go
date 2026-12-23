@@ -399,7 +399,8 @@ func SetupWithManager(mgr ctrl.Manager) error {
 	if err := runtime.SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&RegistryReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	registries := &RegistryReconciler{Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: objectstorage.Endpoint}
+	if err := registries.SetupWithManager(mgr); err != nil {
 		return err
 	}
 	return (&CredentialReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)

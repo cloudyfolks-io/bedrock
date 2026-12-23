@@ -30,6 +30,7 @@ const groups: Record<string, string> = {
   devicerequests: "iam.cloudyfolks.io",
   dnszones: "network.cloudyfolks.io",
   elasticips: "network.cloudyfolks.io",
+  factorproviders: "iam.cloudyfolks.io",
   fileshares: "storage.cloudyfolks.io",
   groups: "iam.cloudyfolks.io",
   hosts: "platform.cloudyfolks.io",
@@ -47,6 +48,7 @@ const groups: Record<string, string> = {
   registrycredentials: "registry.cloudyfolks.io",
   roles: "iam.cloudyfolks.io",
   securitygroups: "network.cloudyfolks.io",
+  serviceaccounts: "iam.cloudyfolks.io",
   sessions: "iam.cloudyfolks.io",
   settings: "platform.cloudyfolks.io",
   signingkeys: "iam.cloudyfolks.io",
@@ -59,6 +61,7 @@ const groups: Record<string, string> = {
   virtualmachines: "compute.cloudyfolks.io",
   volumes: "storage.cloudyfolks.io",
   volumesnapshots: "storage.cloudyfolks.io",
+  volumetypes: "storage.cloudyfolks.io",
 };
 
 export function groupOf(plural: string): string {

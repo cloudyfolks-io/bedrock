@@ -102,4 +102,31 @@ install -m 0755 "$plugin" /usr/local/bin/kubectl-bedrock
 
 BEDROCK_HOST=$host KUBECTL_BEDROCK_BIN=/usr/local/bin/kubectl-bedrock ADMIN_PASSWORD=$(cat "$admin_password_file") \
   "$test_bin" -test.count=1 -test.v -test.timeout 20m
+
+# A service account signs in with its secret, and no longer once it is disabled.
+account_secret=brs_$(openssl rand -hex 24)
+account_hash=$(printf '%s' "$account_secret" | sha256sum | cut -d' ' -f1)
+kubectl apply -f - <<EOF
+apiVersion: iam.cloudyfolks.io/v1alpha1
+kind: ServiceAccount
+metadata:
+  name: e2e
+  namespace: bedrock-system
+spec:
+  secrets:
+    - sha256: $account_hash
+EOF
+account_token() {
+  printf 'client_secret=%s' "$account_secret" |
+    curl -sS -m 30 --cacert "$BEDROCK_CA" -d grant_type=client_credentials -d client_id=bedrock-system/e2e -d @- "https://sso.$host/oauth/v2/token"
+}
+account_access=$(account_token | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+test -n "$account_access"
+# admin.conf would sign in with its certificate instead of the token.
+account_name=$(kubectl --kubeconfig=/dev/null --server="https://api.$host:6443" --certificate-authority=/var/lib/k0s/pki/ca.crt \
+  --token="$account_access" auth whoami -o jsonpath='{.status.userInfo.username}')
+test "$account_name" = bedrock:sa:bedrock-system:e2e
+kubectl -n bedrock-system patch bsa e2e --type merge -p '{"spec":{"disabled":true}}'
+account_token | grep -q '"invalid_client"'
+kubectl -n bedrock-system delete bsa e2e
 echo "e2e-authn passed"

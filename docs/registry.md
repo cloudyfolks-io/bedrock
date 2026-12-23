@@ -60,6 +60,25 @@ The condition `RuntimeReady` of the Addon shows this work:
 The registry reaches the object store at its address inside the cluster, over plain HTTP.
 The S3 key is in a Secret of the namespace `bedrock-registry` and reaches the registry as environment variables.
 
+## Hosts, builds and images trust the registry
+
+The certificate of the registry comes from the ClusterIssuer `bedrock-ca`, or from Let's Encrypt with the Setting `platform.tls-mode` set to `LetsEncrypt`.
+With `bedrock-ca`, Bedrock hands its CA to everything in the cluster that reaches `registry.host`:
+
+| Who | How |
+|---|---|
+| containerd on each Host | The agent writes `/etc/k0s/containerd.d/certs.d/<registry.host>` with `hosts.toml` and `ca.crt`. containerd reads them at the next pull. Nothing restarts, and running containers and VMs do not notice. It does this with and without [host management](maintenance.md#host-management). |
+| [Builds](builds.md) | The CA is in the ConfigMap of the Build. BuildKit and the buildpacks phases read it. |
+| [Images](images.md) with a registry source on `registry.host` | The ConfigMap `bedrock-registry-ca` in the namespace of the Image, for the import pods of CDI. |
+
+The operator writes the list to the Secret `bedrock-host-registries` in `bedrock-system`. A node can read this one Secret.
+With Let's Encrypt the list is empty: the certificate is public.
+The operator reads the certificate again every few minutes, so a new or renewed CA arrives with that delay.
+A directory `certs.d/<registry.host>` that you wrote yourself stays. The Host reports it in the message of the step `containerdMirrors`, or of the condition `ManagementApplied` when management is off. See [registry configuration on the hosts](install-datacenter.md#registry-configuration-on-the-hosts).
+
+Every host and every build must resolve `registry.host` and reach it. Bedrock does not add a DNS record.
+The pull-through cache has its own host name. Bedrock does not hand its CA to anyone.
+
 ## Create a registry and a login
 
 ```yaml
@@ -81,20 +100,39 @@ spec:
   permission: pushPull
 ```
 
-Each `Registry` owns one repository namespace. Its name is `br-` and 40 hex characters.
-Bedrock derives it from the UID of the Namespace and the UID of the Registry. Nobody can choose it or take it over.
-`status.host` and `status.path` show the two parts of the address:
+Each `Registry` owns one path: `<project namespace>/<registry name>`.
+A repository has this form:
+
+```
+<host>/<project namespace>/<registry name>/<repository>
+```
+
+`<repository>` is one path component or more, for example `app` or `team/app`.
+`status.host` and `status.path` show the first two parts of the address:
 
 ```sh
 kubectl -n acme-prod get registry images -o jsonpath='{.status.host}/{.status.path}{"\n"}'
-# registry.example.com/br-b8e5b42ee393073aff29fda188144267b7c84e60
+# registry.example.com/acme-prod/images
 ```
 
-A repository is `<host>/<namespace>/<any path>`.
+A Registry gets its path only when the bucket holds nothing under it.
+Until then `status.path` is empty, and no login can pull from the path or push to it.
+
+| Reason of `Ready` | Meaning |
+|---|---|
+| `Ready` | The path is set. |
+| `RegistryNotAvailable` | The addon is off or `registry.host` is empty. |
+| `StorePending` | The bucket or its user is not ready yet. |
+| `PathNotEmpty` | The bucket holds images of an earlier Registry under this path. |
+| `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
+| `PathTooLong` | The namespace and the name together hold more than 199 characters. Make a Registry with a shorter name. |
 
 The registry does not enforce `quotaGB`, `retention`, `webhook` or `forceDestroy`.
 A Registry that sets one of them gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
 Deleting a Registry does not delete its images.
+A new Registry with the same name in the same namespace gets `PathNotEmpty`, so it never shows the old images.
+A token names a path and works for up to two minutes. So a token of a deleted Registry can still reach a new one of the same name, when that one is made within two minutes and the old one was empty or purged.
+See [Delete the images of a deleted Registry](#delete-the-images-of-a-deleted-registry).
 
 A `RegistryCredential` is a robot login for one Registry.
 
@@ -122,6 +160,7 @@ Deleting the credential ends the login. A token that was issued before lives for
 |---|---|
 | `RegistryNotAvailable` | The addon is off or `registry.host` is empty. |
 | `RegistryNotFound` | The Registry of `registryRef` does not exist. |
+| `RegistryNotReady` | The Registry of `registryRef` has no path yet. Its `Ready` condition says why. Bedrock writes the Secret when the path is set. |
 | `SecretNameTaken` | A Secret `<name>-docker` exists and the credential does not own it. |
 
 A user or a ServiceAccount can also log in. The user name is free. The password is a token that the Kubernetes API accepts.
@@ -134,7 +173,7 @@ The project role decides the access to each Registry of a project:
 | `update` the Registry | Pull and push. |
 | `delete` the Registry | Pull, push and delete. |
 
-One token covers at most 4 repository namespaces and 16 scopes.
+One token covers at most 4 registry paths and 16 scopes. The path `seed` counts as one.
 
 ## Seed images without upstream access
 
@@ -164,12 +203,32 @@ A second run uploads nothing. Run the command again after an interruption.
 | `--plain-http` | Allow a registry without TLS. For tests only. |
 | `--max-bytes` | Largest total size of the image. The default is 16 GiB. |
 
-The repository namespace `seed` is shared.
+The path `seed` is shared. A repository there is `<host>/seed/<repository>`.
 Every login can pull from it.
 Only an identity that may `update` the Addon `registry` can push to it or delete from it.
-A project seeds its own images into its own namespace with a `pushPull` credential.
+A project seeds its own images into its own Registry with a `pushPull` credential.
 
 The command does not move tags. Pull a seeded image by digest.
+
+## Delete the images of a deleted Registry
+
+An administrator frees a path by hand. Delete the Registry first.
+This example frees `acme-prod/images`. It needs the AWS CLI.
+
+```sh
+kubectl -n rook-ceph port-forward service/rook-ceph-rgw-bedrock-rgw 8080:80 &
+key() { kubectl -n bedrock-registry get secret bedrock-registry -o jsonpath="{.data.$1}" | base64 -d; }
+AWS_ACCESS_KEY_ID=$(key REGISTRY_STORAGE_S3_ACCESSKEY) \
+AWS_SECRET_ACCESS_KEY=$(key REGISTRY_STORAGE_S3_SECRETKEY) \
+AWS_DEFAULT_REGION=us-east-1 \
+  aws --endpoint-url http://127.0.0.1:8080 s3 rm --recursive \
+  s3://bedrock-registry/hosted/docker/registry/v2/repositories/acme-prod/images/
+```
+
+Keep the slash at the end. Without it the command also deletes paths such as `acme-prod/images-old`.
+Use the bucket of the Setting `registry.bucket`.
+A new Registry with this name gets the path on its next check, within a minute. The registry needs no restart.
+This removes the repositories. Their blobs stay in the bucket until garbage collection.
 
 ## Pull-through cache
 
@@ -245,7 +304,8 @@ The token service reads the new key without a restart.
 - No limit on failed logins in the token service. Limit them at the edge.
 - No NetworkPolicy for the namespace `bedrock-registry`.
 - One upstream per cache.
-- The host of the registry is not in the containerd or BuildKit configuration of the hosts. With the `bedrock-ca` issuer, give a client the CA of the platform.
+- Hosts, builds and images trust only `registry.host`, not `registry.cache-host`. With the `bedrock-ca` issuer, give a client of the cache the CA of the platform.
+- A client outside the cluster needs the CA of the platform with the `bedrock-ca` issuer.
 
 ## Test against a real registry
 

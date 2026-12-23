@@ -30,8 +30,9 @@ func existingShapes() map[string]RenderInput {
 	blank.VirtualMachine.Spec.Preference = ""
 	blank.VirtualMachine.Spec.Disks = nil
 	blank.VirtualMachine.Spec.Running = false
-	blank.VirtualMachine.Spec.RootDisk = computev1.VMRootDisk{SizeGi: 20, StorageClass: "block"}
+	blank.VirtualMachine.Spec.RootDisk = computev1.VMRootDisk{SizeGi: 20, Type: "block"}
 	blank.RootImage, blank.ImageOS, blank.Volumes = nil, nil, nil
+	blank.RootClass = "block"
 
 	windows := plain
 	windows.VirtualMachine.Spec.Firmware = &computev1.VMFirmware{UEFI: true}

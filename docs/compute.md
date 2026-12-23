@@ -22,7 +22,7 @@ The condition `Ready` shows the reason `NotInProject`.
 | `compute` | A custom size: `cores` and `memoryMiB`. Use it, or `instanceType`, never both. |
 | `preference` | Name of a cluster preference. The image preference is the default. |
 | `image` | Name and scope (`cluster` or `project`) of the root disk image. |
-| `rootDisk` | `sizeGi` and an optional `storageClass`, or a `volumeRef` to boot from a Volume. An optional `bus` (see [Disk bus](#disk-bus)). |
+| `rootDisk` | `sizeGi` and an optional [`type`](storage.md#volume-types), or a `volumeRef` to boot from a Volume. An optional `bus` (see [Disk bus](#disk-bus)). |
 | `disks` | List of Volumes with an optional bus and an optional `serial`. |
 | `shares` | List of FileShares that the guest mounts through virtiofs, see [File shares in virtual machines](storage.md#file-shares-in-virtual-machines). |
 | `cdroms` | List of ISO image names. |
@@ -59,8 +59,8 @@ The new size applies at the next start.
 A Volume is a disk with its own life.
 The source is blank, an image, a VolumeSnapshot or another Volume.
 The size can grow. The size cannot shrink.
-The storage class cannot change.
-A project user names only a class that is open to projects, see [Storage classes](tenancy.md#storage-classes). The same rule applies to `rootDisk.storageClass`.
+The optional `type` is a [volume type](storage.md#volume-types). It cannot change.
+A project user names only a type whose class is open to projects, see [Storage classes](tenancy.md#storage-classes). The same rule applies to `rootDisk.type`.
 
 ### VolumeSnapshot
 
@@ -209,7 +209,7 @@ The operator marks the KubeVirt VMs it renders with the new default with the ann
 
 Set `rootDisk.volumeRef` to the name of a Volume of the same project.
 The Volume is the boot disk. The operator creates no `<vm>-root` claim.
-`rootDisk.volumeRef` excludes `rootDisk.sizeGi`, `rootDisk.storageClass` and `image`.
+`rootDisk.volumeRef` excludes `rootDisk.sizeGi`, `rootDisk.type` and `image`.
 Set `preference` when the image preference is needed.
 The Volume must have the condition `Ready` and must hold a bootable disk.
 Create it with `source.image` or `source.snapshotRef`.

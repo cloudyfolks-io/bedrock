@@ -8,12 +8,14 @@ ROOT = Path(__file__).resolve().parents[1]
 # kubectl takes the first API group by name for a kind that several groups
 # have. For these kinds that is the group of another component: Fabric,
 # k0smotron, k0s, KubeVirt or the CSI snapshotter. A role is one of Kubernetes
-# RBAC, not a custom role of a project.
+# RBAC, not a custom role of a project, and a service account is one of the core
+# group, whose short name sa says so.
 SHADOWED = {
     "cluster": "platform",
     "clusterconfig": "platform",
     "loadbalancer": "network",
     "role": "iam",
+    "serviceaccount": "iam",
     "subnet": "network",
     "virtualmachinerestore": "storage",
     "volumesnapshot": "storage",
@@ -40,6 +42,7 @@ class KubectlNamesTest(unittest.TestCase):
             'kubectl -n "$NS" delete subnet peer --ignore-not-found',
             "kubectl get networks,subnets -A",
             "kubectl get roles",
+            "kubectl -n acme-web get serviceaccounts",
             "wait_condition 300 cluster cluster UploadReady True",
             'wait_jsonpath 60 "" -n "$NS" get loadbalancer clb',
             "kubectl wait --for=condition=Available cluster/cluster",
@@ -53,6 +56,8 @@ class KubectlNamesTest(unittest.TestCase):
             "kubectl get subnets.fabric.cloudyfolks.io",
             "kubectl get rolebinding bedrock-project-owner",
             "kubectl get roles.rbac.authorization.k8s.io",
+            "kubectl -n monitoring delete rolebinding,sa metering-reader",
+            "kubectl -n acme-web get serviceaccounts.iam.cloudyfolks.io",
         ):
             self.assertIsNone(shadowed(line), line)
 

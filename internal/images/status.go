@@ -30,6 +30,7 @@ const (
 	ReasonSnapshotFormatUnavailable = "SnapshotFormatUnavailable"
 	ReasonCatalogNamespaceMissing   = "CatalogNamespaceMissing"
 	ReasonUploadNotSupported        = "UploadNotSupported"
+	ReasonScheduleNotSupported      = "ScheduleNotSupported"
 	ReasonSnapshotFailed            = "SnapshotFailed"
 	ReasonApplyFailed               = "ApplyFailed"
 	ReasonImportFailed              = "ImportFailed"

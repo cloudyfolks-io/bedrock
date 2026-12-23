@@ -118,6 +118,9 @@ func (s *Store) GetPrivateClaimsFromScopes(ctx context.Context, userID, _ string
 }
 
 func (s *Store) GetPrivateClaimsFromRequest(ctx context.Context, request op.TokenRequest, _ []string) (map[string]any, error) {
+	if account, ok := request.(*ServiceAccountTokenRequest); ok {
+		return account.claims(), nil
+	}
 	subject, err := s.Subject(ctx, request.GetSubject())
 	if err != nil {
 		return nil, err

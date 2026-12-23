@@ -10,7 +10,7 @@ export interface DiskValues {
   memoryMiB: number | null;
   preference: string;
   rootDiskGi: number | null;
-  storageClass: string;
+  volumeType: string;
   extraVolumes: string[];
   subnetRef: string;
   securityGroups: string[];
@@ -35,7 +35,7 @@ export interface IsoValues {
   cores: number | null;
   memoryMiB: number | null;
   rootDiskGi: number | null;
-  storageClass: string;
+  volumeType: string;
   firmware: Firmware;
   subnetRef: string;
   securityGroups: string[];

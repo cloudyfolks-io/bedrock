@@ -33,12 +33,14 @@ registry_enable() {
 }
 
 registry_push_and_pull() {
-  local path image
+  # The images of a run stay in the bucket, so each run needs a name of its own.
+  local name path image
+  name=images-$(date +%s)
   kubectl -n "$NS" apply -f - <<REGISTRY
 apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
 metadata:
-  name: images
+  name: $name
 spec: {}
 ---
 apiVersion: registry.cloudyfolks.io/v1alpha1
@@ -47,14 +49,14 @@ metadata:
   name: ci
 spec:
   registryRef:
-    name: images
+    name: $name
   permission: pushPull
 REGISTRY
-  wait_condition 300 registry images Ready True -n "$NS"
+  wait_condition 300 registry "$name" Ready True -n "$NS"
   wait_condition 300 registrycredential ci Ready True -n "$NS"
-  expect_equal "$(registry_host)" "$(kubectl -n "$NS" get registry images -o jsonpath='{.status.host}')" "registry host"
-  path=$(kubectl -n "$NS" get registry images -o jsonpath='{.status.path}')
-  test -n "$path"
+  expect_equal "$(registry_host)" "$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.host}')" "registry host"
+  path=$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.path}')
+  expect_equal "$NS/$name" "$path" "registry path"
   expect_equal no "$(as_user dana -n bedrock-registry auth can-i get secrets)" "owner reads registry secrets"
   image=$(registry_host)/$path/$registry_repository:latest
   mkdir -p "$workdir/registry-login"
@@ -66,7 +68,18 @@ REGISTRY
   wait_gone 300 secret ci-docker -n "$NS"
   retry_until 120 registry_login_refused "$image"
   expect_refused UNAUTHORIZED registry_crane digest "$image"
-  kubectl -n "$NS" delete registry images --wait=true
+  kubectl -n "$NS" delete registry "$name" --wait=true
+  # The images stay in the bucket, so the same name gets no path again.
+  kubectl -n "$NS" apply -f - <<REGISTRY
+apiVersion: registry.cloudyfolks.io/v1alpha1
+kind: Registry
+metadata:
+  name: $name
+spec: {}
+REGISTRY
+  wait_reason 120 registry "$name" Ready PathNotEmpty -n "$NS"
+  expect_equal "" "$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.path}')" "path over earlier images"
+  kubectl -n "$NS" delete registry "$name" --wait=true
 }
 
 # The addon goes off again: the next steps need its memory.

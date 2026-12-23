@@ -24,7 +24,7 @@
         },
         "rootDisk": {
           "sizeGi": 40,
-          "storageClass": "block"
+          "type": "block"
         },
         "disks": [
           {
@@ -77,7 +77,7 @@
         },
         "rootDisk": {
           "sizeGi": 40,
-          "storageClass": "block"
+          "type": "block"
         },
         "disks": [
           {
@@ -130,7 +130,7 @@
         },
         "rootDisk": {
           "sizeGi": 40,
-          "storageClass": "block"
+          "type": "block"
         },
         "disks": [
           {

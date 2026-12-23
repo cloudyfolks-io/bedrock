@@ -40,6 +40,13 @@ rules:
       - users
       - users/status
     verbs: [create, delete, get, list, patch, update, watch]
+  # The client_credentials grant reads the account, its project and its role.
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [serviceaccounts, projects, roles]
+    verbs: [get]
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [serviceaccounts/status]
+    verbs: [patch]
   - apiGroups: [platform.cloudyfolks.io]
     resources: [settings, clusters]
     verbs: [get, list, watch]
@@ -75,8 +82,11 @@ rules:
     verbs: [create, get, list, watch, update, patch, delete]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [kube-root-ca.crt]
+    resourceNames: [bedrock-platform-ca]
     verbs: [get]
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [factorproviders]
+    verbs: [get, list, watch]
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, list, watch, create, update]

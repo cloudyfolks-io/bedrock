@@ -20,6 +20,9 @@ var (
 const annotationBindImmediate = "cdi.kubevirt.io/storage.bind.immediate.requested"
 
 func DataImportCron(s Subject) *unstructured.Unstructured {
+	// A poll pod runs in the namespace cdi, which has no copy of the CA, and
+	// CDI refuses a change of this spec.
+	s.RegistryCA = false
 	return object(DataImportCronGVK, s, s.Name, nil, map[string]any{
 		"schedule":          s.Spec.Refresh.Schedule,
 		"managedDataSource": s.Name,
@@ -28,7 +31,7 @@ func DataImportCron(s Subject) *unstructured.Unstructured {
 		"retentionPolicy":   "None",
 		"template": map[string]any{
 			"spec": map[string]any{
-				"source":  map[string]any{"registry": registrySource(*s.Spec.Source.Registry)},
+				"source":  map[string]any{"registry": registrySource(s)},
 				"storage": storageOf(SizeGi(s.Spec)),
 			},
 		},
@@ -40,6 +43,9 @@ func ImportDataVolume(s Subject, sizeGi int32) *unstructured.Unstructured {
 		annotationBindImmediate: "true",
 		AnnotationSourceHash:    SourceHash(s.Spec),
 	})
+	if s.RegistryCA {
+		annotations[AnnotationRegistryCA] = "true"
+	}
 	return object(DataVolumeGVK, s, ImportName(s.Name), annotations, map[string]any{
 		"source":  importSource(s),
 		"storage": storageOf(sizeGi),
@@ -113,7 +119,7 @@ func importSource(s Subject) map[string]any {
 	source := s.Spec.Source
 	switch {
 	case source.Registry != nil:
-		return map[string]any{"registry": registrySource(*source.Registry)}
+		return map[string]any{"registry": registrySource(s)}
 	case source.HTTP != nil:
 		return map[string]any{"http": httpSource(s, *source.HTTP)}
 	case source.VolumeRef != nil:
@@ -123,11 +129,18 @@ func importSource(s Subject) map[string]any {
 	}
 }
 
-func registrySource(r computev1.ImageRegistrySource) map[string]any {
-	if r.PullSecretRef == "" {
-		return map[string]any{"url": "docker://" + r.Image, "pullMethod": "node"}
+// registrySource names the CA for a node pull too: CDI reads the image from
+// a pod of its own.
+func registrySource(s Subject) map[string]any {
+	r := *s.Spec.Source.Registry
+	source := map[string]any{"url": "docker://" + r.Image, "pullMethod": "node"}
+	if r.PullSecretRef != "" {
+		source = map[string]any{"url": "docker://" + untag(r.Image), "pullMethod": "pod", "secretRef": r.PullSecretRef}
 	}
-	return map[string]any{"url": "docker://" + untag(r.Image), "pullMethod": "pod", "secretRef": r.PullSecretRef}
+	if s.RegistryCA {
+		source["certConfigMap"] = RegistryCAConfigMap
+	}
+	return source
 }
 
 func untag(image string) string {

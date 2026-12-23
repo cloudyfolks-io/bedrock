@@ -34,6 +34,7 @@ const (
 	RestoreReasonVirtualMachineNotFound = "VirtualMachineNotFound"
 	RestoreReasonSpecMissing            = "VirtualMachineSpecMissing"
 	RestoreReasonSpecInvalid            = "VirtualMachineSpecInvalid"
+	RestoreReasonVolumeTypeMissing      = "VolumeTypeMissing"
 	RestoreReasonPreparing              = "Preparing"
 	RestoreReasonRestoring              = "Restoring"
 	RestoreReasonVeleroNotInstalled     = "VeleroNotInstalled"
@@ -222,6 +223,10 @@ func (r *RestoreReconciler) start(ctx context.Context, vmr *storagev1.VirtualMac
 	if err != nil || halted != nil {
 		return orZero(halted), err
 	}
+	// A replace removes the disks of the VM, so this comes first.
+	if halted, err := r.missingType(ctx, backup); err != nil || halted != nil {
+		return orZero(halted), err
+	}
 	restored, halted := vmFromBackup(backup, scope.Namespace, vm)
 	if halted != nil {
 		return *halted, nil
@@ -322,6 +327,28 @@ func (r *RestoreReconciler) preconditions(ctx context.Context, backupID string) 
 		return nil, &next, nil
 	}
 	return backup, nil, nil
+}
+
+// missingType waits while a claim of the backup would name a class that is
+// gone: a volume type that no live disk uses can be deleted.
+func (r *RestoreReconciler) missingType(ctx context.Context, backup *unstructured.Unstructured) (*stop, error) {
+	recorded := backup.GetAnnotations()[VolumeTypesAnnotation]
+	if recorded == "" {
+		return nil, nil
+	}
+	for _, name := range strings.Split(recorded, ",") {
+		var volumeType storagev1.VolumeType
+		err := r.Client.Get(ctx, types.NamespacedName{Name: name}, &volumeType)
+		if client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
+		if err == nil && volumeType.DeletionTimestamp.IsZero() && meta.IsStatusConditionTrue(volumeType.Status.Conditions, commonv1.ConditionReady) {
+			continue
+		}
+		next := halt(storagev1.RestorePhasePending, RestoreReasonVolumeTypeMissing, fmt.Sprintf("a disk of the backup has the volume type %q, which does not exist or is not ready; an administrator creates it again", name), requeueInstalling)
+		return &next, nil
+	}
+	return nil, nil
 }
 
 func vmFromBackup(backup *unstructured.Unstructured, namespace, name string) (*computev1.VirtualMachine, *stop) {

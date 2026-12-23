@@ -508,12 +508,15 @@ VM
 }
 
 container_share_vm_said() {
-  guest_console_log share-vm | tr -d '\r' | grep -q "SHARE-$1"
+  [[ $(guest_console_log share-vm | tr -d '\r') == *"SHARE-$1"* ]]
 }
 
 # container_share_vm mounts the share of the containers in a VM. It leaves the VM
-# stopped, which frees its memory and keeps its hold on the share.
+# stopped, which frees its memory and keeps its hold on the share. The runner has
+# no memory for a second VM next to the containers, so vm1 stops meanwhile.
 container_share_vm() {
+  kubectl -n "$NS" patch virtualmachine vm1 --type merge -p '{"spec":{"running":false}}'
+  wait_jsonpath 180 Stopped -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.phase}'
   container_share_image | kubectl apply -f -
   wait_jsonpath 900 Ready get clusterimage cirros-virtiofs -o jsonpath='{.status.phase}'
   container_share_vm_manifest | kubectl -n "$NS" apply -f -
@@ -530,6 +533,8 @@ container_share_vm() {
   expect_equal True "$(condition_status virtualmachine share-vm LiveMigratable -n "$NS")" "a VM with a share can live-migrate"
   kubectl -n "$NS" patch virtualmachine share-vm --type merge -p '{"spec":{"running":false}}'
   wait_jsonpath 180 Stopped -n "$NS" get virtualmachine share-vm -o jsonpath='{.status.phase}'
+  kubectl -n "$NS" patch virtualmachine vm1 --type merge -p '{"spec":{"running":true}}'
+  wait_jsonpath 300 Running -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.phase}'
 }
 
 container_share() {

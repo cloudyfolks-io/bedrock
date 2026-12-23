@@ -180,7 +180,7 @@ func TestCreateRaceChecksTheOwner(t *testing.T) {
 	})
 	vm := fixtureVM(ns, "web-1")
 	vm.UID = "vm-uid"
-	claim := RootClaim(vm, map[string]string{}, nil)
+	claim := RootClaim(vm, map[string]string{}, nil, "")
 	err := createIfAbsent(context.Background(), racing, claim)
 	var conflict nameConflict
 	if !errors.As(err, &conflict) {

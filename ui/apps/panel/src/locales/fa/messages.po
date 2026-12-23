@@ -353,9 +353,6 @@ msgstr "منبع"
 msgid "col.status"
 msgstr "وضعیت"
 
-msgid "col.storageClass"
-msgstr "کلاس ذخیره‌سازی"
-
 msgid "col.subnet"
 msgstr "زیرشبکه"
 
@@ -397,6 +394,9 @@ msgstr "ماشین مجازی"
 
 msgid "col.volume"
 msgstr "حجم"
+
+msgid "col.volumeType"
+msgstr "نوع دیسک"
 
 msgid "col.vpc"
 msgstr "شبکه خصوصی"

@@ -77,7 +77,7 @@ const L = {
   schedule: msg({ id: "col.schedule", message: "Schedule" }),
   size: msg({ id: "col.size", message: "Size" }),
   source: msg({ id: "col.source", message: "Source" }),
-  storageClass: msg({ id: "col.storageClass", message: "Storage class" }),
+  volumeType: msg({ id: "col.volumeType", message: "Volume type" }),
   subnet: msg({ id: "col.subnet", message: "Subnet" }),
   suspended: msg({ id: "col.suspended", message: "Suspended" }),
   target: msg({ id: "col.target", message: "Target" }),
@@ -252,7 +252,7 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
     }
     case "volumes": {
       const attached = fact(L.attachedTo, text(obj, "status.attachedTo"), { link: "vms" });
-      return [attached, gi(L.size, typeof valueAt(obj, "status.actualSizeGi") === "number" ? "status.actualSizeGi" : "spec.sizeGi"), field(L.storageClass, "spec.storageClass"),
+      return [attached, gi(L.size, typeof valueAt(obj, "status.actualSizeGi") === "number" ? "status.actualSizeGi" : "spec.sizeGi"), field(L.volumeType, "status.type"),
         ref(L.source, "spec.source.snapshotRef", "snapshots"), ref(L.source, "spec.source.volumeRef", "volumes"), field(L.image, "spec.source.image.name", copy)];
     }
     case "volumesnapshots":

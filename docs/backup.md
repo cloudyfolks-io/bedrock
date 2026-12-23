@@ -29,6 +29,10 @@ the copy to the annotation `bedrock.cloudyfolks.io/virtual-machine` of the
 Velero backup. Velero stores the Velero backup in the backup target. The copy
 stays with the backup.
 
+Bedrock also writes the [volume types](storage.md#volume-types) of the disks
+to the annotation `bedrock.cloudyfolks.io/volume-types` of the Velero backup.
+A backup does not hold a type back from being deleted.
+
 The copy holds these fields:
 
 - The name and the namespace of the VM.
@@ -290,6 +294,12 @@ spec:
 Bedrock deletes the KubeVirt VM, the data volumes and the claims of the VM.
 Then Velero restores them from the backup. The Bedrock `VirtualMachine`
 object stays as it is.
+
+A restore needs the volume types of the disks in the backup. While one of them
+does not exist or is not ready, the restore has the phase `Pending` and the
+reason `VolumeTypeMissing`, and Bedrock changes nothing. The message names the
+type. An administrator creates a VolumeType with that name again, and the
+restore goes on.
 
 This example restores a VM after you deleted it:
 

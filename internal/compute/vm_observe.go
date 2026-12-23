@@ -227,6 +227,7 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(launcherOwner)).
 		Watches(&networkv1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.referrers("subnet/"))).
 		Watches(&networkv1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.referrers("securitygroup/"))).
+		Watches(&storagev1.VolumeType{}, handler.EnqueueRequestsFromMapFunc(r.waitingForType)).
 		Watches(&computev1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.referrers("sshkey/"))).
 		Watches(&storagev1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.referrers("volume/"))).
 		Watches(&storagev1.FileShare{}, handler.EnqueueRequestsFromMapFunc(r.referrers("share/"))).

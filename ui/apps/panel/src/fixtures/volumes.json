@@ -17,12 +17,13 @@
       },
       "spec": {
         "sizeGi": 100,
-        "storageClass": "block",
+        "type": "block",
         "bus": "virtio"
       },
       "status": {
         "phase": "InUse",
         "attachedTo": "web-1",
+        "type": "block",
         "actualSizeGi": 100,
         "conditions": [
           {
@@ -47,13 +48,14 @@
       },
       "spec": {
         "sizeGi": 20,
-        "storageClass": "block",
+        "type": "block",
         "source": {
           "snapshotRef": "data-1-snap"
         }
       },
       "status": {
         "phase": "Available",
+        "type": "block",
         "actualSizeGi": 20,
         "conditions": [
           {

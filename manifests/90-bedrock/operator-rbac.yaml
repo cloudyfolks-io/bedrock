@@ -550,6 +550,7 @@ rules:
   - credentials/status
   - devicerequests
   - devicerequests/status
+  - factorproviders
   - groups
   - groups/status
   - identityproviders
@@ -562,6 +563,8 @@ rules:
   - refreshtokens/status
   - roles
   - roles/status
+  - serviceaccounts
+  - serviceaccounts/status
   - sessions
   - sessions/status
   - signingkeys
@@ -1112,6 +1115,8 @@ rules:
   - volumes/status
   - volumesnapshots
   - volumesnapshots/status
+  - volumetypes
+  - volumetypes/status
   verbs:
   - create
   - delete
@@ -1128,6 +1133,17 @@ rules:
   - volumesnapshots/finalizers
   verbs:
   - update
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - storageclasses
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
 - apiGroups:
   - storage.k8s.io
   resources:
@@ -1372,6 +1388,7 @@ rules:
   resources:
   - namespaces
   - persistentvolumeclaims
+  - persistentvolumes
   verbs:
   - get
   - list

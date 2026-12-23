@@ -407,13 +407,15 @@ func (f failingStatusClient) Status() client.SubResourceWriter {
 	return failingStatus{f.Client.Status()}
 }
 
-func TestReconcileSurvivesAStatusWriteFailure(t *testing.T) {
+func TestNothingIsAppliedWhenTheRollCannotBeRecorded(t *testing.T) {
 	r, c := newFixture(t)
 	r.Client = failingStatusClient{c}
 	createAddon(t, c, "loki", true, "")
-	runReconcile(t, r, "loki")
-	if !exists(c, &appsv1.StatefulSet{}, "monitoring", "loki") {
-		t.Fatal("the objects were not applied")
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "loki"}}); err == nil {
+		t.Fatal("no error")
+	}
+	if exists(c, &appsv1.StatefulSet{}, "monitoring", "loki") {
+		t.Fatal("the objects were applied")
 	}
 }
 

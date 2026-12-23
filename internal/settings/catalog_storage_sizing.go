@@ -8,6 +8,8 @@ const (
 	StorageMgrMemory       = "storage.mgr-memory"
 	StorageMDSMemory       = "storage.mds-memory"
 	StorageRGWMemory       = "storage.rgw-memory"
+
+	StorageDefaultVolumeType = "storage.default-volume-type"
 )
 
 func storageSizingDefinitions() []Definition {

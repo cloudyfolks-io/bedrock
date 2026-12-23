@@ -231,7 +231,7 @@ func openLabels(t *testing.T, c client.Client) map[string]string {
 	return out
 }
 
-func TestRenderedClassesOpenOnlyTheDefaultAndTheFilesystemAndKeepTheAdminChoice(t *testing.T) {
+func TestRenderedClassesOpenOnlyTheDefaultAndKeepTheAdminChoice(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	reconciler := &AddonReconciler{Client: c}
@@ -243,7 +243,7 @@ func TestRenderedClassesOpenOnlyTheDefaultAndTheFilesystemAndKeepTheAdminChoice(
 		}
 	}
 	apply()
-	want := map[string]string{"block": "true", "block-retain": "false", "filesystem": "true"}
+	want := map[string]string{"block": "true", "block-retain": "false", "filesystem": "false"}
 	if got := openLabels(t, c); !maps.Equal(got, want) {
 		t.Fatalf("labels %v, want %v", got, want)
 	}
@@ -260,7 +260,7 @@ func TestRenderedClassesOpenOnlyTheDefaultAndTheFilesystemAndKeepTheAdminChoice(
 	}
 	apply()
 	apply()
-	want = map[string]string{"block": "false", "block-retain": "true", "filesystem": "true"}
+	want = map[string]string{"block": "false", "block-retain": "true", "filesystem": "false"}
 	if got := openLabels(t, c); !maps.Equal(got, want) {
 		t.Fatalf("labels %v, want %v", got, want)
 	}

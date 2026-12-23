@@ -34,7 +34,8 @@ const (
 )
 
 // The boot disk of a VM.
-// +kubebuilder:validation:XValidation:rule="has(self.volumeRef) ? (!has(self.sizeGi) && !has(self.storageClass)) : has(self.sizeGi)",message="rootDisk.sizeGi is required without rootDisk.volumeRef, and rootDisk.volumeRef excludes sizeGi and storageClass"
+// +kubebuilder:validation:XValidation:rule="has(self.volumeRef) ? (!has(self.sizeGi) && !has(self.type)) : has(self.sizeGi)",message="rootDisk.sizeGi is required without rootDisk.volumeRef, and rootDisk.volumeRef excludes sizeGi and type"
+// +kubebuilder:validation:XValidation:rule="has(self.type) == has(oldSelf.type) && (!has(self.type) || self.type == oldSelf.type)",message="rootDisk.type cannot be added, changed or removed"
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.serial) || (has(self.serial) && self.serial == oldSelf.serial)",message="rootDisk.serial is immutable"
 type VMRootDisk struct {
 	// The size of the disk in GiB.
@@ -42,10 +43,13 @@ type VMRootDisk struct {
 	// +kubebuilder:validation:XValidation:rule="self >= oldSelf",message="rootDisk.sizeGi can only grow"
 	// +optional
 	SizeGi int32 `json:"sizeGi,omitempty"`
-	// The storage class of the disk.
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="rootDisk.storageClass is immutable"
+	// The VolumeType of the root disk. Empty means the type that the Setting
+	// storage.default-volume-type names.
+	// +kubebuilder:validation:MaxLength=40
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="rootDisk.type is immutable"
 	// +optional
-	StorageClass string `json:"storageClass,omitempty"`
+	Type string `json:"type,omitempty"`
 	// The name of an existing Volume to boot from.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=253

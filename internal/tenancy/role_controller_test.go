@@ -59,6 +59,7 @@ func TestTheEditorRoleIsTheCeiling(t *testing.T) {
 		policyRule("compute.cloudyfolks.io", "virtualmachines", "get", "list", "watch"),
 		policyRule("compute.cloudyfolks.io", "virtualmachines/portforward", "get"),
 		policyRule("storage.cloudyfolks.io", "fileshares", "get", "list", "watch", "create", "update", "patch", "delete"),
+		policyRule("iam.cloudyfolks.io", "serviceaccounts", "get", "list", "watch"),
 		{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"one"}, Verbs: []string{"get"}},
 	}
 	if refused := refusedRules(ceiling, covered); len(refused) != 0 {
@@ -70,7 +71,7 @@ func TestTheEditorRoleIsTheCeiling(t *testing.T) {
 		"all groups":     policyRule("*", "virtualmachines", "get"),
 		"rolebindings":   policyRule("rbac.authorization.k8s.io", "rolebindings", "create"),
 		"nodes":          policyRule("", "nodes", "get"),
-		"serviceaccount": policyRule("iam.cloudyfolks.io", "serviceaccounts", "get"),
+		"serviceaccount": policyRule("iam.cloudyfolks.io", "serviceaccounts", "create"),
 		"roles":          policyRule("iam.cloudyfolks.io", "roles", "get"),
 		"migrate":        policyRule("compute.cloudyfolks.io", "virtualmachines/migrate", "update"),
 		"many at once":   policyRule("", "pods", "deletecollection"),

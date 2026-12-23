@@ -143,6 +143,9 @@ spec:
                 description: The size of the snapshot in bytes.
                 format: int64
                 type: integer
+              volumeType:
+                description: The VolumeType of the volume that the snapshot copies.
+                type: string
             type: object
         required:
         - spec

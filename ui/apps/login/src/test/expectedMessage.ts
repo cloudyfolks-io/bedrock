@@ -6,7 +6,7 @@ import type { Locale } from "../i18n";
 
 const catalogs: Record<Locale, Record<string, string>> = { en, fa, ar };
 
-export function expectedMessage(locale: Locale, id: string): string {
+export function expectedMessage(locale: Locale, id: string, values?: Record<string, string>): string {
   const instance = setupI18n({ locale, messages: { [locale]: catalogs[locale] } });
-  return instance._(id);
+  return instance._(id, values);
 }

@@ -78,6 +78,9 @@ func (r *VirtualMachineReconciler) stepCompute(ctx context.Context, vm computev1
 }
 
 func (r *VirtualMachineReconciler) affectedBySetting(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj.GetName() == settings.StorageDefaultVolumeType {
+		return r.waitingForType(ctx, obj)
+	}
 	if !isVMSetting(obj.GetName()) {
 		return nil
 	}

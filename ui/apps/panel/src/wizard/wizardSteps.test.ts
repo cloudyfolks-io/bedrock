@@ -18,7 +18,7 @@ const values: DiskValues = {
   memoryMiB: null,
   preference: "ubuntu",
   rootDiskGi: 20,
-  storageClass: "",
+  volumeType: "",
   extraVolumes: [],
   subnetRef: "default",
   securityGroups: [],
@@ -60,7 +60,7 @@ describe("steps", () => {
   });
 
   it("an ISO step is complete only when its fields validate", () => {
-    const iso: IsoValues = { name: "win", isoName: "iso", extraCdroms: [], osPreference: "", instanceType: "u1.large", customSize: false, cores: null, memoryMiB: null, rootDiskGi: 60, storageClass: "", firmware: { uefi: true, secureBoot: false, tpm: false }, subnetRef: "default", securityGroups: [], running: false };
+    const iso: IsoValues = { name: "win", isoName: "iso", extraCdroms: [], osPreference: "", instanceType: "u1.large", customSize: false, cores: null, memoryMiB: null, rootDiskGi: 60, volumeType: "", firmware: { uefi: true, secureBoot: false, tpm: false }, subnetRef: "default", securityGroups: [], running: false };
     expect(isoStepProblems("iso", { ...iso, isoName: "" }, environment)).toHaveLength(1);
     expect(isoStepProblems("disks", { ...iso, rootDiskGi: 0 }, environment)).toHaveLength(1);
     expect(isoStepProblems("firmware", iso, environment)).toEqual([]);

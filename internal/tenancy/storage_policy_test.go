@@ -24,6 +24,7 @@ const (
 	openLabel     = "storage.bedrock.cloudyfolks.io/open-to-tenants"
 	velero        = "system:serviceaccount:velero:velero"
 	closedRefusal = `storage class "block-retain" is not open to projects`
+	closedType    = `volume type "retain" is not open to projects`
 )
 
 func classNamed(name string, labels map[string]string) *storagev1.StorageClass {
@@ -42,6 +43,8 @@ func startStorageRules(t *testing.T) (client.Client, client.Client, client.Clien
 		classNamed("block", map[string]string{openLabel: "true"}),
 		classNamed("block-retain", map[string]string{openLabel: "false"}),
 		classNamed("internal", nil),
+		classNamed("vt-retain", map[string]string{openLabel: "false"}),
+		classNamed("vt-fast", map[string]string{openLabel: "true"}),
 	)
 	// Custom RoleBindings may give a tenant claims, which the project roles do not.
 	mustCreate(t, admin, &rbacv1.ClusterRoleBinding{
@@ -66,19 +69,19 @@ func startStorageRules(t *testing.T) (client.Client, client.Client, client.Clien
 	return admin, eddie, root, actingAs(t, cfg, "bedrock:carol")
 }
 
-func volumeOn(name, class string) *bedrockstoragev1.Volume {
+func volumeOn(name, volumeType string) *bedrockstoragev1.Volume {
 	return &bedrockstoragev1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme-shop"},
-		Spec:       bedrockstoragev1.VolumeSpec{SizeGi: 1, StorageClass: class},
+		Spec:       bedrockstoragev1.VolumeSpec{SizeGi: 1, Type: volumeType},
 	}
 }
 
-func machineOn(name, class string) *computev1.VirtualMachine {
+func machineOn(name, volumeType string) *computev1.VirtualMachine {
 	return &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme-shop"},
 		Spec: computev1.VirtualMachineSpec{
 			InstanceType: "u1.small",
-			RootDisk:     computev1.VMRootDisk{SizeGi: 1, StorageClass: class},
+			RootDisk:     computev1.VMRootDisk{SizeGi: 1, Type: volumeType},
 		},
 	}
 }
@@ -141,12 +144,12 @@ func TestTenantCannotNameAClosedStorageClass(t *testing.T) {
 			Spec:       podSpecWith(scratch(ptr.To("block-retain"))),
 		}},
 	}
+	requireDenied(t, eddie.Create(ctx, volumeOn("v", "retain"), client.DryRunAll), closedType)
+	requireDenied(t, eddie.Create(ctx, machineOn("vm", "retain"), client.DryRunAll), closedType)
 	attempts := map[string]struct {
 		actor client.Client
 		obj   client.Object
 	}{
-		"volume":                    {eddie, volumeOn("v", "block-retain")},
-		"virtual machine root":      {eddie, machineOn("vm", "block-retain")},
 		"ephemeral volume of a pod": {eddie, plainPod("pod", "acme-shop", scratch(ptr.To("block-retain")))},
 		"deployment":                {eddie, deploymentWith("deploy", "acme-shop", scratch(ptr.To("block-retain")))},
 		"cronjob":                   {carol, cron},
@@ -163,10 +166,10 @@ func TestTenantCannotNameAClosedStorageClass(t *testing.T) {
 }
 
 func TestTheRefusalSaysWhatToDo(t *testing.T) {
-	_, eddie, _, _ := startStorageRules(t)
-	err := eddie.Create(context.Background(), volumeOn("v", "internal"))
-	requireDenied(t, err, `storage class "internal" is not open to projects: use block or leave it empty for the default class; an administrator opens a class with the label storage.bedrock.cloudyfolks.io/open-to-tenants=true`)
-	requireDenied(t, eddie.Create(context.Background(), volumeOn("v", "missing")), `storage class "missing" is not open to projects`)
+	_, eddie, _, carol := startStorageRules(t)
+	err := carol.Create(context.Background(), claimOn("v", ptr.To("internal")))
+	requireDenied(t, err, `storage class "internal" is not open to projects: use block, vt-fast or leave it empty for the default class; an administrator opens a class with the label storage.bedrock.cloudyfolks.io/open-to-tenants=true`)
+	requireDenied(t, eddie.Create(context.Background(), volumeOn("v", "missing")), `volume type "missing" is not open to projects: an administrator opens it with the label storage.bedrock.cloudyfolks.io/open-to-tenants=true on the StorageClass vt-missing`)
 }
 
 func TestTenantCannotBindAClaimToAnExistingVolume(t *testing.T) {
@@ -200,12 +203,13 @@ func TestOpenDefaultAndPlatformRequestsPass(t *testing.T) {
 	mustCreate(t, eddie,
 		volumeOn("open", "block"), volumeOn("default", ""),
 		machineOn("open", "block"), machineOn("default", ""),
+		volumeOn("fast", "fast"), machineOn("fast", "fast"),
 		plainPod("open", "acme-shop", scratch(ptr.To("block"))), plainPod("default", "acme-shop", scratch(nil)),
 		deploymentWith("open", "acme-shop", scratch(ptr.To("block"))),
 	)
 	mustCreate(t, carol, claimOn("open", ptr.To("block")), claimOn("default", nil))
-	mustCreate(t, root, volumeOn("by-admin", "block-retain"))
-	mustCreate(t, admin, volumeOn("by-platform", "internal"), claimOn("by-platform", ptr.To("internal")))
+	mustCreate(t, root, volumeOn("by-admin", "retain"))
+	mustCreate(t, admin, volumeOn("by-platform", "retain"), claimOn("by-platform", ptr.To("internal")))
 }
 
 func TestAClassThatIsNoLongerOpenKeepsExistingObjects(t *testing.T) {
@@ -214,8 +218,7 @@ func TestAClassThatIsNoLongerOpenKeepsExistingObjects(t *testing.T) {
 	volume := volumeOn("kept", "block")
 	machine := machineOn("kept", "block")
 	deployment := deploymentWith("kept", "acme-shop", scratch(ptr.To("block")))
-	later := volumeOn("later", "")
-	mustCreate(t, eddie, volume, machine, deployment, later)
+	mustCreate(t, eddie, volume, machine, deployment)
 
 	var class storagev1.StorageClass
 	if err := admin.Get(ctx, client.ObjectKey{Name: "block"}, &class); err != nil {
@@ -243,8 +246,8 @@ func TestAClassThatIsNoLongerOpenKeepsExistingObjects(t *testing.T) {
 			t.Fatalf("update %T %s: %v", obj, obj.GetName(), err)
 		}
 	}
-	later.Spec.StorageClass = "block"
-	requireDenied(t, eddie.Update(ctx, later), `storage class "block" is not open to projects`)
+	requireDenied(t, eddie.Create(ctx, machineOn("new", "block"), client.DryRunAll), `volume type "block" is not open to projects`)
+	mustCreate(t, eddie, volumeOn("untyped", ""))
 }
 
 func TestStorageRulesListTheOpenClasses(t *testing.T) {
@@ -335,5 +338,30 @@ func TestTenantCannotBindADataVolumeToAnExistingVolume(t *testing.T) {
 			requireDenied(t, carol.Create(ctx, pinned, client.DryRunAll), "must not name a PersistentVolume")
 			mustCreate(t, carol, dataVolumeOn("open-"+field, field, "block"))
 		})
+	}
+}
+
+func TestSignedInUsersReadVolumeTypesAndNobodyDeletesBlock(t *testing.T) {
+	admin, cfg := startEnv(t)
+	applyFile(t, admin, manifestPath("86-tenancy", "48-volume-types.yaml"))
+	ctx := context.Background()
+	named := func(name string) *bedrockstoragev1.VolumeType {
+		return &bedrockstoragev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	}
+	mustCreate(t, admin, named("block"), named("fast"))
+	if err := eventuallyForbidden(t, func() error { return admin.Delete(ctx, named("block"), client.DryRunAll) }); err == nil {
+		t.Fatal("the type block can be deleted")
+	}
+	requireDenied(t, admin.Delete(ctx, named("block")), "the volume type block cannot be deleted")
+	eve := actingAs(t, cfg, "bedrock:eve")
+	var types bedrockstoragev1.VolumeTypeList
+	waitFor(t, func() bool { return eve.List(ctx, &types) == nil })
+	if len(types.Items) != 2 {
+		t.Fatalf("types %+v", types.Items)
+	}
+	requireDenied(t, eve.Create(ctx, named("own")), `cannot create resource "volumetypes"`)
+	requireDenied(t, eve.Delete(ctx, named("fast")), `cannot delete resource "volumetypes"`)
+	if err := admin.Delete(ctx, named("fast")); err != nil {
+		t.Fatal(err)
 	}
 }

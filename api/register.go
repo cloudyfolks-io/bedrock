@@ -49,6 +49,7 @@ var resources = map[string]schema.GroupVersion{
 	"devicerequests":         iamv1.GroupVersion,
 	"dnszones":               networkv1.GroupVersion,
 	"elasticips":             networkv1.GroupVersion,
+	"factorproviders":        iamv1.GroupVersion,
 	"fileshares":             storagev1.GroupVersion,
 	"groups":                 iamv1.GroupVersion,
 	"hosts":                  platformv1.GroupVersion,
@@ -66,6 +67,7 @@ var resources = map[string]schema.GroupVersion{
 	"registrycredentials":    registryv1.GroupVersion,
 	"roles":                  iamv1.GroupVersion,
 	"securitygroups":         networkv1.GroupVersion,
+	"serviceaccounts":        iamv1.GroupVersion,
 	"sessions":               iamv1.GroupVersion,
 	"settings":               platformv1.GroupVersion,
 	"signingkeys":            iamv1.GroupVersion,
@@ -78,6 +80,7 @@ var resources = map[string]schema.GroupVersion{
 	"virtualmachines":        computev1.GroupVersion,
 	"volumes":                storagev1.GroupVersion,
 	"volumesnapshots":        storagev1.GroupVersion,
+	"volumetypes":            storagev1.GroupVersion,
 }
 
 var kinds = func() *runtime.Scheme {

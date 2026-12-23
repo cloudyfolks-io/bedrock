@@ -150,7 +150,7 @@ describe("VmWizard", () => {
     expect(post?.url).toContain("fieldManager=bedrock-panel");
     expect(post?.body).toEqual(
       buildDiskVirtualMachine(
-        { name: "new-vm", imageName: "ubuntu-24-04", imageScope: "cluster", instanceType: "u1.medium", customSize: false, cores: null, memoryMiB: null, preference: "ubuntu", rootDiskGi: 20, storageClass: "", extraVolumes: [], subnetRef: "default", securityGroups: [], sshKeys: [], userData: "", running: true },
+        { name: "new-vm", imageName: "ubuntu-24-04", imageScope: "cluster", instanceType: "u1.medium", customSize: false, cores: null, memoryMiB: null, preference: "ubuntu", rootDiskGi: 20, volumeType: "", extraVolumes: [], subnetRef: "default", securityGroups: [], sshKeys: [], userData: "", running: true },
         { namespace: "acme-web" },
       ),
     );

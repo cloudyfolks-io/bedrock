@@ -60,14 +60,12 @@ func TestVolumeRendersADataVolume(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
 	newVolume(t, c, ns, "data1", func(v *storagev1.Volume) {})
-	newVolume(t, c, ns, "data2", func(v *storagev1.Volume) { v.Spec.StorageClass = "block-retain" })
 	volume := reconcileVolume(t, c, ns, "data1")
-	reconcileVolume(t, c, ns, "data2")
 	claim := requirePresent(t, c, dataVolumeGVK, ns, "data1")
 	size, _, _ := unstructured.NestedString(claim.Object, "spec", "storage", "resources", "requests", "storage")
-	_, hasClass, _ := unstructured.NestedString(claim.Object, "spec", "storage", "storageClassName")
+	class, _, _ := unstructured.NestedString(claim.Object, "spec", "storage", "storageClassName")
 	_, blank, _ := unstructured.NestedMap(claim.Object, "spec", "source", "blank")
-	if size != "10Gi" || hasClass || !blank {
+	if size != "10Gi" || class != "block" || !blank {
 		t.Fatalf("spec %+v", claim.Object["spec"])
 	}
 	if claim.GetAnnotations()["cdi.kubevirt.io/allowClaimAdoption"] != "true" || !reflect.DeepEqual(claim.GetLabels(), commonv1.TenantLabels("Volume", "data1", "acme", "web")) {
@@ -78,10 +76,6 @@ func TestVolumeRendersADataVolume(t *testing.T) {
 	}
 	if !containsString(volume.Finalizers, FinalizerVolumeInUse) {
 		t.Fatalf("finalizers %+v", volume.Finalizers)
-	}
-	class, _, _ := unstructured.NestedString(requirePresent(t, c, dataVolumeGVK, ns, "data2").Object, "spec", "storage", "storageClassName")
-	if class != "block-retain" {
-		t.Fatalf("class %q", class)
 	}
 }
 
@@ -142,13 +136,13 @@ func TestVolumeSourcesStayInNamespace(t *testing.T) {
 		"image":    {ClaimSource{Image: &ResolvedImage{Namespace: "acme-web", DataSource: "x"}}, []string{"spec", "sourceRef", "namespace"}},
 	}
 	for name, tc := range cases {
-		claim, err := VolumeClaim(volume, labels, tc.source)
+		claim, err := VolumeClaim(volume, labels, tc.source, "")
 		must(t, err)
 		if got, _, _ := unstructured.NestedString(claim.Object, tc.path...); got != "acme-web" || claim.GetNamespace() != "acme-web" {
 			t.Errorf("%s namespace %q", name, got)
 		}
 	}
-	if _, err := VolumeClaim(volume, labels, ClaimSource{SnapshotName: "snap1", VolumeName: "base"}); err == nil {
+	if _, err := VolumeClaim(volume, labels, ClaimSource{SnapshotName: "snap1", VolumeName: "base"}, ""); err == nil {
 		t.Error("two sources must be refused")
 	}
 }

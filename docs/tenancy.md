@@ -76,6 +76,7 @@ A project has three built-in roles. A member can also have a [custom role](#cust
 No project role can migrate a VM.
 Only a cluster administrator can migrate a VM.
 
+Owners also write the [service accounts](#service-accounts) of the project; editors and viewers read them.
 Every member also reads the resource quotas of the project, through the ClusterRole `bedrock-project-member`. A member with a custom role sees the project this way.
 
 The owners of a tenant are owners of every project of the tenant.
@@ -143,6 +144,18 @@ bedrock:scope:<namespace>:<role>
 
 The role is `owner`, `editor`, `viewer` or the name of a custom role. An identity in this group has that role in that project and no other. Its token names the group without the prefix `bedrock:`, for example `scope:acme-web:viewer`.
 
+Only a [service account](#service-accounts) is in such a group. Bedrock drops a group of a user or of an identity provider when its name starts with `scope:`.
+
+## Service accounts
+
+A [service account](authn.md#service-accounts) is an identity for automation. In a project it has one role, `owner`, `editor`, `viewer` or a custom role, and it is in the scope group of that role. It is not a member of the project, so it is not in `spec.members`.
+
+```sh
+kubectl -n acme-web get bsa
+```
+
+Deleting the project deletes its namespace and the accounts in it.
+
 ## Storage classes
 
 A project uses only the StorageClasses that are open to projects.
@@ -153,8 +166,9 @@ Bedrock labels its own classes when it creates them.
 
 | Class | Open | Reason |
 |---|---|---|
-| `block` | yes | The default class. |
-| `filesystem` | yes | A claim or a Volume of the project can use shared CephFS storage. |
+| `block` | yes | The default class, and the class of the [volume type](storage.md#volume-types) `block`. |
+| `vt-<type>` | yes | The class of another volume type. |
+| `filesystem` | no | A project uses shared CephFS storage as a [FileShare](storage.md#file-shares). |
 | `vm-state` | no | KubeVirt keeps the state of a VM with a persistent TPM or EFI in it. |
 | `block-retain` | no | The image stays in Ceph after the claim is deleted, so it leaves the quota. |
 | `bucket` | no | It is not a class for claims. |
@@ -171,7 +185,7 @@ To close a Bedrock class, set `false`. Bedrock adds a removed label again with i
 
 The policy `bedrock-tenant-storage-classes` refuses a closed class in these places of a project:
 
-- `spec.storageClass` of a Volume and `spec.rootDisk.storageClass` of a VirtualMachine.
+- `spec.type` of a Volume and `spec.rootDisk.type` of a VirtualMachine. The type stands for the class `block` or `vt-<type>`.
 - A generic ephemeral volume of a Pod or of a pod template.
 - A PersistentVolumeClaim and a DataVolume, for a user who has the right to create them.
 
@@ -184,6 +198,8 @@ Keep the default class open.
 The policy checks the users with the prefix `bedrock:`.
 It does not check the group `bedrock:bedrock-admins` or the platform components.
 So databases and Kubernetes clusters keep their class `block` when you close it.
+
+A clone or a restore without a type gets the type of its source, also when that type is closed now.
 
 A class that you close does not break an object that exists.
 You can still change the object, and a restore creates it again.
@@ -259,7 +275,7 @@ The quota of a project becomes one ApplicationAwareResourceQuota.
 | kubernetesClusters | count/kubernetesclusters.compute.cloudyfolks.io |
 | registries | count/registries.registry.cloudyfolks.io |
 
-`fileStorage` limits the claims of the class `filesystem`, which are the claims of the [file shares](storage.md#file-shares) and every other claim of that class.
+`fileStorage` limits the claims of the class `filesystem`, which are the claims of the [file shares](storage.md#file-shares).
 These claims also count in `storage`.
 The images of a registry are not claims, so they do not count in `storage`.
 The state claim of a VM with a persistent TPM or EFI has the class `vm-state`, so it does not count in `fileStorage`.

@@ -77,8 +77,8 @@ func TestKubectlFindsTheKindsOfBedrockByTheirShortNames(t *testing.T) {
 				continue
 			}
 			for _, name := range append([]string{resource.Name, resource.SingularName}, resource.ShortNames...) {
-				// kubectl keeps these two for the Roles of Kubernetes, and prole for those of Bedrock.
-				if name == "role" || name == "roles" {
+				// kubectl keeps these for the kinds of Kubernetes, and prole and bsa for those of Bedrock.
+				if slices.Contains([]string{"role", "roles", "serviceaccount", "serviceaccounts"}, name) {
 					continue
 				}
 				names++

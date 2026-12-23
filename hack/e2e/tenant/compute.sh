@@ -167,10 +167,14 @@ compute_ssh_run() {
   SSH_ASKPASS="$workdir/askpass" SSH_ASKPASS_REQUIRE=force compute_ssh_plugin dana ssh cirros@vm1 -n "$NS" -- -o UserKnownHostsFile="$workdir/known_hosts" -o PubkeyAuthentication=no "$@"
 }
 
+# The API server moves on to a new file at 100 MB. No pipe into grep -q here and in
+# the like: it stops at the first match, and pipefail then fails the pipe.
 compute_ssh_audited() {
-  grep -F '"bedrock-port-forward-relay/user":"bedrock:dana"' /var/log/bedrock/audit/audit.log |
-    grep -F "\"bedrock-port-forward-relay/virtual-machine\":\"$NS/vm1\"" |
-    grep -qF '"bedrock-port-forward-relay/port":"22"'
+  awk -v user='"bedrock-port-forward-relay/user":"bedrock:dana"' \
+    -v port='"bedrock-port-forward-relay/port":"22"' \
+    -v target="\"bedrock-port-forward-relay/virtual-machine\":\"$NS/vm1\"" \
+    'index($0, user) && index($0, port) && index($0, target) {found = 1} END {exit !found}' \
+    "${AUDIT_LOG_DIR:-/var/log/bedrock/audit}"/audit*.log
 }
 
 compute_ssh() {

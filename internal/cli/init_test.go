@@ -314,6 +314,9 @@ func assertDeviceOwnership(t *testing.T, root string) {
 	if err != nil || !strings.Contains(string(dropIn), "device_ownership_from_security_context = true") {
 		t.Fatalf("containerd device ownership drop-in %q %v", dropIn, err)
 	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "k0s", "containerd.d", "cri-registry.toml")); err != nil {
+		t.Fatalf("init writes the registry path without a mirror: %v", err)
+	}
 }
 
 // assertLVMFilter checks that init and join keep the LVM of the host off
