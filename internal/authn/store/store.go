@@ -36,6 +36,7 @@ const (
 var (
 	_ op.Storage                        = (*Store)(nil)
 	_ op.DeviceAuthorizationStorage     = (*Store)(nil)
+	_ op.ClientCredentialsStorage       = (*Store)(nil)
 	_ op.TokenExchangeStorage           = (*Store)(nil)
 	_ op.CanSetUserinfoFromRequest      = (*Store)(nil)
 	_ op.CanGetPrivateClaimsFromRequest = (*Store)(nil)
