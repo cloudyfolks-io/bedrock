@@ -57,6 +57,9 @@ func Refs(vm computev1.VirtualMachine) []string {
 	for _, volume := range computev1.VolumeRefs(vm) {
 		keys = append(keys, "volume/"+volume)
 	}
+	for _, share := range vm.Spec.Shares {
+		keys = append(keys, "share/"+share.ShareRef)
+	}
 	sort.Strings(keys)
 	return slices.Compact(keys)
 }
@@ -226,6 +229,7 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&networkv1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.referrers("securitygroup/"))).
 		Watches(&computev1.SSHKey{}, handler.EnqueueRequestsFromMapFunc(r.referrers("sshkey/"))).
 		Watches(&storagev1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.referrers("volume/"))).
+		Watches(&storagev1.FileShare{}, handler.EnqueueRequestsFromMapFunc(r.referrers("share/"))).
 		Watches(&computev1.Image{}, handler.EnqueueRequestsFromMapFunc(r.referrers("image/project/"))).
 		Watches(&computev1.ClusterImage{}, handler.EnqueueRequestsFromMapFunc(r.referrers("image/cluster/"))).
 		Watches(&networkv1.ElasticIP{}, handler.EnqueueRequestsFromMapFunc(targetedVM)).

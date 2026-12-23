@@ -1,0 +1,46 @@
+# KubeVirt gives a launcher pod fsGroup 107 and no change policy, so the kubelet
+# would rewrite the group and the modes of every file of a file share at each
+# start of the VM.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: bedrock-file-share-launcher-pods
+  labels:
+    bedrock.cloudyfolks.io/kind: MutatingAdmissionPolicy
+    bedrock.cloudyfolks.io/name: bedrock-file-share-launcher-pods
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        kubevirt.io: virt-launcher
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  matchConditions:
+    - name: mounts-a-file-share
+      expression: >-
+        object.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('share-'))
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{spec: Object.spec{securityContext: Object.spec.securityContext{fsGroupChangePolicy: "OnRootMismatch"}}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-file-share-launcher-pods
+  labels:
+    bedrock.cloudyfolks.io/kind: MutatingAdmissionPolicyBinding
+    bedrock.cloudyfolks.io/name: bedrock-file-share-launcher-pods
+spec:
+  policyName: bedrock-file-share-launcher-pods
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: bedrock.cloudyfolks.io/tenant
+          operator: Exists

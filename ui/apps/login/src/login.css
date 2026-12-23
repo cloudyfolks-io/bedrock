@@ -1,0 +1,18 @@
+body {
+  background-color: var(--br-color-background);
+  color: var(--br-color-text);
+  font-family: var(--br-font-family);
+}
+
+.br-button {
+  margin-block: var(--br-space-xs);
+  margin-inline-end: var(--br-space-sm);
+}
+
+/* The user compares this code with the one on the device. */
+.match-code {
+  font-family: var(--br-font-mono);
+  font-size: var(--br-space-xl);
+  font-weight: var(--br-font-weight-bold);
+  letter-spacing: 0.2em;
+}

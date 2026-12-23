@@ -352,6 +352,87 @@ account that may not read the users cuts every LDAP user at the next
 check. Sign in as `admin`, which is a local user, and correct the
 `IdentityProvider`.
 
+## Sign-in with an outside method
+
+An add-on can confirm a sign-in outside Bedrock, such as with a phone. A
+`FactorProvider` in `bedrock-system` connects it:
+
+```yaml
+apiVersion: iam.cloudyfolks.io/v1alpha1
+kind: FactorProvider
+metadata:
+  name: phone
+  namespace: bedrock-system
+spec:
+  displayName: Phone approval
+  service:
+    namespace: phone
+    name: phone
+    port: 8443
+  uses: [sign-in]
+  groups: [bedrock-admins]
+```
+
+**Warning: with the use `sign-in`, whoever controls the add-on can sign
+in as every enrolled user of these groups, without a password.** This
+includes whoever can run commands in its pod, use its ServiceAccount or
+change its data. For `bedrock-admins`, treat control of the add-on as
+control of the cluster.
+
+The sign-in page then has a button with the `displayName`. A user enters
+the username and presses the button. The page shows a code of four digits,
+the match code. The device shows a code too. The user approves only when
+both codes are the same, returns to the page and selects Check approval.
+The wait ends after two minutes at most. While it waits, the user can
+select Use another way to sign in and return to the username. A second
+factor is asked afterwards as after any sign-in: TOTP when the user has
+it or the [policy](#second-factor-policy) requires it.
+
+A user can use the method when all of these are true:
+
+- The `FactorProvider` exists and has the use `sign-in`.
+- The user is in one of its `groups` and is not disabled.
+- A `Credential` with the name `<user>-<provider>` has this `spec.userRef`
+  and `spec.method`, has `status.enrolledAt` and has an owner reference to
+  the `User` with the UID of the user.
+
+The page shows the same wait to every other name, because Bedrock calls
+the add-on only for a name that can use the method. When the add-on is
+busy with earlier requests of a user, the user gets this wait too, and no
+new request on the device. This hides who can use the method only while the
+add-on works. When it is down, such a name gets "not available" and every
+other name gets the wait. The call to the add-on also takes some time,
+which a careful observer can measure.
+
+Bedrock checks these conditions when the wait starts, when the add-on
+approves, at the authorize callback and at the code exchange.
+
+The method is only for the console at `console.<platform.host>`. The device
+flow, `kubectl bedrock login` and other OAuth clients do not offer it.
+Each replica allows 10 starts per ten minutes for one username, from any
+address. For one username from one address, it also allows 10 starts and
+10 checks per minute.
+
+The add-on serves the factor API under `/v1` over mutual TLS, at
+`<name>.<namespace>.svc` with the port of `spec.service`. Its certificate
+comes from the `ClusterIssuer` `bedrock-ca` and has that name. It must
+require the client certificate of `bedrock-authn`, which has the DNS name
+`factor-client.bedrock-authn.bedrock-system.svc`. It must keep a
+challenge until the `expiresAt` of the request. When it drops one earlier,
+the sign-in ends as expired, and that also tells that the name can use the
+method.
+
+When the add-on does not answer, the page says that the method is not
+available. Password, LDAP, OIDC and TOTP sign-in never call an add-on.
+
+To stop every use of an add-on, delete its `FactorProvider`. Sessions and
+tokens that a sign-in already made stay. To remove the method from one user,
+run `kubectl -n bedrock-system delete credential <user>-<provider>`.
+
+The use `second-factor` and `spec.secondFactor` of a `Credential` have no
+effect yet: no sign-in asks for an outside second factor. The account page
+cannot add an outside method to a user, and Bedrock ships no add-on.
+
 ## Experimental sAxess Pro sign-in
 
 sAxess Pro can approve browser sign-in for existing Bedrock administrators.
@@ -382,6 +463,22 @@ invites, and approvals before accepting traffic.
 Do not enable this feature for real administrators until enrollment and
 approval pass end-to-end with the intended mobile release and a real card.
 
+## Sign-in cookies
+
+The sign-in pages on `sso.<platform.host>` use three cookies.
+`__Host-bedrock_login` binds an open sign-in to one browser.
+`__Host-bedrock_upstream` lives during a sign-in at an OIDC provider.
+`__Host-bedrock_session` holds the login session.
+Each cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, and has no `Domain`.
+
+Other hostnames next to `sso.<platform.host>` can run applications.
+Because of the `__Host-` prefix, a browser does not accept one of these
+cookies from another hostname. A browser names such a request
+`Sec-Fetch-Site: same-site`. `bedrock-authn` refuses a login or account
+request that changes state when this header is `same-site` or
+`cross-site`. A link or a redirect from another hostname to a sign-in
+page or to the callback of an OIDC provider still works.
+
 ## Network exposure
 
 The `bedrock-authn` pods carry a `NetworkPolicy`. This policy allows
@@ -409,8 +506,11 @@ a create request with a non-empty `scopes` list fails with
 with `kubectl` like any other bearer token:
 
 ```sh
-kubectl --token=brk_... --server=https://api.<platform.host>:6443 get pods
+kubectl --token=brk_... --server=https://api.<platform.host> get pods
 ```
+
+With a private CA, add `--certificate-authority=<file>`. The file is the
+answer of `https://api.<platform.host>/ca.crt`.
 
 Set `spec.disabled: true` on a `User` to disable it. This refuses new
 logins, refresh-token requests, userinfo requests and new API tokens,
@@ -421,10 +521,11 @@ carries its own signature and expiry. kube-apiserver checks only that
 signature and expiry. It never reads the `User` object to check
 `disabled`. The same holds for a user removed from a group.
 
-kube-apiserver checks a token only when a request starts. A watch, a
-`kubectl exec`, a port forward or a log stream that is already open
-goes on until it ends. The [proxy](proxy.md#open-connections) does close
-such connections that go through it.
+kube-apiserver checks a token only when a request starts. The
+[proxy](proxy.md#open-connections), through which `kubectl` goes, closes
+an open `kubectl exec`, port forward or log stream when the user loses
+the right, and ends each watch after 5 minutes. A connection that goes to
+the API server directly stays open until it ends.
 
 A password change on the account page revokes all of the user's API
 tokens, their other sessions and those sessions' refresh tokens. The browser
@@ -567,9 +668,12 @@ This command writes a context named `bedrock` into the file of
 `--kubeconfig`, else into the first file of `$KUBECONFIG`, else into
 `~/.kube/config`. It makes this context the current one. Use
 `--write-kubeconfig=<path>` to write another file instead. The written
-user config runs
+cluster is
+`https://api.<platform.host>`, the [proxy](proxy.md#kubectl-and-scripts),
+with the CA of its certificate. The user config runs
 `kubectl-bedrock login --server <issuer> --exec-credential` for every
-`kubectl` call, plus `--ca-file <path>` when the login used one. This
+`kubectl` call, plus `--ca-file <path>` when the login used one.
+`kubectl` also hands the CA of the cluster to the plugin. This
 way, `kubectl` always uses a fresh access token, and nothing long-lived
 sits in the kubeconfig file itself. Parallel calls wait for each other,
 so they spend each refresh token once.
@@ -577,7 +681,9 @@ so they spend each refresh token once.
 A call needs a new sign-in only when there is no refresh token or
 `bedrock-authn` refuses it. On a terminal it then shows the device code.
 Without a terminal, as in a script or a CI job, it fails at once and says
-to run `kubectl bedrock login`. When a renewal fails for another reason,
+to run `kubectl bedrock login`. With a private
+CA, the command that it names carries `--ca-file` with the CA of the
+kubeconfig. When a renewal fails for another reason,
 the call fails and the next call tries again. `kubectl bedrock login`
 without `--exec-credential` starts a new sign-in after any failed renewal.
 

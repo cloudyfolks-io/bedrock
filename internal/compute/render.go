@@ -315,6 +315,9 @@ func devicesOf(vm computev1.VirtualMachine, in RenderInput) map[string]any {
 	if vm.Spec.Firmware != nil && vm.Spec.Firmware.TPM {
 		devices["tpm"] = map[string]any{"persistent": true}
 	}
+	if len(vm.Spec.Shares) > 0 {
+		devices["filesystems"] = filesystemsOf(vm.Spec.Shares)
+	}
 	if len(vm.Spec.HostDevices) > 0 {
 		devices["hostDevices"] = hostDevicesOf(vm.Spec.HostDevices)
 	}
@@ -336,7 +339,7 @@ func disksOf(in RenderInput) []any {
 		if volume.Bus != "" {
 			disk["bus"] = volume.Bus
 		}
-		disks = append(disks, map[string]any{"name": "vol-" + key, "disk": disk, "serial": serialOf(in.VirtualMachine.Spec.Disks, volume.Name, key)})
+		disks = append(disks, map[string]any{"name": dataDiskName(volume.Name), "disk": disk, "serial": serialOf(in.VirtualMachine.Spec.Disks, volume.Name, key)})
 	}
 	return append(disks, map[string]any{"name": "cloudinit", "disk": busDevice(cloudInitDiskBus(in))})
 }
@@ -392,6 +395,10 @@ func serialOf(declared []computev1.VMDisk, volume, fallback string) string {
 	return fallback
 }
 
+func dataDiskName(volume string) string {
+	return "vol-" + DiskKey(volume)
+}
+
 func cdromDiskName(index int) string {
 	return fmt.Sprintf("cdrom-%d", index)
 }
@@ -444,10 +451,11 @@ func volumesOf(in RenderInput) []any {
 	}
 	for _, volume := range in.Volumes {
 		out = append(out, map[string]any{
-			"name":                  "vol-" + DiskKey(volume.Name),
+			"name":                  dataDiskName(volume.Name),
 			"persistentVolumeClaim": map[string]any{"claimName": volume.Name, "hotpluggable": true},
 		})
 	}
+	out = append(out, shareVolumesOf(vm.Spec.Shares)...)
 	return append(out, cloudInitVolume(vm.Name, in.NetworkData))
 }
 

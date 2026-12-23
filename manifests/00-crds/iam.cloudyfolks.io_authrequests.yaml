@@ -196,6 +196,33 @@ spec:
                   error:
                     description: Why the last step failed.
                     type: string
+                  factor:
+                    description: The wait for an outside method.
+                    properties:
+                      challenge:
+                        description: |-
+                          The id of the challenge at the add-on. Empty for a name that cannot use
+                          the method.
+                        type: string
+                      code:
+                        description: The match code on the sign-in page.
+                        type: string
+                      expiresAt:
+                        description: When the wait ends.
+                        format: date-time
+                        type: string
+                      method:
+                        description: The FactorProvider.
+                        type: string
+                      subject:
+                        description: The UID of the Credential. Empty for a name that
+                          cannot use the method.
+                        type: string
+                    required:
+                    - code
+                    - expiresAt
+                    - method
+                    type: object
                   failures:
                     description: The failed attempts.
                     format: int32
@@ -203,6 +230,10 @@ spec:
                     type: integer
                   primary:
                     description: The first method that succeeded.
+                    type: string
+                  primaryCredential:
+                    description: The UID of the Credential, when an outside method
+                      was the first one.
                     type: string
                   provider:
                     description: The identity provider of the sign-in.

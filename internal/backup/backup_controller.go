@@ -129,6 +129,9 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if len(vm.Spec.Shares) > 0 {
+		desired = WithoutClaimCheck(desired)
+	}
 	problem := SnapshotProblem(len(snapshot))
 	if problem == nil {
 		desired = WithSnapshot(desired, snapshot)

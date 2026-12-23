@@ -2,7 +2,7 @@
 
 ## What the proxy does
 
-The proxy is the one door to the Kubernetes API for the panel and for scripts.
+The proxy is the one door to the Kubernetes API for the panel, for `kubectl` and for scripts.
 It runs as the Deployment `bedrock-proxy` in the namespace `bedrock-system`.
 It uses the same image as the operator.
 Start it with `bedrock proxy serve`.
@@ -28,12 +28,13 @@ Replace `<host>` with the Setting `platform.host`.
 | Host | Use |
 |---|---|
 | `console.<host>` | The panel and the browser API. |
-| `api.<host>` | The Kubernetes API for scripts. Bearer tokens only. |
+| `api.<host>` | The Kubernetes API for `kubectl` and scripts. Bearer tokens only. |
 | `<host>` | Answers `307` and sends the client to `console.<host>`. |
 
 Any other host name gets `421`.
 When `platform.host` is empty, the proxy answers `503` with the code `platform_host_not_set`.
-The paths `/healthz` and `/readyz` answer on every host.
+The proxy answers the paths `/healthz` and `/readyz` for every host name.
+Traefik does not route them.
 
 Public DNS must point the three names to the cluster address.
 In a lab, add the names to `/etc/hosts`.
@@ -91,11 +92,14 @@ One replica holds a claim on the record while it refreshes.
 The other replicas wait and read the new record.
 A sweeper deletes expired records every minute.
 
-## Use the API from scripts
+## kubectl and scripts
 
-Send a bearer token to `api.<host>`.
+Send a bearer token to `https://api.<host>` on port 443.
 The token is an access token or an API token that starts with `brk_`.
-Run `kubectl bedrock login` to get a token.
+A service account token works too.
+Run `kubectl bedrock login` to get a kubeconfig that gets its own tokens.
+A tool outside the cluster, such as Argo CD or a CI job, uses an API token.
+Users do not need port 6443.
 
 `GET /kubeconfig` returns a kubeconfig file for the cluster.
 `GET /ca.crt` returns the public CA of the platform.
@@ -104,6 +108,62 @@ The CA path answers `404` when the platform uses a public certificate.
 
 The API host sets no CORS headers.
 A browser page on another origin cannot read the answers.
+
+### The certificate of api.<host>
+
+The Setting `platform.tls-mode` picks the certificate of Traefik.
+The kubeconfig carries the CA that `kubectl` needs for it.
+
+| Mode | Certificate | CA in the kubeconfig |
+|---|---|---|
+| `SelfSigned` | Signed by the CA `bedrock-ca` of the platform. | `bedrock-ca`. |
+| `LetsEncrypt` | Public. | None. `kubectl` trusts the CAs of the system. |
+| `Custom` | The Secret that `platform.custom-tls` names, in `bedrock-system`. It must cover `api.<host>`. | The `ca.crt` of the Secret. None without that key. |
+
+Put a private CA into `ca.crt`.
+Without it, `kubectl` trusts only the CAs of the system.
+
+A kubeconfig keeps the CA that it got.
+After a change of the mode or of a custom CA, `kubectl` fails with `x509: certificate signed by unknown authority`.
+Then download the kubeconfig again, or write it again:
+
+```sh
+kubectl bedrock login --server https://sso.<host> --write-kubeconfig
+```
+
+With a private CA, add `--ca-file <file>` with the new CA.
+A change of `platform.host` changes the server and the sign-in address.
+It needs a new kubeconfig too.
+
+`kubectl` gives this CA to `kubectl bedrock`, which trusts it for `sso.<host>` too.
+The first sign-in of `kubectl bedrock login` has no kubeconfig.
+With a private CA, it needs `--ca-file`.
+
+### What kubectl does through the proxy
+
+`get`, `apply`, `patch`, `delete --wait`, `wait`, `rollout status`, `logs`, `exec`, `attach`, `cp`, `port-forward`, `explain`, `auth can-i` and `top` work.
+`--as` works for a user who may impersonate.
+Exec, attach, cp and port forward work over WebSocket and over SPDY.
+Helm and clients with many watches work too.
+
+These things differ from a connection to the API server:
+
+- Only the paths below `/api`, `/apis`, `/openapi` and `/version` reach the API server. `kubectl get --raw` of another path, such as `/livez`, `/readyz`, `/metrics` or `/openid/v1/jwks`, fails. Those paths need a direct connection.
+- A watch ends after 5 minutes at most. `kubectl get -w` then ends with the exit code 0. Run it again. `kubectl wait`, `delete --wait`, `rollout status`, Helm and informers start the next watch themselves.
+- `exec`, `attach`, `logs -f` and `port-forward` end when the user loses the right (see [Open connections](#open-connections)).
+- A restart of the proxy or of Traefik, as in an upgrade of the platform, ends open streams.
+- A client certificate does not identify a user, because TLS ends at Traefik. A request with only a certificate gets `401`, and `kubectl` says that you must be logged in.
+- A token of more than 64 KiB gets `401`.
+
+The proxy sets no limit of its own on the size or the rate of a Kubernetes request.
+The limits of the API server apply.
+
+### When the proxy is down
+
+An administrator goes to the API server directly.
+On a controller host, run `sudo k0s kubectl`, or use `/var/lib/k0s/pki/admin.conf`.
+This access does not pass the proxy and needs no sign-in.
+Keep it to administrators.
 
 ### Names in kubectl
 
@@ -226,11 +286,11 @@ The proxy does not review a watch, because thousands of watches can be open.
 Instead it sets `timeoutSeconds` of each watch to 300 at most.
 The watch then ends in the normal way, and the API server authorizes the next one.
 A client that lost the right gets `401` or `403` there.
-So `kubectl get -w` through the proxy ends after 5 minutes.
+So `kubectl get -w` ends after 5 minutes.
 
 A connection to the API server on port 6443 does not pass the proxy.
 The API server does not check it again.
-The kubeconfig of the platform uses that port, so this holds for `kubectl exec`, `kubectl logs -f` and `kubectl get -w` with it.
+Only hosts, workloads in the cluster and administrators use that port.
 
 ## Access checks and visible projects
 

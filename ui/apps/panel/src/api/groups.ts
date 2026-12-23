@@ -30,6 +30,7 @@ const groups: Record<string, string> = {
   devicerequests: "iam.cloudyfolks.io",
   dnszones: "network.cloudyfolks.io",
   elasticips: "network.cloudyfolks.io",
+  factorproviders: "iam.cloudyfolks.io",
   fileshares: "storage.cloudyfolks.io",
   groups: "iam.cloudyfolks.io",
   hosts: "platform.cloudyfolks.io",

@@ -274,9 +274,12 @@ func (s *Store) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequ
 }
 
 // CheckAuthRequestSubject prevents a replacement user from inheriting an
-// approval tied to another User UID.
+// approval tied to another User UID or another Credential.
 func CheckAuthRequestSubject(ctx context.Context, reader client.Reader, request iamv1.AuthRequest, allowSAxess bool) error {
-	if request.Status.Login.Primary != iamv1.MethodSAxess {
+	if request.Status.Login.PrimaryCredential != "" {
+		return checkOutsideSignIn(ctx, reader, request.Status.Subject, request.Status.Login)
+	}
+	if !BuiltInSAxess(request.Status.Login) {
 		return nil
 	}
 	subject, uid := request.Status.Subject, request.Status.Login.Provider
