@@ -238,6 +238,57 @@ kubectl -n rook-ceph rollout status deploy/rook-ceph-mon-<id>
 
 Bedrock owns the `config` key of this ConfigMap and writes it back on each reconcile.
 
+## Volume types
+
+A VolumeType is a kind of block storage that an administrator offers.
+A Volume names it in `spec.type`, a VirtualMachine in `spec.rootDisk.type`.
+A project never names a StorageClass.
+Every signed-in user can read the VolumeTypes. Only an administrator writes them.
+
+```yaml
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: VolumeType
+metadata:
+  name: fast
+spec:
+  description: A type for databases.
+```
+
+The name is a DNS label of at most 40 characters.
+
+Bedrock creates the type `block` and never changes it afterwards. It cannot be deleted.
+Its class is the StorageClass `block` of the storage add-on.
+For every other type Bedrock keeps the StorageClass `vt-<name>`, with the provisioner and the parameters of the class `block`.
+So every type uses the same pool today.
+
+A type is open to projects like its class, see [Storage classes](tenancy.md#storage-classes).
+The class of a new type is open. To close a type, label its class.
+
+```
+kubectl label storageclass vt-fast storage.bedrock.cloudyfolks.io/open-to-tenants=false --overwrite
+```
+
+A disk without a type gets the type of its source, when it has a snapshot or a Volume as source.
+Otherwise it gets the type that the Setting `storage.default-volume-type` names, `block` by default.
+A disk gets its type once, when its claim is made. A later change of the Setting moves no disk.
+`status.type` of a Volume shows the type. A VolumeSnapshot records it in `status.volumeType`.
+
+The type of a disk cannot be added, changed or removed.
+To move a data disk to another type, detach it, create a Volume with `source.volumeRef` and the new `type`, and attach the new Volume.
+A root disk that is a claim of its VM cannot move this way.
+A snapshot restores only into its own type.
+
+| Reason of `Ready` | Object | Meaning |
+| --- | --- | --- |
+| `Ready` | VolumeType | New disks can use the type. |
+| `StorageNotReady` | VolumeType | The storage add-on has no class `block` yet. |
+| `InUse` | VolumeType | The type is being deleted and a PersistentVolume, a claim, a snapshot or the Setting uses it. The message names one. |
+| `VolumeTypeNotFound` | Volume, VirtualMachine | The type does not exist. |
+| `VolumeTypeNotReady` | Volume, VirtualMachine | The type is not ready or is being deleted. |
+| `TypeMismatch` | Volume | `spec.type` differs from the type of the source snapshot. |
+
+A type holds back only a disk that has no claim yet. A disk that exists keeps working.
+
 ## File shares
 
 A FileShare is shared file storage of a project. Containers and VirtualMachines read and write it at the same time.
