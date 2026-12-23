@@ -20,6 +20,7 @@ import (
 const (
 	labelDataImportCron = "cdi.kubevirt.io/dataImportCron"
 	settingPlatformHost = "platform.host"
+	settingRegistryHost = "registry.host"
 )
 
 func PlatformHost(ctx context.Context, c client.Reader) (string, error) {

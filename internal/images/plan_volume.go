@@ -42,7 +42,7 @@ func decideVolume(s Subject, w World) Plan {
 			Result:  Result{Phase: computev1.ImagePhasePending, Reason: ReasonImportScheduled},
 			Requeue: 5 * time.Second,
 		}
-	case w.DataVolume.GetAnnotations()[AnnotationSourceHash] != hash:
+	case w.DataVolume.GetAnnotations()[AnnotationSourceHash] != hash || staleRegistryCA(s, w.DataVolume):
 		return Plan{
 			Delete:  []*unstructured.Unstructured{w.DataVolume.DeepCopy()},
 			Result:  Result{Phase: computev1.ImagePhasePending, Reason: ReasonSourceChanged},
@@ -51,6 +51,14 @@ func decideVolume(s Subject, w World) Plan {
 	default:
 		return decideImport(s, w)
 	}
+}
+
+// staleRegistryCA tells that an unfinished import names the CA of the hosted
+// registry when there is none, or the other way round. CDI takes no change of
+// a DataVolume.
+func staleRegistryCA(s Subject, dv *unstructured.Unstructured) bool {
+	phase, _, _ := unstructured.NestedString(dv.Object, "status", "phase")
+	return phase != "Succeeded" && (dv.GetAnnotations()[AnnotationRegistryCA] == "true") != s.RegistryCA
 }
 
 func decideImport(s Subject, w World) Plan {

@@ -20,6 +20,9 @@ var (
 const annotationBindImmediate = "cdi.kubevirt.io/storage.bind.immediate.requested"
 
 func DataImportCron(s Subject) *unstructured.Unstructured {
+	// A poll pod runs in the namespace cdi, which has no copy of the CA, and
+	// CDI refuses a change of this spec.
+	s.RegistryCA = false
 	return object(DataImportCronGVK, s, s.Name, nil, map[string]any{
 		"schedule":          s.Spec.Refresh.Schedule,
 		"managedDataSource": s.Name,
@@ -40,6 +43,9 @@ func ImportDataVolume(s Subject, sizeGi int32) *unstructured.Unstructured {
 		annotationBindImmediate: "true",
 		AnnotationSourceHash:    SourceHash(s.Spec),
 	})
+	if s.RegistryCA {
+		annotations[AnnotationRegistryCA] = "true"
+	}
 	return object(DataVolumeGVK, s, ImportName(s.Name), annotations, map[string]any{
 		"source":  importSource(s),
 		"storage": storageOf(sizeGi),
@@ -123,8 +129,8 @@ func importSource(s Subject) map[string]any {
 	}
 }
 
-// registrySource names the CA for a node pull too: CDI looks a scheduled
-// image up from a pod of its own.
+// registrySource names the CA for a node pull too: CDI reads the image from
+// a pod of its own.
 func registrySource(s Subject) map[string]any {
 	r := *s.Spec.Source.Registry
 	source := map[string]any{"url": "docker://" + r.Image, "pullMethod": "node"}

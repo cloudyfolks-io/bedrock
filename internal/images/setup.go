@@ -96,7 +96,7 @@ func setupControllers(mgr ctrl.Manager) error {
 
 func platformSettings() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetName() == settingAdditionalCA || obj.GetName() == settingPlatformHost
+		return obj.GetName() == settingAdditionalCA || obj.GetName() == settingPlatformHost || obj.GetName() == settingRegistryHost
 	})
 }
 

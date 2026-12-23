@@ -43,7 +43,7 @@ spec:
 Set `refresh.schedule` to import the image again on a schedule.
 Bedrock keeps the last `refresh.keep` versions.
 The default for `keep` is 3.
-A schedule needs a registry that the cluster can reach.
+A schedule needs a registry that the cluster can reach. The [hosted registry](#private-sources) takes no schedule.
 It does not work offline.
 Only a registry source can have `refresh`.
 An `iso` image cannot have `refresh`.
@@ -236,7 +236,7 @@ The operator has no clone permission in other namespaces.
 ## Private sources
 
 - Registry: set `pullSecretRef` to a Secret in the namespace of the Image. The Secret holds the keys `accessKeyId` and `secretKey`. Bedrock then pulls the image over the network, not through the node.
-- The [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry): when its certificate comes from `bedrock-ca`, Bedrock copies the CA to the ConfigMap `bedrock-registry-ca` in the namespace of the Image and gives it to CDI. The importer pods must resolve `registry.host`.
+- The [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry): when its certificate comes from `bedrock-ca`, Bedrock copies the CA to the ConfigMap `bedrock-registry-ca` in the namespace of the Image and gives it to CDI. The importer pods must resolve `registry.host`. The registry asks for a login, so set `pullSecretRef`. An Image of the hosted registry cannot have `refresh.schedule`: it is `Failed` with the reason `ScheduleNotSupported`.
 - HTTP: set `http.secretRef` to a Secret with the keys `accessKeyId` and `secretKey`.
 - HTTP with a private CA: set `http.caConfigMap` to a ConfigMap with the key `ca.crt`.
 - Platform CA: when the Setting `platform.additional-ca` is not empty, Bedrock copies it to the ConfigMap `platform-additional-ca` in each namespace that has an Image. An http source without `caConfigMap` uses it.

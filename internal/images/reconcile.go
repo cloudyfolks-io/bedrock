@@ -42,6 +42,9 @@ func reconcileSubject(ctx context.Context, c client.Client, s Subject, prev comp
 	if err != nil {
 		return Plan{}, err
 	}
+	if s.Hosted, err = fromHostedRegistry(ctx, c, s.Spec); err != nil {
+		return Plan{}, err
+	}
 	host, err := PlatformHost(ctx, c)
 	if err != nil {
 		return Plan{}, err
