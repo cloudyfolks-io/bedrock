@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
@@ -47,7 +48,7 @@ func checkRunningK0s(ctx context.Context, c k0s.Client, root, role, k0sCA string
 	}
 	// A record survives a k0s reset without a bedrock reset, so it may name
 	// an older cluster than the one that runs.
-	ca, err := os.ReadFile(filepath.Join(dataDir, "pki", "ca.crt"))
+	ca, err := os.ReadFile(hostpaths.CACertFile(dataDir))
 	if errors.Is(err, fs.ErrNotExist) || record.K0sCA == "" {
 		return nil
 	}

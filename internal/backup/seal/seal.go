@@ -11,10 +11,12 @@ import (
 	"strings"
 
 	"filippo.io/age"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
-	HostKeyDir  = "/etc/bedrock/backup"
+	HostKeyDir  = hostpaths.BackupKeyDir
 	HostKeyFile = HostKeyDir + "/host.key"
 	Suffix      = ".age"
 

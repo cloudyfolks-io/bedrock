@@ -9,10 +9,11 @@ import (
 	sigyaml "sigs.k8s.io/yaml"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
-	Dir                = "/etc/bedrock/authn"
+	Dir                = hostpaths.AuthnDir
 	AuthenticationFile = "authentication.yaml"
 	WebhookFile        = "webhook.kubeconfig"
 	// TokenFile sorts before WebhookFile, so WriteFiles never leaves a

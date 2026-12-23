@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"text/template"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 // containerdAppArmorProfile is the name containerd gives the runtime-default
@@ -17,7 +19,7 @@ const containerdAppArmorProfile = "cri-containerd.apparmor.d"
 
 // ContainerdAppArmorFile is loaded by apparmor.service at boot, which is
 // ordered Before=sysinit.target and so before the k0s units.
-const ContainerdAppArmorFile = "etc/apparmor.d/bedrock-cri-containerd"
+var ContainerdAppArmorFile = hostpaths.Rel(hostpaths.AppArmorDir + "/bedrock-cri-containerd")
 
 // containerdAppArmorTemplate is defaultTemplate from containerd v2.3.8 (the
 // containerd shipped by k0s v1.36.8+k0s.0), copied verbatim from
@@ -141,7 +143,7 @@ func renderAppArmor(text, root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	macros := filepath.Join(root, "etc", "apparmor.d")
+	macros := filepath.Join(root, hostpaths.AppArmorDir)
 	data := appArmorData{Name: containerdAppArmorProfile, DaemonProfile: "unconfined"}
 	if exists(filepath.Join(macros, "abi", "3.0")) {
 		data.Abi = "abi/3.0"

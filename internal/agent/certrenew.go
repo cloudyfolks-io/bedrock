@@ -11,12 +11,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 // certRenewMarker holds the last grant of a certificate renewal this host
 // acted on, so one grant restarts k0s at most once, also across an agent
 // restart in the middle of it.
-const certRenewMarker = "var/lib/bedrock/certificate-renew"
+var certRenewMarker = hostpaths.Rel(hostpaths.CertRenewMarker)
 
 // RenewCertificates restarts k0s on a controller once per grant of the
 // operator (annotation bedrock.cloudyfolks.io/certificate-renew). k0s creates

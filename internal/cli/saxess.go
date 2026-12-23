@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/saxess"
 )
@@ -38,7 +39,7 @@ func runSAxess(ctx context.Context, args []string, newClient func(string) (clien
 	flags := flag.NewFlagSet("authn saxess "+op, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, saxessUsage) }
-	kubeconfig := flags.String("kubeconfig", "/var/lib/k0s/pki/admin.conf", "admin kubeconfig")
+	kubeconfig := flags.String("kubeconfig", hostpaths.AdminKubeconfig(hostpaths.K0sDataDir), "admin kubeconfig")
 	stateSecret := flags.String("state-secret", "", "pre-provisioned state Secret in bedrock-system")
 	var deviceID, publicKey string
 	if op != "invite" {

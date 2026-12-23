@@ -8,16 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 // ClusterIdentityFile records which cluster the Bedrock PKI of the host
 // belongs to, relative to the root. bedrock init and bedrock join write it,
 // bedrock reset removes it with the PKI.
-const ClusterIdentityFile = "etc/bedrock/cluster-identity.json"
+var ClusterIdentityFile = hostpaths.Rel(hostpaths.ClusterIdentityFile)
 
 // ResetBackupDir holds a copy of the PKI and configuration of each reset,
 // in a directory named after the UTC time of the reset, relative to the root.
-const ResetBackupDir = "var/lib/bedrock/reset-backup"
+var ResetBackupDir = hostpaths.Rel(hostpaths.ResetBackupDir)
 
 // BedrockPKIPaths are the keys, certificates, tokens and cluster
 // configuration that Bedrock keeps for its cluster on a host, relative to the
@@ -26,12 +28,12 @@ const ResetBackupDir = "var/lib/bedrock/reset-backup"
 // and removes them: a new cluster on the host starts with its own.
 var BedrockPKIPaths = []string{
 	ClusterIdentityFile,
-	"etc/bedrock/authn",
-	"etc/bedrock/encryption",
-	"etc/bedrock/backup",
-	"etc/bedrock/audit",
-	"var/lib/bedrock/authn",
-	"var/lib/bedrock/ca-backup",
+	hostpaths.Rel(hostpaths.AuthnDir),
+	hostpaths.Rel(hostpaths.EncryptionDir),
+	hostpaths.Rel(hostpaths.BackupKeyDir),
+	hostpaths.Rel(hostpaths.AuditDir),
+	hostpaths.Rel(hostpaths.AuthnBootstrapDir),
+	hostpaths.Rel(hostpaths.CABackupDir),
 }
 
 // BedrockClusterStatePaths are the records of the agent of the old cluster
@@ -40,15 +42,15 @@ var BedrockPKIPaths = []string{
 // bedrock reset removes them without a copy, and the agent of the next one
 // applies its configuration again.
 var BedrockClusterStatePaths = []string{
-	"var/lib/bedrock/certificate-renew",
-	"var/lib/bedrock/etcd-ship.json",
-	"var/lib/bedrock/etcd-defrag",
-	"var/lib/bedrock/ovn-backup-ok",
-	"var/lib/bedrock/image-sync.json",
-	"var/lib/bedrock/image-unnamed",
-	"var/lib/bedrock/image-links",
-	"var/lib/bedrock/depot",
-	"var/lib/bedrock/host-runtime",
+	hostpaths.Rel(hostpaths.CertRenewMarker),
+	hostpaths.Rel(hostpaths.EtcdShipState),
+	hostpaths.Rel(hostpaths.EtcdDefragState),
+	hostpaths.Rel(hostpaths.OVNBackupState),
+	hostpaths.Rel(hostpaths.ImageSyncState),
+	hostpaths.Rel(hostpaths.ImageUnnamedRecord),
+	hostpaths.Rel(hostpaths.ImageLinksRecord),
+	hostpaths.Rel(hostpaths.DepotDir),
+	hostpaths.Rel(hostpaths.HostRuntimeRecord),
 }
 
 // PresentPaths returns the paths of the list that exist under the root.

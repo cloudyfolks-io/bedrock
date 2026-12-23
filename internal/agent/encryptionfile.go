@@ -8,10 +8,12 @@ import (
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
+var encryptionDir = hostpaths.Rel(hostpaths.EncryptionDir)
+
 const (
-	encryptionDir       = "etc/bedrock/encryption"
 	encryptionRetired   = "retired"
 	encryptionFailure   = ".apply-failed"
 	encryptionHandled   = ".grant-handled"

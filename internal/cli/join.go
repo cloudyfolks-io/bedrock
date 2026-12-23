@@ -19,6 +19,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/preflight"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -49,12 +50,12 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	var o joinOptions
 	flags.StringVar(&o.token, "token", "", "join token from bedrock token create")
 	flags.StringVar(&o.roles, "roles", "", "comma separated roles, default from the token")
-	flags.StringVar(&o.dataDir, "data-dir", "/var/lib/k0s", "k0s data directory")
+	flags.StringVar(&o.dataDir, "data-dir", hostpaths.K0sDataDir, "k0s data directory")
 	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
 	flags.StringVar(&o.imagesDir, "images-dir", "", "directory of image tarballs to preload")
 	flags.StringVar(&o.k0sBaseURL, "k0s-base-url", release.DefaultK0sBaseURL, "k0s download base url")
 	flags.StringVar(&o.bundle, "bundle", "", "install from this bundle archive")
-	flags.StringVar(&o.workDir, "work-dir", "/var/lib/bedrock", "directory for extracted bundles")
+	flags.StringVar(&o.workDir, "work-dir", hostpaths.StateDir, "directory for extracted bundles")
 	flags.StringVar(&o.adopt, "adopt-config", "", "cluster configuration file with spec.storage.adopt, to check this host for the adopted Ceph cluster")
 	flags.Var(&o.kubelet, "kubelet-setting", "kubelet setting as key=value, repeatable")
 	if err := flags.Parse(args); err != nil {
@@ -156,7 +157,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 	if o.imagesDir != "" {
-		if _, err := release.PreloadImages(o.imagesDir, filepath.Join(o.dataDir, "images")); err != nil {
+		if _, err := release.PreloadImages(o.imagesDir, hostpaths.K0sImagesDir(o.dataDir)); err != nil {
 			return fail(stderr, err)
 		}
 		if bundleDir != "" {
@@ -197,7 +198,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		kubeletArgs = append(kubeletArgs, k0s.NodeIPArg(nodeAddress))
 	}
 
-	tokenPath := filepath.Join(deps.Root, "etc", "k0s", "join-token")
+	tokenPath := filepath.Join(deps.Root, hostpaths.JoinTokenFile)
 	if err := os.MkdirAll(filepath.Dir(tokenPath), 0o755); err != nil {
 		return fail(stderr, err)
 	}
@@ -223,7 +224,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 				return fail(stderr, err)
 			}
 		}
-		configPath := filepath.Join(deps.Root, "etc", "k0s", "k0s.yaml")
+		configPath := filepath.Join(deps.Root, hostpaths.K0sConfigFile)
 		k0sConfig := token.K0sConfig
 		if nodeAddress != "" {
 			if k0sConfig, err = k0s.WithNodeAddress(k0sConfig, nodeAddress); err != nil {
@@ -278,7 +279,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 			return fail(stderr, err)
 		}
 		step(stdout, "authn bootstrap")
-		c, err := deps.NewClient(filepath.Join(o.dataDir, "pki", "admin.conf"))
+		c, err := deps.NewClient(hostpaths.AdminKubeconfig(o.dataDir))
 		if err != nil {
 			return fail(stderr, err)
 		}
