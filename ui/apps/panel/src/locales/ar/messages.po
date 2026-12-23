@@ -1906,6 +1906,9 @@ msgstr "الوصول إلى المنصة"
 msgid "settings.group.registry"
 msgstr "سجل الحاويات"
 
+msgid "settings.group.saxess"
+msgstr "sAxess"
+
 msgid "settings.group.storage"
 msgstr "التخزين"
 
