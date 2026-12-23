@@ -93,6 +93,16 @@ func clusterCAOf(execInfo string) []byte {
 	return info.Spec.Cluster.CertificateAuthorityData
 }
 
+// saveClusterCA writes the CA to a file for --ca-file: a login by hand gets
+// none from kubectl.
+func saveClusterCA(home, issuer string, ca []byte) (string, error) {
+	path := strings.TrimSuffix(cliauth.CachePath(home, issuer), ".json") + ".ca.crt"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	return path, atomicWriteFile(path, ca)
+}
+
 // interactive is false when kubectl says that nobody can answer a sign-in.
 func interactive(execInfo string) bool {
 	var info clientauthenticationv1.ExecCredential
@@ -329,9 +339,15 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		if errors.Is(err, errSignInExpired) {
+			path := *caFile
+			if path == "" && len(clusterCA) > 0 {
+				if path, err = saveClusterCA(deps.Home, *server, clusterCA); err != nil {
+					fmt.Fprintln(stderr, err)
+				}
+			}
 			ca := ""
-			if *caFile != "" {
-				ca = " --ca-file " + shellWord(*caFile)
+			if path != "" {
+				ca = " --ca-file " + shellWord(path)
 			}
 			fmt.Fprintf(stderr, "Run %s login --server %s%s\n", program, shellWord(*server), ca)
 		}

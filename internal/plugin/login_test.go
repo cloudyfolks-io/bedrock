@@ -138,6 +138,29 @@ func TestExecCredentialTrustsTheCAOfTheKubeconfig(t *testing.T) {
 	}
 }
 
+// A plain login gets no CA from kubectl, so the hint of a kubectl without a
+// terminal has to name one.
+func TestLoginOfTheHintTrustsTheCAOfTheKubeconfig(t *testing.T) {
+	op := httptest.NewTLSServer(newFakeOP(t, successTokens("alice")).Config.Handler)
+	defer op.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: op.Certificate().Raw})
+	info := `{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","spec":{"interactive":false,"cluster":{"server":"https://api.test","certificate-authority-data":"` + base64.StdEncoding.EncodeToString(ca) + `"}}}`
+	deps := LoginDeps{Home: t.TempDir(), HTTP: httpClientWithCA, Open: func(string) error { return nil }, Now: time.Now, ExecInfo: info}
+	var stdout, stderr bytes.Buffer
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+	_, caFile, found := strings.Cut(strings.TrimSpace(stderr.String()), " --ca-file ")
+	if !found {
+		t.Fatalf("the hint names no CA: %q", stderr.String())
+	}
+	deps.ExecInfo = ""
+	stderr.Reset()
+	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--ca-file", strings.Trim(caFile, "'")}, deps, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+}
+
 func TestLoginDeviceFlowPrintsCode(t *testing.T) {
 	op := newFakeOP(t, successTokens("alice"))
 	home := t.TempDir()
