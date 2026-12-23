@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ktypes "k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
@@ -140,6 +141,8 @@ type integration struct {
 	hosted  string
 	cache   string
 	store   func(prefix string) []string
+	purge   func(prefix string)
+	claim   func(namespace, name string) string
 	images  layout.Path
 	index   v1.Hash
 	blob    v1.Hash
@@ -305,8 +308,16 @@ func newIntegration(t *testing.T) *integration {
 			Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: permission},
 		}
 	}
-	i.cluster = fakeCluster(t, access, namespace("acme", "ns-a"), namespace("globex", "ns-g"),
-		registry("acme", "images", "reg-a", "ns-a"), registry("globex", "images", "reg-g", "ns-g"),
+	unclaimed := func(ns, uid string) *registryv1.Registry {
+		object := registry(ns, "images", uid)
+		object.Status = registryv1.RegistryStatus{}
+		return object
+	}
+	credentials := s3.Credentials{AccessKey: "regtestaccess", SecretKey: "regtest-secret-key-not-in-any-config"}
+	identity := storeSecret()
+	identity.Data = map[string][]byte{StoreAccessKey: []byte(credentials.AccessKey), StoreSecretKey: []byte(credentials.SecretKey)}
+	i.cluster = fakeCluster(t, access, identity, namespace("acme", "ns-a"), namespace("globex", "ns-g"),
+		unclaimed("acme", "reg-a"), unclaimed("globex", "reg-g"),
 		credential("acme", "ci", "pushPull"), credential("acme", "reader", "pull"), credential("acme", "owner", "manage"), credential("globex", "ci", "pushPull"),
 		addon(true), setting(hostSetting, integrationHost))
 	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}} {
@@ -339,7 +350,6 @@ func newIntegration(t *testing.T) *integration {
 	i.realm = server.URL + tokenserver.Path
 
 	// The store, with real signature checks and path-style addressing.
-	credentials := s3.Credentials{AccessKey: "regtestaccess", SecretKey: "regtest-secret-key-not-in-any-config"}
 	identities := fmt.Sprintf(`{"identities":[{"name":"registry","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]}]}`,
 		credentials.AccessKey, credentials.SecretKey)
 	d.pull(storeImage)
@@ -369,6 +379,32 @@ func newIntegration(t *testing.T) *integration {
 				return keys
 			}
 			next = page.NextToken
+		}
+	}
+
+	i.purge = func(prefix string) {
+		t.Helper()
+		if err := store.DeletePrefix(context.Background(), "http://"+storeAddress, objectstorage.Region, credentials, integrationBucket, prefix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The controller gives the paths, from the listing of the real store.
+	reconciler := &RegistryReconciler{Client: i.cluster, S3: store, Endpoint: "http://" + storeAddress}
+	i.claim = func(ns, name string) string {
+		t.Helper()
+		key := ktypes.NamespacedName{Namespace: ns, Name: name}
+		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+		var live registryv1.Registry
+		if err := i.cluster.Get(t.Context(), key, &live); err != nil {
+			t.Fatal(err)
+		}
+		return live.Status.Path
+	}
+	for _, ns := range []string{"acme", "globex"} {
+		if path := i.claim(ns, "images"); path != ns+"/images" {
+			t.Fatalf("path of %s/images: %q", ns, path)
 		}
 	}
 
@@ -435,8 +471,7 @@ func newIntegration(t *testing.T) *integration {
 
 func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 	i := newIntegration(t)
-	acme := token.Binding{ProjectUID: "ns-a", RegistryUID: "reg-a"}.RepositoryNamespace()
-	globex := token.Binding{ProjectUID: "ns-g", RegistryUID: "reg-g"}.RepositoryNamespace()
+	acme, globex := "acme/images", "globex/images"
 	manifest := "/manifests/" + i.index.String()
 	accept := map[string]string{"Accept": string(types.OCIImageIndex)}
 	robot := func(ns, credential string) (string, string) {
@@ -703,6 +738,45 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		reconcileCredential(t, i.cluster, nil, "acme", "ci")
 		if _, status := i.bearer(Service, ciUser, ciPassword, scope(acme+"/app", "pull")); status != http.StatusUnauthorized {
 			t.Fatalf("a deleted credential got a token: HTTP %d", status)
+		}
+	})
+
+	t.Run("a new Registry of the same name sees nothing until the bucket is purged", func(t *testing.T) {
+		blob := "/v2/" + acme + "/app/blobs/" + i.blob.String()
+		pull := func() (string, int) {
+			bearer, status := i.bearer(Service, ownerUser, ownerPassword, scope(acme+"/app", "pull"))
+			if status != http.StatusOK {
+				t.Fatalf("token: HTTP %d", status)
+			}
+			status, _, _ = i.call(http.MethodHead, i.hosted, blob, bearer, nil, nil)
+			return bearer, status
+		}
+		if _, status := pull(); status != http.StatusOK {
+			t.Fatalf("the blob before the delete: HTTP %d", status)
+		}
+		var old registryv1.Registry
+		if err := i.cluster.Get(t.Context(), client.ObjectKey{Namespace: "acme", Name: "images"}, &old); err != nil {
+			t.Fatal(err)
+		}
+		if err := i.cluster.Delete(t.Context(), &old); err != nil {
+			t.Fatal(err)
+		}
+		if err := i.cluster.Create(t.Context(), &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-new"}}); err != nil {
+			t.Fatal(err)
+		}
+		if path := i.claim("acme", "images"); path != "" {
+			t.Fatalf("a path over the images of an earlier Registry: %q", path)
+		}
+		if _, status := pull(); status != http.StatusUnauthorized {
+			t.Fatalf("pull before the purge: HTTP %d", status)
+		}
+		i.purge(repositoriesPrefix + acme + "/")
+		if path := i.claim("acme", "images"); path != acme {
+			t.Fatalf("path after the purge: %q", path)
+		}
+		// Without a restart of the registry.
+		if _, status := pull(); status != http.StatusNotFound {
+			t.Fatalf("a purged blob: HTTP %d", status)
 		}
 	})
 }

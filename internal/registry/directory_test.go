@@ -32,7 +32,7 @@ type reviews struct {
 	fail    error
 }
 
-func (r *reviews) create(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+func (r *reviews) create(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 	if r.fail != nil {
 		return r.fail
 	}
@@ -46,7 +46,7 @@ func (r *reviews) create(_ context.Context, _ client.WithWatch, obj client.Objec
 		r.asked = append(r.asked, review.Spec.User+": "+ask)
 		review.Status.Allowed = bedrockapi.Serves(attributes.Group) && slices.Contains(r.allowed[review.Spec.User], ask)
 	default:
-		return errors.New("unexpected create")
+		return c.Create(ctx, obj, opts...)
 	}
 	return nil
 }
