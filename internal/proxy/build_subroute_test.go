@@ -20,7 +20,7 @@ func buildRouter(t *testing.T, allow func(authorizationv1.ResourceAttributes) bo
 		t.Fatal(err)
 	}
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	return api, called, SubresourceRouter(subs, api.upstream(t), fakeReader(t), next)
+	return api, called, SubresourceRouter(subs, api.upstream(t), fakeReader(t), fakeReader(t), next)
 }
 
 func TestBuildLogsAreAuthorizedWithTheGetVerb(t *testing.T) {
