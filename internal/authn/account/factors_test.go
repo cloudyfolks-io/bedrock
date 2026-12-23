@@ -217,8 +217,23 @@ func TestAddAndConfirmAFactor(t *testing.T) {
 	}
 }
 
-func TestConfirmKeepsExistingRecoveryCodes(t *testing.T) {
+// A recovery code answers a second factor only.
+func TestASignInFactorGetsNoRecoveryCodes(t *testing.T) {
 	f := newFactorHarness(t, iamv1.FactorUseSignIn)
+	alice := signedIn(t, f, "alice", "")
+	if confirmed := alice.enrol(t, f); confirmed.State != "ready" || confirmed.RecoveryCodes != nil {
+		t.Fatalf("confirmed %+v", confirmed)
+	}
+	if credential, _ := credentialOf(t, f, "alice", "sax"); credential.Spec.SecondFactor || credential.Status.EnrolledAt == nil {
+		t.Fatalf("a sign-in provider makes no second factor: %+v", credential)
+	}
+	if _, found := credentialOf(t, f, "alice", iamv1.MethodRecovery); found {
+		t.Fatal("no recovery codes without a second factor")
+	}
+}
+
+func TestConfirmKeepsExistingRecoveryCodes(t *testing.T) {
+	f := newFactorHarness(t, iamv1.FactorUseSecondFactor)
 	alice := signedIn(t, f, "alice", "")
 	decode[recoveryAnswer](t, alice.do(t, f, http.MethodPost, "/api/v1/account/totp", nil), http.StatusOK)
 	if err := enrolRecovery(f, alice.user); err != nil {
@@ -226,9 +241,6 @@ func TestConfirmKeepsExistingRecoveryCodes(t *testing.T) {
 	}
 	if confirmed := alice.enrol(t, f); confirmed.State != "ready" || confirmed.RecoveryCodes != nil {
 		t.Fatalf("confirmed %+v", confirmed)
-	}
-	if credential, _ := credentialOf(t, f, "alice", "sax"); credential.Spec.SecondFactor {
-		t.Fatal("a sign-in provider makes no second factor")
 	}
 }
 

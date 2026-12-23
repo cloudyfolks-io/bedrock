@@ -459,8 +459,8 @@ page lists each `FactorProvider` whose groups allow the user.
    and the `displayName`.
 2. The user sets up the device as the add-on says.
 3. The user selects Confirm. When the add-on has a device that can
-   approve, Bedrock sets `status.enrolledAt`. A user without recovery
-   codes gets ten, shown once.
+   approve, Bedrock sets `status.enrolledAt`. When the method is a second
+   factor, a user without recovery codes gets ten, shown once.
 
 Until the confirmation, the `Credential` is pending. A pending
 `Credential` signs nobody in and asks for no second factor. The add-on

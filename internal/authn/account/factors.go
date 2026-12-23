@@ -121,14 +121,19 @@ func confirmFactor(w http.ResponseWriter, r *http.Request, deps Deps, who caller
 		httpjson.Write(w, http.StatusOK, confirmedView{State: factor.StatePending})
 		return
 	}
-	hasCodes, err := hasEnrolled(ctx, deps.Client, who.user.Name, iamv1.MethodRecovery)
-	if err != nil {
-		internal(w, r, err)
-		return
+	// A recovery code answers a second factor only.
+	needsCodes := false
+	if credential.Spec.SecondFactor {
+		hasCodes, err := hasEnrolled(ctx, deps.Client, who.user.Name, iamv1.MethodRecovery)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		needsCodes = !hasCodes
 	}
 	// Taken before the write, so that a busy server leaves the factor pending
 	// and the codes are not lost.
-	if !hasCodes {
+	if needsCodes {
 		release, ok := slot(ctx, deps)
 		if !ok {
 			refuse(w, methods.FailureRateLimited)
@@ -158,7 +163,7 @@ func confirmFactor(w http.ResponseWriter, r *http.Request, deps Deps, who caller
 		return
 	}
 	view := confirmedView{State: factor.StateReady}
-	if !hasCodes {
+	if needsCodes {
 		enrollment, err := enroll(ctx, deps, who, iamv1.MethodRecovery)
 		if err != nil {
 			internal(w, r, err)
