@@ -1076,3 +1076,26 @@ func TestRunJoinRefusesAHostWithoutNftForTenantLegs(t *testing.T) {
 		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
 	}
 }
+
+// Without the drop-in the first registry entry of the agent would need a
+// restart of containerd.
+func TestRunJoinWritesTheRegistryPathWithoutAMirror(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
+	tokenPath := filepath.Join(root, "etc", "k0s", "join-token")
+	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: tokenPath, Labels: roles.Labels([]string{"workload"}), KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
+	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
+	token, err := k0s.EncodeToken(k0s.Token{Version: "v0.1.0-test", Roles: []string{"workload"}, K0sToken: "tok", VIP: "10.0.10.10", K0sVersion: "1.36.3+k0s.0", SupportedOS: []string{"ubuntu-24.04"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
+	var out, errOut bytes.Buffer
+	if code := RunJoin(context.Background(), []string{"--token", token, "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "k0s", "containerd.d", "cri-registry.toml")); err != nil {
+		t.Fatal(err)
+	}
+}
