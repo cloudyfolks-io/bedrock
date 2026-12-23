@@ -195,7 +195,12 @@ func startFactor(w http.ResponseWriter, r *http.Request, deps Deps, request iamv
 		_, err := factorClient(deps, provider).StartChallenge(ctx, wait.Challenge, factor.ChallengeRequest{
 			Subject: wait.Subject, Use: iamv1.FactorUseSignIn, Code: code, ExpiresAt: wait.ExpiresAt,
 		})
-		if err != nil {
+		switch {
+		case errors.Is(err, factor.ErrBusy):
+			// Anybody can bring this about by starting often, so the page shows
+			// the wait of a name that cannot use the method.
+			wait.Challenge, wait.Subject = "", ""
+		case err != nil:
 			step := Start(facts)
 			step.Challenge.Error = challengeError(errorFactorUnavailable)
 			respond(w, r, deps, request, step)

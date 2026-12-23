@@ -397,12 +397,15 @@ A user can use the method when all of these are true:
   the `User` with the UID of the user.
 
 The page shows the same wait to every other name, because Bedrock calls
-the add-on only for a name that can use the method. This hides who can use
-it only while the add-on accepts requests. When the add-on is down or
-refuses a request, for example because it is busy, such a name gets "not
-available" and every other name gets the wait. Bedrock checks these
-conditions when the wait starts, when the add-on approves, at the
-authorize callback and at the code exchange.
+the add-on only for a name that can use the method. When the add-on is
+busy with earlier requests of a user, the user gets this wait too, and no
+new request on the device. This hides who can use the method only while the
+add-on works. When it is down, such a name gets "not available" and every
+other name gets the wait. The call to the add-on also takes some time,
+which a careful observer can measure.
+
+Bedrock checks these conditions when the wait starts, when the add-on
+approves, at the authorize callback and at the code exchange.
 
 The method is only for the console at `console.<platform.host>`. The device
 flow, `kubectl bedrock login` and other OAuth clients do not offer it.

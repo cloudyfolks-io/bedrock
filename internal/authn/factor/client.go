@@ -36,7 +36,9 @@ var (
 	ErrUnavailable = errors.New("factor provider unavailable")
 	// ErrNotFound means that the add-on does not know the challenge or the
 	// subject, or that the challenge expired.
-	ErrNotFound      = errors.New("unknown to the factor provider")
+	ErrNotFound = errors.New("unknown to the factor provider")
+	// ErrBusy means that the subject has too many challenges at the add-on.
+	ErrBusy          = errors.New("the factor provider is busy")
 	ErrEmailRequired = errors.New("the factor provider requires an email address")
 	ErrEmailTaken    = errors.New("the factor provider has the email address of another user")
 )
@@ -85,7 +87,10 @@ func New(provider iamv1.FactorProvider, certDir string) *Client {
 // the add-on drops it. The same id and request again get the same answer.
 func (c *Client) StartChallenge(ctx context.Context, id string, request ChallengeRequest) (metav1.Time, error) {
 	var out PendingChallenge
-	_, _, err := c.exchange(ctx, http.MethodPut, challengePath(id), request, &out, http.StatusOK)
+	status, _, err := c.exchange(ctx, http.MethodPut, challengePath(id), request, &out, http.StatusOK)
+	if status == http.StatusTooManyRequests {
+		return metav1.Time{}, ErrBusy
+	}
 	if err == nil && (out.State != StatePending || out.ExpiresAt.IsZero()) {
 		err = errors.New("the answer is no pending challenge")
 	}

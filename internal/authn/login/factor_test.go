@@ -284,7 +284,6 @@ func TestOutsideSignInStaysOnTheUsernameStepWhenTheAddOnCannotStart(t *testing.T
 		name   string
 		answer http.HandlerFunc
 	}{
-		{"busy", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) }},
 		{"unknown subject", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }},
 		{"hung", func(_ http.ResponseWriter, r *http.Request) {
 			// The body is read so that the server sees the client leave.
@@ -335,6 +334,30 @@ func TestTheAddOnExpiryDoesNotTellWhoCanUseTheMethod(t *testing.T) {
 		if waiting.Factor == nil || time.Until(waiting.Factor.ExpiresAt) <= 2*time.Minute-10*time.Second {
 			t.Fatalf("%s: %+v", name, waiting.Factor)
 		}
+	}
+}
+
+// Anybody can make an add-on busy for a name by starting often. The answer must
+// not tell that the name can use the method.
+func TestABusyAddOnDoesNotTellWhoCanUseTheMethod(t *testing.T) {
+	l := newOutsideLogin(t)
+	l.addon.Answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
+	for _, name := range []string{"alice", "nobody"} {
+		browser, id, first := l.console(t)
+		waiting := l.factor(t, browser, first.CSRF, factorStart("sax", name))
+		if waiting.Type != methods.ChallengeFactor || waiting.Error != nil || waiting.Factor == nil {
+			t.Fatalf("%s waiting: %+v", name, waiting)
+		}
+		if wait := storedRequest(t, l.client, id).Status.Login.Factor; wait == nil || wait.Challenge != "" || wait.Subject != "" {
+			t.Fatalf("%s stored: %+v", name, wait)
+		}
+		checked := l.factor(t, browser, waiting.CSRF, factorCheck)
+		if checked.Type != methods.ChallengeFactor || checked.Error != nil || checked.CSRF != waiting.CSRF {
+			t.Fatalf("%s checked: %+v", name, checked)
+		}
+	}
+	if calls := l.addon.Calls(); calls != 1 || l.sessions(t) != 0 {
+		t.Fatalf("%d calls, %d sessions", calls, l.sessions(t))
 	}
 }
 
