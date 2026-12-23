@@ -236,7 +236,7 @@ msgid "account.totp.remove"
 msgstr "إزالة"
 
 msgid "account.totp.removeBlocked"
-msgstr "يتطلب النظام عاملاً ثانيًا ولا يمكن إزالته."
+msgstr "تحتاج إلى عامل ثانٍ، ولا يعمل أي عامل آخر الآن. لا يمكنك إزالة هذا العامل."
 
 msgid "account.totp.codeLabel"
 msgstr "أدخل الرمز المكوّن من 6 أرقام"

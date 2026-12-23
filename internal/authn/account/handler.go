@@ -299,7 +299,8 @@ func removeTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		internal(w, r, err)
 		return
 	}
-	if policy.SecondFactorRequired(settings, who.user, groups, iamv1.OAuthClient{}) {
+	// An outside factor keeps a second factor required without any policy.
+	if len(outside) > 0 || policy.SecondFactorRequired(settings, who.user, groups, iamv1.OAuthClient{}) {
 		usable, err := store.UsableSecondFactors(r.Context(), deps.Client, who.user, policy.EffectiveGroups(who.user, groups), outside)
 		if err != nil {
 			internal(w, r, err)

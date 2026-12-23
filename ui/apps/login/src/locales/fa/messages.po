@@ -236,7 +236,7 @@ msgid "account.totp.remove"
 msgstr "حذف"
 
 msgid "account.totp.removeBlocked"
-msgstr "طبق سیاست، عامل دوم الزامی است و قابل حذف نیست."
+msgstr "به عامل دوم نیاز دارید و اکنون عامل دوم دیگری کار نمی‌کند. نمی‌توانید این یکی را حذف کنید."
 
 msgid "account.totp.codeLabel"
 msgstr "کد ۶ رقمی را وارد کنید"

@@ -236,7 +236,7 @@ msgid "account.totp.remove"
 msgstr "Remove"
 
 msgid "account.totp.removeBlocked"
-msgstr "A second factor is required by policy and cannot be removed."
+msgstr "You need a second factor, and no other one works now. You cannot remove this one."
 
 msgid "account.totp.codeLabel"
 msgstr "Enter the 6-digit code"

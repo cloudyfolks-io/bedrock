@@ -141,11 +141,12 @@ factor](#an-outside-method-as-second-factor) at sign-in. A recovery code
 cannot enroll or re-enroll TOTP. Each recovery code works once. Enrolling
 TOTP again replaces all old recovery codes.
 
-The account page removes TOTP only when the policy asks for no second
-factor, or an outside second factor can confirm at that moment. The
-recovery codes stay when the user has an outside second factor. Otherwise
-they go with TOTP. The account page makes new recovery codes for a user
-with TOTP or with an outside second factor.
+A second factor stays required after TOTP is gone when the policy asks
+for one, or when the user has an outside second factor. The account page
+then removes TOTP only if an outside second factor can confirm at that
+moment. The recovery codes stay when the user has an outside second
+factor. Otherwise they go with TOTP. The account page makes new recovery
+codes for a user with TOTP or with an outside second factor.
 
 Two more Settings control session and token lifetime. `authn.session-ttl`
 sets the login session cookie lifetime. The default is `12h`.

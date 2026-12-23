@@ -68,3 +68,19 @@ func TestNewRecoveryCodesWithAnOutsideFactor(t *testing.T) {
 		t.Fatalf("recovery codes %v", codes)
 	}
 }
+
+// The Credential alone makes the sign-in ask for a second factor.
+func TestRemoveTOTPBesideAnOutsideFactorWithoutAPolicy(t *testing.T) {
+	h := newHarness(t)
+	rita := createUser(t, h, "rita", "")
+	cookie := loginAs(t, h, rita)
+	csrf := accountOf(t, h, cookie).CSRF
+	enrollTOTP(t, h, cookie, csrf)
+	enrollOutsideFactor(t, h, rita)
+	if code := errorOf(t, call(t, h, http.MethodDelete, "/api/v1/account/totp", cookie, csrf, nil), http.StatusConflict); code != "second_factor_required" {
+		t.Fatalf("no usable factor: %q", code)
+	}
+	if !exists(t, h.client, &iamv1.Credential{}, iamv1.CredentialName("rita", iamv1.MethodTOTP)) {
+		t.Fatal("the TOTP credential must stay")
+	}
+}

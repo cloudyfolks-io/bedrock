@@ -90,7 +90,7 @@ export function TotpSection({ csrf, methods, onChanged, onSessionExpired }: Totp
       </p>
       {blocked ? (
         <Alert tone="error">
-          {t({ id: "account.totp.removeBlocked", message: "A second factor is required by policy and cannot be removed." })}
+          {t({ id: "account.totp.removeBlocked", message: "You need a second factor, and no other one works now. You cannot remove this one." })}
         </Alert>
       ) : error ? (
         <Alert tone="error">{t(errorDescriptor(error))}</Alert>
