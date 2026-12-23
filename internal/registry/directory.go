@@ -49,12 +49,14 @@ var absentVerifier = func() []byte {
 	return raw
 }()
 
-func bindingOf(ctx context.Context, reader client.Reader, registry *registryv1.Registry) (token.Binding, error) {
-	var namespace corev1.Namespace
-	if err := reader.Get(ctx, client.ObjectKey{Name: registry.Namespace}, &namespace); err != nil {
-		return token.Binding{}, err
+// ownedPath is the repository namespace of a Registry. The controller sets the
+// path only after it saw nothing under it in the bucket, so before that the
+// login reaches nothing that was left there.
+func ownedPath(registry *registryv1.Registry) string {
+	if !registry.DeletionTimestamp.IsZero() || registry.Status.Path != registry.Namespace+"/"+registry.Name {
+		return ""
 	}
-	return token.Binding{ProjectUID: string(namespace.UID), RegistryUID: string(registry.UID)}, nil
+	return registry.Status.Path
 }
 
 func (d *Directory) Authenticate(ctx context.Context, username, password string) (tokenserver.Identity, error) {
@@ -91,20 +93,12 @@ func (d *Directory) robot(ctx context.Context, login, password string) (tokenser
 		return tokenserver.Identity{}, tokenserver.ErrUnauthenticated
 	}
 
-	owned := token.Authorizer(func(string) (string, error) { return "", nil })
 	var registry registryv1.Registry
 	err := d.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: credential.Spec.RegistryRef.Name}, &registry)
-	switch {
-	case apierrors.IsNotFound(err):
-	case err != nil:
+	if err != nil && !apierrors.IsNotFound(err) {
 		return tokenserver.Identity{}, err
-	case registry.DeletionTimestamp.IsZero():
-		binding, err := bindingOf(ctx, d.Reader, &registry)
-		if err != nil {
-			return tokenserver.Identity{}, err
-		}
-		owned = token.Only(binding, credential.Spec.Permission)
 	}
+	owned := token.Only(ownedPath(&registry), credential.Spec.Permission)
 	return tokenserver.Identity{
 		Subject: RobotUsername(namespace, name),
 		Authorize: func(repositoryNamespace string) (string, error) {
@@ -175,32 +169,18 @@ func (d *Directory) user(ctx context.Context, bearer string) (tokenserver.Identi
 	}, nil
 }
 
-// registryOf finds the live Registry that owns a repository namespace. The
-// label can be forged by whoever may edit a Registry, so each candidate is
-// checked against the namespace that its own UIDs give.
+// registryOf finds the Registry that owns a repository namespace.
 func (d *Directory) registryOf(ctx context.Context, repositoryNamespace string) (*registryv1.Registry, error) {
-	if !strings.HasPrefix(repositoryNamespace, "br-") {
+	namespace, name, ok := strings.Cut(repositoryNamespace, "/")
+	if !ok {
 		return nil, nil
 	}
-	var candidates registryv1.RegistryList
-	if err := d.Reader.List(ctx, &candidates, client.MatchingLabels{LabelRepositoryNamespace: repositoryNamespace}); err != nil {
-		return nil, err
+	var registry registryv1.Registry
+	if err := d.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &registry); err != nil {
+		return nil, client.IgnoreNotFound(err)
 	}
-	for i := range candidates.Items {
-		registry := &candidates.Items[i]
-		if !registry.DeletionTimestamp.IsZero() {
-			continue
-		}
-		binding, err := bindingOf(ctx, d.Reader, registry)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if binding.RepositoryNamespace() == repositoryNamespace {
-			return registry, nil
-		}
+	if ownedPath(&registry) != repositoryNamespace {
+		return nil, nil
 	}
-	return nil, nil
+	return &registry, nil
 }

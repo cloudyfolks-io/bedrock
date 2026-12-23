@@ -8,9 +8,9 @@ import (
 )
 
 const (
-	CookieLogin    = "bedrock_login"
-	CookieSession  = "bedrock_session"
-	CookieUpstream = "bedrock_upstream"
+	CookieLogin    = "__Host-bedrock_login"
+	CookieSession  = "__Host-bedrock_session"
+	CookieUpstream = "__Host-bedrock_upstream"
 )
 
 func SetCookie(w http.ResponseWriter, name, value string, ttl time.Duration) {

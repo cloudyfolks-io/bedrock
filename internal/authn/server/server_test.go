@@ -250,14 +250,22 @@ func TestClusterInfoEndpoint(t *testing.T) {
 	seedCluster(t, c)
 	server := newTestServer(t, cfg, time.Now)
 	info := readJSON[map[string]string](t, request(t, server.Client(), server, http.MethodGet, "sso."+testHost, "/api/v1/cluster", nil, nil), http.StatusOK)
-	if !reflect.DeepEqual(info, map[string]string{"server": "https://api.example.test:6443", "certificateAuthority": testCA}) {
+	if !reflect.DeepEqual(info, map[string]string{"server": "https://api.example.test", "certificateAuthority": testCA}) {
 		t.Fatalf("cluster info %v", info)
 	}
-	if err := c.Delete(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: release.SystemNamespace}}); err != nil {
+	public := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-platform-ca", Namespace: release.SystemNamespace}, Data: map[string]string{"ca.crt": ""}}
+	if err := c.Update(context.Background(), public); err != nil {
+		t.Fatal(err)
+	}
+	info = readJSON[map[string]string](t, request(t, server.Client(), server, http.MethodGet, "sso."+testHost, "/api/v1/cluster", nil, nil), http.StatusOK)
+	if info["certificateAuthority"] != "" {
+		t.Fatalf("a public certificate: %v", info)
+	}
+	if err := c.Delete(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-platform-ca", Namespace: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
 	missing := request(t, server.Client(), server, http.MethodGet, "sso."+testHost, "/api/v1/cluster", nil, nil)
-	if code := readJSON[map[string]string](t, missing, http.StatusServiceUnavailable)["error"]; code != "cluster_ca_unavailable" {
+	if code := readJSON[map[string]string](t, missing, http.StatusServiceUnavailable)["error"]; code != "platform_ca_unavailable" {
 		t.Fatalf("missing CA: %q", code)
 	}
 }
@@ -409,7 +417,7 @@ func TestServerLogsNoSecrets(t *testing.T) {
 	if code := readJSON[map[string]string](t, failed, http.StatusInternalServerError)["error"]; code != "internal" {
 		t.Fatalf("a login without its client: %q", code)
 	}
-	if err := c.Delete(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: release.SystemNamespace}}); err != nil {
+	if err := c.Delete(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-platform-ca", Namespace: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
 	request(t, browser, server, http.MethodGet, host, "/api/v1/cluster", nil, nil)
@@ -419,7 +427,7 @@ func TestServerLogsNoSecrets(t *testing.T) {
 			t.Fatalf("secret %d reached the log", index)
 		}
 	}
-	for _, cause := range []string{"login request failed", "cluster_ca_unavailable"} {
+	for _, cause := range []string{"login request failed", "platform_ca_unavailable"} {
 		if !strings.Contains(written, cause) {
 			t.Fatalf("the log misses %q: %s", cause, written)
 		}
@@ -639,7 +647,7 @@ func TestAuthorizeCallbackNeedsTheLoginBrowser(t *testing.T) {
 	completes(other, otherDone)
 }
 
-func TestCrossSiteRequestsAreRefused(t *testing.T) {
+func TestRequestsFromAnotherOriginAreRefused(t *testing.T) {
 	c, cfg := startTestEnv(t)
 	seedCluster(t, c)
 	server := newTestServer(t, cfg, time.Now)
@@ -667,18 +675,22 @@ func TestCrossSiteRequestsAreRefused(t *testing.T) {
 		return request(t, server.Client(), server, method, host, target, strings.NewReader("{}"), header)
 	}
 	for _, route := range guarded {
-		if code := readJSON[map[string]string](t, send(route.method, route.target, "cross-site"), http.StatusForbidden)["error"]; code != "csrf" {
-			t.Fatalf("cross-site %s %s: %q", route.method, route.target, code)
+		for _, site := range []string{"cross-site", "same-site"} {
+			if code := readJSON[map[string]string](t, send(route.method, route.target, site), http.StatusForbidden)["error"]; code != "csrf" {
+				t.Fatalf("%s %s %s: %q", site, route.method, route.target, code)
+			}
 		}
-		for _, site := range []string{"", "same-origin", "same-site", "none"} {
+		for _, site := range []string{"", "same-origin", "none"} {
 			if resp := send(route.method, route.target, site); resp.StatusCode == http.StatusForbidden {
 				t.Fatalf("%q %s %s was refused", site, route.method, route.target)
 			}
 		}
 	}
 	for _, target := range []string{"/api/v1/account", "/api/v1/account/sessions", "/api/v1/login/providers/corp/callback?state=x&code=y"} {
-		if resp := send(http.MethodGet, target, "cross-site"); resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("cross-site read %s: %d", target, resp.StatusCode)
+		for _, site := range []string{"cross-site", "same-site"} {
+			if resp := send(http.MethodGet, target, site); resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("%s read %s: %d", site, target, resp.StatusCode)
+			}
 		}
 	}
 }

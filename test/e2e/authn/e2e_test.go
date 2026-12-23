@@ -158,12 +158,12 @@ func clusterAPI(t *testing.T, e env) apiServer {
 	if err := json.Unmarshal(body, &info); err != nil {
 		t.Fatalf("cluster info: %v: %s", err, body)
 	}
-	if info.Server != "https://api."+e.host+":6443" || info.CertificateAuthority == "" {
-		t.Fatalf("cluster info: server %q with a %d byte CA, want https://api.%s:6443 with a CA", info.Server, len(info.CertificateAuthority), e.host)
+	if info.Server != "https://api."+e.host || info.CertificateAuthority == "" {
+		t.Fatalf("cluster info: server %q with a %d byte CA, want https://api.%s with the platform CA", info.Server, len(info.CertificateAuthority), e.host)
 	}
 	caFile := filepath.Join(t.TempDir(), "kube-ca.crt")
 	if err := os.WriteFile(caFile, []byte(info.CertificateAuthority), 0o600); err != nil {
-		t.Fatalf("write cluster CA: %v", err)
+		t.Fatalf("write the CA of the API: %v", err)
 	}
 	return apiServer{server: info.Server, caFile: caFile}
 }
@@ -268,7 +268,7 @@ func testAdminPasswordAndTOTP(t *testing.T, e env) adminLogin {
 	verifier := randomToken(32)
 	ch := c.startAuthorize(t, clientE2EOIDC, verifier, loginScopes)
 	requireChallenge(t, "admin: start", ch, "username")
-	requireCrossSiteRefused(t, c, ch)
+	requireOtherOriginRefused(t, c, ch)
 	ch = c.username(t, ch, iamv1.UserAdmin)
 	requireChallenge(t, "admin: after username", ch, "password")
 	ch = c.password(t, ch, e.adminPassword)
@@ -305,13 +305,15 @@ func requireThirdPartyToken(t *testing.T, e env, token string) {
 	}
 }
 
-func requireCrossSiteRefused(t *testing.T, c *loginClient, ch challenge) {
+func requireOtherOriginRefused(t *testing.T, c *loginClient, ch challenge) {
 	t.Helper()
-	req := jsonRequest(t, http.MethodPost, c.base+"/api/v1/login/answer", ch.CSRF, loginAnswer{Type: "username", Username: iamv1.UserAdmin})
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	status, body := c.roundTrip(t, req)
-	if status != http.StatusForbidden || !strings.Contains(string(body), `"csrf"`) {
-		t.Fatalf("cross-site answer: status %d: %s, want 403 csrf", status, body)
+	for _, site := range []string{"cross-site", "same-site"} {
+		req := jsonRequest(t, http.MethodPost, c.base+"/api/v1/login/answer", ch.CSRF, loginAnswer{Type: "username", Username: iamv1.UserAdmin})
+		req.Header.Set("Sec-Fetch-Site", site)
+		status, body := c.roundTrip(t, req)
+		if status != http.StatusForbidden || !strings.Contains(string(body), `"csrf"`) {
+			t.Fatalf("%s answer: status %d: %s, want 403 csrf", site, status, body)
+		}
 	}
 }
 
@@ -542,6 +544,20 @@ func testDeviceFlowAndKubeconfig(t *testing.T, e env, state totpState) totpState
 	}
 	if !slices.Contains(whoami.Status.UserInfo.Groups, "bedrock:bedrock-admins") {
 		t.Fatalf("device flow kubeconfig: whoami groups = %v, want bedrock:bedrock-admins", whoami.Status.UserInfo.Groups)
+	}
+	// Streams go through Traefik and the proxy to a kubelet, also with the
+	// kubeconfig of the panel, which names no CA file.
+	status, body := c.roundTrip(t, jsonRequest(t, http.MethodGet, "https://api."+e.host+"/kubeconfig", "", nil))
+	if status != http.StatusOK {
+		t.Fatalf("download the kubeconfig: status %d: %s", status, body)
+	}
+	downloaded := filepath.Join(t.TempDir(), "downloaded")
+	if err := os.WriteFile(downloaded, body, 0o600); err != nil {
+		t.Fatalf("write the downloaded kubeconfig: %v", err)
+	}
+	kubectlWithKubeconfig(t, e, downloaded, "logs", "-n", "authn-e2e", "deploy/openldap", "--tail=1")
+	if out := kubectlWithKubeconfig(t, e, downloaded, "exec", "-n", "authn-e2e", "deploy/openldap", "--", "echo", "through the proxy"); !strings.Contains(out, "through the proxy") {
+		t.Fatalf("kubectl exec through the proxy printed %q", out)
 	}
 	return next
 }

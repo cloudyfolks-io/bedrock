@@ -25,6 +25,7 @@ type Facts struct {
 	LDAPProviders []string
 	Device        *iamv1.DeviceRequest
 	SAxess        bool
+	Factors       []iamv1.FactorProvider
 }
 
 type Step struct {
@@ -37,7 +38,7 @@ type Step struct {
 func Start(facts Facts) Step {
 	return Step{
 		State:     iamv1.LoginState{Step: methods.ChallengeUsername},
-		Challenge: methods.Challenge{Type: methods.ChallengeUsername, Providers: providerChoices(facts.Providers), SAxess: facts.SAxess},
+		Challenge: methods.Challenge{Type: methods.ChallengeUsername, Providers: providerChoices(facts.Providers), SAxess: facts.SAxess, SignInMethods: factorChoices(facts.Factors)},
 	}
 }
 
@@ -54,6 +55,12 @@ func AfterUsername(_ iamv1.LoginState, username string, facts Facts) Step {
 		State:     iamv1.LoginState{Step: methods.ChallengePassword, Username: username, Primary: primary, Provider: provider},
 		Challenge: methods.Challenge{Type: methods.ChallengePassword, Username: username},
 	}
+}
+
+// AfterFactorStart waits for an add-on. The method is not the primary one until
+// the add-on approves.
+func AfterFactorStart(username string, wait iamv1.LoginFactor, facts Facts) Step {
+	return ask(iamv1.LoginState{Step: methods.ChallengeFactor, Username: username, Factor: &wait}, facts)
 }
 
 func AfterMethod(state iamv1.LoginState, method string, result methods.Result, facts Facts) Step {
@@ -136,6 +143,10 @@ func resume(state iamv1.LoginState, facts Facts) Step {
 		return Step{State: state, Challenge: methods.Challenge{Type: methods.ChallengeRedirect}, Begin: state.Primary}
 	case methods.ChallengeDeviceConfirm:
 		return resumeDevice(state, facts.Device)
+	case methods.ChallengeFactor:
+		if state.Factor == nil {
+			return failed(state, errorExpired)
+		}
 	case methods.ChallengeErrorType:
 		return failed(state, state.Error)
 	case methods.ChallengeDone:
@@ -199,6 +210,8 @@ func challengeFor(state iamv1.LoginState, facts Facts) methods.Challenge {
 		return methods.Challenge{Type: methods.ChallengeTOTP, Username: state.Username, Methods: secondFactors(facts.Enrolled)}
 	case stepRecoveryCodes:
 		return methods.Challenge{Type: methods.ChallengeTOTPEnroll, Username: state.Username}
+	case methods.ChallengeFactor:
+		return methods.Challenge{Type: methods.ChallengeFactor, Username: state.Username, Factor: factorChallenge(*state.Factor, facts)}
 	}
 	return methods.Challenge{Type: state.Step, Username: state.Username}
 }
@@ -229,14 +242,15 @@ func providersStep(facts Facts, code string) Step {
 
 func primaryDone(state iamv1.LoginState, method string, required []string) iamv1.LoginState {
 	return iamv1.LoginState{
-		Step:      state.Step,
-		Username:  state.Username,
-		Provider:  state.Provider,
-		Primary:   state.Primary,
-		Completed: []string{method},
-		Required:  required,
-		CSRFHash:  state.CSRFHash,
-		Failures:  state.Failures,
+		Step:              state.Step,
+		Username:          state.Username,
+		Provider:          state.Provider,
+		Primary:           state.Primary,
+		PrimaryCredential: state.PrimaryCredential,
+		Completed:         []string{method},
+		Required:          required,
+		CSRFHash:          state.CSRFHash,
+		Failures:          state.Failures,
 	}
 }
 
@@ -249,14 +263,15 @@ func factorDone(state iamv1.LoginState, method string) iamv1.LoginState {
 
 func at(state iamv1.LoginState, step string) iamv1.LoginState {
 	return iamv1.LoginState{
-		Step:      step,
-		Username:  state.Username,
-		Provider:  state.Provider,
-		Primary:   state.Primary,
-		Completed: slices.Clone(state.Completed),
-		Required:  slices.Clone(state.Required),
-		CSRFHash:  state.CSRFHash,
-		Failures:  state.Failures,
+		Step:              step,
+		Username:          state.Username,
+		Provider:          state.Provider,
+		Primary:           state.Primary,
+		PrimaryCredential: state.PrimaryCredential,
+		Completed:         slices.Clone(state.Completed),
+		Required:          slices.Clone(state.Required),
+		CSRFHash:          state.CSRFHash,
+		Failures:          state.Failures,
 	}
 }
 
@@ -284,6 +299,30 @@ func providerChoices(providers []iamv1.IdentityProvider) []methods.ProviderChoic
 		}
 	}
 	return choices
+}
+
+func factorChoices(providers []iamv1.FactorProvider) []methods.FactorChoice {
+	var choices []methods.FactorChoice
+	for _, provider := range providers {
+		choices = append(choices, methods.FactorChoice{Name: provider.Name, DisplayName: provider.Spec.DisplayName})
+	}
+	return choices
+}
+
+func factorChallenge(wait iamv1.LoginFactor, facts Facts) *methods.FactorChallenge {
+	challenge := &methods.FactorChallenge{Name: wait.Method, DisplayName: wait.Method, Code: wait.Code, ExpiresAt: wait.ExpiresAt.Time}
+	if provider, found := factorProvider(facts.Factors, wait.Method); found {
+		challenge.DisplayName = provider.Spec.DisplayName
+	}
+	return challenge
+}
+
+func factorProvider(providers []iamv1.FactorProvider, name string) (iamv1.FactorProvider, bool) {
+	index := slices.IndexFunc(providers, func(provider iamv1.FactorProvider) bool { return provider.Name == name })
+	if index < 0 {
+		return iamv1.FactorProvider{}, false
+	}
+	return providers[index], true
 }
 
 func displayName(provider iamv1.IdentityProvider) string {

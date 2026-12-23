@@ -134,7 +134,7 @@ func (r *BuildReconciler) create(ctx context.Context, rendered Rendered) (*batch
 func (r *BuildReconciler) applyRendered(ctx context.Context, rendered Rendered) error {
 	if rendered.ConfigMap != nil {
 		if err := r.applyOwnedConfigMap(ctx, rendered.ConfigMap); err != nil {
-			return fmt.Errorf("apply the mirror config: %w", err)
+			return fmt.Errorf("apply the build config: %w", err)
 		}
 	}
 	err := r.Client.Create(ctx, rendered.Job.DeepCopy(), client.FieldOwner(computev1.ContainerFieldManager))

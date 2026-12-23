@@ -5,19 +5,22 @@ package registry
 import (
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 )
 
 const (
 	Namespace = addons.RegistryNamespace
 
-	// LabelRepositoryNamespace indexes a Registry by its repository namespace.
-	// The label is a search key only: a reader must recompute the namespace
-	// from the object UIDs before it trusts a match.
-	LabelRepositoryNamespace = "bedrock.cloudyfolks.io/registry-namespace"
-
 	// SeedNamespace holds platform images that an administrator imports by
 	// digest. Every authenticated identity may pull from it.
-	SeedNamespace = "seed"
+	SeedNamespace = token.SeedNamespace
+
+	// mirrorsNamespace is kept free for the paths of registry mirrors.
+	mirrorsNamespace = "mirrors"
+
+	// repositoriesPrefix is where the hosted Distribution keeps repositories in
+	// the bucket, under the root directory of its configuration.
+	repositoriesPrefix = "hosted/docker/registry/v2/repositories/"
 
 	// RobotPrefix starts the login of a RegistryCredential:
 	// robot+<namespace>+<name>. Neither name can hold a plus sign.

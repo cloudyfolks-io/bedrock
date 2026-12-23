@@ -16,7 +16,7 @@ func TestCookieAttributes(t *testing.T) {
 		t.Fatalf("cookies %v", cookies)
 	}
 	cookie := cookies[0]
-	if cookie.Name != "bedrock_login" || cookie.Value != "req.value" || cookie.Path != "/" || cookie.Domain != "" || cookie.MaxAge != 600 {
+	if cookie.Name != "__Host-bedrock_login" || cookie.Value != "req.value" || cookie.Path != "/" || cookie.Domain != "" || cookie.MaxAge != 600 {
 		t.Fatalf("cookie %+v", cookie)
 	}
 	if !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode {
@@ -25,10 +25,10 @@ func TestCookieAttributes(t *testing.T) {
 	cleared := httptest.NewRecorder()
 	ClearCookie(cleared, CookieSession)
 	gone := cleared.Result().Cookies()[0]
-	if gone.Name != "bedrock_session" || gone.Value != "" || gone.MaxAge >= 0 || !gone.HttpOnly || !gone.Secure || gone.Path != "/" {
+	if gone.Name != "__Host-bedrock_session" || gone.Value != "" || gone.MaxAge >= 0 || !gone.HttpOnly || !gone.Secure || gone.Path != "/" {
 		t.Fatalf("cleared %+v", gone)
 	}
-	if CookieUpstream != "bedrock_upstream" {
+	if CookieUpstream != "__Host-bedrock_upstream" {
 		t.Fatalf("upstream cookie name %q", CookieUpstream)
 	}
 }

@@ -16,6 +16,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// watchLimit is a variable for the tests.
+var watchLimit = defaultWatchTimeout
+
 // guardStreams ends what a caller opened at the API server when the right to it
 // ends. The API server checks a request only when it starts.
 //
@@ -84,7 +87,7 @@ func guardStreams(u *Upstream, checks client.Client, identities *identityCache, 
 
 // boundedWatch asks the API server to end the watch of r in time.
 func boundedWatch(r *http.Request) *http.Request {
-	limit := int64(defaultWatchTimeout / time.Second)
+	limit := int64(watchLimit / time.Second)
 	query := r.URL.Query()
 	if asked, err := strconv.ParseInt(query.Get("timeoutSeconds"), 10, 64); err == nil && asked > 0 && asked <= limit {
 		return r

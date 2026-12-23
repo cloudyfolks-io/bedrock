@@ -1,6 +1,7 @@
 export type ChallengeType =
   | "username"
   | "saxess"
+  | "factor"
   | "password"
   | "totp"
   | "recovery"
@@ -15,6 +16,16 @@ export interface ProviderChoice {
   name: string;
   displayName: string;
   type: "ldap" | "oidc";
+}
+
+export interface FactorChoice {
+  name: string;
+  displayName: string;
+}
+
+export interface FactorChallenge extends FactorChoice {
+  code: string;
+  expiresAt: string;
 }
 
 export interface TOTPEnrollment {
@@ -37,6 +48,8 @@ export interface Challenge {
   csrf?: string;
   username?: string;
   saxess?: boolean;
+  signInMethods?: FactorChoice[];
+  factor?: FactorChallenge;
   methods?: string[];
   providers?: ProviderChoice[];
   redirect?: string;

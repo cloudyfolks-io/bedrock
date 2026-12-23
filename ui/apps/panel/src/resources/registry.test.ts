@@ -81,6 +81,10 @@ describe("registry", () => {
     expect(loadBalancer?.uiSchema?.elasticIPRef?.["ui:widget"]).not.toBe("hidden");
   });
 
+  it("picks the file shares of a virtual machine from the project's shares", () => {
+    expect(definitionFor("virtualmachines")?.refFields?.["shares.*.shareRef"]).toBe("fileshares");
+  });
+
   it("TestFixturesMatchCRDSchemas", () => {
     const validator = customizeValidator({ ajvOptionsOverrides: { strict: false } });
     const directory = resolve(import.meta.dirname, "../fixtures");

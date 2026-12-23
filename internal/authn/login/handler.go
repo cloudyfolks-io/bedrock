@@ -18,6 +18,7 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/factor"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
@@ -54,6 +55,11 @@ type Deps struct {
 	Callback func(ctx context.Context, id string) string
 	LDAPDial methods.LDAPDialer
 	SAxess   *SAxessConfig
+	// FactorStarts limits the sign-in starts of one username from any address.
+	FactorStarts  *methods.RateLimiter
+	FactorCertDir string
+	// FactorDial replaces how add-ons are reached, for tests.
+	FactorDial factor.Dialer
 }
 
 type decoration struct {
@@ -76,6 +82,7 @@ func Handler(deps Deps) http.Handler {
 	mux.HandleFunc("POST /api/v1/login/device", func(w http.ResponseWriter, r *http.Request) { startDevice(w, r, deps) })
 	mux.HandleFunc("GET /api/v1/login/challenge", func(w http.ResponseWriter, r *http.Request) { current(w, r, deps) })
 	mux.HandleFunc("POST /api/v1/login/answer", func(w http.ResponseWriter, r *http.Request) { answer(w, r, deps) })
+	mux.HandleFunc("POST /api/v1/login/factor", func(w http.ResponseWriter, r *http.Request) { answerFactor(w, r, deps) })
 	mux.HandleFunc("GET /api/v1/login/providers/{name}/callback", func(w http.ResponseWriter, r *http.Request) { callback(w, r, deps) })
 	return mux
 }
@@ -182,7 +189,7 @@ func current(w http.ResponseWriter, r *http.Request, deps Deps) {
 }
 
 func resumeLogin(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.AuthRequest) {
-	if err := checkSAxessLogin(r.Context(), deps, request, request.Status.Login); err != nil {
+	if err := checkPrimaryLogin(r.Context(), deps, request, request.Status.Login); err != nil {
 		writeCommitError(w, r, err)
 		return
 	}
@@ -191,6 +198,10 @@ func resumeLogin(w http.ResponseWriter, r *http.Request, deps Deps, request iamv
 			respond(w, r, deps, request, failed(state, errorExpired))
 			return
 		}
+	}
+	if state := request.Status.Login; factorEnded(state, deps.Clock()) {
+		respond(w, r, deps, request, failed(state, errorExpired))
+		return
 	}
 	facts, err := subjectFacts(r.Context(), deps, request)
 	if err != nil {
@@ -226,7 +237,7 @@ func answer(w http.ResponseWriter, r *http.Request, deps Deps) {
 		if request.Status.Login.Step == ChallengeSAxess && updated.Status.Subject != "" {
 			// Claim this answer before the normal commit can create an enrollment
 			// or session. A refresh can still retry the bound backend approval.
-			hash, err := claimSAxessAnswer(r.Context(), deps, request)
+			hash, err := claimAnswer(r.Context(), deps, request)
 			if err != nil {
 				writeCommitError(w, r, err)
 				return
@@ -274,11 +285,13 @@ func upstreamAnswer(r *http.Request, deps Deps, request iamv1.AuthRequest, upstr
 func dispatch(r *http.Request, deps Deps, request iamv1.AuthRequest, given methods.Answer) (Step, iamv1.AuthRequest, error) {
 	ctx := r.Context()
 	state := request.Status.Login
-	if err := checkSAxessLogin(ctx, deps, request, state); err != nil {
+	if err := checkPrimaryLogin(ctx, deps, request, state); err != nil {
 		return Step{}, request, err
 	}
 	flow := flowOf(r, deps, request)
 	switch {
+	case isFactorAnswer(given):
+		return Step{}, request, errUnexpectedAnswer
 	case given.Type == AnswerSAxessStart || given.Type == ChallengeSAxess:
 		return dispatchSAxess(r, deps, request, given)
 	case state.Step == methods.ChallengeUsername && given.Type == methods.ChallengeUsername:
@@ -365,10 +378,10 @@ func respond(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.Au
 
 func commit(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.AuthRequest, step Step) (methods.Challenge, error) {
 	state := step.State
-	if request.Status.Login.Primary == ChallengeSAxess {
+	if store.BuiltInSAxess(request.Status.Login) {
 		state = request.Status.Login
 	}
-	if err := checkSAxessLogin(r.Context(), deps, request, state); err != nil {
+	if err := checkPrimaryLogin(r.Context(), deps, request, state); err != nil {
 		return methods.Challenge{}, err
 	}
 	next, err := decorate(r, deps, request, step)
@@ -390,6 +403,20 @@ func commit(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.Aut
 		write(w)
 	}
 	return withCSRF(next.challenge, csrf), nil
+}
+
+// claimAnswer spends the CSRF token of an answer, so that of two answers at the
+// same time only one goes on. It returns the digest that the state now holds.
+func claimAnswer(ctx context.Context, deps Deps, request iamv1.AuthRequest) (string, error) {
+	_, hash, err := NewCSRF(deps.Random)
+	if err != nil {
+		return "", err
+	}
+	saved, err := deps.Store.SaveLogin(ctx, request.Name, withStatus(request.Status.Login.CSRFHash, request.Status, hash))
+	if err != nil {
+		return "", err
+	}
+	return hash, savedWith(saved, hash)
 }
 
 func savedWith(saved iamv1.AuthRequest, csrfHash string) error {
@@ -593,7 +620,13 @@ func loadFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest, user *
 		return Facts{}, err
 	}
 	saxess := request.Status.CookieHash != "" && deps.SAxess != nil && deps.SAxess.Backend != nil && deps.SAxess.eligible(request.Spec, oauth.Spec)
-	return Facts{User: user, Groups: groups, Client: oauth, Settings: settings, Enrolled: enrolled, Providers: providers, Device: device, SAxess: saxess}, nil
+	var factors []iamv1.FactorProvider
+	if request.Status.CookieHash != "" && consoleSignIn(settings, request.Spec, oauth.Spec) {
+		if factors, err = signInFactors(ctx, deps.Client); err != nil {
+			return Facts{}, err
+		}
+	}
+	return Facts{User: user, Groups: groups, Client: oauth, Settings: settings, Enrolled: enrolled, Providers: providers, Device: device, SAxess: saxess, Factors: factors}, nil
 }
 
 func subjectFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest) (Facts, error) {
@@ -675,7 +708,7 @@ func sessionSubject(ctx context.Context, deps Deps, request iamv1.AuthRequest) (
 	if err := checkSAxessUser(request.Status.Login, subject.User); err != nil {
 		return methods.Subject{}, err
 	}
-	if request.Status.Login.Primary == ChallengeSAxess && !slices.Contains(subject.Groups, iamv1.GroupAdmins) {
+	if store.BuiltInSAxess(request.Status.Login) && !slices.Contains(subject.Groups, iamv1.GroupAdmins) {
 		return methods.Subject{}, errSAxessUser
 	}
 	return methods.Subject{User: subject.User, Groups: subject.Groups, AMR: slices.Clone(request.Status.AMR)}, nil
@@ -958,6 +991,8 @@ func writeCommitError(w http.ResponseWriter, r *http.Request, err error) {
 		httpjson.WriteError(w, http.StatusForbidden, "csrf")
 	case errors.Is(err, errSAxessUser):
 		httpjson.Write(w, http.StatusOK, failed(iamv1.LoginState{}, methods.FailureInvalidCredentials).Challenge)
+	case errors.Is(err, store.ErrOutsideRevoked):
+		httpjson.Write(w, http.StatusOK, failed(iamv1.LoginState{}, errorMethodRevoked).Challenge)
 	default:
 		internal(w, r, err)
 	}

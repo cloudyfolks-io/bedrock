@@ -89,43 +89,52 @@ func getPath(handler http.Handler, path string) *httptest.ResponseRecorder {
 	return do(handler, httptest.NewRequest(http.MethodGet, path, nil))
 }
 
+// The CA of the kubeconfig is that of the certificate on the API name, which
+// the operator writes for platform.tls-mode: the platform CA for SelfSigned, the
+// ca.crt of a custom Secret, or nothing for a public certificate.
 func TestKubeconfigPointsAtTheAPIAndSSO(t *testing.T) {
-	handler := KubeconfigHandler(fakeReader(t, configMapIn("kube-root-ca.crt", testCACert)), labHost)
-	rec := getPath(handler, PathKubeconfig)
-	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/yaml" ||
-		rec.Header().Get("Content-Disposition") != `attachment; filename="bedrock.kubeconfig"` {
-		t.Fatalf("%d %v", rec.Code, rec.Header())
+	reader := fakeReader(t, configMapIn("bedrock-platform-ca", testCACert))
+	handler := KubeconfigHandler(reader, labHost)
+	served := func(ca string) {
+		t.Helper()
+		rec := getPath(handler, PathKubeconfig)
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/yaml" ||
+			rec.Header().Get("Content-Disposition") != `attachment; filename="bedrock.kubeconfig"` {
+			t.Fatalf("%d %v", rec.Code, rec.Header())
+		}
+		loaded, err := clientcmd.Load(rec.Body.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cluster := loaded.Clusters[loaded.Contexts[loaded.CurrentContext].Cluster]
+		exec := loaded.AuthInfos[loaded.Contexts[loaded.CurrentContext].AuthInfo].Exec
+		if cluster.Server != "https://api.lab.example" || string(cluster.CertificateAuthorityData) != ca || !exec.ProvideClusterInfo ||
+			exec.Command != "kubectl-bedrock" || strings.Join(exec.Args, " ") != "login --server https://sso.lab.example --exec-credential" {
+			t.Fatalf("kubeconfig %+v %+v", cluster, exec)
+		}
+		want, err := cliauth.Kubeconfig("https://api.lab.example", []byte(ca), "https://sso.lab.example", "")
+		if err != nil || rec.Body.String() != string(want) {
+			t.Fatalf("body differs from cliauth.Kubeconfig: %v", err)
+		}
 	}
-	loaded, err := clientcmd.Load(rec.Body.Bytes())
-	if err != nil {
+	served(testCACert)
+
+	// A public certificate.
+	if err := reader.Update(context.Background(), configMapIn("bedrock-platform-ca", "")); err != nil {
 		t.Fatal(err)
 	}
-	cluster := loaded.Clusters[loaded.Contexts[loaded.CurrentContext].Cluster]
-	exec := loaded.AuthInfos[loaded.Contexts[loaded.CurrentContext].AuthInfo].Exec
-	if cluster.Server != "https://api.lab.example:6443" || string(cluster.CertificateAuthorityData) != testCACert ||
-		exec.Command != "kubectl-bedrock" || strings.Join(exec.Args, " ") != "login --server https://sso.lab.example --exec-credential" {
-		t.Fatalf("kubeconfig %+v %+v", cluster, exec)
-	}
-	want, err := cliauth.Kubeconfig("https://api.lab.example:6443", []byte(testCACert), "https://sso.lab.example", "")
-	if err != nil || rec.Body.String() != string(want) {
-		t.Fatalf("body differs from cliauth.Kubeconfig: %v", err)
-	}
+	served("")
 }
 
-func TestKubeconfigWithoutClusterCA(t *testing.T) {
-	for name, reader := range map[string]client.Reader{
-		"empty":   fakeReader(t, configMapIn("kube-root-ca.crt", "")),
-		"missing": fakeReader(t),
-	} {
-		rec := getPath(KubeconfigHandler(reader, labHost), PathKubeconfig)
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"upstream_unavailable"`) {
-			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
-		}
+func TestKubeconfigBeforeTheCAIsWritten(t *testing.T) {
+	rec := getPath(KubeconfigHandler(fakeReader(t), labHost), PathKubeconfig)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"upstream_unavailable"`) {
+		t.Errorf("%d %s", rec.Code, rec.Body.String())
 	}
 }
 
 func TestKubeconfigNeedsNoAuthentication(t *testing.T) {
-	handler := KubeconfigHandler(fakeReader(t, configMapIn("kube-root-ca.crt", testCACert)), labHost)
+	handler := KubeconfigHandler(fakeReader(t, configMapIn("bedrock-platform-ca", testCACert)), labHost)
 	for _, host := range []string{"console.lab.example", "api.lab.example"} {
 		routes := Routes{Console: handler, API: handler, Health: handler}
 		if rec := serve(Dispatch(labHost, routes), http.MethodGet, PathKubeconfig, host); rec.Code != http.StatusOK {

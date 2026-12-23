@@ -29,7 +29,7 @@ The condition `Ready` shows the reason `NotInProject`.
 | `probes` | `liveness` and `readiness`. Each has one `exec`, `httpGet`, `tcpSocket` or `grpc` handler. Network handlers need tenant management networking. |
 | `autoscale` | `min`, `max`, `cpuPercent` and `memoryPercent`. |
 | `shares` | At most 8 FileShares with a `shareRef` and a `mountPath`. See [File shares](#file-shares). |
-| `imagePullSecrets` | Names of Secrets of the type `kubernetes.io/dockerconfigjson` in the namespace. The node pulls the image at each start of a pod, so the registry checks these credentials each time. |
+| `imagePullSecrets` | Names of Secrets of the type `kubernetes.io/dockerconfigjson` in the namespace. The node pulls the image at each start of a pod, so the registry checks these credentials each time. The node trusts the [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry) and must resolve its name. |
 | `network` | `subnetRef` (the default is `default`), an optional `address` or `addresses`, and `securityGroups`. |
 
 The name of a Container has at most 52 characters and is a DNS label.
@@ -151,14 +151,15 @@ spec:
 ```
 
 Many Containers and many replicas use one share at the same time.
+VirtualMachines can mount the same share. See [File shares in virtual machines](storage.md#file-shares-in-virtual-machines).
 The share does not limit `replicas`, `autoscale` or the strategy.
 
 The Container waits while a share is missing.
 It also waits while a share that its pods do not mount yet is not ready.
 The reasons are `ShareNotFound` and `ShareNotReady`.
-A share cannot be deleted while a Container names it.
+A share cannot be deleted while a Container or a VirtualMachine uses it.
 That Container still takes changes to its spec, so it can stop.
-The delete ends when no Container has the share in `spec.shares`.
+The delete ends when no Container and no VirtualMachine uses the share.
 
 A pod with a share has the `fsGroup` 107 and the `fsGroupChangePolicy` `OnRootMismatch`.
 The first mount gives the empty root of the share to the group 107 and sets the setgid bit.

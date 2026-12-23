@@ -60,6 +60,10 @@ export function answer(body: Answer, csrf: string): Promise<Challenge> {
   return post<Challenge>("/api/v1/login/answer", body, csrf);
 }
 
+export function factor(body: Answer, csrf: string): Promise<Challenge> {
+  return post<Challenge>("/api/v1/login/factor", body, csrf);
+}
+
 export function account(): Promise<Account> {
   return get<Account>("/api/v1/account");
 }

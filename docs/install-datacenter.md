@@ -119,8 +119,11 @@ traffic between the hosts on the management network. The hosts use these
 ports among others: 6443 (Kubernetes API), 9443 (k0s controller join), 2380
 (etcd peers), 10250 (kubelet), UDP 6081 (Geneve between hosts), 6641 and 6642
 (OVN databases), 3300 and 6789 (Ceph monitors), 6800 to 7300 (Ceph OSDs), and
-the live-migration ports of KubeVirt. Clients need 443 and 80 on the VIP for
-the panel, sign-in and API, and 6443 for `kubectl`.
+the live-migration ports of KubeVirt. Clients need only 443 and 80 on the VIP,
+for the panel, sign-in, the API and `kubectl`. A firewall
+in front of the cluster can keep 6443 away from users. A user who reaches 6443
+passes the [proxy](proxy.md#open-connections) by, and an open `exec` or
+`logs -f` there does not end when the user loses the right.
 
 ### Host names
 
@@ -249,7 +252,9 @@ sudo bedrock init -f cluster.yaml --bundle bedrock-<version>-bundle-<arch>.tar.z
 with a kubelet, puts the VIP on the management interface, installs the
 release and waits until the Cluster reports the version. The default timeout
 is 30 minutes (`--timeout`). It prints the password of the user `admin` once:
-store it. The admin kubeconfig is `/var/lib/k0s/pki/admin.conf`.
+store it. The admin kubeconfig is `/var/lib/k0s/pki/admin.conf`. It goes to
+the API server of its host and does not pass the
+[proxy](proxy.md#kubectl-and-scripts), so it works when the proxy is down.
 
 A new cluster encrypts the OVN database connections of Fabric with TLS.
 Set `spec.network.fabric.ovnTLS: false` to keep plain TCP. See
@@ -424,24 +429,35 @@ directories there, for example an air-gap block that keeps the host off the
 internet (`_default/hosts.toml` with `server = "https://127.0.0.1:1"`) or a
 private CA for one registry. Bedrock never changes or removes them.
 
-Bedrock writes a directory only for `spec.registry.mirror` of the Cluster
-(the registry `_default`): `bedrock init` and `bedrock join` write it, and
-the agent of a Host with `spec.management.enabled: true` writes it, changes
-it when the mirror changes and removes it when the mirror is unset. Each
-directory Bedrock writes holds a file `.bedrock-managed` (containerd reads
-only `hosts.toml` there); Bedrock changes and removes only directories with
-this file. Bedrock also writes `/etc/k0s/containerd.d/cri-registry.toml`
-(it only points containerd at `certs.d`) when a mirror is set.
+containerd reads no registry configuration from another directory:
+`bedrock init` and `bedrock join` write
+`/etc/k0s/containerd.d/cri-registry.toml`, which points containerd at
+`certs.d`.
 
-- **A directory of yours where Bedrock would write the mirror.** If
-  `certs.d/_default` exists without `.bedrock-managed` and differs from
+Bedrock writes two directories at most:
+
+- `_default`, for `spec.registry.mirror` of the Cluster: `bedrock init` and
+  `bedrock join` write it, and the agent of a Host with
+  `spec.management.enabled: true` writes it, changes it when the mirror
+  changes and removes it when the mirror is unset.
+- `<registry.host>`, with the CA of the
+  [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry):
+  the agent of every Host writes and removes it, with and without management.
+
+Each directory Bedrock writes holds a file `.bedrock-managed` (containerd
+does not read it); Bedrock changes and removes only directories with this
+file.
+
+- **A directory of yours where Bedrock would write.** If
+  `certs.d/_default` or `certs.d/<registry.host>` exists without `.bedrock-managed` and differs from
   what Bedrock would write, Bedrock leaves it alone: it does not overwrite
-  registry configuration it did not write. `bedrock init` and `bedrock join`
+  registry configuration it did not write. For `<registry.host>`, the Host
+  only reports it. For `_default`, `bedrock init` and `bedrock join`
   stop with an error that names the directory. On a managed Host the step
   `containerdMirrors` fails and the condition `ManagementApplied` is
   `False` with the reason `StepFailed` and the same message; the agent
-  tries again each interval. Remove the directory to let Bedrock write the
-  mirror, or unset `spec.registry.mirror` to keep your configuration.
+  tries again each interval. Remove the directory to let Bedrock write it.
+  To keep your mirror configuration, unset `spec.registry.mirror`.
 - **A directory Bedrock wrote before the marker existed.** A `_default`
   directory that holds only the `hosts.toml` Bedrock writes for the current
   mirror is Bedrock's: Bedrock adds `.bedrock-managed` to it.

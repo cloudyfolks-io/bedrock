@@ -240,8 +240,8 @@ Bedrock owns the `config` key of this ConfigMap and writes it back on each recon
 
 ## File shares
 
-A FileShare is shared file storage of a project. Many Containers and many replicas read and write it at the same time.
-See [Containers](containers.md#file-shares).
+A FileShare is shared file storage of a project. Containers and VirtualMachines read and write it at the same time.
+See [Containers](containers.md#file-shares) and [File shares in virtual machines](#file-shares-in-virtual-machines).
 
 ```yaml
 apiVersion: storage.cloudyfolks.io/v1alpha1
@@ -257,7 +257,8 @@ The name is a DNS label of at most 36 characters.
 
 Bedrock creates the claim `share-<name>` in the project: `ReadWriteMany`, mode `Filesystem`, class `filesystem`.
 Ceph CSI makes a CephFS subvolume with a quota of that size.
-The host mounts the subvolume, so the Subnet of a Container does not matter.
+The host mounts the subvolume, so the Subnet of a Container or a VM does not matter.
+No workload needs a route to Ceph.
 A share belongs to one project, and another project cannot mount it.
 
 The share counts in the project quota `fileStorage` and in `storage`. See [Quota](tenancy.md#quota).
@@ -265,8 +266,10 @@ The share counts in the project quota `fileStorage` and in `storage`. See [Quota
 A share has no I/O limits, no encryption and no snapshots.
 No backup holds its data.
 Deleting the FileShare deletes the data.
-The delete waits while a Container names the share.
-Remove the share from `spec.shares` of each such Container to finish it.
+The delete waits while a Container or a VirtualMachine names the share.
+A stopped VM counts too.
+It also waits while a running VM still mounts a share that its spec no longer names.
+Remove the share from `spec.shares` of each such Container and VM, and restart such a running VM, to finish it.
 While the delete waits, the data stays usable.
 The claim has no owner reference to the share: the operator deletes it when the wait ends.
 This is true for every propagation policy: `Foreground`, `Background` and `Orphan`.
@@ -295,6 +298,95 @@ A Volume cannot clone a claim that is not a block disk.
 | `Pending` | The claim is being created. |
 | `NameTaken` | A claim or a DataVolume with the name `share-<name>` exists and does not belong to the share, or the claim is being deleted. Remove it, wait until it is gone, or use another name. |
 | `QuotaExceeded` | The project quota refuses the claim or its growth. A share that is bound stays ready. |
-| `InUse` | The share is being deleted and a Container names it. |
+| `InUse` | The share is being deleted and a Container or a VirtualMachine uses it. The message names them. |
 | `ClaimLost` | The claim lost its volume. |
 | `NotInProject` | The namespace is not a project namespace. |
+
+## File shares in virtual machines
+
+A VirtualMachine mounts FileShares of its namespace through virtiofs.
+
+```yaml
+spec:
+  shares:
+    - shareRef: web-data
+```
+
+A VM takes at most 8 shares, and each one once.
+The operator turns on the KubeVirt feature gate `EnableVirtioFsStorageVolumes`, which is Alpha in KubeVirt 1.9.
+The guest sees each share as a virtiofs device whose tag is the name of the share.
+
+Adding or removing a share of a running VM applies at its next start.
+Until then the VM shows `RestartRequired`.
+KubeVirt cannot hot-plug a file system.
+
+The VM waits while a share is missing (`ShareNotFound`) or not ready (`ShareNotReady`).
+A share that the VM already mounts holds back no change.
+
+The name of a share must not be the name of a device of the VM.
+These names are refused with `InvalidSpec`: `rootdisk`, `cloudinit`, `cdrom-<n>` and `vol-<hash>` of the drives of the VM, the names of the volumes of the launcher pod (such as `private`, `public`, `sockets` and `vm-state`) and the directories of the launcher image (such as `usr` and `var`).
+
+### Mount in the guest
+
+A Linux guest needs a kernel with the `virtiofs` module (Linux 5.4 or later):
+
+```sh
+mkdir -p /mnt/web-data
+mount -t virtiofs -o nosuid,nodev web-data /mnt/web-data
+```
+
+For every boot, add this line to `/etc/fstab`:
+
+```
+web-data /mnt/web-data virtiofs nosuid,nodev,nofail 0 0
+```
+
+Other workloads of the project write to the share, so `nosuid,nodev` keeps a setuid program or a device node that they put there from giving root in the guest.
+
+Bedrock puts nothing into the guest.
+With cloud-init, write the line with `runcmd`:
+
+```yaml
+#cloud-config
+runcmd:
+  - mkdir -p /mnt/web-data
+  - echo 'web-data /mnt/web-data virtiofs nosuid,nodev,nofail 0 0' >>/etc/fstab
+  - mount /mnt/web-data
+```
+
+cloud-init runs `runcmd` on the first boot only.
+
+A Windows guest needs [WinFsp](https://github.com/winfsp/winfsp/releases) and the virtiofs driver and service of the [virtio-win](https://github.com/virtio-win/virtio-win-pkg-scripts) guest tools.
+The `VirtioFsSvc` service mounts one share.
+For several shares, the [virtio-win wiki](https://github.com/virtio-win/kvm-guest-drivers-windows/wiki/Virtiofs:-Shared-file-system) describes one instance for each tag.
+Windows guests are not tested.
+
+### Owners and modes
+
+The host serves a share to a VM as user 107 and group 107, with no capabilities.
+
+- In the guest, only a process with user 0 or 107 and group 0 or 107 can create a file, a directory or a symbolic link on a share.
+  Every other process gets `Operation not permitted`, also in a directory with mode 0777 and as a member of group 107.
+  Run a program that creates files on a share as root.
+- Files that the VM creates belong to 107:107.
+- `chown` fails in the guest, and extended attributes do not work.
+- The guest can change only what user or group 107 may change on the share.
+  Files that a container wrote with mode 0644 are read-only for a VM.
+  A file with mode 0600 of another user cannot be read.
+- A container reads what a VM wrote with mode 0644 and can change it only when it runs as user 107.
+
+Set a mode such as 0664 (`umask 002`) on files that both sides change.
+
+A start of the VM does not change the files of the share: the launcher pod has the `fsGroupChangePolicy` `OnRootMismatch`, like a pod of a Container.
+
+### Resources, migration and backups
+
+Each share adds one container to the launcher pod of the VM.
+It requests 10m CPU and 1M memory, is limited to 100m CPU and 80M memory, and counts in the compute quota of the project.
+A VM with dedicated CPUs requests its limits of CPU and memory.
+
+A VM with a share can live-migrate, so [host maintenance](maintenance.md#host-maintenance) moves it like any other VM.
+A file that was deleted while the guest still held it open gives I/O errors after a migration.
+
+A VM snapshot and a VM backup do not hold the data of a share.
+A restored VM mounts the share that has that name at that time, and waits when there is none.

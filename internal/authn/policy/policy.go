@@ -3,6 +3,7 @@ package policy
 import (
 	"slices"
 	"sort"
+	"strings"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
@@ -19,7 +20,9 @@ func EffectiveGroups(user iamv1.User, groups []iamv1.Group) []string {
 	}
 	result := make([]string, 0, len(set))
 	for name := range set {
-		result = append(result, name)
+		if !strings.HasPrefix(name, iamv1.ScopeGroupPrefix) {
+			result = append(result, name)
+		}
 	}
 	sort.Strings(result)
 	return result
