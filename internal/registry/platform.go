@@ -484,7 +484,7 @@ func (r *PlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// The TLS mode chooses the issuer of the certificates.
 			return watchedSetting(obj) || obj.GetName() == tlsModeSetting
 		}))).
-		// A change by hand is applied over, and a roll is seen at once.
+		// A changed field is applied over, and a roll is seen at once.
 		Watches(&appsv1.Deployment{}, toAddon, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetNamespace() == Namespace }))).
 		Watches(&corev1.Node{}, toAddon, builder.WithPredicates(release.NodeAddressesChanged())).
 		// An upgrade that ends lets the workloads change.

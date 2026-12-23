@@ -25,7 +25,9 @@ A project member cannot read this namespace.
 
 The manifests of the addon hold its ServiceAccount and its rights.
 The Bedrock operator renders everything that runs: the configuration, the Deployments, the Services, the PodDisruptionBudgets, the certificates, the routes and a NetworkPolicy.
-It applies them again every few minutes and after a change of a Deployment, so a change by hand does not stay.
+It applies them again every few minutes and after a change of a Deployment.
+A field that Bedrock sets and that someone changes by hand goes back to the value of Bedrock.
+A field that someone adds by hand stays.
 During a platform upgrade they stay as they are until the cluster runs the new release.
 Turning the addon off deletes them. The bucket, the keys and the namespace stay.
 A stopped operator leaves the registry running.
