@@ -409,8 +409,11 @@ a create request with a non-empty `scopes` list fails with
 with `kubectl` like any other bearer token:
 
 ```sh
-kubectl --token=brk_... --server=https://api.<platform.host>:6443 get pods
+kubectl --token=brk_... --server=https://api.<platform.host> get pods
 ```
+
+With a private CA, add `--certificate-authority=<file>`. The file is the
+answer of `https://api.<platform.host>/ca.crt`.
 
 Set `spec.disabled: true` on a `User` to disable it. This refuses new
 logins, refresh-token requests, userinfo requests and new API tokens,
@@ -421,10 +424,11 @@ carries its own signature and expiry. kube-apiserver checks only that
 signature and expiry. It never reads the `User` object to check
 `disabled`. The same holds for a user removed from a group.
 
-kube-apiserver checks a token only when a request starts. A watch, a
-`kubectl exec`, a port forward or a log stream that is already open
-goes on until it ends. The [proxy](proxy.md#open-connections) does close
-such connections that go through it.
+kube-apiserver checks a token only when a request starts. The
+[proxy](proxy.md#open-connections), through which `kubectl` goes, closes
+an open `kubectl exec`, port forward or log stream when the user loses
+the right, and ends each watch after 5 minutes. A connection that goes to
+the API server directly stays open until it ends.
 
 A password change on the account page revokes all of the user's API
 tokens, their other sessions and those sessions' refresh tokens. The browser
@@ -454,9 +458,12 @@ This command writes a context named `bedrock` into the file of
 `--kubeconfig`, else into the first file of `$KUBECONFIG`, else into
 `~/.kube/config`. It makes this context the current one. Use
 `--write-kubeconfig=<path>` to write another file instead. The written
-user config runs
+cluster is
+`https://api.<platform.host>`, the [proxy](proxy.md#kubectl-and-scripts),
+with the CA of its certificate. The user config runs
 `kubectl-bedrock login --server <issuer> --exec-credential` for every
-`kubectl` call, plus `--ca-file <path>` when the login used one. This
+`kubectl` call, plus `--ca-file <path>` when the login used one.
+`kubectl` also hands the CA of the cluster to the plugin. This
 way, `kubectl` always uses a fresh access token, and nothing long-lived
 sits in the kubeconfig file itself. Parallel calls wait for each other,
 so they spend each refresh token once.
