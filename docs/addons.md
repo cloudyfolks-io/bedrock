@@ -297,7 +297,8 @@ kubectl patch addon cnpg --type merge -p '{"spec":{"enabled":true}}'
 ## Registry
 
 The addon `registry` installs CNCF Distribution with the Bedrock object store
-as its storage, a token service and an optional pull-through cache, in the
+as its storage, a gate that issues tokens and takes the writes, and an
+optional pull-through cache, in the
 namespace `bedrock-registry`. It serves the kinds `Registry` and
 `RegistryCredential`. The addon is off by default. The Setting
 `registry.enabled` sets the first state.

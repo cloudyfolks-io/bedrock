@@ -32,15 +32,15 @@ const (
 	PermissionPushPull = "pushPull"
 	PermissionManage   = "manage"
 
-	pathComponent = `[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*`
+	PathComponent = `[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*`
 	hostComponent = `[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?`
 )
 
 var (
 	ErrDenied    = errors.New("registry token request denied")
 	scopeType    = regexp.MustCompile(`^[a-z0-9]+(?:\([a-z0-9]+\))?$`)
-	scopeName    = regexp.MustCompile(`^(?:` + hostComponent + `(?:\.` + hostComponent + `)*(?::[0-9]+)?/)?` + pathComponent + `(?:/` + pathComponent + `)*$`)
-	localName    = regexp.MustCompile(`^` + pathComponent + `(?:/` + pathComponent + `)+$`)
+	scopeName    = regexp.MustCompile(`^(?:` + hostComponent + `(?:\.` + hostComponent + `)*(?::[0-9]+)?/)?` + PathComponent + `(?:/` + PathComponent + `)*$`)
+	localName    = regexp.MustCompile(`^` + PathComponent + `(?:/` + PathComponent + `)+$`)
 	scopeActions = regexp.MustCompile(`^(?:[a-z]+|\*)(?:,(?:[a-z]+|\*))*$`)
 )
 

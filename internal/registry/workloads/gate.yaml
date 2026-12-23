@@ -1,11 +1,11 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: registry-token
+  name: registry-gate
   namespace: bedrock-registry
 spec:
   selector:
-    app: registry-token
+    app: registry-gate
   ports:
     - name: http
       port: 8080
@@ -14,19 +14,21 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: registry-token
+  name: registry-gate
   namespace: bedrock-registry
 spec:
   replicas: 2
   selector:
     matchLabels:
-      app: registry-token
+      app: registry-gate
   template:
     metadata:
       labels:
-        app: registry-token
+        app: registry-gate
     spec:
-      serviceAccountName: registry-token
+      serviceAccountName: registry-gate
+      # A stopping gate waits this long for the uploads that run.
+      terminationGracePeriodSeconds: 620
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -43,15 +45,18 @@ spec:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
                   matchLabels:
-                    app: registry-token
+                    app: registry-gate
       containers:
-        - name: token
-          image: ghcr.io/cloudyfolks-io/bedrock:dev
+        - name: gate
+          image: ${BEDROCK_REGISTRY_GATE_IMAGE}
           args:
             - registry
-            - token-server
+            - gate
             - --listen=:8080
+            - --upstream=http://registry:5000
+            - --realm=https://${BEDROCK_REGISTRY_HOST}/token
             - --key-file=/keys/current
+            - --jwks=/trust/jwks.json
             - --service=bedrock-registry
             - --cache-service=bedrock-registry-cache
           ports:
@@ -83,6 +88,9 @@ spec:
             - name: keys
               mountPath: /keys
               readOnly: true
+            - name: trust
+              mountPath: /trust
+              readOnly: true
       volumes:
         - name: keys
           secret:
@@ -91,14 +99,17 @@ spec:
             items:
               - key: current
                 path: current
+        - name: trust
+          configMap:
+            name: registry-token-jwks
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: registry-token
+  name: registry-gate
   namespace: bedrock-registry
 spec:
   maxUnavailable: 1
   selector:
     matchLabels:
-      app: registry-token
+      app: registry-gate

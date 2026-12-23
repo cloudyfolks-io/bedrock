@@ -31,6 +31,8 @@ data:
     http:
       addr: :5000
       relativeurls: true
+      # An upload that runs when the Pod stops gets this long to end.
+      draintimeout: 60s
       debug:
         addr: :5001
         prometheus:
@@ -90,7 +92,7 @@ spec:
                     app: registry
       containers:
         - name: registry
-          image: docker.io/library/registry:3.1.5@sha256:4462e9291b968e7103f505f94c7613450e6939a5e74809470b3984353f116e8e
+          image: ${BEDROCK_REGISTRY_IMAGE}
           command: [registry]
           args: [serve, /etc/registry/config/config.yml]
           env:
@@ -121,10 +123,12 @@ spec:
               path: /debug/health
               port: debug
             periodSeconds: 10
+          # The NetworkPolicy admits few sources to the registry port, so the
+          # probe asks the debug port.
           livenessProbe:
             httpGet:
-              path: /
-              port: http
+              path: /metrics
+              port: debug
             initialDelaySeconds: 10
             periodSeconds: 10
           securityContext:

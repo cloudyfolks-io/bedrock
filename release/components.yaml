@@ -192,6 +192,9 @@ components:
     addon: true
     version: 3.1.5
     dirs: [manifests/addons/registry]
+    # The operator renders the workloads; the release carries their image.
+    extraImages:
+      - docker.io/library/registry:3.1.5@sha256:4462e9291b968e7103f505f94c7613450e6939a5e74809470b3984353f116e8e
   # The optional Build product. It has no manifests of its own: the component
   # carries the build images, and the operator starts the Build controllers
   # only when a release lists it. Delete this entry for a release without Build.

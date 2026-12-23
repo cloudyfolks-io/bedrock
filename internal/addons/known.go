@@ -32,7 +32,6 @@ type Definition struct {
 	Preflight      func(hosts []platformv1.Host) Verdict
 	Check          func(Facts) Verdict
 	Vars           func(values, settings map[string]string) (map[string]string, error)
-	Adjust         func(objects []*unstructured.Unstructured, settings map[string]string) ([]*unstructured.Unstructured, error)
 	// Required addons that also block maintenance roll one at a time.
 	Required bool
 	// BlocksMaintenance refuses host maintenance while a roll runs.

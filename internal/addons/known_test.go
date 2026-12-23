@@ -37,7 +37,7 @@ func TestKnownAddonsAreKataLokiClustersCNPGRegistryPerconaAndDescheduler(t *test
 		t.Errorf("descheduler %+v", descheduler)
 	}
 	registry := known[4]
-	if registry.EnabledSetting != "registry.enabled" || len(registry.Values) != 0 || registry.Check == nil || registry.Vars == nil || registry.Adjust == nil || registry.Preflight != nil {
+	if registry.EnabledSetting != "registry.enabled" || len(registry.Values) != 0 || registry.Check == nil || registry.Vars == nil || registry.Done == nil || registry.Preflight != nil {
 		t.Errorf("registry %+v", registry)
 	}
 	if _, ok := Lookup("descheduler"); !ok {

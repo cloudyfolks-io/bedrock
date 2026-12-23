@@ -18,9 +18,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -29,10 +31,12 @@ import (
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
+	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -48,14 +52,20 @@ const (
 
 var registryDeployments = []string{"registry", "registry-cache"}
 
-// PlatformReconciler makes what the add-on manifests mount but cannot hold:
-// the namespace, the token signing keys and their JWKS, the shared HTTP
-// secret, and the object store identity and bucket.
+// PlatformReconciler runs the registry: the namespace, the token signing keys
+// and their JWKS, the shared HTTP secret, the workloads, and the object store
+// identity and bucket. Turning the add-on off removes the workloads; the
+// keys, the bucket and the namespace stay.
 type PlatformReconciler struct {
 	Client   client.Client
 	S3       *s3.Client
 	Endpoint string
 	Random   io.Reader
+	// Release is the version of the embedded release. The workloads change
+	// only when the cluster runs it.
+	Release string
+	// Image is the Distribution image; GateImage is the image of Bedrock.
+	Image, GateImage string
 }
 
 func (r *PlatformReconciler) random() io.Reader {
@@ -90,12 +100,18 @@ func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctr
 	var addon platformv1.Addon
 	err := r.Client.Get(ctx, client.ObjectKey{Name: addons.Registry}, &addon)
 	if apierrors.IsNotFound(err) || (err == nil && !addon.Spec.Enabled) {
+		if err := r.remove(ctx); err != nil {
+			return ctrl.Result{}, err
+		}
+		if meta.FindStatusCondition(addon.Status.Conditions, ConditionRuntime) != nil {
+			r.report(ctx, addon, metav1.Condition{Type: ConditionRuntime, Status: metav1.ConditionFalse, Reason: "Disabled", Message: "the add-on is off", ObservedGeneration: addon.Generation})
+		}
 		return ctrl.Result{RequeueAfter: steadyRequeue}, nil
 	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	condition := metav1.Condition{Type: ConditionRuntime, Status: metav1.ConditionTrue, Reason: "Ready", Message: "the registry keys and its bucket exist", ObservedGeneration: addon.Generation}
+	condition := metav1.Condition{Type: ConditionRuntime, Status: metav1.ConditionTrue, Reason: "Ready", Message: "the registry runs, and its keys and bucket exist", ObservedGeneration: addon.Generation}
 	requeue := steadyRequeue
 	if reason, err := r.converge(ctx, addon); err != nil {
 		if reason == "" {
@@ -104,8 +120,13 @@ func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctr
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, reason, err.Error()
 		requeue = pendingRequeue
 	}
+	r.report(ctx, addon, condition)
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+func (r *PlatformReconciler) report(ctx context.Context, addon platformv1.Addon, condition metav1.Condition) {
 	live := meta.FindStatusCondition(addon.Status.Conditions, ConditionRuntime)
-	if live == nil || live.Status != condition.Status || live.Reason != condition.Reason || live.Message != condition.Message {
+	if live == nil || live.Status != condition.Status || live.Reason != condition.Reason || live.Message != condition.Message || live.ObservedGeneration != condition.ObservedGeneration {
 		conditions := []metav1.Condition{}
 		commonv1.SetCondition(&conditions, condition)
 		status := &platformv1.Addon{
@@ -117,7 +138,6 @@ func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctr
 			logf.FromContext(ctx).Error(err, "write the registry runtime condition")
 		}
 	}
-	return ctrl.Result{RequeueAfter: requeue}, nil
 }
 
 // converge returns a reason with an error that the administrator can fix or
@@ -146,8 +166,9 @@ func (r *PlatformReconciler) converge(ctx context.Context, addon platformv1.Addo
 	if waits != nil && !errors.Is(waits, errRotationWaits) {
 		return "", waits
 	}
-	if err := r.restartOnTrustChange(ctx, jwks); err != nil {
-		return "", err
+	pending, reason, err := r.ensureWorkloads(ctx, values, trustHash(jwks))
+	if err != nil {
+		return reason, err
 	}
 	if reason, err := r.ensureStore(ctx, bucket); err != nil {
 		return reason, err
@@ -155,7 +176,105 @@ func (r *PlatformReconciler) converge(ctx context.Context, addon platformv1.Addo
 	if waits != nil {
 		return "RotationPending", waits
 	}
+	if len(pending) > 0 {
+		return "RolloutPending", errors.New(strings.Join(pending, "; "))
+	}
 	return "", nil
+}
+
+func (r *PlatformReconciler) workloadInput(ctx context.Context, values map[string]string, jwksHash string) (workloadInput, platformv1.Cluster, error) {
+	in := workloadInput{Settings: values, Image: r.Image, GateImage: r.GateImage, JWKSHash: jwksHash, JoinCIDR: config.DefaultJoinCIDR}
+	var cluster platformv1.Cluster
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {
+		return in, cluster, err
+	}
+	if cluster.Spec.JoinCIDR != "" {
+		in.JoinCIDR = cluster.Spec.JoinCIDR
+	}
+	var nodes corev1.NodeList
+	if err := r.Client.List(ctx, &nodes); err != nil {
+		return in, cluster, err
+	}
+	in.HostSources = release.HostSources(nodes.Items)
+	return in, cluster, nil
+}
+
+// ensureWorkloads applies the workloads and returns what their roll still
+// waits for. During a platform upgrade they stay as they are.
+func (r *PlatformReconciler) ensureWorkloads(ctx context.Context, values map[string]string, jwksHash string) ([]string, string, error) {
+	in, cluster, err := r.workloadInput(ctx, values, jwksHash)
+	if err != nil {
+		return nil, "", err
+	}
+	desired, unwanted, err := renderWorkloads(in)
+	if err != nil {
+		return nil, "InvalidSettings", err
+	}
+	if release.Settled(cluster, r.Release) {
+		for _, object := range desired {
+			// The answer of the API server goes into the object that is applied.
+			if err := ssa.Apply(ctx, r.Client, object.DeepCopy(), fieldManager); err != nil {
+				reason := "ApplyFailed"
+				if meta.IsNoMatchError(err) {
+					reason = "MissingCRD"
+				}
+				return nil, reason, fmt.Errorf("apply %s %s: %w", object.GetKind(), object.GetName(), err)
+			}
+		}
+		if err := r.delete(ctx, unwanted); err != nil {
+			return nil, "", err
+		}
+	}
+	var pending []string
+	for _, object := range desired {
+		if object.GetKind() != "Deployment" {
+			continue
+		}
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(object.GroupVersionKind())
+		err := r.Client.Get(ctx, client.ObjectKeyFromObject(object), live)
+		if apierrors.IsNotFound(err) {
+			pending = append(pending, "Deployment "+object.GetName()+" does not exist yet")
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if readiness := release.DefaultGate(live); !readiness.Ready {
+			pending = append(pending, readiness.Message)
+		}
+	}
+	return pending, "", nil
+}
+
+func (r *PlatformReconciler) delete(ctx context.Context, objects []*unstructured.Unstructured) error {
+	for _, object := range objects {
+		stale := &unstructured.Unstructured{}
+		stale.SetGroupVersionKind(object.GroupVersionKind())
+		stale.SetNamespace(object.GetNamespace())
+		stale.SetName(object.GetName())
+		if err := r.Client.Delete(ctx, stale); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			return fmt.Errorf("delete %s %s: %w", object.GetKind(), object.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// remove deletes the workloads of an add-on that is off.
+func (r *PlatformReconciler) remove(ctx context.Context) error {
+	var namespace corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: Namespace}, &namespace); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	objects, err := templates()
+	if err != nil {
+		return err
+	}
+	policy, err := networkPolicy(workloadInput{})
+	if err != nil {
+		return err
+	}
+	return r.delete(ctx, append(objects, policy))
 }
 
 func (r *PlatformReconciler) ensureHTTPSecret(ctx context.Context) error {
@@ -316,34 +435,6 @@ func (r *PlatformReconciler) trustRolledOut(ctx context.Context, want string) (b
 	return true, nil
 }
 
-// restartOnTrustChange rolls the registries when the JWKS changes, because
-// Distribution reads the file only when it starts.
-func (r *PlatformReconciler) restartOnTrustChange(ctx context.Context, jwks []byte) error {
-	want := trustHash(jwks)
-	for _, name := range registryDeployments {
-		var deployment appsv1.Deployment
-		err := r.Client.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, &deployment)
-		if apierrors.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if deployment.Spec.Template.Annotations[AnnotationJWKS] == want {
-			continue
-		}
-		before := deployment.DeepCopy()
-		if deployment.Spec.Template.Annotations == nil {
-			deployment.Spec.Template.Annotations = map[string]string{}
-		}
-		deployment.Spec.Template.Annotations[AnnotationJWKS] = want
-		if err := r.Client.Patch(ctx, &deployment, client.MergeFrom(before), client.FieldOwner(fieldManager)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (r *PlatformReconciler) ensureStore(ctx context.Context, bucket string) (string, error) {
 	identity := platform.Identity{
 		Store:           objectstorage.Store(),
@@ -389,13 +480,43 @@ func (r *PlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	named := predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetName() == addons.Registry })
 	return ctrl.NewControllerManagedBy(mgr).Named("registry-platform").
 		For(&platformv1.Addon{}, builder.WithPredicates(named, predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
-		Watches(&platformv1.Setting{}, toAddon, builder.WithPredicates(predicate.NewPredicateFuncs(watchedSetting))).
+		Watches(&platformv1.Setting{}, toAddon, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+			// The TLS mode chooses the issuer of the certificates.
+			return watchedSetting(obj) || obj.GetName() == tlsModeSetting
+		}))).
+		// A changed field is applied over, and a roll is seen at once.
+		Watches(&appsv1.Deployment{}, toAddon, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetNamespace() == Namespace }))).
+		Watches(&corev1.Node{}, toAddon, builder.WithPredicates(release.NodeAddressesChanged())).
+		// An upgrade that ends lets the workloads change.
+		Watches(&platformv1.Cluster{}, toAddon, builder.WithPredicates(releaseChanged())).
 		Complete(r)
 }
 
+// releaseChanged passes a Cluster whose release starts or ends to be applied.
+func releaseChanged() predicate.Funcs {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		before, okBefore := e.ObjectOld.(*platformv1.Cluster)
+		after, okAfter := e.ObjectNew.(*platformv1.Cluster)
+		return okBefore && okAfter && (before.Status.Version != after.Status.Version || before.ReleaseBeingApplied() != after.ReleaseBeingApplied())
+	}}
+}
+
+// componentImage is the Distribution image that the release carries.
+func componentImage(bundle release.Bundle) string {
+	for _, component := range bundle.Spec.Components {
+		if component.Name == addons.Registry {
+			return component.Image
+		}
+	}
+	return ""
+}
+
 // SetupWithManager adds the controllers of the registry.
-func SetupWithManager(mgr ctrl.Manager) error {
-	runtime := &PlatformReconciler{Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: objectstorage.Endpoint}
+func SetupWithManager(mgr ctrl.Manager, bundle release.Bundle) error {
+	runtime := &PlatformReconciler{
+		Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: objectstorage.Endpoint,
+		Release: bundle.Spec.Version, Image: componentImage(bundle), GateImage: bundle.Spec.Image,
+	}
 	if err := runtime.SetupWithManager(mgr); err != nil {
 		return err
 	}
