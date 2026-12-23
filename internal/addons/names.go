@@ -10,6 +10,7 @@ const (
 	Registry                = "registry"
 	PerconaPS               = "percona-ps"
 	Descheduler             = "descheduler"
+	SAxess                  = "saxess"
 	ConditionPreflight      = "Preflight"
 	ConditionVersionCurrent = "VersionCurrent"
 	LabelKVM                = "bedrock.cloudyfolks.io/kvm"

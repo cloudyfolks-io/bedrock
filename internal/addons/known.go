@@ -32,6 +32,9 @@ type Definition struct {
 	Preflight      func(hosts []platformv1.Host) Verdict
 	Check          func(Facts) Verdict
 	Vars           func(values, settings map[string]string) (map[string]string, error)
+	// Adjust changes the rendered objects for what the variables of the
+	// manifests cannot say.
+	Adjust func(settings map[string]string, objects []*unstructured.Unstructured) []*unstructured.Unstructured
 	// Required addons that also block maintenance roll one at a time.
 	Required bool
 	// BlocksMaintenance refuses host maintenance while a roll runs.
@@ -45,7 +48,7 @@ type Definition struct {
 }
 
 func Known() []Definition {
-	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition()}
+	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition()}
 }
 
 func Lookup(name string) (Definition, bool) {

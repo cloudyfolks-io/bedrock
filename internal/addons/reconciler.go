@@ -281,6 +281,9 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, 
 	if err != nil {
 		return outcome{ready: notReady("RenderFailed", err.Error())}
 	}
+	if def.Adjust != nil {
+		rendered = def.Adjust(input.settings, rendered)
+	}
 	previous, err := readInventory(ctx, r.Client, def.Name)
 	if err != nil {
 		return outcome{ready: notReady("ApplyFailed", "inventory: "+err.Error())}
