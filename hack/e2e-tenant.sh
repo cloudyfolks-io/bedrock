@@ -189,6 +189,10 @@ trap dump EXIT
 test -f "$admin_password_file"
 test -x "$test_bin"
 command -v jq >/dev/null
+command -v "${CRANE:-crane}" >/dev/null || {
+  echo "crane is required: set CRANE" >&2
+  exit 1
+}
 mkdir -p "$TOKEN_DIR"
 
 vip=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.api.vip}')
