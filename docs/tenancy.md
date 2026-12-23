@@ -187,7 +187,7 @@ Identities whose name does not start with `bedrock:` are not refused. So the con
 
 The controllers read the label of the namespace. They do not write the spec of an object, so a resume brings back what ran before. A change that an administrator makes to a spec during the suspension stays, and takes effect on the resume.
 
-A resume starts a VM or a Container that the suspension stopped, also one with a condition such as `InvalidSpec` or a missing SSH key. A VM that a restore holds starts when the restore releases it. A VM, a Container or a Build that waits for its deletion because of a finalizer is stopped too, and the keys of such a BucketUser are blocked.
+A resume starts a VM, a Container or a [Database](database.md#stop-a-database) that the suspension stopped, also one with a condition such as `InvalidSpec` or a missing SSH key. A VM that a restore holds starts when the restore releases it. A VM, a Container, a Build or a Database that waits for its deletion because of a finalizer is stopped too, and the keys of such a BucketUser are blocked.
 
 | In the project | While suspended |
 |---|---|
@@ -196,11 +196,12 @@ A resume starts a VM or a Container that the suspension stopped, also one with a
 | KubernetesCluster | The worker VMs stop. The control plane runs. |
 | Build | A running Build fails and its Job is deleted. A new Build fails. A BuildConfig starts no Build by itself. |
 | BucketUser | The keys are blocked. |
+| Database | The gate and the proxy have no pod, and no backup starts. The engine stops, a MySQL engine only when that is [safe](database.md#stop-a-database). `spec.suspended` stays. |
 | Deployment without an owner | No replica. The annotation `bedrock.cloudyfolks.io/suspended-replicas` keeps the count. |
 | ReplicaSet or KubeVirt VirtualMachine without an owner | The same. A delete with the orphan policy leaves such objects. |
 | Pod without an owner | Deleted. It does not come back. |
 
-The `Ready` condition of a VirtualMachine, a Container, a KubernetesCluster, a Build and a BucketUser gives the reason `ProjectSuspended`. A stop that fails is tried again and shown on the object. For a bare workload it is the message of the condition `Suspended` of the Project.
+The `Ready` condition of a VirtualMachine, a Container, a KubernetesCluster, a Build, a BucketUser and a Database gives the reason `ProjectSuspended`. A stop that fails is tried again and shown on the object. For a bare workload it is the message of the condition `Suspended` of the Project.
 
 A user may not set or change the owner references of a pod or a deployment in a project, so a bare one cannot be hidden from the stop.
 
@@ -210,9 +211,8 @@ A start, restart or migration of a VM does not run while the VM is stopped. A st
 
 - Elastic IPs keep their addresses. Load balancers, gateways, DNS zones and networks stay.
 - Volumes, file shares, snapshots, images, buckets and backups stay. A file share has no access of its own: VMs and containers mount it, and they are stopped.
-- Backup schedules and [image refresh schedules](images.md) keep running.
+- Backup schedules and [image refresh schedules](images.md) keep running. The backup schedules of databases are the exception.
 - A bucket whose policy allows everyone still serves requests without a key.
-- [Databases](database.md) do not stop. Set `spec.suspended` on each `Database`.
 
 A workload that pulls from the hosted registry with a [robot secret](registry.md#suspended-projects) of a suspended project cannot pull. A Container pulls at each start of a pod. So a new pod of it, for example after a crash, a node drain or a reboot, does not start until the project is resumed.
 
