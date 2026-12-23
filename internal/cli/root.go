@@ -34,6 +34,7 @@ func Commands() map[string]Command {
 		"reset":             resetCommand,
 		"cert":              certCommand,
 		"relay":             relayCommand,
+		"saxess":            saxessAddonCommand,
 	}
 }
 
@@ -67,7 +68,10 @@ func isHelpFlag(arg string) bool {
 func printUsage(w io.Writer) {
 	names := make([]string, 0, len(Commands()))
 	for name := range Commands() {
-		names = append(names, name)
+		// The process of an add-on, not a command of a host.
+		if name != "saxess" {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 	fmt.Fprintln(w, "usage: bedrock <command> [args]")
