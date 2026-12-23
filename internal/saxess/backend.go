@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -119,7 +120,8 @@ func (b *Backend) withState(ctx context.Context, write bool, fn func(*State, tim
 }
 
 // prune removes expired transient state on writes. Durable ownership and
-// revocation records are retained so identifiers cannot be reassigned.
+// revocation records of the built-in are retained so identifiers cannot be
+// reassigned.
 func (s *State) prune(now time.Time) {
 	maps.DeleteFunc(s.Devices, func(_ string, d Device) bool {
 		if !s.abandoned(d, now) {
@@ -410,4 +412,11 @@ func credential() (string, error) {
 func validField(value string, max int) bool {
 	return value != "" && len(value) <= max && strings.TrimSpace(value) == value &&
 		strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+// validStored also limits what the value takes in the state: JSON writes some
+// characters, such as '<', with six bytes.
+func validStored(value string, max int) bool {
+	encoded, err := json.Marshal(value)
+	return err == nil && len(encoded) <= max+2 && validField(value, max)
 }

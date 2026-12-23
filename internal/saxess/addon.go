@@ -24,7 +24,11 @@ const (
 	// a second factor with sign-ins.
 	maxLiveChallenges   = 3
 	maxChallengesPerUse = 128
-	maxChallengeTTL     = 5 * time.Minute
+	// Also the approved and consumed ones, so that one subject, who approves on
+	// an own phone, stays far from the cap of the use.
+	maxChallengesPerSubject = 8
+	maxDevicesPerSubject    = 5
+	maxChallengeTTL         = 5 * time.Minute
 )
 
 var (
@@ -39,10 +43,10 @@ var (
 // Enrol starts the enrolment of a device for the subject. It forgets older
 // subjects of the user name: they belong to Credentials that are gone.
 func (b *Backend) Enrol(ctx context.Context, subject, username, email string) (EnrollmentInvite, error) {
-	if !validField(subject, 128) || !validField(username, 254) {
+	if !validField(subject, 128) || !validStored(username, 254) {
 		return EnrollmentInvite{}, ErrEnrollmentRejected
 	}
-	if address, err := mail.ParseAddress(email); err != nil || address.Address != email || !validField(email, 254) {
+	if address, err := mail.ParseAddress(email); err != nil || address.Address != email || !validStored(email, 254) {
 		return EnrollmentInvite{}, ErrEmailRequired
 	}
 	token, err := credential()
@@ -63,12 +67,22 @@ func (b *Backend) Enrol(ctx context.Context, subject, username, email string) (E
 		}
 		var maxUserID int64
 		for id, other := range s.Operators {
-			if id != subject && strings.EqualFold(other.Email, email) && s.holdsAddress(id) {
+			if id != subject && strings.EqualFold(other.Email, email) && s.inUse(id) {
 				return ErrEmailTaken
 			}
 			maxUserID = max(maxUserID, other.UserID)
 		}
 		op, exists := s.Operators[subject]
+		// Subjects without a device, such as of a user who is gone, give up
+		// their places only when they are needed: until then the add-on still
+		// knows them.
+		if !exists && len(s.Operators) >= 128 {
+			for id := range s.Operators {
+				if !s.inUse(id) {
+					s.forget(id)
+				}
+			}
+		}
 		maps.DeleteFunc(s.Invites, func(_ string, i StoredInvite) bool { return i.OperatorID == subject })
 		if (!exists && len(s.Operators) >= 128) || len(s.Invites) >= 128 || maxUserID >= (1<<53)-1 {
 			return ErrStateFull
@@ -94,16 +108,16 @@ func (b *Backend) Enrol(ctx context.Context, subject, username, email string) (E
 	return invite, nil
 }
 
-// A subject without an open invite and with revoked devices only gives up its
-// email address, so that revoking frees it for another user.
-func (s *State) holdsAddress(operatorID string) bool {
+// A subject without an open invite and without a device gives up its email
+// address, so that revoking frees it for another user.
+func (s *State) inUse(operatorID string) bool {
 	for _, invite := range s.Invites {
 		if invite.OperatorID == operatorID {
 			return true
 		}
 	}
 	for _, device := range s.Devices {
-		if device.OperatorID == operatorID && !device.Revoked {
+		if device.OperatorID == operatorID {
 			return true
 		}
 	}
@@ -171,7 +185,7 @@ func (b *Backend) StartFactorChallenge(ctx context.Context, id string, request f
 	var expiresAt time.Time
 	err = b.update(ctx, func(s *State, now time.Time) error {
 		s.prune(now)
-		live, total := 0, 0
+		live, held, total := 0, 0, 0
 		for _, c := range s.Challenges {
 			if c.BrowserTransactionID == id {
 				if c.OperatorID != request.Subject || c.Use != request.Use || c.Code != request.Code || !c.RequestedExpiry.Equal(requested) {
@@ -182,8 +196,11 @@ func (b *Backend) StartFactorChallenge(ctx context.Context, id string, request f
 			}
 			if c.Use == request.Use {
 				total++
-				if c.OperatorID == request.Subject && c.State == ChallengePending {
-					live++
+				if c.OperatorID == request.Subject {
+					held++
+					if c.State == ChallengePending {
+						live++
+					}
 				}
 			}
 		}
@@ -197,7 +214,7 @@ func (b *Backend) StartFactorChallenge(ctx context.Context, id string, request f
 		if !now.Before(expiresAt) {
 			return ErrInvalidChallenge
 		}
-		if live >= maxLiveChallenges || total >= maxChallengesPerUse {
+		if live >= maxLiveChallenges || held >= maxChallengesPerSubject || total >= maxChallengesPerUse {
 			return ErrChallengeBusy
 		}
 		if s.Challenges == nil {
@@ -272,10 +289,7 @@ func (b *Backend) Devices(ctx context.Context) ([]EnrolledDevice, error) {
 				continue
 			}
 			status := "pending"
-			switch {
-			case d.Revoked:
-				status = "revoked"
-			case d.Approved:
+			if d.Approved {
 				status = "approved"
 			}
 			devices = append(devices, EnrolledDevice{

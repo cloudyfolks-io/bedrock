@@ -192,8 +192,8 @@ func TestSAxessAddonServesAndIsAdministered(t *testing.T) {
 	}
 	admin(1, "revoke", "43")
 	admin(0, "revoke", "42")
-	if got := row(); got[3] != "revoked" {
-		t.Fatalf("devices after the revocation: %v", got)
+	if got := admin(0, "devices"); strings.Contains(got, "0xcard") {
+		t.Fatalf("devices after the revocation: %s", got)
 	}
 
 	stop()

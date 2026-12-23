@@ -234,8 +234,8 @@ func (a *addon) mobileCall(path, token, body string) (*http.Response, []byte) {
 	return response, data
 }
 
-// register redeems what the account page shows with the card.
-func (a *addon) register(email, fingerprint string, shown factor.Enrolment) phone {
+// redeem redeems what the account page shows with the card.
+func (a *addon) redeem(fingerprint string, shown factor.Enrolment) (*http.Response, []byte) {
 	a.t.Helper()
 	values := map[string]string{}
 	for _, value := range shown.Display.Values {
@@ -245,7 +245,12 @@ func (a *addon) register(email, fingerprint string, shown factor.Enrolment) phon
 		"invite_token": values["Invite payload"], "public_key": cardAddress, "signed_msg": signWithCard(values["Invite payload"]),
 		"device_type": "android", "fingerprint": fingerprint,
 	})
-	response, data := a.mobileCall("/api/employees/devices/register", values["Invite token"], string(body))
+	return a.mobileCall("/api/employees/devices/register", values["Invite token"], string(body))
+}
+
+func (a *addon) register(email, fingerprint string, shown factor.Enrolment) phone {
+	a.t.Helper()
+	response, data := a.redeem(fingerprint, shown)
 	var registered RegisteredDevice
 	if response.StatusCode != http.StatusOK || json.Unmarshal(data, &registered) != nil {
 		a.t.Fatalf("register: %d %s", response.StatusCode, data)
@@ -586,6 +591,160 @@ func TestAddonDropsUnapprovedDevicesAfterADay(t *testing.T) {
 	}
 	// The dropped phone can register again.
 	a.register("alice@example.com", "second-phone", a.enrol("subject-1", "alice", "alice@example.com"))
+}
+
+func (a *addon) view(view func(*State)) {
+	a.t.Helper()
+	if err := a.backend.store.View(context.Background(), func(s *State) error { view(s); return nil }); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func TestAddonKeepsOnePendingDeviceOfASubject(t *testing.T) {
+	ctx := context.Background()
+	a := startAddon(t)
+	approved := a.ready("subject-1", "alice")
+	var last phone
+	// The same phone again and then others: every enrolment replaces the last.
+	for _, fingerprint := range []string{"new", "new", "other", "third"} {
+		last = a.register("alice@example.com", fingerprint, a.enrol("subject-1", "alice", "alice@example.com"))
+	}
+	devices, err := a.backend.Devices(ctx)
+	if err != nil || len(devices) != 2 {
+		t.Fatalf("devices %+v, %v", devices, err)
+	}
+	a.view(func(s *State) {
+		if len(s.Tokens) != 2 || s.Devices[approved.device].Fingerprint == "" || s.Devices[last.device].Fingerprint == "" {
+			t.Errorf("state %+v", s)
+		}
+	})
+}
+
+func TestAddonLimitsTheDevicesOfASubject(t *testing.T) {
+	ctx := context.Background()
+	a := startAddon(t)
+	var first phone
+	for i := range maxDevicesPerSubject {
+		p := a.register("alice@example.com", strconv.Itoa(i), a.enrol("subject-1", "alice", "alice@example.com"))
+		if err := a.backend.ApproveDevice(ctx, "subject-1", p.device, cardAddress); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = p
+		}
+	}
+	shown := a.enrol("subject-1", "alice", "alice@example.com")
+	if response, _ := a.redeem("one-more", shown); response.StatusCode != http.StatusForbidden {
+		t.Fatalf("a device over the limit of the subject: %d", response.StatusCode)
+	}
+	a.ready("subject-2", "bob")
+	if err := a.backend.RevokeDevice(ctx, "subject-1", first.device); err != nil {
+		t.Fatal(err)
+	}
+	a.view(func(s *State) {
+		if _, ok := s.Devices[first.device]; ok {
+			t.Error("the revoked device is still in the state")
+		}
+	})
+	a.register("alice@example.com", "one-more", shown)
+}
+
+func TestAddonRefusesValuesThatGrowInTheState(t *testing.T) {
+	a := startAddon(t)
+	shown := a.enrol("subject-1", "alice", "alice@example.com")
+	if response, _ := a.redeem(strings.Repeat("<", 43), shown); response.StatusCode != http.StatusForbidden {
+		t.Fatalf("fingerprint over the limit in JSON: %d", response.StatusCode)
+	}
+	a.register("alice@example.com", strings.Repeat("x", 256), shown)
+	_, err := a.core.Enrol(context.Background(), "subject-2",
+		factor.EnrolmentRequest{Username: "bob", Email: strings.Repeat("&", 60) + "@example.com"})
+	if !errors.Is(err, factor.ErrEmailRequired) {
+		t.Fatalf("address over the limit in JSON: %v", err)
+	}
+}
+
+func TestAddonLimitsTheChallengesThatASubjectHolds(t *testing.T) {
+	ctx := context.Background()
+	a := startAddon(t)
+	p := a.ready("subject-1", "alice")
+	start := func(n int) error {
+		_, err := a.core.StartChallenge(ctx, challengeID(n), a.request(iamv1.FactorUseSignIn, "subject-1"))
+		return err
+	}
+	for i := range maxChallengesPerSubject {
+		if err := start(i); err != nil {
+			t.Fatal(err)
+		}
+		_, requests := p.requests()
+		for _, request := range requests {
+			if request.Status == "pending" && p.consent(request.AuthReqID, request.Notify.Data.SignPayload) != http.StatusOK {
+				t.Fatal("consent")
+			}
+		}
+		// Every other one is also consumed.
+		if i%2 == 0 {
+			a.challengeState(challengeID(i), "subject-1", factor.StateApproved)
+		}
+	}
+	if err := start(maxChallengesPerSubject); !errors.Is(err, factor.ErrBusy) {
+		t.Fatalf("over the limit of the subject: %v", err)
+	}
+	a.now = a.now.Add(3 * time.Minute)
+	if err := start(maxChallengesPerSubject + 1); err != nil {
+		t.Fatalf("after the expiry: %v", err)
+	}
+}
+
+func TestAddonEnrolsWhenSubjectsWithoutADeviceFillTheState(t *testing.T) {
+	ctx := context.Background()
+	a := startAddon(t)
+	a.ready("subject-1", "alice")
+	if err := a.backend.store.Update(ctx, func(s *State) error {
+		for i := len(s.Operators); i < 128; i++ {
+			name := "gone-" + strconv.Itoa(i)
+			s.Operators[name] = Operator{Username: name, Email: name + "@example.com", Active: true, UserID: int64(i + 1)}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a.subjectState("gone-1", factor.StatePending)
+	a.enrol("subject-2", "bob", "bob@example.com")
+	a.subjectState("gone-1", "")
+	a.subjectState("subject-1", factor.StateReady)
+	a.subjectState("subject-2", factor.StatePending)
+}
+
+// Every cap at once, with the longest values, still fits: nobody can leave the
+// others without room for a challenge or a consent.
+func TestAddonStateAtEveryCapFits(t *testing.T) {
+	text := func(n int) string { return strings.Repeat("x", n) }
+	at := time.Date(2026, 12, 23, 23, 59, 59, 999999999, time.UTC)
+	s := State{Operators: map[string]Operator{}, Invites: map[string]StoredInvite{}, Devices: map[string]Device{},
+		Tokens: map[string]string{}, Challenges: map[string]StoredChallenge{}, Audit: map[string]ApprovalAudit{}}
+	id := func(n int) string { return challengeID(n)[:36] }
+	device := func(n int) string { return strconv.Itoa(1<<52 + n) }
+	for i := range 128 {
+		s.Operators[id(i)] = Operator{Email: text(254), Active: true, UserID: 1 << 52, Username: text(254)}
+		s.Invites[challengeID(i)] = StoredInvite{OperatorID: id(i), Payload: challengeID(i), ExpiresAt: at}
+	}
+	for i := range 256 {
+		s.Devices[device(i)] = Device{OperatorID: id(i % 128), PublicKey: cardAddress, DeviceType: "android",
+			Fingerprint: text(256), RegisteredAt: at, TokenDigest: challengeID(i), Approved: true}
+		s.Tokens[challengeID(i)] = device(i)
+		s.Audit[challengeID(i)] = ApprovalAudit{OperatorID: id(i % 128), DeviceID: device(i), ApprovedAt: at, Proof: "0x" + text(130)}
+	}
+	for i := range 2 * maxChallengesPerUse {
+		s.Challenges[challengeID(i)] = StoredChallenge{
+			Challenge: Challenge{Nonce: challengeID(i), OperatorID: id(i % 128), BrowserTransactionID: challengeID(i), State: ChallengeApproved, ExpiresAt: at},
+			CreatedAt: at, DeviceID: device(i), Use: iamv1.FactorUseSecondFactor, Code: text(16), RequestedExpiry: at,
+		}
+	}
+	encoded, err := json.Marshal(s)
+	if err != nil || len(encoded) > maxStateSize {
+		t.Fatalf("%d of %d bytes, %v", len(encoded), maxStateSize, err)
+	}
+	t.Logf("%d of %d bytes", len(encoded), maxStateSize)
 }
 
 func TestFactorAPIRefusesOtherCertificates(t *testing.T) {

@@ -98,7 +98,7 @@ func (b *Backend) CreateInvite(ctx context.Context, operatorID, email string, tt
 // exact pending device and key. The credential is valid until revoked.
 func (b *Backend) RegisterDevice(ctx context.Context, r DeviceRegistration) (RegisteredEnrollment, error) {
 	if len(r.InviteToken) != 64 || len(r.InvitePayload) != 64 ||
-		!validField(r.DeviceID, 128) || !validField(r.Fingerprint, 256) ||
+		!validField(r.DeviceID, 128) || !validStored(r.Fingerprint, 256) ||
 		(r.DeviceType != "android" && r.DeviceType != "ios") ||
 		!validField(r.PublicKey, 128) || !validField(r.Signature, 512) {
 		return RegisteredEnrollment{}, ErrEnrollmentRejected
@@ -128,6 +128,25 @@ func (b *Backend) RegisterDevice(ctx context.Context, r DeviceRegistration) (Reg
 		}
 		if _, exists := s.Devices[r.DeviceID]; exists {
 			return ErrRegistrationConflict
+		}
+		// A subject of the add-on can enrol as often as it likes, so it has one
+		// pending device, the newest, and few devices in all. A refusal below
+		// writes nothing.
+		if operator.Username != "" {
+			held := 0
+			for id, other := range s.Devices {
+				switch {
+				case other.OperatorID != invite.OperatorID:
+				case other.Approved:
+					held++
+				default:
+					delete(s.Tokens, other.TokenDigest)
+					delete(s.Devices, id)
+				}
+			}
+			if held >= maxDevicesPerSubject {
+				return ErrEnrollmentRejected
+			}
 		}
 		for _, other := range s.Devices {
 			if !other.Revoked && other.Fingerprint == r.Fingerprint {
@@ -188,7 +207,8 @@ func (b *Backend) ApproveDevice(ctx context.Context, operatorID, deviceID, publi
 }
 
 // RevokeDevice permanently invalidates the device credential and any unused
-// browser approvals made with it. Retain ownership to prevent reassignment.
+// browser approvals made with it. The built-in retains ownership to prevent
+// reassignment; the add-on deletes the device, whose id it chose at random.
 func (b *Backend) RevokeDevice(ctx context.Context, operatorID, deviceID string) error {
 	return b.update(ctx, func(s *State, now time.Time) error {
 		d, ok := s.Devices[deviceID]
@@ -197,6 +217,10 @@ func (b *Backend) RevokeDevice(ctx context.Context, operatorID, deviceID string)
 		}
 		s.prune(now)
 		delete(s.Tokens, d.TokenDigest)
+		if s.Operators[operatorID].Username != "" {
+			delete(s.Devices, deviceID)
+			return nil
+		}
 		d.Revoked, d.TokenDigest = true, ""
 		s.Devices[deviceID] = d
 		return nil
