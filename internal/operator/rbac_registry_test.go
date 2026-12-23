@@ -25,7 +25,6 @@ func TestOperatorRoleCoversTheRegistry(t *testing.T) {
 	var allowed [][3]string
 	for _, verb := range []string{"create", "delete", "get", "list", "patch", "update", "watch"} {
 		allowed = append(allowed,
-			[3]string{"traefik.io", "middlewares", verb},
 			[3]string{"traefik.io", "ingressroutes", verb},
 			[3]string{"cert-manager.io", "certificates", verb},
 			[3]string{"registry.cloudyfolks.io", "registries", verb},
@@ -34,6 +33,7 @@ func TestOperatorRoleCoversTheRegistry(t *testing.T) {
 	}
 	allowed = append(allowed,
 		[3]string{"", "secrets", "get"},
+		[3]string{"", "secrets", "delete"},
 		[3]string{"", "secrets", "create"},
 		[3]string{"", "secrets", "patch"},
 		[3]string{"", "namespaces", "get"},

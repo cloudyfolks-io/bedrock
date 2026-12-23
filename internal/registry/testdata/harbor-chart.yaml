@@ -1,7 +1,0 @@
-components:
-  - name: registry
-    addon: true
-    chart: charts/harbor
-    namespace: bedrock-registry
-    values: release/values/registry.yaml
-    noHooks: true

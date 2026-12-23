@@ -81,6 +81,10 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes client: %w", err)
 	}
+	checks, err := accessChecks(cfg.RestConfig, scheme)
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes client: %w", err)
+	}
 	upstream, err := NewUpstream(cfg.RestConfig)
 	if err != nil {
 		return nil, err
@@ -112,7 +116,7 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 		return nil, err
 	}
 	parts := serverParts{
-		ctx: ctx, cfg: cfg, host: host, upstream: upstream, privileged: privileged, resolver: resolver,
+		ctx: ctx, cfg: cfg, host: host, upstream: upstream, privileged: privileged, checks: checks, resolver: resolver,
 		start: start, callback: callback, logout: logout,
 	}
 	routes := Routes{Console: parts.console(), API: parts.api(), Health: health(privileged)}
@@ -125,6 +129,7 @@ type serverParts struct {
 	host       func(context.Context) (string, error)
 	upstream   *Upstream
 	privileged client.Client
+	checks     client.Client
 	resolver   *Resolver
 	start      http.Handler
 	callback   http.Handler
@@ -136,7 +141,7 @@ func (p serverParts) cookieChain(next http.Handler) http.Handler {
 }
 
 func (p serverParts) kubernetes(passThrough http.Handler) http.Handler {
-	return SubresourceRouter(p.cfg.Subresources, p.upstream, p.privileged, passThrough)
+	return SubresourceRouter(p.cfg.Subresources, p.upstream, p.privileged, p.checks, passThrough)
 }
 
 func (p serverParts) console() http.Handler {

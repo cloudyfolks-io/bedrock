@@ -62,14 +62,16 @@ func defaultNetworkOf(tenant string, networks []networkv1.Network) *networkv1.Ne
 	return &networks[index]
 }
 
-func OwnerRole(tenant iamv1.Tenant, projectNames, networkNames []string) rbacv1.ClusterRole {
+func OwnerRole(tenant iamv1.Tenant, projectNames, networkNames, roleNames []string) rbacv1.ClusterRole {
 	rules := []rbacv1.PolicyRule{
 		{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"tenants"}, ResourceNames: []string{tenant.Name}, Verbs: []string{"get", "list", "watch", ManageVerb}},
 		{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"projects"}, Verbs: []string{"create", "update", "patch", "delete"}},
 		{APIGroups: []string{networkv1.GroupVersion.Group}, Resources: []string{"networks"}, Verbs: []string{"create", "update", "patch", "delete"}},
+		{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{"roles"}, Verbs: []string{"create", "update", "patch", "delete"}},
 	}
 	rules = append(rules, readNamed("projects", projectNames)...)
 	rules = append(rules, readNamed("networks", networkNames)...)
+	rules = append(rules, readNamed("roles", roleNames)...)
 	return rbacv1.ClusterRole{
 		TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "ClusterRole"},
 		ObjectMeta: metav1.ObjectMeta{Name: iamv1.TenantOwnerClusterRole(tenant.Name), Labels: TenantObjectLabels(tenant)},

@@ -25,8 +25,11 @@ const (
 
 	CloseSessionEnded = 4401
 	CloseProtocol     = 4400
-	CloseOverloaded   = 1013
-	CloseGoingAway    = 1001
+	// CloseAccessEnded ends a WebSocket of a Kubernetes path whose caller lost
+	// the right to it.
+	CloseAccessEnded = 4403
+	CloseOverloaded  = 1013
+	CloseGoingAway   = 1001
 )
 
 var (

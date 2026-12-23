@@ -231,7 +231,7 @@ func TestProxyBaseRoleHoldsNoAuthnKindsAndNoBroadWrites(t *testing.T) {
 		t.Error("the base role needs projects list and settings get for the proxy itself")
 	}
 	local := rulesOf(findObject(t, objects, "Role", "bedrock-proxy"))
-	for _, plural := range []string{"sessions", "users"} {
+	for _, plural := range []string{"apitokens", "sessions", "users"} {
 		if !allows(local, groupOf(plural), plural, "get") || allows(local, groupOf(plural), plural, "list") {
 			t.Errorf("Role bedrock-proxy must allow only get on %s", plural)
 		}

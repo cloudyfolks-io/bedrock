@@ -17,6 +17,12 @@ type Value struct {
 	Validate func(string) error
 }
 
+type Facts struct {
+	Settings         map[string]string
+	EnabledAddons    map[string]bool
+	CertManagerReady bool
+}
+
 type Definition struct {
 	Name           string
 	EnabledSetting string
@@ -28,7 +34,7 @@ type Definition struct {
 }
 
 func Known() []Definition {
-	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), registryNativeDefinition()}
+	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition()}
 }
 
 func Lookup(name string) (Definition, bool) {

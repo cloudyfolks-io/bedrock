@@ -9,8 +9,6 @@ import (
 func registryRules() []rbacv1.PolicyRule {
 	read := []string{"get", "list", "watch"}
 	return []rbacv1.PolicyRule{
-		{APIGroups: []string{"cert-manager.io"}, Resources: []string{"certificates"}, Verbs: standardVerbs()},
-		{APIGroups: []string{"traefik.io"}, Resources: []string{"ingressroutes", "middlewares"}, Verbs: standardVerbs()},
 		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"create", "get", "patch"}},
 		{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"create", "get", "patch"}},
 		{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: read},

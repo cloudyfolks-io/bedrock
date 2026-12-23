@@ -17,7 +17,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/tenancy"
@@ -48,7 +47,7 @@ func TestProjectNetworksUseTheCallersRealKubernetesPermissions(t *testing.T) {
 		&rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{Name: projectRole.Name, Namespace: project.Status.Namespace},
 			Rules: []rbacv1.PolicyRule{
-				{APIGroups: []string{computev1.GroupVersion.Group}, Resources: []string{"virtualmachines"}, Verbs: []string{"list"}},
+				{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"list"}},
 				{APIGroups: []string{networkv1.GroupVersion.Group}, Resources: []string{"networks"}, Verbs: []string{"get"}, ResourceNames: []string{"network-home-hidden"}},
 			},
 		},

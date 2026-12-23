@@ -53,7 +53,7 @@ func ownershipWorld(t *testing.T) (admin, alice client.Client) {
 	admin, cfg := startEnv(t)
 	acme, other := tenantWith("acme", "10.100.0.0/16"), tenantWith("other", "10.200.0.0/16")
 	mustCreate(t, admin, acme, other)
-	role, binding := OwnerRole(*acme, []string{"web"}, []string{"acme"}), OwnerBinding(*acme)
+	role, binding := OwnerRole(*acme, []string{"web"}, []string{"acme"}, nil), OwnerBinding(*acme)
 	mustCreate(t, admin, &role, &binding, projectFor("rival", "other"), networkFor("other", "other"))
 	applyFile(t, admin, manifestPath("86-tenancy", "20-ownership-policy.yaml"))
 	alice = actingAs(t, cfg, "bedrock:alice")

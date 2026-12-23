@@ -234,3 +234,15 @@ rules:
   - apiGroups: [compute.cloudyfolks.io]
     resources: [kubernetesclusters]
     verbs: [create, delete, deletecollection, get, list, patch, update, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: bedrock-project-member
+  labels:
+    bedrock.cloudyfolks.io/kind: ClusterRole
+    bedrock.cloudyfolks.io/name: bedrock-project-member
+rules:
+  - apiGroups: [""]
+    resources: [resourcequotas]
+    verbs: [get, list, watch]

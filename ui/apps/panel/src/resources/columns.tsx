@@ -301,14 +301,13 @@ const registryQuota: ColumnDef = {
   label: L.quota,
   render: (object, { locale }) => {
     const value = valueAt(object, "spec.quotaGB");
-    if (typeof value !== "number") return <Trans id="registry.quota.default">Platform default</Trans>;
-    if (value === 0) return <Trans id="registry.quota.unlimited">Unlimited</Trans>;
+    if (typeof value !== "number") return <Trans id="registry.quota.unlimited">Unlimited</Trans>;
     const size = formatNumber(value, locale);
     return <Trans id="registry.quota.gib">{size} GiB</Trans>;
   },
   sortValue: (object) => {
     const value = valueAt(object, "spec.quotaGB");
-    return typeof value !== "number" ? -1 : value === 0 ? Number.POSITIVE_INFINITY : value;
+    return typeof value !== "number" ? Number.POSITIVE_INFINITY : value;
   },
 };
 

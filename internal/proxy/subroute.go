@@ -59,8 +59,9 @@ type identityCache struct {
 	entries map[string]identityEntry
 }
 
-func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client, next http.Handler) http.Handler {
+func SubresourceRouter(subs *Subresources, u *Upstream, privileged, checks client.Client, next http.Handler) http.Handler {
 	identities := &identityCache{entries: map[string]identityEntry{}}
+	next = guardStreams(u, checks, identities, next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target, found := parseSubresourcePath(r.URL.Path, r.URL.RawPath)
 		if !found || r.Method == http.MethodHead || r.Method == http.MethodOptions {
@@ -109,14 +110,14 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 			return
 		}
 		noteUser(r.Context(), user.Name)
-		ctx := WithUser(r.Context(), user)
+		attributes := []any{"user", user.Name, "path", r.URL.Path}
 		if target.subresource == portForwardSubresource {
-			var cancel context.CancelFunc
-			allowedStill := accessLeft(privileged, reviews, caller.Token, user, subresourceAttributes(target, r.Method))
-			ctx, cancel = whileAllowed(ctx, accessCheckEvery, allowedStill, forwardAttributes(user, target, r))
-			defer cancel()
+			attributes = forwardAttributes(user, target, r)
 		}
-		handler(ctx, privileged, target.key, w, r.WithContext(ctx))
+		check := accessLeft(checks, caller.Token, user, subresourceAttributes(target, r.Method))
+		w, r, stop := guard(w, r.WithContext(WithUser(r.Context(), user)), check, attributes)
+		defer stop()
+		handler(r.Context(), privileged, target.key, w, r)
 	})
 }
 
