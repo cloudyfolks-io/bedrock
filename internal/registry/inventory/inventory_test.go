@@ -1,0 +1,165 @@
+package inventory_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory/inventorytest"
+)
+
+const tree = inventory.Repositories + "acme/images/"
+
+func location(bucket *inventorytest.Bucket) inventory.Bucket {
+	return inventory.Bucket{S3: &s3.Client{}, Endpoint: bucket.URL, Region: "us-east-1", Name: inventorytest.Name}
+}
+
+func sum(bucket *inventorytest.Bucket, digests ...string) int64 {
+	var total int64
+	for _, digest := range digests {
+		total += bucket.Size(digest)
+	}
+	return total
+}
+
+func scan(t *testing.T, scanner *inventory.Scanner, bucket *inventorytest.Bucket) inventory.Inventory {
+	t.Helper()
+	found, err := scanner.Scan(t.Context(), location(bucket), tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestScanCountsEachLinkedBlobOnceAtItsRealSize(t *testing.T) {
+	bucket := inventorytest.New(t)
+	config := bucket.Blob("acme/images/app", "config")
+	shared := bucket.Blob("acme/images/app", "shared layer")
+	app := bucket.Image("acme/images/app", config, shared)
+	bucket.Tag("acme/images/app", "v1", app)
+	// The same layer in a second repository, and a push that never got a manifest.
+	bucket.Blob("acme/images/team/app", "shared layer")
+	other := bucket.Image("acme/images/team/app", bucket.Blob("acme/images/team/app", "config 2"), shared)
+	orphan := bucket.Blob("acme/images/app", "no manifest names this")
+	bucket.Put(tree+"app/_uploads/0b6c/data", strings.Repeat("u", 100))
+	// A neighbour, a seeded image and the cache are not of this Registry.
+	bucket.Image("acme/images-old/app", bucket.Blob("acme/images-old/app", "old"), shared)
+	bucket.Blob("seed/library/nginx", "seeded")
+	bucket.Put("cache/docker/registry/v2/repositories/acme/images/app/_layers/sha256/00/link", "cached")
+
+	found := scan(t, &inventory.Scanner{}, bucket)
+	want := sum(bucket, config, shared, app, other, inventorytest.Digest("config 2"), orphan)
+	if found.UsedBytes() != want {
+		t.Errorf("used %d, want %d", found.UsedBytes(), want)
+	}
+	var names []string
+	for _, repository := range found.Repositories {
+		names = append(names, repository.Name)
+	}
+	if !slices.Equal(names, []string{"app", "team/app"}) {
+		t.Fatalf("repositories %q", names)
+	}
+	tags := found.Repositories[0].Tags
+	if len(tags) != 1 || tags[0].Name != "v1" || tags[0].Digest != app || tags[0].SizeBytes != sum(bucket, app, config, shared) || tags[0].PushedAt.IsZero() {
+		t.Fatalf("tags %+v", tags)
+	}
+	if untagged := found.Repositories[1].Untagged; !slices.Equal(untagged, []string{other}) || len(found.Repositories[0].Untagged) != 0 {
+		t.Fatalf("untagged %q", untagged)
+	}
+}
+
+func TestScanCountsTheImagesOfAnIndexAsPartOfItsTag(t *testing.T) {
+	bucket := inventorytest.New(t)
+	const repository = "acme/images/app"
+	config := bucket.Blob(repository, "config")
+	amd := bucket.Image(repository, config, bucket.Blob(repository, "amd64"))
+	arm := bucket.Image(repository, config, bucket.Blob(repository, "arm64 is longer"))
+	index := bucket.Index(repository, amd, arm)
+	bucket.Tag(repository, "latest", index)
+	bucket.Tag(repository, "v1", index)
+	// A manifest names a blob that the repository does not hold.
+	foreign := bucket.Blob("globex/images/app", "not of this repository")
+	loose := bucket.Image(repository, config, foreign)
+	bucket.Tag(repository, "gone", inventorytest.Digest("a manifest that was deleted"))
+
+	found := scan(t, &inventory.Scanner{}, bucket)
+	if len(found.Repositories) != 1 {
+		t.Fatalf("repositories %+v", found.Repositories)
+	}
+	app := found.Repositories[0]
+	everything := sum(bucket, config, amd, arm, index, inventorytest.Digest("amd64"), inventorytest.Digest("arm64 is longer"))
+	if len(app.Tags) != 2 || app.Tags[0].SizeBytes != everything || app.Tags[1].SizeBytes != everything {
+		t.Fatalf("tags %+v, want %d bytes each", app.Tags, everything)
+	}
+	if !slices.Equal(app.Untagged, []string{loose}) {
+		t.Fatalf("untagged %q", app.Untagged)
+	}
+	if found.UsedBytes() != everything+sum(bucket, loose) {
+		t.Fatalf("used %d", found.UsedBytes())
+	}
+}
+
+func TestScanReadsAListingOfManyPagesAndKeepsWhatCannotChange(t *testing.T) {
+	bucket := inventorytest.New(t)
+	const repository = "acme/images/app"
+	var digests []string
+	for i := range 1100 {
+		digests = append(digests, bucket.Blob(repository, strings.Repeat("x", i+1)))
+	}
+	image := bucket.Image(repository, digests[0], digests[1:]...)
+	bucket.Tag(repository, "v1", image)
+	scanner := &inventory.Scanner{}
+	want := sum(bucket, digests...) + bucket.Size(image)
+	if found := scan(t, scanner, bucket); found.UsedBytes() != want {
+		t.Fatalf("used %d, want %d", found.UsedBytes(), want)
+	}
+	before := len(bucket.Calls())
+	if found := scan(t, scanner, bucket); found.UsedBytes() != want {
+		t.Fatalf("used %d on the second scan", found.UsedBytes())
+	}
+	// Two pages of the repository and the link of the tag.
+	if calls := bucket.Calls()[before:]; len(calls) > 4 {
+		t.Fatalf("the second scan made %d calls", len(calls))
+	}
+}
+
+func TestScanFailsWhenTheStoreDoesAndRefusesAPrefixOutsideTheRepositories(t *testing.T) {
+	bucket := inventorytest.New(t)
+	bucket.Image("acme/images/app", bucket.Blob("acme/images/app", "config"))
+	bucket.SetDown(true)
+	if _, err := (&inventory.Scanner{}).Scan(t.Context(), location(bucket), tree); !s3.IsUnavailable(err) {
+		t.Fatalf("error %v", err)
+	}
+	if _, err := location(bucket).HoldsImages(t.Context(), tree); !s3.IsUnavailable(err) {
+		t.Fatalf("error %v", err)
+	}
+	bucket.SetDown(false)
+	for _, prefix := range []string{"", "hosted/", inventory.Repositories, inventory.Repositories + "acme/images", "cache/docker/registry/v2/repositories/acme/images/"} {
+		if _, err := (&inventory.Scanner{}).Scan(t.Context(), location(bucket), prefix); err == nil {
+			t.Errorf("scanned %q", prefix)
+		}
+	}
+}
+
+func TestHoldsImagesAsksForManifests(t *testing.T) {
+	bucket := inventorytest.New(t)
+	holds := func() bool {
+		t.Helper()
+		found, err := location(bucket).HoldsImages(t.Context(), tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	config := bucket.Blob("acme/images/app", "config")
+	bucket.Image("acme/images-old/app", bucket.Blob("acme/images-old/app", "old"))
+	if holds() {
+		t.Fatal("blobs alone are no image")
+	}
+	bucket.Image("acme/images/app", config)
+	if !holds() {
+		t.Fatal("an image was not seen")
+	}
+}

@@ -2,6 +2,7 @@ package s3
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,11 +25,13 @@ const (
 	BucketAlreadyOwnedByYou = "BucketAlreadyOwnedByYou"
 	BucketNotEmpty          = "BucketNotEmpty"
 	NoSuchBucket            = "NoSuchBucket"
+	NoSuchKey               = "NoSuchKey"
 	NoSuchEntity            = "NoSuchEntity"
 	MalformedPolicyDocument = "MalformedPolicyDocument"
 	AccessDenied            = "AccessDenied"
 
 	requestTimeout   = 30 * time.Second
+	maxAnswer        = 1 << 20
 	versioningXMLFmt = `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>%s</Status></VersioningConfiguration>`
 )
 
@@ -56,6 +59,8 @@ type call struct {
 	headers                                            map[string]string
 	creds                                              Credentials
 	body                                               []byte
+	// limit is the most of an answer that is read; zero means maxAnswer.
+	limit int64
 }
 
 func (in call) target() string {
@@ -160,7 +165,7 @@ func (c *Client) do(ctx context.Context, in call) (answer, error) {
 		return answer{}, &UnavailableError{message: fmt.Sprintf("s3 %s %s: store unreachable", in.operation, in.target())}
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(response.Body, cmp.Or(in.limit, maxAnswer)))
 	if err != nil {
 		return answer{}, &UnavailableError{message: fmt.Sprintf("s3 %s %s: answer cannot be read", in.operation, in.target())}
 	}

@@ -1,0 +1,331 @@
+// Package inventory reads from the bucket what a part of the hosted registry
+// holds. It follows the storage layout of Distribution, which is no public
+// API: the integration test of the registry guards it.
+package inventory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+)
+
+const (
+	// Root is where the hosted Distribution keeps its data in the bucket,
+	// under the root directory of its configuration. The cache has another.
+	Root         = "hosted/docker/registry/v2/"
+	Repositories = Root + "repositories/"
+
+	// Distribution takes no larger manifest.
+	maxManifest = 4 << 20
+)
+
+// A digest goes into the key of an object, and a manifest is written by a
+// client, so nothing else passes.
+var digestForm = regexp.MustCompile(`^[a-z0-9]+:[a-f0-9]{32,128}$`)
+
+// Bucket is the bucket of the registry and the way to it.
+type Bucket struct {
+	S3               *s3.Client
+	Endpoint, Region string
+	Name             string
+	Credentials      s3.Credentials
+}
+
+// Tag is a tag and the image that it names.
+type Tag struct {
+	Name     string
+	Digest   string
+	PushedAt time.Time
+	// SizeBytes is the size of the manifest and of everything that it names.
+	SizeBytes int64
+}
+
+// Repository is a repository that holds a manifest.
+type Repository struct {
+	// Name is relative to the scanned prefix.
+	Name string
+	Tags []Tag
+	// Untagged are the manifests that no tag names, directly or in an index.
+	Untagged []string
+}
+
+// Inventory is what a prefix of the repositories holds.
+type Inventory struct {
+	Repositories []Repository
+	// Blobs has the real size of each digest that a repository links, the
+	// manifests included.
+	Blobs map[string]int64
+}
+
+// UsedBytes counts each blob once.
+func (i Inventory) UsedBytes() int64 {
+	var total int64
+	for _, size := range i.Blobs {
+		total += size
+	}
+	return total
+}
+
+// Scanner reads inventories. It keeps what cannot change: a digest has one
+// size and one content.
+type Scanner struct {
+	mu    sync.Mutex
+	sizes map[string]int64
+	named map[string][]string
+}
+
+type links struct {
+	layers, revisions map[string]bool
+	// tags has the object of the current link of each tag.
+	tags map[string]s3.Object
+}
+
+func (b Bucket) each(ctx context.Context, prefix string, visit func(s3.Object) bool) error {
+	token := ""
+	for {
+		page, err := b.S3.ListObjectsV2(ctx, b.Endpoint, b.Region, b.Credentials, b.Name, prefix, token)
+		if err != nil {
+			return err
+		}
+		for _, object := range page.Objects {
+			if !visit(object) {
+				return nil
+			}
+		}
+		if !page.Truncated || page.NextToken == "" {
+			return nil
+		}
+		token = page.NextToken
+	}
+}
+
+// get returns nil for an object that is gone.
+func (b Bucket) get(ctx context.Context, key string) ([]byte, error) {
+	body, err := b.S3.GetObject(ctx, b.Endpoint, b.Region, b.Credentials, b.Name, key, maxManifest)
+	if s3.IsCode(err, s3.NoSuchKey) {
+		return nil, nil
+	}
+	return body, err
+}
+
+// parse reads "<repository>/_layers/..." and "<repository>/_manifests/...".
+// A part of a repository name never starts with an underscore.
+func parse(relative string) (repository, kind, value string) {
+	at := strings.Index(relative, "/_")
+	if at <= 0 {
+		return "", "", ""
+	}
+	parts := strings.Split(relative[at+1:], "/")
+	switch {
+	case len(parts) == 4 && parts[0] == "_layers" && parts[3] == "link":
+		return relative[:at], "layer", parts[1] + ":" + parts[2]
+	case len(parts) == 5 && parts[0] == "_manifests" && parts[1] == "revisions" && parts[4] == "link":
+		return relative[:at], "revision", parts[2] + ":" + parts[3]
+	case len(parts) == 5 && parts[0] == "_manifests" && parts[1] == "tags" && parts[3] == "current" && parts[4] == "link":
+		return relative[:at], "tag", parts[2]
+	}
+	return "", "", ""
+}
+
+func inRepositories(prefix string) error {
+	if rest, ok := strings.CutPrefix(prefix, Repositories); !ok || len(rest) < 2 || !strings.HasSuffix(rest, "/") {
+		return fmt.Errorf("%q is no part of the repositories", prefix)
+	}
+	return nil
+}
+
+// HoldsImages says whether a repository under the prefix has a manifest.
+func (b Bucket) HoldsImages(ctx context.Context, prefix string) (bool, error) {
+	if err := inRepositories(prefix); err != nil {
+		return false, err
+	}
+	found := false
+	err := b.each(ctx, prefix, func(object s3.Object) bool {
+		_, kind, _ := parse(strings.TrimPrefix(object.Key, prefix))
+		found = kind == "revision"
+		return !found
+	})
+	return found, err
+}
+
+func blobKey(digest string) string {
+	algorithm, encoded, _ := strings.Cut(digest, ":")
+	return Root + "blobs/" + algorithm + "/" + encoded[:2] + "/" + encoded + "/data"
+}
+
+// size is zero for a blob that is gone, which is not kept: it can come again.
+func (s *Scanner) size(ctx context.Context, b Bucket, digest string) (int64, error) {
+	s.mu.Lock()
+	size, known := s.sizes[digest]
+	s.mu.Unlock()
+	if known {
+		return size, nil
+	}
+	key := blobKey(digest)
+	found := false
+	if err := b.each(ctx, key, func(object s3.Object) bool {
+		size, found = object.Size, object.Key == key
+		return !found
+	}); err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sizes == nil {
+		s.sizes = map[string]int64{}
+	}
+	s.sizes[digest] = size
+	return size, nil
+}
+
+// names are the digests that a manifest names. The sizes that it claims are
+// not read.
+func (s *Scanner) names(ctx context.Context, b Bucket, digest string) ([]string, error) {
+	s.mu.Lock()
+	named, known := s.named[digest]
+	s.mu.Unlock()
+	if known {
+		return named, nil
+	}
+	body, err := b.get(ctx, blobKey(digest))
+	if err != nil || body == nil {
+		return nil, err
+	}
+	type descriptor struct {
+		Digest string `json:"digest"`
+	}
+	var manifest struct {
+		Config    descriptor   `json:"config"`
+		Layers    []descriptor `json:"layers"`
+		Manifests []descriptor `json:"manifests"`
+	}
+	// What the registry took and is no JSON of this shape names nothing.
+	var broken *json.SyntaxError
+	var mistyped *json.UnmarshalTypeError
+	if err := json.Unmarshal(body, &manifest); err != nil && !errors.As(err, &broken) && !errors.As(err, &mistyped) {
+		return nil, err
+	}
+	for _, found := range slices.Concat([]descriptor{manifest.Config}, manifest.Layers, manifest.Manifests) {
+		if digestForm.MatchString(found.Digest) {
+			named = append(named, found.Digest)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.named == nil {
+		s.named = map[string][]string{}
+	}
+	s.named[digest] = named
+	return named, nil
+}
+
+// Scan reads what the prefix holds. The prefix is Repositories, at least one
+// path component and a slash.
+func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory, error) {
+	if err := inRepositories(prefix); err != nil {
+		return Inventory{}, err
+	}
+	found := map[string]*links{}
+	if err := b.each(ctx, prefix, func(object s3.Object) bool {
+		repository, kind, value := parse(strings.TrimPrefix(object.Key, prefix))
+		if kind == "" || (kind != "tag" && !digestForm.MatchString(value)) {
+			return true
+		}
+		held := found[repository]
+		if held == nil {
+			held = &links{layers: map[string]bool{}, revisions: map[string]bool{}, tags: map[string]s3.Object{}}
+			found[repository] = held
+		}
+		switch kind {
+		case "layer":
+			held.layers[value] = true
+		case "revision":
+			held.revisions[value] = true
+		case "tag":
+			held.tags[value] = object
+		}
+		return true
+	}); err != nil {
+		return Inventory{}, err
+	}
+	inventory := Inventory{Blobs: map[string]int64{}}
+	for _, name := range slices.Sorted(maps.Keys(found)) {
+		held := found[name]
+		for _, linked := range []map[string]bool{held.layers, held.revisions} {
+			for digest := range linked {
+				size, err := s.size(ctx, b, digest)
+				if err != nil {
+					return Inventory{}, err
+				}
+				inventory.Blobs[digest] = size
+			}
+		}
+		if len(held.revisions) == 0 {
+			continue
+		}
+		repository, err := s.repository(ctx, b, name, held, inventory.Blobs)
+		if err != nil {
+			return Inventory{}, err
+		}
+		inventory.Repositories = append(inventory.Repositories, repository)
+	}
+	return inventory, nil
+}
+
+func (s *Scanner) repository(ctx context.Context, b Bucket, name string, held *links, sizes map[string]int64) (Repository, error) {
+	repository := Repository{Name: name}
+	tagged := map[string]bool{}
+	for _, tag := range slices.Sorted(maps.Keys(held.tags)) {
+		object := held.tags[tag]
+		body, err := b.get(ctx, object.Key)
+		if err != nil {
+			return Repository{}, err
+		}
+		digest := strings.TrimSpace(string(body))
+		// A tag whose manifest is deleted names no image.
+		if !held.revisions[digest] {
+			continue
+		}
+		// What the image holds of this repository, each blob once.
+		image := map[string]bool{}
+		queue := []string{digest}
+		var total int64
+		for len(queue) > 0 {
+			next := queue[0]
+			queue = queue[1:]
+			if image[next] || !(held.layers[next] || held.revisions[next]) {
+				continue
+			}
+			image[next] = true
+			total += sizes[next]
+			if !held.revisions[next] {
+				continue
+			}
+			tagged[next] = true
+			named, err := s.names(ctx, b, next)
+			if err != nil {
+				return Repository{}, err
+			}
+			queue = append(queue, named...)
+		}
+		repository.Tags = append(repository.Tags, Tag{Name: tag, Digest: digest, PushedAt: object.Modified, SizeBytes: total})
+	}
+	for _, digest := range slices.Sorted(maps.Keys(held.revisions)) {
+		if !tagged[digest] {
+			repository.Untagged = append(repository.Untagged, digest)
+		}
+	}
+	return repository, nil
+}
