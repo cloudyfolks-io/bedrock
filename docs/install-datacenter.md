@@ -120,7 +120,10 @@ ports among others: 6443 (Kubernetes API), 9443 (k0s controller join), 2380
 (etcd peers), 10250 (kubelet), UDP 6081 (Geneve between hosts), 6641 and 6642
 (OVN databases), 3300 and 6789 (Ceph monitors), 6800 to 7300 (Ceph OSDs), and
 the live-migration ports of KubeVirt. Clients need only 443 and 80 on the VIP,
-for the panel, sign-in, the API and `kubectl`.
+for the panel, sign-in, the API and `kubectl`. A firewall
+in front of the cluster can keep 6443 away from users. A user who reaches 6443
+passes the [proxy](proxy.md#open-connections) by, and an open `exec` or
+`logs -f` there does not end when the user loses the right.
 
 ### Host names
 
