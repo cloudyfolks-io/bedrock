@@ -1,8 +1,9 @@
 package clusters
 
-import commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
-
-import "github.com/cloudyfolks-io/bedrock/internal/network"
+import (
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/network"
+)
 
 const (
 	ReasonNotInProject             = "NotInProject"
