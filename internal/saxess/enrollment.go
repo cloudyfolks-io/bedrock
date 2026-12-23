@@ -109,6 +109,15 @@ func (b *Backend) RegisterDevice(ctx context.Context, r DeviceRegistration) (Reg
 	}
 	result := RegisteredEnrollment{Token: token}
 	tokenDigest, inviteDigest := credentialDigest(token), credentialDigest(r.InviteToken)
+	// Anybody reaches this, so an unknown invite ends before the writes.
+	if err := b.withState(ctx, false, func(s *State, _ time.Time) error {
+		if _, ok := s.Invites[inviteDigest]; !ok {
+			return ErrEnrollmentRejected
+		}
+		return nil
+	}); err != nil {
+		return RegisteredEnrollment{}, err
+	}
 	err = b.update(ctx, func(s *State, now time.Time) error {
 		// An abandoned device must not keep its phone from registering again.
 		s.prune(now)
