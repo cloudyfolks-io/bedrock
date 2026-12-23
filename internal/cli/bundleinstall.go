@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"k8s.io/apimachinery/pkg/util/version"
 
@@ -229,33 +230,70 @@ func checkInstallable(ctx context.Context, contents release.BundleContents, deps
 	return checkK0sSkew(ctx, deps.Exec, spec.K0sVersion)
 }
 
-// checkAddons goes on when the API server does not answer: a controller that is
-// repaired has none, and the operator holds an add-on that has no way to go on.
+// checkAddons only warns when the add-ons cannot be moved to another version
+// any more: once the upgrade has started they wait for its end, and a newer
+// release may be what repairs it. A controller that is repaired has no API.
 func checkAddons(ctx context.Context, target platformv1.ReleaseSpec, imagesOnly bool, deps BundleInstallDeps, stdout io.Writer) error {
-	out, err := deps.Exec.Run(ctx, k0s.DefaultBinary, "kubectl", "--kubeconfig", filepath.Join(deps.Root, hostpaths.Rel(hostpaths.AdminKubeconfig(hostpaths.K0sDataDir))),
-		"--request-timeout=10s", "get", "addons.platform.cloudyfolks.io", "-o", "json")
-	var addons platformv1.AddonList
-	if err == nil {
-		err = json.Unmarshal([]byte(out), &addons)
+	installed, err := installedRelease(ctx, deps.Exec)
+	if err != nil {
+		return err
 	}
+	addons, started, err := readAddons(ctx, installed, deps)
 	if err != nil {
 		fmt.Fprintf(stdout, "warning: cannot read the add-ons, so nothing checks that %s has their versions: %v\n", target.Version, err)
 		return nil
 	}
-	err = release.CheckInstalledAddons(target, addons.Items)
-	if err != nil && imagesOnly {
+	err = release.CheckInstalledAddons(target, addons)
+	if err != nil && (imagesOnly || started) {
 		fmt.Fprintf(stdout, "warning: %v\n", err)
 		return nil
 	}
 	return err
 }
 
-func checkNotOlder(ctx context.Context, e host.Exec, bundle string) error {
+// readAddons also says whether an upgrade has started: a host or the cluster
+// is not at the release of this host.
+func readAddons(ctx context.Context, installed string, deps BundleInstallDeps) (addons []platformv1.Addon, started bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	get := func(kind string, list any) error {
+		out, err := deps.Exec.Run(ctx, k0s.DefaultBinary, "kubectl", "--kubeconfig", filepath.Join(deps.Root, hostpaths.Rel(hostpaths.AdminKubeconfig(hostpaths.K0sDataDir))),
+			"--request-timeout=10s", "get", kind+".platform.cloudyfolks.io", "-o", "json")
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal([]byte(out), list)
+	}
+	var (
+		found    platformv1.AddonList
+		hosts    platformv1.HostList
+		clusters platformv1.ClusterList
+	)
+	if err := errors.Join(get("addons", &found), get("hosts", &hosts), get("clusters", &clusters)); err != nil {
+		return nil, false, err
+	}
+	for _, host := range hosts.Items {
+		started = started || host.Status.AgentVersion != installed
+	}
+	for _, cluster := range clusters.Items {
+		started = started || cluster.Status.Version != installed
+	}
+	return found.Items, started, nil
+}
+
+func installedRelease(ctx context.Context, e host.Exec) (string, error) {
 	out, err := e.Run(ctx, host.DefaultAgentBinary, "version")
 	if err != nil {
-		return fmt.Errorf("cannot read the installed release: %w", err)
+		return "", fmt.Errorf("cannot read the installed release: %w", err)
 	}
-	installed := strings.TrimPrefix(strings.TrimSpace(out), "bedrock ")
+	return strings.TrimPrefix(strings.TrimSpace(out), "bedrock "), nil
+}
+
+func checkNotOlder(ctx context.Context, e host.Exec, bundle string) error {
+	installed, err := installedRelease(ctx, e)
+	if err != nil {
+		return err
+	}
 	if _, err := version.ParseSemantic(installed); err != nil {
 		return fmt.Errorf("cannot compare the installed release %q with %s: %w", installed, bundle, err)
 	}

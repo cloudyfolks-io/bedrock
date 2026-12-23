@@ -400,11 +400,20 @@ func TestBundleInstallArguments(t *testing.T) {
 
 const hostKubectl = "/usr/local/bin/k0s kubectl"
 
+func (h *installHost) answer(kind, items string) {
+	h.exec.Responses["/usr/local/bin/k0s kubectl --kubeconfig "+filepath.Join(h.root, "var/lib/k0s/pki/admin.conf")+" --request-timeout=10s get "+kind+".platform.cloudyfolks.io -o json"] = `{"items":[` + items + `]}`
+}
+
+// hostRunningRook is a host of a cluster at v0.1.0 before an upgrade.
 func hostRunningRook(t *testing.T, controller bool) *installHost {
 	h := newInstallHost(t, controller)
-	h.exec.ResponsePrefixes = map[string]string{hostKubectl: `{"items":[{"metadata":{"name":"rook-ceph"},"status":{"version":"1.20"}}]}`}
+	h.answer("addons", `{"metadata":{"name":"rook-ceph"},"status":{"version":"1.20"}}`)
+	h.answer("hosts", `{"status":{"agentVersion":"v0.1.0"}},{"status":{"agentVersion":"v0.1.0"}}`)
+	h.answer("clusters", `{"status":{"version":"v0.1.0"}}`)
 	return h
 }
+
+const rookRefused = "add-on rook-ceph runs version 1.20"
 
 func TestBundleInstallRefusesAReleaseWithoutAnInstalledAddonVersion(t *testing.T) {
 	fixture := defaultInstallBundle()
@@ -414,7 +423,7 @@ func TestBundleInstallRefusesAReleaseWithoutAnInstalledAddonVersion(t *testing.T
 	h := hostRunningRook(t, true)
 	before := h.files(t)
 	code, _, stderr := h.install(t, bundle, false)
-	if code == 0 || !strings.Contains(stderr, "add-on rook-ceph runs version 1.20") {
+	if code == 0 || !strings.Contains(stderr, rookRefused) {
 		t.Fatalf("exit %d stderr %q", code, stderr)
 	}
 	if after := h.files(t); fmt.Sprint(after) != fmt.Sprint(before) {
@@ -423,7 +432,7 @@ func TestBundleInstallRefusesAReleaseWithoutAnInstalledAddonVersion(t *testing.T
 
 	h = hostRunningRook(t, true)
 	code, stdout, stderr := h.install(t, bundle, true)
-	if code != 0 || !strings.Contains(stdout, "warning: add-on rook-ceph runs version 1.20") {
+	if code != 0 || !strings.Contains(stdout, "warning: "+rookRefused) {
 		t.Fatalf("--images-only: exit %d stdout %q stderr %q", code, stdout, stderr)
 	}
 
@@ -435,6 +444,31 @@ func TestBundleInstallRefusesAReleaseWithoutAnInstalledAddonVersion(t *testing.T
 		if strings.Contains(call, "kubectl") {
 			t.Fatalf("a worker has no kubeconfig: %s", call)
 		}
+	}
+}
+
+// The add-ons wait for the end of an upgrade, so nobody could follow a refusal.
+func TestBundleInstallOnlyWarnsAfterTheUpgradeHasStarted(t *testing.T) {
+	fixture := defaultInstallBundle()
+	fixture.rook = []string{"1.21"}
+	bundle := buildInstallBundle(t, fixture)
+	for name, start := range map[string]func(*installHost){
+		"another host is upgraded": func(h *installHost) {
+			h.answer("hosts", `{"status":{"agentVersion":"v0.1.0"}},{"status":{"agentVersion":"v0.2.0"}}`)
+		},
+		"this host runs a release that is not applied": func(h *installHost) {
+			h.answer("clusters", `{"status":{"version":"v0.0.9"}}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := hostRunningRook(t, true)
+			start(h)
+			code, stdout, stderr := h.install(t, bundle, false)
+			if code != 0 || !strings.Contains(stdout, "warning: "+rookRefused) {
+				t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+			}
+			assertInstalled(t, h, true)
+		})
 	}
 }
 

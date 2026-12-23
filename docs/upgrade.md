@@ -85,7 +85,7 @@ The new operator then applies every component group of the release ([below](#wha
 
 - Controllers before workers: a kubelet may not be newer than the API server.
 - k0s moves one minor version at a time. `bundle install` refuses a larger step.
-- An installed add-on needs a way to go on in the new release: its version, or one that it may move to. Each release has the newest add-on versions of the release before it, or versions that these may move to. So before the upgrade, set `spec.version` of an older add-on to the newest of its `status.availableVersions`, and wait until `status.version` shows it. The newest versions of a release also run on the k0s of the next one.
+- An installed add-on needs a way to go on in the new release: its version, or one that it may move to. Each release has the newest add-on versions of the release before it, or versions that these may move to, and those newest versions also run on the k0s of the next release. So before the upgrade, set `spec.version` of an older add-on to the newest of its `status.availableVersions` and wait until `status.version` shows it, until no newer one is left. When the new release has only a version that the add-on may move to, the add-on stays as it is after the upgrade until you set `spec.version` to that one.
 - Finish the upgrade of every host before the next one starts. Bedrock does not check this.
 - A host that joins during the upgrade uses the bundle and the `bedrock` binary of `status.release` of the Cluster, which is the old release until the new one is recorded. Upgrade it like the others. A controller that joins with the old release counts as not upgraded.
 
@@ -135,7 +135,7 @@ The command reads the bundle before it changes anything, and refuses:
 - an operating system that the release does not list;
 - a release older than the installed `bedrock`, or an installed version that it cannot compare;
 - a k0s more than one minor version newer than the k0s that runs. When k0s is stopped, it compares with the installed k0s binary;
-- on a controller, a release that has neither the version of an installed add-on nor one that this version may move to (see [Version rules](#version-rules)). With `--images-only` it only warns. It also only warns when the API server does not answer, because a controller that is repaired has none;
+- on a controller, a release that has neither the version of an installed add-on nor one that this version may move to (see [Version rules](#version-rules)). It only warns with `--images-only`, when it cannot read the add-ons from the API server, and when a host or the Cluster is already at another release: the add-ons then wait for the end of the upgrade and cannot be moved;
 - a bundle that lacks an image file that its `bundle.yaml` names;
 - a file system without room. It needs room to unpack the bundle in `/var/lib/bedrock`, for new images twice their size there and in `/var/lib/k0s`, and for the binaries in `/usr/local/bin`. 15% of each file system that it writes to must stay free, also when the images are already on the host;
 - a second run while the first one still runs.

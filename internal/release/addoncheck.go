@@ -38,7 +38,7 @@ func CheckInstalledAddons(spec platformv1.ReleaseSpec, addons []platformv1.Addon
 		case len(names) == 0:
 			refused = append(refused, fmt.Errorf("add-on %s runs version %s, and %s does not have it; turn it off first", addon.Name, current, spec.Version))
 		default:
-			refused = append(refused, fmt.Errorf("add-on %s runs version %s, and %s has only %s; move it with spec.version first", addon.Name, current, spec.Version, strings.Join(names, ", ")))
+			refused = append(refused, fmt.Errorf("add-on %s runs version %s, and %s has only %s; first move it with spec.version to one of these, or to one that may move to them", addon.Name, current, spec.Version, strings.Join(names, ", ")))
 		}
 	}
 	return errors.Join(refused...)
