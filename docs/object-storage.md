@@ -37,6 +37,8 @@ An empty list, or no list, gives access to every bucket of the project.
 The user sees a new bucket after Bedrock rebuilds its policy.
 The user loses a bucket when the bucket goes away.
 Set `suspended: true` to block the keys of the user. Set it to `false` to restore them.
+The keys of every user are also blocked while the project is [suspended](tenancy.md#suspend-a-tenant-or-a-project). The condition `Ready` then has the reason `ProjectSuspended`, or `BlockFailed` when the block cannot be written; the operator tries again.
+A bucket whose policy allows everyone still serves requests without a key.
 
 When the user is ready, `status.credentialsSecret` holds the name of a Secret.
 The name is `<user name>-s3`. The Secret is in the same namespace.

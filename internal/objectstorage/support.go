@@ -39,6 +39,7 @@ const (
 	reasonAdoptUserMissing  = "AdoptUserNotFound"
 	reasonUserClaimed       = "UserClaimed"
 	reasonPolicyFailed      = "PolicyFailed"
+	reasonBlockFailed       = "BlockFailed"
 
 	pendingRequeue = 10 * time.Second
 	storeRequeue   = 15 * time.Second

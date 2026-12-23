@@ -11,10 +11,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
@@ -39,6 +41,8 @@ type userState struct {
 	outcome
 	secret string
 	arn    string
+	// suspended is true when the project of a ready user is suspended.
+	suspended bool
 }
 
 func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -52,11 +56,44 @@ func (r *UserReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if err := r.ensureFinalizer(ctx, &user); err != nil {
 		return ctrl.Result{}, err
 	}
-	state, err := r.converge(ctx, &user)
+	suspended, err := r.projectSuspended(ctx, user.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	effective := user.DeepCopy()
+	if suspended {
+		effective.Spec.Suspended = true
+		// The block comes before every gate of the render.
+		if err := r.block(ctx, effective); err != nil {
+			return r.report(ctx, &user, userBlocked(reasonBlockFailed, "the keys of the suspended project cannot be blocked: "+err.Error(), pendingRequeue)), nil
+		}
+	}
+	state, err := r.converge(ctx, effective)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if suspended && state.ready() {
+		state.message, state.suspended = "the project is suspended", true
+	}
 	return r.report(ctx, &user, state), nil
+}
+
+func (r *UserReconciler) projectSuspended(ctx context.Context, namespace string) (bool, error) {
+	var ns corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: namespace}, &ns); err != nil {
+		return false, err
+	}
+	return commonv1.Suspended(&ns), nil
+}
+
+// block empties the operation mask of the RGW user that the BucketUser owns.
+func (r *UserReconciler) block(ctx context.Context, user *storagev1.BucketUser) error {
+	rook, found, err := getRook(ctx, r.Client, cephObjectStoreUserGVK, client.ObjectKey{Namespace: StoreNamespace, Name: rgwUserOf(user)})
+	if err != nil || !found || !ownsRookUser(rook, user) {
+		return err
+	}
+	patch := []byte(`{"spec":{"opMask":[]}}`)
+	return r.Client.Patch(ctx, rook, client.RawPatch(types.MergePatchType, patch), client.FieldOwner(storagev1.ObjectStorageFieldManager))
 }
 
 func (r *UserReconciler) ensureFinalizer(ctx context.Context, user *storagev1.BucketUser) error {
@@ -273,12 +310,28 @@ func (r *UserReconciler) report(ctx context.Context, user *storagev1.BucketUser,
 			latest.Status.CredentialsSecret = state.secret
 			latest.Status.ARN = state.arn
 		}
-		commonv1.SetCondition(&latest.Status.Conditions, condition(commonv1.ConditionReady, state.ready(), state.reason, state.message, latest.Generation))
+		ready := condition(commonv1.ConditionReady, state.ready(), state.reason, state.message, latest.Generation)
+		if state.suspended {
+			ready.Reason = commonv1.ReasonProjectSuspended
+		}
+		commonv1.SetCondition(&latest.Status.Conditions, ready)
 	})
 	if err != nil {
 		logf.FromContext(ctx).Info("status write failed", "error", err.Error())
 	}
 	return ctrl.Result{RequeueAfter: state.requeue}
+}
+
+func (r *UserReconciler) usersInNamespace(ctx context.Context, namespace client.Object) []reconcile.Request {
+	var users storagev1.BucketUserList
+	if err := r.Client.List(ctx, &users, client.InNamespace(namespace.GetName())); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(users.Items))
+	for _, user := range users.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&user)})
+	}
+	return requests
 }
 
 func (r *UserReconciler) usersOfBucket(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -297,5 +350,6 @@ func (r *UserReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("objectstorage-user").
 		For(&storagev1.BucketUser{}).
 		Watches(&storagev1.Bucket{}, handler.EnqueueRequestsFromMapFunc(r.usersOfBucket)).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.usersInNamespace), builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Complete(r)
 }
