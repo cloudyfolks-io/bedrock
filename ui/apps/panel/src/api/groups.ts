@@ -47,6 +47,7 @@ const groups: Record<string, string> = {
   registrycredentials: "registry.cloudyfolks.io",
   roles: "iam.cloudyfolks.io",
   securitygroups: "network.cloudyfolks.io",
+  serviceaccounts: "iam.cloudyfolks.io",
   sessions: "iam.cloudyfolks.io",
   settings: "platform.cloudyfolks.io",
   signingkeys: "iam.cloudyfolks.io",

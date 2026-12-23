@@ -133,6 +133,16 @@ kubectl get prole <name>
 A manifest with `apiVersion: iam.cloudyfolks.io/v1alpha1` needs no group in
 the command.
 
+Bedrock and Kubernetes also both have a kind `ServiceAccount`. In `kubectl`,
+the names `serviceaccounts` and `sa` mean the ServiceAccounts of Kubernetes,
+through the proxy and at the API server. The
+[service accounts of Bedrock](authn.md#service-accounts) are `bsa`, or
+`serviceaccounts.iam.cloudyfolks.io`:
+
+```sh
+kubectl -n acme-web get bsa
+```
+
 A kubeconfig that goes to the API server directly, such as `admin.conf` or
 `k0s kubectl`, gets the list as it is, sorted by name. Write the group
 there:
