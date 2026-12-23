@@ -14,7 +14,7 @@ const disk: DiskValues = {
   memoryMiB: null,
   preference: "ubuntu",
   rootDiskGi: 40,
-  storageClass: "block",
+  volumeType: "block",
   extraVolumes: ["data-1"],
   subnetRef: "default",
   securityGroups: ["web"],
@@ -33,7 +33,7 @@ describe("buildDiskVirtualMachine", () => {
         instanceType: "u1.medium",
         preference: "ubuntu",
         image: { name: "ubuntu-24.04", scope: "cluster" },
-        rootDisk: { sizeGi: 40, storageClass: "block" },
+        rootDisk: { sizeGi: 40, type: "block" },
         disks: [{ volumeRef: "data-1", bus: "virtio" }],
         networks: [{ subnetRef: "default", securityGroups: ["web"] }],
         cloudInit: { userData: "#cloud-config\n" },
@@ -50,7 +50,7 @@ describe("buildDiskVirtualMachine", () => {
   });
 
   it("omits empty optional parts", () => {
-    const spec = buildDiskVirtualMachine({ ...disk, preference: "", storageClass: "", extraVolumes: [], securityGroups: [], sshKeys: [], userData: "" }, context).spec as Record<string, unknown>;
+    const spec = buildDiskVirtualMachine({ ...disk, preference: "", volumeType: "", extraVolumes: [], securityGroups: [], sshKeys: [], userData: "" }, context).spec as Record<string, unknown>;
     expect(spec).toEqual({
       instanceType: "u1.medium",
       image: { name: "ubuntu-24.04", scope: "cluster" },
@@ -77,7 +77,7 @@ describe("buildIsoVirtualMachine", () => {
     cores: null,
     memoryMiB: null,
     rootDiskGi: 80,
-    storageClass: "",
+    volumeType: "",
     firmware: { uefi: true, secureBoot: false, tpm: true },
     subnetRef: "default",
     securityGroups: [],

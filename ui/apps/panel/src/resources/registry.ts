@@ -198,7 +198,7 @@ export const definitions: ResourceDef[] = rows.map((r) => ({
   ...(r.refFields === undefined ? {} : { refFields: r.refFields }),
 }));
 
-export const notShown: readonly string[] = ["ClusterConfig", "Cluster", "FileShare", "Role"];
+export const notShown: readonly string[] = ["ClusterConfig", "Cluster", "FileShare", "Role", "VolumeType"];
 
 export const authnKinds: readonly string[] = [
   "APIToken",

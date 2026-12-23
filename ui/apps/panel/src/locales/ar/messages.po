@@ -353,9 +353,6 @@ msgstr "المصدر"
 msgid "col.status"
 msgstr "الحالة"
 
-msgid "col.storageClass"
-msgstr "فئة التخزين"
-
 msgid "col.subnet"
 msgstr "الشبكة الفرعية"
 
@@ -397,6 +394,9 @@ msgstr "الجهاز الافتراضي"
 
 msgid "col.volume"
 msgstr "القرص"
+
+msgid "col.volumeType"
+msgstr "نوع وحدة التخزين"
 
 msgid "col.vpc"
 msgstr "الشبكة الخاصة"

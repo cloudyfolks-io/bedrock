@@ -12,7 +12,7 @@ export interface Common {
   cores: number | null;
   memoryMiB: number | null;
   rootDiskGi: number | null;
-  storageClass: string;
+  volumeType: string;
   subnetRef: string;
   securityGroups: string[];
 }
@@ -70,7 +70,7 @@ export function DisksStep({ values, set, data, errors, extra }: StepProps<Common
   return (
     <>
       <NumberField label={t({ id: "wizard.rootDisk", message: "Root disk size (GiB)" })} value={values.rootDiskGi} onValueChange={(rootDiskGi) => set({ rootDiskGi })} min={1} {...(errors.rootDiskGi ? { error: errors.rootDiskGi } : {})} />
-      <TextField label={t({ id: "col.storageClass", message: "Storage class" })} name="storage-class" dir="ltr" autoComplete="off" value={values.storageClass} onChange={(storageClass) => set({ storageClass })} />
+      <TextField label={t({ id: "col.volumeType", message: "Volume type" })} name="volume-type" dir="ltr" autoComplete="off" value={values.volumeType} onChange={(volumeType) => set({ volumeType })} />
       {extra ? <ExistingVolumes data={data} {...extra} error={errors.extraVolumes} /> : null}
     </>
   );

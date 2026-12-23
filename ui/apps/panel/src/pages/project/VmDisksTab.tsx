@@ -26,8 +26,8 @@ export function VmDisksTab({ vm, project }: { vm: KubeObject; project: string })
         </div>
         {rootVolume ? null : (
           <div>
-            <dt>{t({ id: "col.storageClass", message: "Storage class" })}</dt>
-            <dd><Ltr>{textAt(vm, "spec.rootDisk.storageClass") || "—"}</Ltr></dd>
+            <dt>{t({ id: "col.volumeType", message: "Volume type" })}</dt>
+            <dd><Ltr>{textAt(vm, "spec.rootDisk.type") || "—"}</Ltr></dd>
           </div>
         )}
       </dl>

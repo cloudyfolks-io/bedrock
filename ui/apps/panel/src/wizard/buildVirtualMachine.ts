@@ -13,8 +13,8 @@ function size(values: { instanceType: string; customSize: boolean; cores: number
   return values.customSize ? { compute: { cores: values.cores ?? 0, memoryMiB: values.memoryMiB ?? 0 } } : { instanceType: values.instanceType };
 }
 
-function rootDisk(sizeGi: number | null, storageClass: string) {
-  return omitEmpty({ sizeGi: sizeGi ?? 0, storageClass });
+function rootDisk(sizeGi: number | null, volumeType: string) {
+  return omitEmpty({ sizeGi: sizeGi ?? 0, type: volumeType });
 }
 
 function envelope(name: string, namespace: string, spec: Record<string, unknown>): KubeObject {
@@ -29,7 +29,7 @@ export function buildDiskVirtualMachine(values: DiskValues, context: WizardConte
       ...size(values),
       preference: values.preference,
       image: { name: values.imageName, scope: values.imageScope },
-      rootDisk: rootDisk(values.rootDiskGi, values.storageClass),
+      rootDisk: rootDisk(values.rootDiskGi, values.volumeType),
       disks: values.extraVolumes.map((volumeRef) => ({ volumeRef, bus: "virtio" })),
       networks: networks(values.subnetRef, values.securityGroups),
       cloudInit: values.userData === "" ? "" : { userData: values.userData },
@@ -48,7 +48,7 @@ export function buildIsoVirtualMachine(values: IsoValues, context: WizardContext
       preference: values.osPreference,
       cdroms: [values.isoName, ...values.extraCdroms].filter((name) => name !== "").map((imageRef) => ({ imageRef })),
       firmware: { ...values.firmware },
-      rootDisk: rootDisk(values.rootDiskGi, values.storageClass),
+      rootDisk: rootDisk(values.rootDiskGi, values.volumeType),
       networks: networks(values.subnetRef, values.securityGroups),
       running: values.running,
     }),

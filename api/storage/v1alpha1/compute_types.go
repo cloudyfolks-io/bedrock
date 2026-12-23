@@ -35,6 +35,7 @@ type VolumeSpec struct {
 	// the type that the Setting storage.default-volume-type names.
 	// +kubebuilder:validation:MaxLength=40
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="type is immutable"
 	// +optional
 	Type string `json:"type,omitempty"`
 	// The first content of the volume. Empty means a blank volume.

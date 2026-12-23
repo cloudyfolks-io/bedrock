@@ -356,9 +356,6 @@ msgstr "Source"
 msgid "col.status"
 msgstr "Status"
 
-msgid "col.storageClass"
-msgstr "Storage class"
-
 msgid "col.subnet"
 msgstr "Subnet"
 
@@ -400,6 +397,9 @@ msgstr "Virtual machine"
 
 msgid "col.volume"
 msgstr "Volume"
+
+msgid "col.volumeType"
+msgstr "Volume type"
 
 msgid "col.vpc"
 msgstr "VPC"

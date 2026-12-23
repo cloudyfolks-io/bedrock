@@ -322,6 +322,9 @@ spec:
                     maxLength: 40
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
+                    x-kubernetes-validations:
+                    - message: rootDisk.type is immutable
+                      rule: self == oldSelf
                   volumeRef:
                     description: The name of an existing Volume to boot from.
                     maxLength: 253

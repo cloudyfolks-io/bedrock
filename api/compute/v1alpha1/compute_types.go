@@ -47,6 +47,7 @@ type VMRootDisk struct {
 	// storage.default-volume-type names.
 	// +kubebuilder:validation:MaxLength=40
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="rootDisk.type is immutable"
 	// +optional
 	Type string `json:"type,omitempty"`
 	// The name of an existing Volume to boot from.

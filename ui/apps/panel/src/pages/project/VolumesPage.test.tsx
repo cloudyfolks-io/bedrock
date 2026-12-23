@@ -94,12 +94,12 @@ describe("VolumesPage", () => {
     expect(api.calls.find((call) => call.method === "PATCH")?.body).toEqual({ spec: { sizeGi: 150 } });
   });
 
-  it("makes the storage class read only on edit", async () => {
+  it("makes the volume type read only on edit", async () => {
     const user = userEvent.setup();
     render();
     await user.click(await screen.findByRole("button", { name: "Actions for data-1" }));
     await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
-    const input = await screen.findByLabelText(/^storageClass/, undefined, { timeout: 15000 });
+    const input = await screen.findByLabelText(/^type/, undefined, { timeout: 15000 });
     expect((input as HTMLInputElement).readOnly).toBe(true);
   });
 
