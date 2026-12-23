@@ -163,11 +163,11 @@ func TestAShareMigratesOnlyToARootVirtiofsd(t *testing.T) {
 	}
 	// The mutating policy leaves a container with another command alone.
 	unchanged := func(c *corev1.Container) { c.Command = []string{"/usr/bin/virtiofsd"} }
-	waitFor(t, func() bool { return target("migration-web", "media", unchanged) != nil })
+	// The validating and the mutating policy become active each on its own.
+	waitFor(t, func() bool {
+		return target("migration-web", "media", unchanged) != nil && target("migration-web", "media", func(*corev1.Container) {}) == nil
+	})
 
-	if err := target("migration-web", "media", func(*corev1.Container) {}); err != nil {
-		t.Errorf("a target with virtiofsd as root: %v", err)
-	}
 	for name, change := range map[string]func(*corev1.Container){
 		"another command": unchanged,
 		"another name":    func(c *corev1.Container) { c.Name = "fs-media" },
