@@ -118,7 +118,7 @@ func TestSubnetReconcilerCreatesFabricSubnetAndAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config, _, _ := unstructured.NestedString(nad.Object, "spec", "config"); config != AttachmentConfig(f.namespace, "default") || len(nad.GetOwnerReferences()) != 1 {
+	if config, _, _ := unstructured.NestedString(nad.Object, "spec", "config"); config != AttachmentConfig(f.namespace, "default") || len(nad.GetOwnerReferences()) != 0 {
 		t.Fatalf("attachment %v", nad.Object)
 	}
 	requireSubnetReason(t, f.c, f.namespace, "default", metav1.ConditionFalse, ReasonFabricNotReady)
@@ -679,4 +679,38 @@ func TestSubnetReconcilerRejectsTheJoinSubnet(t *testing.T) {
 	reconcileSubnet(t, f.c, f.namespace, "clash")
 	requireSubnetReason(t, f.c, f.namespace, "clash", metav1.ConditionFalse, ReasonCIDRReserved)
 	requireNoFabricSubnet(t, f.c, f.namespace, "clash")
+}
+
+func TestSubnetInUseKeepsAnAttachmentItOnceOwned(t *testing.T) {
+	f := newSubnetFixture(t)
+	ctx := context.Background()
+	subnet := f.create(t, f.namespace, "default", "10.100.1.0/24")
+	reconcileSubnet(t, f.c, f.namespace, "default")
+	nad, err := attachmentOf(f.c, f.namespace, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nad.SetAnnotations(nil)
+	nad.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: networkv1.GroupVersion.String(), Kind: "Subnet", Name: subnet.Name, UID: subnet.UID, Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true)}})
+	if err := f.c.Update(ctx, nad); err != nil {
+		t.Fatal(err)
+	}
+	if err := fabrictest.SetSubnetUsedAddresses(ctx, f.c, FabricName(f.namespace, "default"), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Delete(ctx, subnet); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSubnet(t, f.c, f.namespace, "default")
+	nad, err = attachmentOf(f.c, f.namespace, "default")
+	if err != nil || len(nad.GetOwnerReferences()) != 0 || !ownedBy(nad, subnet) {
+		t.Fatalf("attachment %v: %v", nad.Object, err)
+	}
+	if err := fabrictest.SetSubnetUsedAddresses(ctx, f.c, FabricName(f.namespace, "default"), 0); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSubnet(t, f.c, f.namespace, "default")
+	if _, err := attachmentOf(f.c, f.namespace, "default"); !apierrors.IsNotFound(err) {
+		t.Fatalf("the attachment must be deleted: %v", err)
+	}
 }
