@@ -203,7 +203,7 @@ func TestOriginMustMatchConsoleHost(t *testing.T) {
 	if got := status(http.MethodPost, with("https://console.lab.example", nil)); got != http.StatusNoContent {
 		t.Errorf("good origin POST: %d", got)
 	}
-	bad := []string{"https://console.lab.example.evil.test", "http://console.lab.example", "https://console.lab.example:8443", "null", "https://lab.example"}
+	bad := []string{"https://console.lab.example.evil.test", "http://console.lab.example", "https://console.lab.example:8443", "null", "https://lab.example", "https://sso.lab.example", "https://saxess.lab.example"}
 	for _, origin := range bad {
 		if got := status(http.MethodGet, with(origin, upgrade)); got != http.StatusForbidden {
 			t.Errorf("origin %q upgrade: %d", origin, got)
