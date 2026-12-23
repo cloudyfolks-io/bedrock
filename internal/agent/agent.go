@@ -388,8 +388,9 @@ func reportTime(previous *metav1.Time, deps Deps) *metav1.Time {
 	return &reported
 }
 
-// manage keeps the host as the Cluster asks. A Cluster that cannot be read
-// says nothing about the host, so the host stays as it is: an empty Cluster
+// manage keeps the host as the Cluster asks. A Cluster or a list of
+// registries that cannot be read says nothing about the host, so the host
+// stays as it is: an empty Cluster
 // would remove the tenant leg guard. The guard that the host holds is kept.
 func manage(ctx context.Context, c client.Client, deps Deps, current platformv1.Host) (*platformv1.AppliedConfig, metav1.Condition, []platformv1.TenantLegSpec) {
 	applied := current.Status.Applied
@@ -397,15 +398,23 @@ func manage(ctx context.Context, c client.Client, deps Deps, current platformv1.
 	unapplied := func(reason, message string) metav1.Condition {
 		return condition(platformv1.ConditionManagementApplied, metav1.ConditionFalse, reason, message, current.Generation)
 	}
-	var cluster platformv1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
+	leftAlone := func(reason string, err error) (*platformv1.AppliedConfig, metav1.Condition, []platformv1.TenantLegSpec) {
 		message := "the host is left as it is: " + err.Error()
 		if guardErr := deps.KeepGuard(ctx, hostDeps); guardErr != nil {
 			message += "; the tenant leg guard failed: " + guardErr.Error()
 		}
-		return applied, unapplied("ClusterUnreadable", message), nil
+		return applied, unapplied(reason, message), nil
+	}
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
+		return leftAlone("ClusterUnreadable", err)
+	}
+	registries, err := hostruntime.Registries(ctx, c)
+	if err != nil {
+		return leftAlone("RegistriesUnreadable", err)
 	}
 	config := hostruntime.Render(cluster)
+	config.ContainerdMirrors = append(config.ContainerdMirrors, registries...)
 	hash := config.Hash(deps.Version)
 	record := filepath.Join(deps.Root, hostRuntimeRecord)
 	// A record that cannot be read does not match, so the agent applies.
