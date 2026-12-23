@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,6 +125,10 @@ func parseWrite(method, path string) (write, int) {
 	if match := uploadPath.FindStringSubmatch(path); match != nil {
 		started := match[2] != ""
 		if (method == http.MethodPost && !started) || (started && method != http.MethodPost) {
+			// Distribution asks these of the token.
+			if method == http.MethodDelete {
+				return write{repository: match[1], actions: "delete"}, 0
+			}
 			return write{repository: match[1], actions: "pull,push"}, 0
 		}
 		return write{}, http.StatusNotFound
@@ -173,15 +178,27 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuse(w, http.StatusServiceUnavailable, "UNAVAILABLE", "the registry cannot check tokens now")
 			return
 		}
-		scheme, raw, _ := strings.Cut(values[0], " ")
-		if len(values) != 1 || !strings.EqualFold(scheme, "Bearer") || token.Verify(raw, jwks, TokenIssuer, Service, time.Now()) != nil {
-			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s",service="%s",scope="repository:%s:%s",error="invalid_token"`,
-				g.config.Realm, Service, target.repository, target.actions))
+		challenge := func(problem string) {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s",service="%s",scope="repository:%s:%s",error="%s"`,
+				g.config.Realm, Service, target.repository, target.actions, problem))
 			refuse(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
+		}
+		scheme, raw, _ := strings.Cut(values[0], " ")
+		access, err := token.Verify(raw, jwks, TokenIssuer, Service, time.Now())
+		if len(values) != 1 || !strings.EqualFold(scheme, "Bearer") || err != nil {
+			challenge("invalid_token")
 			return
 		}
 		namespace := token.NamespaceOf(target.repository)
 		if namespace != "" && namespace != SeedNamespace {
+			// The answer below says whether a path has a Registry, which only
+			// somebody who may write to it learns.
+			for action := range strings.SplitSeq(target.actions, ",") {
+				if !slices.Contains(access[target.repository], action) {
+					challenge("insufficient_scope")
+					return
+				}
+			}
 			// A token names a path, and it outlives the Registry that had it.
 			owner, err := g.config.Owner(r.Context(), namespace)
 			if err != nil {

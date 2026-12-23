@@ -77,7 +77,7 @@ func usageGate(t *testing.T, o *owners, upstream http.HandlerFunc) (string, stri
 		Tokens: http.NotFoundHandler(), Owner: o.owner, Written: o.mark, Recheck: 10 * time.Millisecond,
 	}))
 	t.Cleanup(server.Close)
-	return server.URL, "Bearer " + signedToken(t, private)
+	return server.URL, "Bearer " + signedToken(t, private, "acme/images/app", "acme/gone/app", "seed/app")
 }
 
 func TestGateTakesWritesOnlyForAPathThatARegistryOwnsAndMarksThem(t *testing.T) {
@@ -148,6 +148,17 @@ func TestGateTakesWritesOnlyForAPathThatARegistryOwnsAndMarksThem(t *testing.T) 
 	// Without a token the registry answers with its challenge.
 	if call(http.MethodPut, "/v2/acme/gone/app/manifests/v1", ""); reached != 1 {
 		t.Error("a write without a token did not reach the registry")
+	}
+	// Whether a path has a Registry is not told to a token that may not write there.
+	for _, probe := range []struct{ method, path string }{
+		{http.MethodPut, "/v2/acme/images/other/manifests/v1"},
+		{http.MethodPut, "/v2/acme/unknown/app/manifests/v1"},
+		{http.MethodPost, "/v2/globex/images/app/blobs/uploads/"},
+		{http.MethodDelete, "/v2/acme/unknown/app/manifests/" + digest},
+	} {
+		if status := call(probe.method, probe.path, bearer); status != http.StatusUnauthorized || reached != 0 {
+			t.Errorf("%s %s without access: HTTP %d, %d requests", probe.method, probe.path, status, reached)
+		}
 	}
 	o.fail = errors.New("no cache")
 	if status := call(http.MethodPut, "/v2/acme/images/app/manifests/v1", bearer); status != http.StatusServiceUnavailable || reached != 0 {

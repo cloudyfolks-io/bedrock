@@ -17,13 +17,17 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 )
 
-func signedToken(t *testing.T, key ed25519.PrivateKey) string {
+func signedToken(t *testing.T, key ed25519.PrivateKey, repositories ...string) string {
 	t.Helper()
 	issuer, err := token.NewIssuer(TokenIssuer, Service, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := issuer.Issue("subject", Service, nil, token.Only("", ""))
+	var scopes []string
+	for _, repository := range repositories {
+		scopes = append(scopes, "repository:"+repository+":pull,push,delete")
+	}
+	response, err := issuer.Issue("subject", Service, scopes, func(string) (string, error) { return token.PermissionManage, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +86,7 @@ func TestGateForwardsOnlyWritesThatItUnderstands(t *testing.T) {
 		return resp.StatusCode, resp.Header.Get("WWW-Authenticate")
 	}
 
-	good := "Bearer " + signedToken(t, private)
+	good := "Bearer " + signedToken(t, private, "acme/images/app", "acme/images/team/app", "seed/app")
 	digest := "sha256:" + strings.Repeat("a", 64)
 	for _, write := range [][2]string{
 		{http.MethodPost, "/v2/acme/images/app/blobs/uploads/"},
