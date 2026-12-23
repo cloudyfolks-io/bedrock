@@ -560,6 +560,8 @@ rules:
   - refreshtokens/status
   - roles
   - roles/status
+  - serviceaccounts
+  - serviceaccounts/status
   - sessions
   - sessions/status
   - signingkeys
