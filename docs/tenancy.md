@@ -123,9 +123,11 @@ A right that a later version adds to the editor role is also open to custom role
 
 For a role within the limit, the operator creates the ClusterRole `bedrock:role:<name>`.
 For any other role there is no ClusterRole, and the condition `Ready` is False with the reason `RuleNotAllowed`. The message names rights that the editor role does not have.
+A rule has at most 16 apiGroups, 64 resources, 16 verbs and 64 resourceNames.
+The rules of a role name at most 4096 combinations of apiGroup, resource, verb and resourceName. A role above this has the reason `RuleNotAllowed` too.
 The operator checks every role again when the editor role changes.
 
-Kubernetes RBAC has a kind `Role` too, and the name `roles` in `kubectl` means that kind. List custom roles with `kubectl get prole`. See [Names in kubectl](proxy.md#names-in-kubectl).
+Kubernetes RBAC has a kind `Role` too, and the name `roles` in `kubectl` means that kind. Only a cluster administrator lists the custom roles, with `kubectl get prole`. A tenant owner reads one role by its name, with `kubectl get prole <name>`. See [Names in kubectl](proxy.md#names-in-kubectl).
 
 A role can give more than it names. A member who can create Pods or Deployments, or another object that starts a pod, can mount every Secret of the project in that pod, with or without the right to read Secrets.
 
@@ -398,8 +400,8 @@ Delete a Tenant to remove its Projects, its Network, its custom roles and its ow
 The Tenant has a finalizer.
 The operator first deletes the Projects and waits until they and their namespaces are gone.
 Then it deletes the Networks and waits until they are gone.
-Then it deletes the custom roles of the tenant and the owner role, and releases the finalizer.
-While it waits, the Tenant condition `Ready` is False with the reason `WaitingForProjects`, `WaitingForNamespaces` or `WaitingForNetwork`.
+Then it deletes the owner role, and after it the custom roles of the tenant. When no custom role of the tenant remains, it releases the finalizer.
+While it waits, the Tenant condition `Ready` is False with the reason `WaitingForProjects`, `WaitingForNamespaces`, `WaitingForNetwork` or `WaitingForRoles`.
 The message gives the count of objects that remain.
 
 ## Conditions
@@ -440,7 +442,7 @@ A Role has these conditions.
 | Condition | Reason | Action |
 |---|---|---|
 | Ready | Applied | None. |
-| Ready | RuleNotAllowed | Remove the rights that the message names. |
+| Ready | RuleNotAllowed | Remove the rights that the message names, or make the lists of the rules shorter. |
 | Ready | ApplyFailed | Read the message and fix the cause. |
 
 The conditions `Progressing` and `Degraded` show a wait or a fault.

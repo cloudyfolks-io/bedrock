@@ -117,10 +117,17 @@ Kubernetes do not change.
 Bedrock and Kubernetes RBAC both have a kind `Role`. In `kubectl`, the name
 `roles` means the Roles of RBAC, through the proxy and at the API server. A
 member of a project has no right to list them. The custom roles of the projects are
-`prole`, or `roles.iam.cloudyfolks.io`:
+`prole`, or `roles.iam.cloudyfolks.io`. Only a cluster administrator lists
+them:
 
 ```sh
 kubectl get prole
+```
+
+A tenant owner reads one custom role by its name:
+
+```sh
+kubectl get prole <name>
 ```
 
 A manifest with `apiVersion: iam.cloudyfolks.io/v1alpha1` needs no group in
