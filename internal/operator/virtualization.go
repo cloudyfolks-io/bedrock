@@ -80,7 +80,7 @@ func kubeVirt(emulation bool, tuning kubeVirtTuning, migration migrationTuning, 
 			"migrations":                    migrationSettings(migration, tuning.ParallelMigrations),
 			"developerConfiguration": map[string]any{
 				"useEmulation":       emulation,
-				"featureGates":       []any{"CPUManager", "HostDevices"},
+				"featureGates":       []any{"CPUManager", "HostDevices", "EnableVirtioFsStorageVolumes"},
 				"cpuAllocationRatio": tuning.CPUAllocationRatio,
 				"memoryOvercommit":   tuning.MemoryOvercommit,
 			},
