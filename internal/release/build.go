@@ -152,25 +152,24 @@ func checkVersions(component ComponentConfig) error {
 	if !reflect.DeepEqual(component, ComponentConfig{Name: component.Name, Addon: true, Versions: component.Versions}) {
 		return fmt.Errorf("an addon with versions sets charts, dirs, images and the rest in its parts")
 	}
+	if len(component.Versions) > 3 {
+		return fmt.Errorf("an addon has at most three versions")
+	}
 	for i, version := range component.Versions {
 		if !addonVersionPattern.MatchString(version.Version) {
 			return fmt.Errorf("version %q is not a minor line such as 1.21", version.Version)
 		}
-		if i > 0 && compareVersions(component.Versions[i-1].Version, version.Version) >= 0 {
+		if i > 0 && CompareVersions(component.Versions[i-1].Version, version.Version) >= 0 {
 			return fmt.Errorf("versions must be ascending, %s is not newer than %s", version.Version, component.Versions[i-1].Version)
 		}
 		for _, from := range version.From {
-			if !addonVersionPattern.MatchString(from) || compareVersions(from, version.Version) >= 0 {
+			if !addonVersionPattern.MatchString(from) || CompareVersions(from, version.Version) >= 0 {
 				return fmt.Errorf("version %s: from %q is not an older version", version.Version, from)
 			}
 		}
 		if err := checkParts(version, i == len(component.Versions)-1); err != nil {
 			return fmt.Errorf("version %s: %w", version.Version, err)
 		}
-	}
-	// A second version needs rules for the change from one to the other.
-	if len(component.Versions) > 1 {
-		return fmt.Errorf("an addon has one version until version changes have rules")
 	}
 	return nil
 }
@@ -195,7 +194,8 @@ func checkParts(version AddonVersionConfig, newest bool) error {
 	return nil
 }
 
-func compareVersions(a, b string) int {
+// CompareVersions orders two minor lines of an addon, such as 1.9 and 1.10.
+func CompareVersions(a, b string) int {
 	line := func(version string) []int {
 		major, minor, _ := strings.Cut(version, ".")
 		x, _ := strconv.Atoi(major)

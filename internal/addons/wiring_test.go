@@ -89,7 +89,8 @@ func TestAddonControllerReactsOnlyToRelevantHostAndSettingChanges(t *testing.T) 
 	setSetting(t, c, "loki.retention-days", "14")
 	createAddon(t, c, "kata", true, "")
 	startManager(t, func(mgr ctrl.Manager) error {
-		r := &Reconciler{Client: countingClient{Client: mgr.GetClient(), gets: &gets, kind: "Addon"}, Reader: mgr.GetAPIReader(), Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}
+		counting := countingClient{Client: mgr.GetClient(), gets: &gets, kind: "Addon"}
+		r := &Reconciler{Client: counting, Reader: counting, Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}
 		return r.SetupWithManager(mgr)
 	})
 	base := settled(&gets)

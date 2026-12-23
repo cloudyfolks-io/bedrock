@@ -29,7 +29,11 @@ func withVersions(versions ...string) release.Bundle {
 	listed := platformv1.ReleaseAddon{Name: Loki}
 	for _, version := range versions {
 		bundle.Addons[Loki][version] = append(slices.Clone(objects), markerOf(version))
-		listed.Versions = append(listed.Versions, platformv1.ReleaseAddonVersion{Version: version})
+		entry := platformv1.ReleaseAddonVersion{Version: version}
+		if previous := len(listed.Versions) - 1; previous >= 0 {
+			entry.From = []string{listed.Versions[previous].Version}
+		}
+		listed.Versions = append(listed.Versions, entry)
 	}
 	others := slices.DeleteFunc(slices.Clone(testBundle.Spec.Addons), func(a platformv1.ReleaseAddon) bool { return a.Name == Loki })
 	bundle.Spec.Addons = append(others, listed)
@@ -94,12 +98,12 @@ func TestTheNewestVersionIsInstalledAndReportedOnceItIsReady(t *testing.T) {
 	if !installed(c, "3.7") || installed(c, "3.6") {
 		t.Fatal("the newest version was not applied")
 	}
-	checkVersions(t, c, "", "3.6", "3.7")
-	checkVersionCurrent(t, c, metav1.ConditionFalse, "Progressing")
+	checkVersions(t, c, "", "3.7")
+	checkVersionCurrent(t, c, metav1.ConditionFalse, "Upgrading")
 	markWorkloadsReady(t, c, Loki)
 	for range 3 {
 		runReconcile(t, r, Loki)
-		checkVersions(t, c, "3.7", "3.6", "3.7")
+		checkVersions(t, c, "3.7", "3.7")
 		checkVersionCurrent(t, c, metav1.ConditionTrue, "Current")
 	}
 }
