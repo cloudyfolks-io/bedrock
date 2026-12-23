@@ -13,7 +13,7 @@ import (
 )
 
 var authnPlurals = []string{
-	"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "groups",
+	"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "factorproviders", "groups",
 	"identityproviders", "oauthclients", "refreshtokens", "sessions", "signingkeys", "users",
 }
 
