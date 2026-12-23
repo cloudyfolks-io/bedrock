@@ -187,6 +187,8 @@ Identities whose name does not start with `bedrock:` are not refused. So the con
 
 The controllers read the label of the namespace. They do not write the spec of an object, so a resume brings back what ran before. A change that an administrator makes to a spec during the suspension stays, and takes effect on the resume.
 
+A resume starts a VM or a Container that the suspension stopped, also one with a condition such as `InvalidSpec` or a missing SSH key. A VM that a restore holds starts when the restore releases it. A VM, a Container or a Build that waits for its deletion because of a finalizer is stopped too, and the keys of such a BucketUser are blocked.
+
 | In the project | While suspended |
 |---|---|
 | VirtualMachine | The guest is shut down, and forced off after its grace period. `spec.running` stays. The stop also covers a VM with a condition such as `InvalidSpec`, and a VM that a restore holds. |
