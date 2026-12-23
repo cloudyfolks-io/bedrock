@@ -96,7 +96,9 @@ kubectl -n acme-prod get registry images -o jsonpath='{.status.host}/{.status.pa
 # registry.example.com/acme-prod/images
 ```
 
-A Registry gets its path only when the bucket holds nothing under it.
+A Registry gets its path only when the bucket holds nothing under it,
+and not before it is 130 seconds old.
+A token names a path, so the wait lets the tokens of an earlier Registry of this name expire.
 Until then `status.path` is empty, and no login can pull from the path or push to it.
 
 | Reason of `Ready` | Meaning |
@@ -105,6 +107,7 @@ Until then `status.path` is empty, and no login can pull from the path or push t
 | `RegistryNotAvailable` | The addon is off or `registry.host` is empty. |
 | `StorePending` | The bucket or its user is not ready yet. |
 | `PathNotEmpty` | The bucket holds images of an earlier Registry under this path. |
+| `PathPending` | The Registry is new. It gets its path when it is 130 seconds old. |
 | `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
 | `PathTooLong` | The namespace and the name together hold more than 199 characters. Make a Registry with a shorter name. |
 
@@ -206,7 +209,7 @@ AWS_DEFAULT_REGION=us-east-1 \
 
 Keep the slash at the end. Without it the command also deletes paths such as `acme-prod/images-old`.
 Use the bucket of the Setting `registry.bucket`.
-A new Registry with this name gets the path on its next check, within a minute. The registry needs no restart.
+A new Registry with this name gets the path on its next check, within a minute, and not before it is 130 seconds old. The registry needs no restart.
 This removes the repositories. Their blobs stay in the bucket until garbage collection.
 
 ## Pull-through cache

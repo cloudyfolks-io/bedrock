@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"testing"
+	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -42,7 +43,9 @@ func TestAPIServerGivesAPathOnlyWhenNothingIsUnderIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := []string{repositoriesPrefix + "paths-acme/images/app/_layers/link"}
-	reconciler := &RegistryReconciler{Client: api, S3: &s3.Client{}, Endpoint: bucketOf(t, &keys).URL}
+	reconciler := &RegistryReconciler{Client: api, S3: &s3.Client{}, Endpoint: bucketOf(t, &keys).URL,
+		// Past the wait of a new Registry.
+		Now: func() time.Time { return time.Now().Add(pathDelay) }}
 	// The login of a user whom the API server would let delete the Registry.
 	access := &reviews{
 		tokens:  map[string]authenticationv1.UserInfo{"token-owner": {Username: "olga"}},

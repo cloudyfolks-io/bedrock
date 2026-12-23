@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	appsv1 "k8s.io/api/apps/v1"
@@ -28,6 +29,7 @@ import (
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
 )
 
@@ -381,6 +383,36 @@ func TestRegistryTakesNoPathThatLeavesNoRoomForARepository(t *testing.T) {
 	live := reconcileRegistry(t, cluster, "acme", long)
 	ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
 	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reasonPathTooLong || live.Status.Path != "" {
+		t.Fatalf("status %+v", live.Status)
+	}
+}
+
+func TestRegistryTakesItsPathWhenNoEarlierTokenLives(t *testing.T) {
+	created := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	name := types.NamespacedName{Namespace: "acme", Name: "images"}
+	cluster := fakeCluster(t, nil, &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: name.Namespace, Name: name.Name, CreationTimestamp: metav1.NewTime(created)}},
+		storeSecret(), addon(true), setting(hostSetting, "registry.example.com"))
+	reconciler := newRegistryReconciler(t, cluster)
+	at := func(age time.Duration) (ctrl.Result, registryv1.Registry) {
+		t.Helper()
+		reconciler.Now = func() time.Time { return created.Add(age) }
+		result, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var live registryv1.Registry
+		if err := cluster.Get(t.Context(), name, &live); err != nil {
+			t.Fatal(err)
+		}
+		return result, live
+	}
+	// The last moment at which a token from before the Registry passes.
+	result, live := at(token.MaxAge)
+	ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
+	if ready == nil || ready.Reason != reasonPathPending || live.Status.Path != "" || result.RequeueAfter != pathDelay-token.MaxAge {
+		t.Fatalf("status %+v, requeue %v", live.Status, result.RequeueAfter)
+	}
+	if _, live := at(pathDelay); live.Status.Path != "acme/images" {
 		t.Fatalf("status %+v", live.Status)
 	}
 }

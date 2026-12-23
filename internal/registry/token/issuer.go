@@ -21,6 +21,9 @@ import (
 // Distribution v3.1.5 allows another minute of verifier clock skew after exp.
 const lifetime = 60 * time.Second
 
+// MaxAge is the longest time for which Distribution accepts a token.
+const MaxAge = lifetime + 60*time.Second
+
 const (
 	// A blob mount needs two scopes. The caps bound the token size and the
 	// authorization lookups that one unauthenticated-size request can cause.
