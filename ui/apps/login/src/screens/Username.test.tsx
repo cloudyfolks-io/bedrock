@@ -54,6 +54,47 @@ describe("Username", () => {
     });
   }
 
+  for (const locale of locales) {
+    it(`blocks every way on in ${locale} while a start is in flight`, async () => {
+      let answer: (next: Challenge) => void = () => {};
+      vi.mocked(api.factor).mockReset();
+      vi.mocked(api.factor).mockReturnValue(new Promise<Challenge>((resolve) => (answer = resolve)));
+      const offered: Challenge = {
+        ...challenge,
+        saxess: true,
+        signInMethods: [{ name: "sax", displayName: "Phone" }],
+        providers: [{ name: "dex", displayName: "Dadehat SSO", type: "oidc" }],
+      };
+      renderWithLocale(<Username challenge={offered} onChallenge={() => {}} />, locale);
+      const field = screen.getByLabelText(expectedMessage(locale, "login.username.label"));
+      fireEvent.change(field, { target: { value: "alice" } });
+      fireEvent.click(screen.getByRole("button", { name: expectedMessage(locale, "login.factor.start", { displayName: "Phone" }) }));
+      await screen.findByText(expectedMessage(locale, "login.factor.starting"));
+      for (const button of screen.getAllByRole("button")) {
+        if (button.closest("form") || button.textContent === "Dadehat SSO") {
+          expect(button.hasAttribute("disabled")).toBe(true);
+        }
+      }
+      fireEvent.submit(field.closest("form")!);
+      expect(api.answer).not.toHaveBeenCalled();
+      answer({ type: "username", csrf: "csrf-2", error: { code: "factor_unavailable" } });
+      await waitFor(() => expect(screen.queryByText(expectedMessage(locale, "login.factor.starting"))).toBeNull());
+      expect(screen.getByRole("button", { name: expectedMessage(locale, "login.username.continue") }).hasAttribute("disabled")).toBe(false);
+    });
+  }
+
+  it("drops the message of a failed request once a later one is answered", async () => {
+    vi.mocked(api.answer).mockReset();
+    vi.mocked(api.answer).mockRejectedValueOnce(new api.ApiError("csrf"));
+    vi.mocked(api.answer).mockResolvedValueOnce({ type: "username", csrf: "csrf-2" });
+    renderWithLocale(<Username challenge={challenge} onChallenge={() => {}} />, "en");
+    const next = screen.getByText(expectedMessage("en", "login.username.continue"));
+    fireEvent.click(next);
+    await screen.findByRole("alert");
+    fireEvent.click(next);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
   it("offers the providers listed on the username challenge", async () => {
     const withProviders: Challenge = { ...challenge, providers: [{ name: "dex", displayName: "Dadehat SSO", type: "oidc" }] };
     renderWithLocale(<Username challenge={withProviders} onChallenge={() => {}} />, "en");

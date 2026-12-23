@@ -37,6 +37,9 @@ msgstr "اگر درخواست منقضی یا رد شد، به برنامه‌ا
 msgid "login.factor.start"
 msgstr "ورود با {displayName}"
 
+msgid "login.factor.starting"
+msgstr "در حال شروع ورود…"
+
 msgid "login.factor.title"
 msgstr "تأیید ورود با {displayName}"
 
@@ -48,6 +51,9 @@ msgstr "فقط در صورتی تأیید کنید که دستگاه شما هم
 
 msgid "login.factor.check"
 msgstr "بررسی تأیید"
+
+msgid "login.factor.other"
+msgstr "ورود با روشی دیگر"
 
 msgid "login.factor.pending"
 msgstr "هنوز تأییدی دریافت نشده است. بعد از تأیید درخواست، می‌توانید دوباره بررسی کنید."
@@ -161,10 +167,13 @@ msgid "login.error.disabled"
 msgstr "این حساب غیرفعال است."
 
 msgid "login.error.denied"
-msgstr "ورود رد شد."
+msgstr "ورود رد شد. دوباره از برنامه ورود را شروع کنید."
 
 msgid "login.error.expired"
 msgstr "مهلت ورود تمام شد. دوباره از برنامه ورود را شروع کنید."
+
+msgid "login.error.method_revoked"
+msgstr "این روش ورود دیگر برای این ورود قابل استفاده نیست. ورود را دوباره از برنامه شروع کنید."
 
 msgid "login.error.factor_unavailable"
 msgstr "این روش ورود اکنون در دسترس نیست. از راه دیگری وارد شوید یا بعداً دوباره امتحان کنید."

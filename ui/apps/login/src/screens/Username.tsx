@@ -9,6 +9,7 @@ import type { ScreenProps } from "../screens";
 export function Username({ challenge, onChallenge }: ScreenProps) {
   const { t } = useLingui();
   const [username, setUsername] = useState("");
+  const [starting, setStarting] = useState(false);
   const { error: answerError, submit } = useAnswer(onChallenge);
   const error = answerError ?? challenge.error?.code;
   const fieldRef = useFocusFirstField();
@@ -24,6 +25,9 @@ export function Username({ challenge, onChallenge }: ScreenProps) {
       <form
         onSubmit={(event) => {
           event.preventDefault();
+          if (starting) {
+            return;
+          }
           submit(api.answer({ type: "username", username }, challenge.csrf ?? ""));
         }}
       >
@@ -36,14 +40,14 @@ export function Username({ challenge, onChallenge }: ScreenProps) {
             onChange={setUsername}
           />
         </div>
-        <Button variant="primary" type="submit">
+        <Button variant="primary" type="submit" disabled={starting}>
           {t({ id: "login.username.continue", message: "Continue" })}
         </Button>
         {challenge.saxess ? (
           <Button
             variant="secondary"
             type="button"
-            disabled={!username.trim()}
+            disabled={starting || !username.trim()}
             onClick={() => {
               submit(api.answer({ type: "saxess-start", username }, challenge.csrf ?? ""));
             }}
@@ -58,9 +62,12 @@ export function Username({ challenge, onChallenge }: ScreenProps) {
               key={method.name}
               variant="secondary"
               type="button"
-              disabled={!username.trim()}
+              disabled={starting || !username.trim()}
               onClick={() => {
-                submit(api.factor({ type: "factor-start", method: method.name, username }, challenge.csrf ?? ""));
+                setStarting(true);
+                void submit(api.factor({ type: "factor-start", method: method.name, username }, challenge.csrf ?? "")).finally(() =>
+                  setStarting(false),
+                );
               }}
             >
               {t({ id: "login.factor.start", message: `Sign in with ${displayName}` })}
@@ -68,10 +75,12 @@ export function Username({ challenge, onChallenge }: ScreenProps) {
           );
         })}
       </form>
+      <p role="status">{starting ? t({ id: "login.factor.starting", message: "Starting sign-in…" }) : null}</p>
       {(challenge.providers ?? []).map((provider) => (
         <Button
           key={provider.name}
           variant="secondary"
+          disabled={starting}
           onClick={() => {
             submit(api.answer({ type: "providers", provider: provider.name }, challenge.csrf ?? ""));
           }}

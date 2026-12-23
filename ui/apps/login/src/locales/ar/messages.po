@@ -37,6 +37,9 @@ msgstr "إذا انتهت صلاحية الطلب أو تم رفضه، فارج�
 msgid "login.factor.start"
 msgstr "تسجيل الدخول باستخدام {displayName}"
 
+msgid "login.factor.starting"
+msgstr "جارٍ بدء تسجيل الدخول…"
+
 msgid "login.factor.title"
 msgstr "وافق على تسجيل الدخول باستخدام {displayName}"
 
@@ -48,6 +51,9 @@ msgstr "وافق فقط إذا كان جهازك يعرض هذا الرمز:"
 
 msgid "login.factor.check"
 msgstr "التحقق من الموافقة"
+
+msgid "login.factor.other"
+msgstr "تسجيل الدخول بطريقة أخرى"
 
 msgid "login.factor.pending"
 msgstr "لم يتم العثور على موافقة. يمكنك التحقق مرة أخرى بعد الموافقة على الطلب."
@@ -161,10 +167,13 @@ msgid "login.error.disabled"
 msgstr "هذا الحساب معطّل."
 
 msgid "login.error.denied"
-msgstr "تم رفض تسجيل الدخول."
+msgstr "تم رفض تسجيل الدخول. ابدأه من جديد من التطبيق."
 
 msgid "login.error.expired"
 msgstr "انتهت صلاحية تسجيل الدخول. ابدأه من جديد من التطبيق."
+
+msgid "login.error.method_revoked"
+msgstr "لم يعد من الممكن استخدام طريقة تسجيل الدخول هذه في هذه المحاولة. ابدأ تسجيل الدخول من جديد من التطبيق."
 
 msgid "login.error.factor_unavailable"
 msgstr "طريقة تسجيل الدخول هذه غير متاحة الآن. استخدم طريقة أخرى أو حاول مرة أخرى لاحقًا."

@@ -5,7 +5,7 @@ import type { Challenge } from "./types";
 
 export interface UseAnswer {
   error: string | null;
-  submit: (promise: Promise<Challenge>) => void;
+  submit: (promise: Promise<Challenge>) => Promise<void>;
   fail: (reason?: unknown) => void;
 }
 
@@ -18,17 +18,17 @@ export function useAnswer(onChallenge: (next: Challenge) => void): UseAnswer {
 
   const fail = (reason?: unknown) => setError(codeFromRejection(reason));
 
-  const submit = (promise: Promise<Challenge>) => {
+  const submit = (promise: Promise<Challenge>) =>
     promise
       .then((next) => {
         if (next.type === "error") {
           setError(next.error?.code ?? "unknown");
           return;
         }
+        setError(null);
         onChallenge(next);
       })
       .catch(fail);
-  };
 
   return { error, submit, fail };
 }

@@ -45,6 +45,19 @@ describe("Factor", () => {
     });
   }
 
+  for (const locale of locales) {
+    it(`leaves the wait for another method in ${locale}`, async () => {
+      const next: Challenge = { type: "username", csrf: "csrf-2" };
+      const onChallenge = vi.fn();
+      vi.mocked(api.factor).mockResolvedValueOnce(next);
+      const unavailable: Challenge = { ...challenge, error: { code: "factor_unavailable" } };
+      renderWithLocale(<Factor challenge={unavailable} onChallenge={onChallenge} />, locale);
+      fireEvent.click(screen.getByRole("button", { name: expectedMessage(locale, "login.factor.other") }));
+      await waitFor(() => expect(onChallenge).toHaveBeenCalledWith(next));
+      expect(api.factor).toHaveBeenCalledWith({ type: "factor-cancel" }, challenge.csrf);
+    });
+  }
+
   it("hands the next step to onChallenge", async () => {
     const onChallenge = vi.fn();
     const denied: Challenge = { type: "error", error: { code: "denied" } };
