@@ -7,9 +7,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A run that has started finishes. Otherwise, merges in quick succession would cancel each other before any cache is saved.
 concurrency:
-  group: go-cache
-  cancel-in-progress: true
+  group: go-cache-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   save:
     runs-on: ubuntu-latest
@@ -46,7 +47,8 @@ jobs:
         run: |
           make controller-gen envtest-assets
           go vet ./...
-          go test -run '^$' ./...
+          # Do not run the test binaries: some of them start a control plane before the first test.
+          go test -exec true ./...
           for module in hack/*/go.mod; do (cd "${module%/go.mod}" && go vet ./...); done
           go build -trimpath -o /dev/null ./hack/testdata/release-fabric-verifier
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
