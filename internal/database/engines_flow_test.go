@@ -398,8 +398,8 @@ func (w *world) mysqlRestore() (*unstructured.Unstructured, bool) {
 	return restore, err == nil
 }
 
-func TestAMySQLRestoreStartsOnAReadyClusterAndHoldsTheDatabaseUntilItSucceeds(t *testing.T) {
-	source := string(uuid.NewUUID())
+func restoringMySQLWorld(t *testing.T, source string) *world {
+	t.Helper()
 	w := newWorld(t, func(spec *databasev1.DatabaseSpec) {
 		spec.Engine, spec.Version = databasev1.DatabaseEngineMySQL, "8.4"
 		spec.Restore = &databasev1.DatabaseRestore{SourceUID: source}
@@ -410,6 +410,12 @@ func TestAMySQLRestoreStartsOnAReadyClusterAndHoldsTheDatabaseUntilItSucceeds(t 
 	imported := databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "imported", Namespace: w.namespace, UID: types.UID(source)}}
 	must(t, EnsureTombstone(context.Background(), w.c, imported, testProject("x"), time.Hour, w.clock))
 	create(t, w.c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: TombstoneName(types.UID(source)), Namespace: PlatformNamespace}, Data: map[string][]byte{"root": []byte("source-root")}})
+	return w
+}
+
+func TestAMySQLRestoreStartsOnAReadyClusterAndHoldsTheDatabaseUntilItSucceeds(t *testing.T) {
+	source := string(uuid.NewUUID())
+	w := restoringMySQLWorld(t, source)
 	w.reconcile()
 	if root := getSecret(t, w.c, PlatformNamespace, Suffixed(w.db.UID, SecretSuperuser)).Data["root"]; string(root) != "source-root" {
 		t.Fatalf("the restore target has its own root password %q", root)

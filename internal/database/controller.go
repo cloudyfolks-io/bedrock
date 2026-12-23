@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -54,10 +55,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Client.Get(ctx, req.NamespacedName, &db); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !db.DeletionTimestamp.IsZero() {
-		return r.finalize(ctx, db)
+	suspend, err := suspensionOf(ctx, r.Client, db)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	if db.Spec.Suspended && hasLegacyEndpoint(db) {
+	if !db.DeletionTimestamp.IsZero() {
+		// A finalizer of a user keeps the object, and the proxy runs on.
+		var halted error
+		if suspend.stopped {
+			_, halted = r.halt(ctx, db)
+		}
+		result, err := r.finalize(ctx, db)
+		return result, errors.Join(halted, err)
+	}
+	var engineRuns bool
+	if suspend.stopped {
+		if engineRuns, err = r.halt(ctx, db); err != nil {
+			return ctrl.Result{}, errors.Join(err, r.reportStopFailure(ctx, db, suspend))
+		}
+	}
+	if suspend.stopped && hasLegacyEndpoint(db) {
 		gone, err := r.withdrawLegacyEndpoint(ctx, db)
 		if err != nil || !gone {
 			return ctrl.Result{RequeueAfter: deleteRequeue}, err
@@ -65,8 +82,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	var authorization *Refusal
 	withdrawn := true
-	if !db.Spec.Suspended && hasLegacyEndpoint(db) {
-		var err error
+	if !suspend.stopped && hasLegacyEndpoint(db) {
 		authorization, err = r.legacyEndpointAuthorization(ctx, db)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -83,11 +99,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	if authorization != nil {
-		_, err := r.publish(ctx, cfg, &db, Observed{Refusal: authorization})
+		_, err := r.publish(ctx, cfg, &db, Observed{Refusal: authorization, Suspension: suspend, EngineRuns: engineRuns})
 		if !withdrawn {
 			return ctrl.Result{RequeueAfter: deleteRequeue}, err
 		}
 		return ctrl.Result{RequeueAfter: gateRequeue}, err
+	}
+	// After the authorization: a legacy database that waits for an approval
+	// stays stopped.
+	if !suspend.stopped {
+		if err := r.wake(ctx, db); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	project, inProject, err := ProjectOf(ctx, r.Client, db.Namespace)
 	if err != nil {
@@ -98,18 +121,28 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	if gate != nil {
-		observed := Observed{Refusal: &Refusal{Reason: gate.Reason, Message: gate.Message}}
+		observed := Observed{Refusal: &Refusal{Reason: gate.Reason, Message: gate.Message}, Suspension: suspend, EngineRuns: engineRuns}
 		_, err := r.publish(ctx, cfg, &db, observed)
 		return ctrl.Result{RequeueAfter: gateRequeue}, err
 	}
 	if err := EnsureFinalizer(ctx, r.Client, &db); err != nil {
 		return ctrl.Result{}, err
 	}
-	observed, err := r.converge(ctx, cfg, project, &db)
+	observed, err := r.converge(ctx, cfg, project, &db, suspend.stopped)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The objects of a database that is new and stopped exist only now.
+	if suspend.stopped {
+		if engineRuns, err = r.halt(ctx, db); err != nil {
+			return ctrl.Result{}, errors.Join(err, r.reportStopFailure(ctx, db, suspend))
+		}
+	}
+	observed.Suspension, observed.EngineRuns = suspend, engineRuns
 	verdict, err := r.publish(ctx, cfg, &db, observed)
+	if engineRuns {
+		return ctrl.Result{RequeueAfter: progressRequeue}, err
+	}
 	return ctrl.Result{RequeueAfter: requeueFor(verdict)}, err
 }
 
@@ -183,7 +216,9 @@ func (r *Reconciler) finalize(ctx context.Context, db databasev1.Database) (ctrl
 func (r *Reconciler) publish(ctx context.Context, cfg Config, db *databasev1.Database, observed Observed) (Verdict, error) {
 	now := r.now()
 	verdict := Phase(Observation{
-		Suspended:        db.Spec.Suspended,
+		Suspended:        observed.Suspension.stopped,
+		ProjectSuspended: observed.Suspension.byProject,
+		EngineRuns:       observed.EngineRuns,
 		Restoring:        db.Spec.Restore != nil,
 		Bootstrapped:     observed.Bootstrapped,
 		ReadyBefore:      db.Annotations[annotationReadyOnce] == "true",
@@ -214,6 +249,9 @@ func (r *Reconciler) publish(ctx context.Context, cfg Config, db *databasev1.Dat
 		if observed.Applied != nil {
 			status.Applied = observed.Applied
 		}
+		if status.Applied != nil {
+			status.Applied.Suspended = observed.Suspension.stopped && !observed.EngineRuns
+		}
 		if len(status.Addresses) > 0 {
 			status.CredentialsSecret = AdminCopyName(*db)
 		}
@@ -225,6 +263,16 @@ func (r *Reconciler) publish(ctx context.Context, cfg Config, db *databasev1.Dat
 		r.emit(*db, verdict)
 	}
 	return verdict, err
+}
+
+func (r *Reconciler) reportStopFailure(ctx context.Context, db databasev1.Database, suspend suspension) error {
+	reason := ReasonSuspended
+	if suspend.byProject {
+		reason = commonv1.ReasonProjectSuspended
+	}
+	return r.writeStatus(ctx, db, func(status *databasev1.DatabaseStatus) {
+		commonv1.SetCondition(&status.Conditions, metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: "the database cannot be stopped", ObservedGeneration: db.Generation})
+	})
 }
 
 func markReadyOnce(ctx context.Context, c client.Client, db *databasev1.Database) error {

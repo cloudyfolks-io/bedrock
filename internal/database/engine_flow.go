@@ -211,7 +211,7 @@ func liveInstances(kind string, obj *unstructured.Unstructured) int {
 
 func appliedOf(db databasev1.Database) databasev1.DatabaseApplied {
 	return databasev1.DatabaseApplied{
-		Class: db.Spec.Class, Version: db.Spec.Version, StorageGi: db.Spec.StorageGi, Suspended: db.Spec.Suspended,
+		Class: db.Spec.Class, Version: db.Spec.Version, StorageGi: db.Spec.StorageGi,
 		RestartToken: db.Annotations[databasev1.AnnotationRestart],
 	}
 }

@@ -3,6 +3,7 @@ package database
 import (
 	"time"
 
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
@@ -24,6 +25,9 @@ const (
 type Observation struct {
 	Deleting         bool
 	Suspended        bool
+	ProjectSuspended bool
+	// EngineRuns says that a suspended database keeps its engine for now.
+	EngineRuns       bool
 	Restoring        bool
 	Bootstrapped     bool
 	ReadyBefore      bool
@@ -47,8 +51,10 @@ func Phase(o Observation) Verdict {
 	switch {
 	case o.Deleting:
 		return Verdict{Phase: databasev1.DatabasePhaseDeleting, Reason: ReasonDeleting, Message: "the database is being deleted"}
+	case o.ProjectSuspended:
+		return suspendedVerdict(commonv1.ReasonProjectSuspended, "the project is suspended", o.EngineRuns)
 	case o.Suspended:
-		return Verdict{Phase: databasev1.DatabasePhaseSuspended, Reason: ReasonSuspended, Message: "the database is suspended"}
+		return suspendedVerdict(ReasonSuspended, "the database is suspended", o.EngineRuns)
 	}
 	reason, message := firstProblem(o)
 	if o.Upgrading {
@@ -66,6 +72,13 @@ func Phase(o Observation) Verdict {
 		return Verdict{Phase: databasev1.DatabasePhaseRestoring, Reason: reason, Message: message}
 	}
 	return Verdict{Phase: databasev1.DatabasePhaseProvisioning, Reason: reason, Message: message}
+}
+
+func suspendedVerdict(reason, message string, engineRuns bool) Verdict {
+	if engineRuns {
+		message += "; the engine stops after its restore and once it is healthy"
+	}
+	return Verdict{Phase: databasev1.DatabasePhaseSuspended, Reason: reason, Message: message}
 }
 
 func upgradeReason(problem string) string {

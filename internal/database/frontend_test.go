@@ -191,7 +191,7 @@ func TestLegacyEndpointAdoptsOnlyTheApprovedFrontendAfterTheProxyIsReady(t *test
 	if rejected, err := r.prepareLegacyEndpoint(ctx, in); err != nil || rejected != nil {
 		t.Fatalf("could not prepare the endpoint: %v %v", rejected, err)
 	}
-	in.db.Spec.Suspended = true
+	in.stopped = true
 	if rejected, err := r.applyLegacyFrontend(ctx, in, address); err != nil || rejected != nil {
 		t.Fatalf("unexpected error while suspended: %v %v", rejected, err)
 	}
@@ -200,7 +200,7 @@ func TestLegacyEndpointAdoptsOnlyTheApprovedFrontendAfterTheProxyIsReady(t *test
 	if !in.legacy.isLegacyFrontend(fresh) {
 		t.Fatal("the suspended database changed the source frontend")
 	}
-	in.db.Spec.Suspended = false
+	in.stopped = false
 
 	foreign := *in.legacy
 	foreign.projectID = "foreign-project"
@@ -373,7 +373,7 @@ func TestLegacyEndpointReconcileWithdrawsWhenAuthorizationIsLost(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			ctx := context.Background()
 			in, claim, _, _, _ := frontendFixture()
-			in.db.Spec.Suspended = reason == "suspended without a claim"
+			in.stopped = reason == "suspended without a claim"
 			start := endpointApproval(claim, databasev1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
 			if reason == "invalid claim" {
 				claim.Data["uid"] = "other-database"
@@ -395,7 +395,7 @@ func TestLegacyEndpointReconcileWithdrawsWhenAuthorizationIsLost(t *testing.T) {
 				Labels: map[string]string{managedProxyLabel: string(in.db.UID)}},
 				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "haproxy"}}}}
 			objects := []client.Object{in.db, &in.subnet, proxy, frontend, foreign, pod}
-			if reason != "missing claim" && !in.db.Spec.Suspended {
+			if reason != "missing claim" && !in.stopped {
 				objects = append(objects, claim)
 			}
 			if reason != "missing start" {
@@ -570,7 +570,7 @@ func TestLegacyEndpointRefusesAVIPOutsideTheApprovedPlaneWithoutCreatingIt(t *te
 
 func TestLegacyEndpointRecognizesAStandaloneRuleAndRefusesTwoOwners(t *testing.T) {
 	in, claim, parent, plane, backend := frontendFixture()
-	in.db.Spec.Suspended = true
+	in.stopped = true
 	spec := in.db.Spec.Endpoint
 	old := fabric.SwitchLBRule(fabric.Meta{
 		Name: spec.LoadBalancerRef,

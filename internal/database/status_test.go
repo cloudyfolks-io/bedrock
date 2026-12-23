@@ -28,6 +28,7 @@ func TestPhaseTable(t *testing.T) {
 		{"everything ready", healthy(), "Ready", ReasonReady},
 		{"deleting wins over everything", edit(func(o *Observation) { o.Deleting = true; o.Suspended = true; o.EngineReady = false }), "Deleting", ReasonDeleting},
 		{"suspended", edit(func(o *Observation) { o.Suspended = true; o.EngineReady = false }), "Suspended", ReasonSuspended},
+		{"suspended project wins over a stopped database", edit(func(o *Observation) { o.Suspended, o.ProjectSuspended = true, true }), "Suspended", "ProjectSuspended"},
 		{"new and waiting for the engine", edit(func(o *Observation) {
 			o.Bootstrapped, o.ReadyBefore = false, false
 			o.EngineReady = false

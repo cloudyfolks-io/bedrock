@@ -22,7 +22,6 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
-	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
@@ -47,11 +46,14 @@ type Observed struct {
 	Image         string
 	Applied       *databasev1.DatabaseApplied
 	Stats         *databasev1.DatabaseStats
+	Suspension    suspension
+	EngineRuns    bool
 }
 
 type flow struct {
 	cfg         Config
 	db          *databasev1.Database
+	stopped     bool
 	project     Project
 	catalog     Catalog
 	subnet      networkv1.Subnet
@@ -81,8 +83,8 @@ type mysqlRuntime struct {
 	overhead corev1.ResourceList
 }
 
-func (r *Reconciler) converge(ctx context.Context, cfg Config, project Project, db *databasev1.Database) (Observed, error) {
-	in := &flow{cfg: cfg, db: db, project: project}
+func (r *Reconciler) converge(ctx context.Context, cfg Config, project Project, db *databasev1.Database, stopped bool) (Observed, error) {
+	in := &flow{cfg: cfg, db: db, project: project, stopped: stopped}
 	refused, err := r.prepare(ctx, in)
 	if err != nil {
 		return Observed{}, err
@@ -368,7 +370,8 @@ func (r *Reconciler) prepareMySQLRestore(ctx context.Context, in *flow) (*Refusa
 func (r *Reconciler) prepareOperations(ctx context.Context, in *flow) (*Refusal, error) {
 	db := *in.db
 	in.image = imageFor(db, in.catalog.Version.Spec.Image, Result{})
-	if !in.exists || db.Status.Applied == nil {
+	// A stopped engine does not change. What the spec asks for starts after the resume.
+	if !in.exists || in.stopped || db.Status.Applied == nil {
 		return nil, nil
 	}
 	facts, err := r.operationFacts(ctx, in)
@@ -415,8 +418,10 @@ func (r *Reconciler) apply(ctx context.Context, in *flow) (*Refusal, error) {
 	if err := EnsureEngineSecrets(ctx, r.Client, db, in.project); err != nil {
 		return nil, fmt.Errorf("make the engine secrets: %w", err)
 	}
-	if err := r.applyEngine(ctx, in); err != nil {
-		return nil, fmt.Errorf("apply the engine: %w", err)
+	if !in.keepsEngine() {
+		if err := r.applyEngine(ctx, in); err != nil {
+			return nil, fmt.Errorf("apply the engine: %w", err)
+		}
 	}
 	vip, err := r.gateAddress(ctx, in)
 	switch {
@@ -434,6 +439,9 @@ func (r *Reconciler) apply(ctx context.Context, in *flow) (*Refusal, error) {
 	}
 	return r.applyProxy(ctx, in, vip)
 }
+
+// keepsEngine says that the engine objects stay as they are.
+func (in *flow) keepsEngine() bool { return in.stopped && in.exists }
 
 func (r *Reconciler) specOf(in *flow) engine.Spec {
 	db := *in.db
@@ -461,7 +469,7 @@ func (r *Reconciler) specOf(in *flow) engine.Spec {
 		TLSSecret:    in.tlsSecret,
 		TLSRevision:  in.tlsRevision,
 		Images:       in.catalog.Version.Spec.Companions,
-		Suspended:    db.Spec.Suspended,
+		Suspended:    in.stopped,
 
 		RuntimeClassName: in.mysqlRuntime.name,
 	}
@@ -517,30 +525,7 @@ func (r *Reconciler) applyEngine(ctx context.Context, in *flow) error {
 	if err := ApplyPlan(ctx, r.Client, in.db.Spec.Engine, spec, in.plan, r.now()); err != nil {
 		return err
 	}
-	if in.db.Spec.Engine == databasev1.DatabaseEnginePostgreSQL {
-		if err := r.applyHibernation(ctx, *in.db); err != nil {
-			return err
-		}
-	}
 	return markAppliedVersion(ctx, r.Client, in.db)
-}
-
-func (r *Reconciler) applyHibernation(ctx context.Context, db databasev1.Database) error {
-	cluster := &unstructured.Unstructured{}
-	cluster.SetGroupVersionKind(ClusterGVK)
-	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: PlatformNamespace, Name: Name(db.UID)}, cluster); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	want := "off"
-	if db.Spec.Suspended {
-		want = "on"
-	}
-	have := cluster.GetAnnotations()["cnpg.io/hibernation"]
-	if have == want || have == "" && want == "off" {
-		return nil
-	}
-	patch := postgres.SuspendPatch(Name(db.UID), db.Spec.Suspended)
-	return r.Client.Patch(ctx, cluster, client.RawPatch("application/merge-patch+json", patch.Body), client.FieldOwner(databasev1.DatabaseFieldManager))
 }
 
 func certificateRevision(ctx context.Context, c client.Reader, key client.ObjectKey) (int64, error) {
@@ -561,7 +546,7 @@ func (r *Reconciler) applyGate(ctx context.Context, in *flow) error {
 	if err != nil {
 		return err
 	}
-	objects, err := GateObjects(GateInput{Database: *in.db, Project: in.project, Image: in.pods.Image, Port: in.port, Revision: revision})
+	objects, err := GateObjects(GateInput{Database: *in.db, Project: in.project, Image: in.pods.Image, Port: in.port, Revision: revision, Suspended: in.stopped})
 	if err != nil {
 		return err
 	}
@@ -621,7 +606,7 @@ func (r *Reconciler) applyProxy(ctx context.Context, in *flow, vip string) (*Ref
 	}
 	objects, err := ProxyObjects(ProxyInput{
 		Database: *in.db, Project: in.project, Image: in.pods.Image, Subnet: in.subnet, Address: address, VIP: vip, Port: in.port,
-		RuntimeClass: in.pods.RuntimeClass, DNSServers: in.pods.DNSServers, Revision: revision, NIC: in.pods.NIC,
+		RuntimeClass: in.pods.RuntimeClass, DNSServers: in.pods.DNSServers, Revision: revision, NIC: in.pods.NIC, Suspended: in.stopped,
 	})
 	if err != nil {
 		return nil, err
@@ -716,14 +701,15 @@ func (r *Reconciler) observe(ctx context.Context, in *flow, refused *Refusal) (O
 		observed.Instances = readyInstances(db.Spec.Engine, primary)
 	}
 	observed.Upgrading = in.plan.Hold != nil || hasStep(in.plan.Steps, StepUpgrade)
-	if refused == nil {
+	if refused == nil && !in.keepsEngine() {
 		observed.Image = in.image
 	}
-	if observed.EngineReady && refused == nil {
+	running := observed.EngineReady && refused == nil && !in.stopped
+	if running {
 		r.settleEngine(ctx, in, &observed)
 		r.recordApplied(in, primary, &observed)
 	}
-	observed.Backup = r.observeBackup(ctx, in, observed.EngineReady && refused == nil)
+	observed.Backup = r.observeBackup(ctx, in, running && observed.EngineReady)
 	return observed, nil
 }
 

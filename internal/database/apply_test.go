@@ -50,7 +50,7 @@ func platformDeployment(t *testing.T, c client.Client, name string) appsv1.Deplo
 	return deployment
 }
 
-func TestApplyPlanRestartsAndSuspendsAndResumes(t *testing.T) {
+func TestApplyPlanRestarts(t *testing.T) {
 	c := startEnv(t)
 	ctx := context.Background()
 	uid := "valkey-apply-" + nextSequence()
@@ -61,14 +61,6 @@ func TestApplyPlanRestartsAndSuspendsAndResumes(t *testing.T) {
 	must(t, ApplyPlan(ctx, c, databasev1.DatabaseEngineValkey, spec, Result{Steps: []Step{StepRestart}}, now))
 	if got := platformDeployment(t, c, uid).Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]; got != "2026-10-19T12:00:00Z" {
 		t.Fatalf("restartedAt %q", got)
-	}
-	must(t, ApplyPlan(ctx, c, databasev1.DatabaseEngineValkey, spec, Result{Steps: []Step{StepSuspend}}, now))
-	if replicas := *platformDeployment(t, c, uid).Spec.Replicas; replicas != 0 {
-		t.Fatalf("suspended replicas %d", replicas)
-	}
-	must(t, ApplyPlan(ctx, c, databasev1.DatabaseEngineValkey, spec, Result{Steps: []Step{StepResume}}, now))
-	if replicas := *platformDeployment(t, c, uid).Spec.Replicas; replicas != 1 {
-		t.Fatalf("resumed replicas %d", replicas)
 	}
 }
 

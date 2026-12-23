@@ -102,3 +102,9 @@ func RestoreHealth(obj *unstructured.Unstructured) engine.Health {
 	}
 	return engine.Health{Reason: "restoring the backup"}
 }
+
+// RestoreEnded says whether the operator is done with the restore.
+func RestoreEnded(obj *unstructured.Unstructured) bool {
+	state, _, _ := unstructured.NestedString(obj.Object, "status", "state")
+	return state == succeededState || state == "Failed" || state == "Error"
+}
