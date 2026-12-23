@@ -61,6 +61,7 @@ type identityCache struct {
 
 func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client, next http.Handler) http.Handler {
 	identities := &identityCache{entries: map[string]identityEntry{}}
+	next = guardStreams(u, privileged, identities, next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		target, found := parseSubresourcePath(r.URL.Path, r.URL.RawPath)
 		if !found || r.Method == http.MethodHead || r.Method == http.MethodOptions {
