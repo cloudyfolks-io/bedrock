@@ -113,7 +113,10 @@ Each replica also runs at most 4 credential checks at once. This limit
 covers two login requests: the login step answer, and the login
 challenge request. This limit also covers three account requests: an
 account password change, an account TOTP check and account
-recovery-code generation. A sign-in allows at most 5 wrong TOTP or
+recovery-code generation. It also covers two steps of the account page
+with [outside methods](#add-and-remove-an-outside-method): a check of a
+local password as proof, and the recovery codes of a confirmation. No
+call to an add-on counts against it. A sign-in allows at most 5 wrong TOTP or
 recovery codes. After the fifth wrong code, start the sign-in again.
 
 Each replica allows 600 sign-in starts per minute for each client
@@ -442,8 +445,58 @@ To stop every use of an add-on, delete its `FactorProvider`. Sessions and
 tokens that a sign-in already made stay. To remove the method from one user,
 run `kubectl -n bedrock-system delete credential <user>-<provider>`.
 
-The account page cannot add an outside method to a user, and Bedrock ships
-no add-on.
+Bedrock ships no add-on.
+
+### Add and remove an outside method
+
+A user adds an outside method on the account page, `/login/account`. The
+page lists each `FactorProvider` whose groups allow the user.
+
+1. The user selects Set up and gives the [proof](#proof). Bedrock creates
+   the `Credential` `<user>-<provider>`, with an owner reference to the
+   `User`, and asks the add-on to start a device. The page shows what the
+   add-on answers, as text, values and a QR code, under "Message from"
+   and the `displayName`.
+2. The user sets up the device as the add-on says.
+3. The user selects Confirm. When the add-on has a device that can
+   approve, Bedrock sets `status.enrolledAt`. A user without recovery
+   codes gets ten, shown once.
+
+Until the confirmation, the `Credential` is pending. A pending
+`Credential` signs nobody in and asks for no second factor. The add-on
+cannot confirm it.
+
+`spec.secondFactor` is `true` when the provider has the use
+`second-factor` at the moment the `Credential` is created. It does not
+change later. To change it for a user, remove the method and add it
+again. When the user confirms such a method, Bedrock drops a TOTP setup
+that is not finished.
+
+Add a device adds one more device to the same `Credential`.
+
+Remove needs the proof too. Bedrock deletes the `Credential` first and
+then tells the add-on to forget it, so it also works while the add-on is
+down. Adding the method again creates a new `Credential`. Sessions and
+tokens that a sign-in already made stay.
+
+A user cannot remove a second factor when no other one is left to
+confirm with and either the [policy](#second-factor-policy) asks for a
+second factor or another outside second factor is enrolled. An
+administrator can: `kubectl -n bedrock-system delete credential
+<user>-<provider>`. A user who removes a confirmed method on the account
+page, and then has neither TOTP nor an outside second factor, loses the
+recovery codes too.
+
+### Proof
+
+A session alone changes no outside method. The account page asks for:
+
+- a TOTP code, when the user has TOTP,
+- else the password, for a local or LDAP user,
+- else, for an OIDC user, a sign-in that is at most 5 minutes old.
+
+Setting up TOTP asks for the same proof when the user already has an
+outside second factor.
 
 ### An outside method as second factor
 

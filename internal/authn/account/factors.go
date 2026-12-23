@@ -385,7 +385,8 @@ func proofKind(ctx context.Context, c client.Client, user iamv1.User) (string, e
 		return proofPassword, nil
 	}
 	var source iamv1.IdentityProvider
-	if err := c.Get(ctx, clientKey(user.Spec.Source), &source); err != nil {
+	// The account page still loads for a user whose provider is gone.
+	if err := c.Get(ctx, clientKey(user.Spec.Source), &source); client.IgnoreNotFound(err) != nil {
 		return "", err
 	}
 	if source.Spec.Type == iamv1.IdentityProviderTypeOIDC {
