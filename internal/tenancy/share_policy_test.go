@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,7 +70,8 @@ func virtiofsContainer(share string) corev1.Container {
 		Name:    "virtiofs-" + share,
 		Image:   "registry.test/virt-launcher",
 		Command: []string{"/usr/libexec/virtiofsd"},
-		Args:    []string{"--socket-path=/var/run/kubevirt/virtiofs-containers/" + share + ".sock", "--shared-dir=/" + share, "--sandbox=none", "--cache=auto"},
+		Args:    []string{"--socket-path=/var/run/kubevirt/virtiofs-containers/" + share + ".sock", "--shared-dir=/" + share, "--sandbox=none", "--cache=auto",
+			"--migration-on-error=guest-error", "--migration-mode=find-paths"},
 		SecurityContext: &corev1.SecurityContext{
 			RunAsUser:                ptr.To(int64(107)),
 			RunAsGroup:               ptr.To(int64(107)),
@@ -139,6 +141,56 @@ func TestVirtiofsdOfAShareRunsAsRoot(t *testing.T) {
 	}
 	if after := create("data1", virtiofsContainer("media"))[1]; ptr.Deref(after.SecurityContext.RunAsUser, 0) != 107 {
 		t.Errorf("a launcher pod without a share: %s", toJSON(t, after.SecurityContext))
+	}
+}
+
+func TestAShareMigratesOnlyToARootVirtiofsd(t *testing.T) {
+	admin, _ := startEnv(t)
+	ctx := context.Background()
+	mustCreate(t, admin,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "migration-web", Labels: map[string]string{commonv1.LabelTenant: "migration"}}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "migration-platform"}})
+	applyFile(t, admin, manifestPath("86-tenancy", "47-file-share-policy.yaml"))
+
+	target := func(namespace, volume string, change func(*corev1.Container)) error {
+		pod := launcherPod(namespace, "vm", "share-media")
+		pod.Labels["kubevirt.io/migrationJobUID"] = "6f1c"
+		pod.Spec.Volumes[0].Name = volume
+		container := virtiofsContainer("media")
+		change(&container)
+		pod.Spec.Containers = append(pod.Spec.Containers, container)
+		return admin.Create(ctx, pod, client.DryRunAll)
+	}
+	// The mutating policy leaves a container with another command alone.
+	unchanged := func(c *corev1.Container) { c.Command = []string{"/usr/bin/virtiofsd"} }
+	waitFor(t, func() bool { return target("migration-web", "media", unchanged) != nil })
+
+	if err := target("migration-web", "media", func(*corev1.Container) {}); err != nil {
+		t.Errorf("a target with virtiofsd as root: %v", err)
+	}
+	for name, change := range map[string]func(*corev1.Container){
+		"another command": unchanged,
+		"another name":    func(c *corev1.Container) { c.Name = "fs-media" },
+		"no security":     func(c *corev1.Container) { c.SecurityContext = nil },
+	} {
+		if err := target("migration-web", "media", change); !apierrors.IsInvalid(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// A data disk has a volume name of its own, whatever its claim is called.
+	if err := target("migration-web", "vol-share-media", unchanged); err != nil {
+		t.Errorf("a disk with a claim that begins with share-: %v", err)
+	}
+	if err := target("migration-platform", "media", unchanged); err != nil {
+		t.Errorf("a pod outside the projects: %v", err)
+	}
+	start := launcherPod("migration-web", "start", "share-media")
+	start.Spec.Volumes[0].Name = "media"
+	container := virtiofsContainer("media")
+	unchanged(&container)
+	start.Spec.Containers = append(start.Spec.Containers, container)
+	if err := admin.Create(ctx, start, client.DryRunAll); err != nil {
+		t.Errorf("a start of a virtual machine: %v", err)
 	}
 }
 

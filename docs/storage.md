@@ -391,7 +391,14 @@ A VM can do all this because its launcher pod runs `virtiofsd`, the program that
 KubeVirt runs it as user 107, and Bedrock changes that with the `MutatingAdmissionPolicy` `bedrock-file-share-virtiofsd` when the pod is created.
 It runs with the capabilities `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `SETGID` and `SETUID`, and drops the `SETPCAP` that the pod also adds once it has started.
 The policy changes only the container that KubeVirt 1.9 renders.
-If a later KubeVirt renders another one, the VM starts and only users 0 and 107 of the guest can create files.
+If a later KubeVirt renders another one, a VM that starts with it lets only users 0 and 107 of the guest create files.
+
+A running VM must not move from `virtiofsd` as root to `virtiofsd` as user 107.
+The guest then gets I/O errors on open files and loses access to the files of its users, although the migration reports success.
+The `ValidatingAdmissionPolicy` `bedrock-file-share-migration-targets` refuses a migration target of a VM with a share unless `virtiofsd` runs as root in it.
+The migration stays `Pending`, the VM keeps running on its node, and its `VirtualMachineInstance` has a `FailedCreate` event.
+This also holds after a KubeVirt upgrade that renders another container: [host maintenance](maintenance.md#host-maintenance) cannot move such a VM until a version of Bedrock changes that container too.
+Before you remove these policies, stop the VMs with a share, or restart each one after the removal and before it migrates.
 
 A start of the VM does not change the files of the share: the launcher pod has the `fsGroupChangePolicy` `OnRootMismatch`, like a pod of a Container.
 
