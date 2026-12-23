@@ -13,7 +13,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -39,7 +38,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	testBundle = buildBundle(built)
-	env := &envtest.Environment{CRDDirectoryPaths: append(testenv.CRDPaths(), monitoringCRDPaths()...), ErrorIfCRDPathMissing: true}
+	env := testenv.New(testenv.Options{CRDPaths: append(testenv.CRDPaths(), monitoringCRDPaths()...)})
 	cfg, err := env.Start()
 	if err != nil {
 		panic(err)

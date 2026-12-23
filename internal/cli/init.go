@@ -70,6 +70,15 @@ type InitDeps struct {
 	NewClient       func(kubeconfig string) (client.Client, error)
 	NewConfigClient func(*rest.Config) (client.Client, error)
 	Executable      func() (string, error)
+	// PollEvery replaces the usual pause between two looks at the cluster.
+	PollEvery time.Duration
+}
+
+func (d InitDeps) pause(usual time.Duration) time.Duration {
+	if d.PollEvery > 0 {
+		return d.PollEvery
+	}
+	return usual
 }
 
 type initOptions struct {
@@ -212,6 +221,9 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	bootstrapDir := filepath.Join(deps.Root, authnBootstrapDir)
 	running := k0sClient.Running(ctx)
 	if running {
+		if err := checkRunningK0s(ctx, k0sClient, deps.Root, k0sController, ""); err != nil {
+			return fail(stderr, err)
+		}
 		if err := checkRunningInit(ctx, k0sClient, deps.NewClient, o.dataDir, bootstrapDir, bundle.Spec.Version, config.NetworksOf(cfg)); err != nil {
 			return fail(stderr, err)
 		}
@@ -371,6 +383,10 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err := checkInitVersion(ctx, c, bundle.Spec.Version); err != nil {
 		return fail(stderr, err)
 	}
+	installed, err := clusterInstalled(ctx, c)
+	if err != nil {
+		return fail(stderr, err)
+	}
 	recordInitIdentity(deps.Root, o.dataDir, stderr)
 
 	step(stdout, "agent unit")
@@ -381,9 +397,11 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
-	step(stdout, "configuring kube-vip")
-	if err := applyKubeVIPConfig(ctx, c, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
-		return fail(stderr, err)
+	if !installed {
+		step(stdout, "configuring kube-vip")
+		if err := applyKubeVIPConfig(ctx, c, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
+			return fail(stderr, err)
+		}
 	}
 
 	step(stdout, "authn secrets")
@@ -396,57 +414,17 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 
-	step(stdout, "installing release %s", bundle.Spec.Version)
-	report := func(group release.Group, err error) {
-		if err != nil {
-			fmt.Fprintf(stdout, "group %s failed\n", group.Name)
-			return
-		}
-		fmt.Fprintf(stdout, "group %s ready\n", group.Name)
-	}
-	vars, err := clusterVars(ctx, c, bundle, cfg.Spec.API.VIP)
-	if err != nil {
-		return fail(stderr, err)
-	}
-	vars = release.WithNetworks(release.WithPodMTU(vars, cfg.Spec.Network.PodMTU), config.NetworksOf(cfg))
-	settingValues := config.SettingValues(cfg)
-	if usesOVNTLS {
-		mode, err := initOVNTLSMode(ctx, c, settingValues[initOVNTLSSetting], time.Now())
-		if err != nil {
-			return fail(stderr, err)
-		}
-		settingValues[initOVNTLSSetting] = mode
-	}
-	maps.Copy(vars, release.SettingVars(settingValues, cfg.Spec.API.VIP, config.NetworksOf(cfg)))
-	grafanaHook := grafanaAdminHook(c, rand.Reader)
-	beforeGroup := grafanaHook
-	if o.bundleDir != "" {
-		beforeGroup = func(ctx context.Context, group release.Group) error {
-			images := release.ImagesOf([]release.Group{group})
-			if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, 2*time.Second); err != nil {
-				return err
-			}
-			return grafanaHook(ctx, group)
-		}
-	}
-	if err := release.InstallGroups(ctx, c, bundle, vars, release.Gates{}, 2*time.Second, 30*time.Minute, report, beforeGroup, rookIdentityHook(c, adopt, rookSecret)); err != nil {
-		return fail(stderr, err)
-	}
-
-	step(stdout, "creating cluster objects")
-	if settingValues[initOVNTLSSetting] == "true" && cfg.Spec.Network.Fabric.OVNTLS == nil {
-		if err := recordInstalledOVNTLS(ctx, c); err != nil {
-			return fail(stderr, err)
-		}
-	}
-	if err := recordFreshInstallHealthCheck(ctx, c); err != nil {
-		return fail(stderr, err)
-	}
 	nodeName, err := k0sClient.NodeName(ctx)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if err := createObjects(ctx, c, cfg, nodeName, o.kubelet); err != nil {
+	settingValues := config.SettingValues(cfg)
+	if installed {
+		step(stdout, "cluster %s is installed: keeping its release, Settings and objects", bundle.Spec.Version)
+		if err := completeInstalled(ctx, c, cfg, nodeName, rookSecret); err != nil {
+			return fail(stderr, err)
+		}
+	} else if err := installRelease(ctx, c, deps, o, bundle, cfg, nodeName, settingValues, rookSecret, stdout); err != nil {
 		return fail(stderr, err)
 	}
 
@@ -458,15 +436,93 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	fmt.Fprintln(stdout, adminLine(password))
 
 	step(stdout, "waiting for the operator")
-	if err := waitClusterVersion(ctx, c, bundle.Spec.Version); err != nil {
+	if err := waitClusterVersion(ctx, c, bundle.Spec.Version, deps.pause(5*time.Second)); err != nil {
 		return fail(stderr, err)
 	}
 	fmt.Fprintf(stdout, "cluster %s ready\n", bundle.Spec.Version)
 	fmt.Fprintf(stdout, "kubeconfig: %s\n", filepath.Join(o.dataDir, "pki", "admin.conf"))
 	fmt.Fprintf(stdout, "join nodes with: bedrock token create --roles %s\n", strings.Join(cfg.Spec.Roles, ","))
-	printOperationalWarnings(stdout, settingValues)
+	if !installed {
+		printOperationalWarnings(stdout, settingValues)
+	}
 	removeBundleDir(bundleDir)
 	return 0
+}
+
+// installRelease applies the release of the image and the objects of the
+// config to a cluster that is not installed yet. It records the OVN TLS mode
+// it chooses in settingValues.
+func installRelease(ctx context.Context, c client.Client, deps InitDeps, o initOptions, bundle release.Bundle, cfg platformv1.ClusterConfig, nodeName string, settingValues map[string]string, rookSecret *corev1.Secret, stdout io.Writer) error {
+	usesOVNTLS := release.Uses(bundle, release.VarFabricEnableSSL)
+	step(stdout, "installing release %s", bundle.Spec.Version)
+	report := func(group release.Group, err error) {
+		if err != nil {
+			fmt.Fprintf(stdout, "group %s failed\n", group.Name)
+			return
+		}
+		fmt.Fprintf(stdout, "group %s ready\n", group.Name)
+	}
+	vars, err := clusterVars(ctx, c, bundle, cfg.Spec.API.VIP)
+	if err != nil {
+		return err
+	}
+	vars = release.WithNetworks(release.WithPodMTU(vars, cfg.Spec.Network.PodMTU), config.NetworksOf(cfg))
+	if usesOVNTLS {
+		mode, err := initOVNTLSMode(ctx, c, settingValues[initOVNTLSSetting], time.Now())
+		if err != nil {
+			return err
+		}
+		settingValues[initOVNTLSSetting] = mode
+	}
+	maps.Copy(vars, release.SettingVars(settingValues, cfg.Spec.API.VIP, config.NetworksOf(cfg)))
+	grafanaHook := grafanaAdminHook(c, rand.Reader)
+	beforeGroup := grafanaHook
+	if o.bundleDir != "" {
+		beforeGroup = func(ctx context.Context, group release.Group) error {
+			images := release.ImagesOf([]release.Group{group})
+			if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, deps.pause(2*time.Second)); err != nil {
+				return err
+			}
+			return grafanaHook(ctx, group)
+		}
+	}
+	if err := release.InstallGroups(ctx, c, bundle, vars, release.Gates{}, deps.pause(2*time.Second), 30*time.Minute, report, beforeGroup, rookIdentityHook(c, cfg.Spec.Storage.Adopt, rookSecret)); err != nil {
+		return err
+	}
+
+	step(stdout, "creating cluster objects")
+	if settingValues[initOVNTLSSetting] == "true" && cfg.Spec.Network.Fabric.OVNTLS == nil {
+		if err := recordInstalledOVNTLS(ctx, c); err != nil {
+			return err
+		}
+	}
+	if err := recordFreshInstallHealthCheck(ctx, c); err != nil {
+		return err
+	}
+	return createObjects(ctx, c, cfg, nodeName, o.kubelet)
+}
+
+// completeInstalled is what a second init adds to an installed cluster: only
+// what is missing. The operator and the admin own the rest, so the config file
+// must not replace it.
+func completeInstalled(ctx context.Context, c client.Client, cfg platformv1.ClusterConfig, nodeName string, rookSecret *corev1.Secret) error {
+	if adopt := cfg.Spec.Storage.Adopt; adopt != nil {
+		if err := ensureRookIdentity(ctx, c, *adopt, rookSecret); err != nil {
+			return err
+		}
+	}
+	h := config.ToHost(cfg, nodeName)
+	return client.IgnoreAlreadyExists(c.Create(ctx, &h))
+}
+
+// A cluster that records its version is installed.
+func clusterInstalled(ctx context.Context, c client.Client) (bool, error) {
+	var cluster platformv1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
+	if err := client.IgnoreNotFound(err); err != nil && !meta.IsNoMatchError(err) {
+		return false, err
+	}
+	return cluster.Status.Version != "", nil
 }
 
 func grafanaAdminHook(c client.Client, random io.Reader) func(context.Context, release.Group) error {
@@ -753,8 +809,8 @@ func createOrUpdateSpec[O any, T interface {
 	})
 }
 
-func waitClusterVersion(ctx context.Context, c client.Client, version string) error {
-	ticker := time.NewTicker(5 * time.Second)
+func waitClusterVersion(ctx context.Context, c client.Client, version string, pause time.Duration) error {
+	ticker := time.NewTicker(pause)
 	defer ticker.Stop()
 	for {
 		var cluster platformv1.Cluster

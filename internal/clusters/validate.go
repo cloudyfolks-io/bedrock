@@ -15,7 +15,7 @@ type Issue struct{ Field, Message string }
 func ValidateCluster(cluster computev1.KubernetesCluster) []Issue {
 	var issues []Issue
 	if !k0sversion.Valid(cluster.Spec.Version) {
-		issues = append(issues, Issue{Field: "spec.version", Message: "the version must look like v1.36.3+k0s.1"})
+		issues = append(issues, Issue{Field: "spec.version", Message: "the version must look like v1.36.8+k0s.0"})
 	}
 	issues = append(issues, cidrIssue("spec.network.podCIDR", cluster.Spec.Network.PodCIDR)...)
 	issues = append(issues, cidrIssue("spec.network.serviceCIDR", cluster.Spec.Network.ServiceCIDR)...)

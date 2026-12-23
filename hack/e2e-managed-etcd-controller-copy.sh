@@ -133,7 +133,7 @@ def source_evidence(proofs, guest, source_path, source_sha, frozen_sha):
     inventory_sha = freeze["inventory_sha256"]
     inventory = approved(inventory_path, inventory_sha)
     require(source["version"] == freeze["version"] == 1 and source["guest_uid"] == freeze["guest_uid"] == guest and
-            source["namespace"] == namespace and source["cluster"] == cluster and source["k0s_version"] == "v1.36.3+k0s.1" and
+            source["namespace"] == namespace and source["cluster"] == cluster and source["k0s_version"] == "v1.36.8+k0s.0" and
             source["namespace_uid"] == freeze["namespace_uid"] and source["cluster_uid"] == freeze["source_cluster_uid"] and
             freeze["source_receipt_sha256"] == source_sha)
     binary = Path(os.environ["BEDROCK_MIGRATE"])

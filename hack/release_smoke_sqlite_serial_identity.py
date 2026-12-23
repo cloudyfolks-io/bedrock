@@ -96,8 +96,8 @@ def _attempt_zero(entry):
 def _cri_identity(query, pod_name, namespace, pod_uid, log_path):
     version = query("version").splitlines()
     if (b"RuntimeName:  containerd" not in version or b"RuntimeApiVersion:  v1" not in version
-            or not {b"RuntimeVersion:  2.3.3", b"RuntimeVersion:  v2.3.3"}.intersection(version)):
-        raise ValueError("SQLite serial runtime is not the pinned containerd v2.3.3 CRI v1")
+            or not {b"RuntimeVersion:  2.3.8", b"RuntimeVersion:  v2.3.8"}.intersection(version)):
+        raise ValueError("SQLite serial runtime is not the pinned containerd v2.3.8 CRI v1")
     pod_labels = {"io.kubernetes.pod.name": pod_name, "io.kubernetes.pod.namespace": namespace,
                   "io.kubernetes.pod.uid": pod_uid}
     sandboxes = json.loads(query("pods", "--output", "json"))["items"]

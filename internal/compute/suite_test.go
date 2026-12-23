@@ -52,13 +52,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 
 func startFreshEnv(t *testing.T, paths []string) (client.Client, *rest.Config) {
 	t.Helper()
-	env := &envtest.Environment{CRDDirectoryPaths: paths, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testenv.Start(t, testenv.Options{CRDPaths: paths})
 	c, err := client.New(cfg, client.Options{Scheme: testScheme(t)})
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +63,7 @@ func startFreshEnv(t *testing.T, paths []string) (client.Client, *rest.Config) {
 func startEnv(t *testing.T) (client.Client, *rest.Config) {
 	t.Helper()
 	sharedOnce.Do(func() {
-		sharedEnv = &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
+		sharedEnv = testenv.New(testenv.Options{CRDPaths: testenv.CRDPaths()})
 		sharedConfig, sharedErr = sharedEnv.Start()
 		if sharedErr == nil {
 			sharedConfig.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
@@ -109,7 +103,7 @@ func sharedFabricIPs() client.Reader {
 }
 
 func TestMain(m *testing.M) {
-	code := m.Run()
+	code := testenv.Run(m)
 	if sharedCancel != nil {
 		sharedCancel()
 	}

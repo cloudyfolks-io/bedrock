@@ -95,7 +95,7 @@ def verify_runtime(source):
     metadata = exact_object(record, source["cluster_uid"])
     settings = record["spec"]
     require(record["apiVersion"] == owner["apiVersion"] and metadata["labels"]["app.kubernetes.io/managed-by"] == "cluster-api" and
-            settings["version"] == "v1.36.3+k0s.1" and settings["replicas"] == 1 and settings["storage"]["type"] == "etcd" and
+            settings["version"] == "v1.36.8+k0s.0" and settings["replicas"] == 1 and settings["storage"]["type"] == "etcd" and
             settings["storage"]["etcd"]["image"] == image and not settings["storage"]["etcd"].get("args"))
 
     record = kubectl("-n", namespace, "get", "statefulset", set_name, "-o", "json")
@@ -229,7 +229,7 @@ def main(guest, source_path, source_sha, directory):
                                              uid != "00000000-0000-0000-0000-000000000000" for uid in ids))
     require(type(source["version"]) is int and source["version"] == 1 and source["guest_uid"] == guest and
             source["namespace"] == "bedrock-e2e-etcd-source" and source["cluster"] == "etcd-source" and
-            source["k0s_version"] == "v1.36.3+k0s.1" and source["marker"]["name"] == "bedrock-etcd-continuity" and
+            source["k0s_version"] == "v1.36.8+k0s.0" and source["marker"]["name"] == "bedrock-etcd-continuity" and
             etcd["statefulset"] == "kmc-etcd-source-etcd" and etcd["pod"] == "kmc-etcd-source-etcd-0" and
             etcd["service"]["name"] == etcd["statefulset"] and etcd["disk"]["claim"] == "etcd-data-kmc-etcd-source-etcd-0" and
             re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", etcd["disk"]["volume"]) and

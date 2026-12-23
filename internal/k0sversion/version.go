@@ -22,7 +22,7 @@ func ParseAllowed(value string) ([]string, error) {
 	}
 	for _, field := range fields {
 		if !Valid(field) {
-			return nil, fmt.Errorf("%q is not a k0s version like v1.36.3+k0s.1", field)
+			return nil, fmt.Errorf("%q is not a k0s version like v1.36.8+k0s.0", field)
 		}
 	}
 	return fields, nil

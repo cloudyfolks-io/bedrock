@@ -115,7 +115,7 @@ kubectl -n "$namespace" get rolebindings.rbac.authorization.k8s.io -o json | jq 
 control_plane() {
   kubectl -n "$namespace" get cluster.k0smotron.io "$source_cluster" -o json | jq -e --arg uid "$source_uid" --arg address "$address" '
     select(.metadata.uid==$uid and .metadata.deletionTimestamp==null and .spec.replicas==1 and .spec.externalAddress==$address and
-      .spec.version=="v1.36.3+k0s.1" and .spec.storage.type=="kine" and .spec.storage.kine.dataSourceURL=="sqlite:///var/lib/k0s/state.db" and
+      .spec.version=="v1.36.8+k0s.0" and .spec.storage.type=="kine" and .spec.storage.kine.dataSourceURL=="sqlite:///var/lib/k0s/state.db" and
       .spec.service.type=="ClusterIP" and .spec.service.apiPort==6443 and .spec.service.konnectivityPort==8132 and
       (.spec.persistence.autoDeletePVCs // false)==false and (.spec.patches // [])==[])'
 }
@@ -283,7 +283,7 @@ apiVersion: v1
 kind: Pod
 metadata: {name: sqlite-fence-proof}
 spec:
-  containers: [{name: proof, image: 'quay.io/k0sproject/k0s:v1.36.3-k0s.1'}]
+  containers: [{name: proof, image: 'quay.io/k0sproject/k0s:v1.36.8-k0s.0'}]
   volumes:
     - {name: source, persistentVolumeClaim: {claimName: $source_claim}}
 EOF
