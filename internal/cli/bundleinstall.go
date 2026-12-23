@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/version"
 
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
@@ -110,6 +112,11 @@ func installBundle(ctx context.Context, o bundleInstallOptions, deps BundleInsta
 	}
 	if err := checkInstallable(ctx, contents, deps); err != nil {
 		return err
+	}
+	if controller {
+		if err := checkAddons(ctx, contents.Release, o.imagesOnly, deps, stdout); err != nil {
+			return err
+		}
 	}
 	unpacked := filepath.Join(deps.Root, installedStateDir, "bundle")
 	if err := os.RemoveAll(unpacked); err != nil {
@@ -220,6 +227,27 @@ func checkInstallable(ctx context.Context, contents release.BundleContents, deps
 		return err
 	}
 	return checkK0sSkew(ctx, deps.Exec, spec.K0sVersion)
+}
+
+// checkAddons goes on when the API server does not answer: a controller that is
+// repaired has none, and the operator holds an add-on that has no way to go on.
+func checkAddons(ctx context.Context, target platformv1.ReleaseSpec, imagesOnly bool, deps BundleInstallDeps, stdout io.Writer) error {
+	out, err := deps.Exec.Run(ctx, k0s.DefaultBinary, "kubectl", "--kubeconfig", filepath.Join(deps.Root, hostpaths.Rel(hostpaths.AdminKubeconfig(hostpaths.K0sDataDir))),
+		"--request-timeout=10s", "get", "addons.platform.cloudyfolks.io", "-o", "json")
+	var addons platformv1.AddonList
+	if err == nil {
+		err = json.Unmarshal([]byte(out), &addons)
+	}
+	if err != nil {
+		fmt.Fprintf(stdout, "warning: cannot read the add-ons, so nothing checks that %s has their versions: %v\n", target.Version, err)
+		return nil
+	}
+	err = release.CheckInstalledAddons(target, addons.Items)
+	if err != nil && imagesOnly {
+		fmt.Fprintf(stdout, "warning: %v\n", err)
+		return nil
+	}
+	return err
 }
 
 func checkNotOlder(ctx context.Context, e host.Exec, bundle string) error {

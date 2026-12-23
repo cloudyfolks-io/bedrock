@@ -26,6 +26,7 @@ type installBundleFixture struct {
 	k0s     string
 	k0sData string
 	missing string
+	rook    []string
 }
 
 func defaultInstallBundle() installBundleFixture {
@@ -73,10 +74,20 @@ func buildInstallBundle(t *testing.T, f installBundleFixture) string {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
+	addons := ""
+	if f.rook != nil {
+		addons = "addons:\n  - name: rook-ceph\n    versions:\n"
+	}
+	for _, version := range f.rook {
+		addons += fmt.Sprintf("      - version: %q\n", version)
+		writeTree(t, dir, map[string]string{
+			"release/manifests/addons/rook-ceph/" + version + "/10-app.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: rook\n",
+		})
+	}
 	writeTree(t, dir, map[string]string{
 		"bundle.yaml": string(spec),
 		"release/release.yaml": fmt.Sprintf("version: %s\nimage: ghcr.io/cloudyfolks-io/bedrock:%s\nk0sVersion: %s\nsupportedOS: [%s]\nk0sChecksums:\n  %s: %s\nbedrockChecksums:\n  %s: %s\n",
-			f.version, f.version, f.k0s, f.os, f.arch, contentSum(t, "new-k0s"), f.arch, contentSum(t, "new-bedrock")),
+			f.version, f.version, f.k0s, f.os, f.arch, contentSum(t, "new-k0s"), f.arch, contentSum(t, "new-bedrock")) + addons,
 		"release/images.txt":                  "quay.io/a/b:2\n",
 		"release/manifests/00-crds/crds.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n",
 		"k0s/k0s":                             f.k0sData,
@@ -385,4 +396,66 @@ func TestBundleInstallArguments(t *testing.T) {
 	if code := bundleCommand(nil, &bytes.Buffer{}, &stderr); code != 2 || !slices.Contains(strings.Fields(stderr.String()), "build|pull|install") {
 		t.Fatalf("usage %q", stderr.String())
 	}
+}
+
+const hostKubectl = "/usr/local/bin/k0s kubectl"
+
+func hostRunningRook(t *testing.T, controller bool) *installHost {
+	h := newInstallHost(t, controller)
+	h.exec.ResponsePrefixes = map[string]string{hostKubectl: `{"items":[{"metadata":{"name":"rook-ceph"},"status":{"version":"1.20"}}]}`}
+	return h
+}
+
+func TestBundleInstallRefusesAReleaseWithoutAnInstalledAddonVersion(t *testing.T) {
+	fixture := defaultInstallBundle()
+	fixture.rook = []string{"1.21", "1.22"}
+	bundle := buildInstallBundle(t, fixture)
+
+	h := hostRunningRook(t, true)
+	before := h.files(t)
+	code, _, stderr := h.install(t, bundle, false)
+	if code == 0 || !strings.Contains(stderr, "add-on rook-ceph runs version 1.20") {
+		t.Fatalf("exit %d stderr %q", code, stderr)
+	}
+	if after := h.files(t); fmt.Sprint(after) != fmt.Sprint(before) {
+		t.Fatalf("the host changed: %v", after)
+	}
+
+	h = hostRunningRook(t, true)
+	code, stdout, stderr := h.install(t, bundle, true)
+	if code != 0 || !strings.Contains(stdout, "warning: add-on rook-ceph runs version 1.20") {
+		t.Fatalf("--images-only: exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+
+	h = hostRunningRook(t, false)
+	if code, _, stderr := h.install(t, bundle, false); code != 0 {
+		t.Fatalf("worker: exit %d stderr %q", code, stderr)
+	}
+	for _, call := range h.exec.Calls {
+		if strings.Contains(call, "kubectl") {
+			t.Fatalf("a worker has no kubeconfig: %s", call)
+		}
+	}
+}
+
+func TestBundleInstallTakesAReleaseWithTheInstalledAddonVersion(t *testing.T) {
+	fixture := defaultInstallBundle()
+	fixture.rook = []string{"1.20", "1.21"}
+	h := hostRunningRook(t, true)
+	code, stdout, stderr := h.install(t, buildInstallBundle(t, fixture), false)
+	if code != 0 || strings.Contains(stdout, "warning") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	assertInstalled(t, h, true)
+}
+
+// A controller that is repaired has no API server.
+func TestBundleInstallGoesOnWithoutAnAPIServer(t *testing.T) {
+	h := newInstallHost(t, true)
+	h.exec.ErrorPrefixes = map[string]error{hostKubectl: errors.New("connection refused")}
+	code, stdout, stderr := h.install(t, buildInstallBundle(t, defaultInstallBundle()), false)
+	if code != 0 || !strings.Contains(stdout, "warning: cannot read the add-ons") || !strings.Contains(stdout, "connection refused") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	assertInstalled(t, h, true)
 }
