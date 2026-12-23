@@ -110,15 +110,20 @@ spec:
                     set).size() <= 1'
                 - message: image.name must be a DNS subdomain
                   rule: '!has(self.image) || self.image.name.matches(''^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'')'
-              storageClass:
-                description: The storage class of the volume.
+              type:
+                description: |-
+                  The VolumeType of the volume. Empty means the type of the source, or else
+                  the type that the Setting storage.default-volume-type names.
+                maxLength: 40
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
-                x-kubernetes-validations:
-                - message: storageClass is immutable
-                  rule: self == oldSelf
             required:
             - sizeGi
             type: object
+            x-kubernetes-validations:
+            - message: type cannot be added, changed or removed
+              rule: has(self.type) == has(oldSelf.type) && (!has(self.type) || self.type
+                == oldSelf.type)
           status:
             description: The observed state of the volume.
             properties:
@@ -195,6 +200,10 @@ spec:
                 type: integer
               phase:
                 description: Pending, Available, InUse, Resizing or Failed.
+                type: string
+              type:
+                description: The VolumeType that the volume got when its claim was
+                  made.
                 type: string
             type: object
         required:

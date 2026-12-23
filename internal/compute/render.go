@@ -20,9 +20,11 @@ const diskKeyLength = 20
 type ResolvedVolume struct{ Name, Bus string }
 
 type RenderInput struct {
-	VirtualMachine     computev1.VirtualMachine
-	Labels             map[string]string
-	RootImage          *ResolvedImage
+	VirtualMachine computev1.VirtualMachine
+	Labels         map[string]string
+	RootImage      *ResolvedImage
+	// RootClass is the StorageClass of the claim of the root disk.
+	RootClass          string
 	ImageOS            *computev1.ImageOS
 	CDROMs             []ResolvedImage
 	NICs               []NIC
@@ -98,7 +100,7 @@ func rootClaimOf(in RenderInput) *unstructured.Unstructured {
 	if in.RootVolume != nil {
 		return nil
 	}
-	return RootClaim(in.VirtualMachine, in.Labels, in.RootImage)
+	return RootClaim(in.VirtualMachine, in.Labels, in.RootImage, in.RootClass)
 }
 
 func schedulingAffinity(scheduling *computev1.VMScheduling) *corev1.Affinity {

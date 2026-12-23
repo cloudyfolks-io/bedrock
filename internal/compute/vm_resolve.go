@@ -64,7 +64,7 @@ func (r *VirtualMachineReconciler) resolve(ctx context.Context, vm computev1.Vir
 			return step(ctx, vm, in, holders)
 		}
 	}
-	steps := []resolveStep{r.stepRootImage, r.stepRootDisk, withHolders(r.stepRootVolume), r.stepCompute, r.stepEvictionStrategy, r.stepCDROMs, r.stepInstanceType, r.stepPreference, r.stepLegacyDiskBus, r.stepSubnets, r.stepAddresses, r.stepSecurityGroups, r.stepDefaultGroup, r.stepSSHKeys, r.stepCloudInit, withHolders(r.stepVolumes), r.stepShares}
+	steps := []resolveStep{r.stepRootImage, r.stepRootDisk, r.stepRootClass, withHolders(r.stepRootVolume), r.stepCompute, r.stepEvictionStrategy, r.stepCDROMs, r.stepInstanceType, r.stepPreference, r.stepLegacyDiskBus, r.stepSubnets, r.stepAddresses, r.stepSecurityGroups, r.stepDefaultGroup, r.stepSSHKeys, r.stepCloudInit, withHolders(r.stepVolumes), r.stepShares}
 	for _, step := range steps {
 		next, gate, err := step(ctx, vm, in)
 		if err != nil || gate != nil {
@@ -129,6 +129,26 @@ func (r *VirtualMachineReconciler) stepRootDisk(_ context.Context, vm computev1.
 		return in, &Gate{Reason: issue.Reason, Message: issue.Message}, nil
 	}
 	return in, nil, nil
+}
+
+func (r *VirtualMachineReconciler) stepRootClass(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+	if vm.Spec.RootDisk.VolumeRef != "" {
+		return in, nil, nil
+	}
+	class, claimed, err := claimClass(ctx, r.Client, client.ObjectKey{Namespace: vm.Namespace, Name: RootClaimName(vm.Name)})
+	if err != nil || claimed {
+		in.RootClass = class
+		return in, nil, err
+	}
+	name := vm.Spec.RootDisk.Type
+	if name == "" {
+		if name, err = defaultVolumeType(ctx, r.Client); err != nil {
+			return in, nil, err
+		}
+	}
+	gate, err := volumeTypeGate(ctx, r.Client, name)
+	in.RootClass = storagev1.ClassOfType(name)
+	return in, gate, err
 }
 
 // holderCache lists the volume holders of a namespace at most once per reconcile, however many disks the VM has.

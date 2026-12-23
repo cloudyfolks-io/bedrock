@@ -315,12 +315,13 @@ spec:
                     x-kubernetes-validations:
                     - message: rootDisk.sizeGi can only grow
                       rule: self >= oldSelf
-                  storageClass:
-                    description: The storage class of the disk.
+                  type:
+                    description: |-
+                      The VolumeType of the root disk. Empty means the type that the Setting
+                      storage.default-volume-type names.
+                    maxLength: 40
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
-                    x-kubernetes-validations:
-                    - message: rootDisk.storageClass is immutable
-                      rule: self == oldSelf
                   volumeRef:
                     description: The name of an existing Volume to boot from.
                     maxLength: 253
@@ -330,9 +331,12 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - message: rootDisk.sizeGi is required without rootDisk.volumeRef,
-                    and rootDisk.volumeRef excludes sizeGi and storageClass
-                  rule: 'has(self.volumeRef) ? (!has(self.sizeGi) && !has(self.storageClass))
+                    and rootDisk.volumeRef excludes sizeGi and type
+                  rule: 'has(self.volumeRef) ? (!has(self.sizeGi) && !has(self.type))
                     : has(self.sizeGi)'
+                - message: rootDisk.type cannot be added, changed or removed
+                  rule: has(self.type) == has(oldSelf.type) && (!has(self.type) ||
+                    self.type == oldSelf.type)
                 - message: rootDisk.serial is immutable
                   rule: '!has(oldSelf.serial) || (has(self.serial) && self.serial
                     == oldSelf.serial)'

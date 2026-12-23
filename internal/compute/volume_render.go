@@ -15,7 +15,7 @@ type ClaimSource struct {
 	SnapshotName, VolumeName string
 }
 
-func VolumeClaim(volume storagev1.Volume, labels map[string]string, source ClaimSource) (*unstructured.Unstructured, error) {
+func VolumeClaim(volume storagev1.Volume, labels map[string]string, source ClaimSource, class string) (*unstructured.Unstructured, error) {
 	spec, err := claimSourceSpec(volume.Namespace, source)
 	if err != nil {
 		return nil, err
@@ -26,7 +26,7 @@ func VolumeClaim(volume storagev1.Volume, labels map[string]string, source Claim
 		Labels:       labels,
 		Annotations:  map[string]string{annotationClaimAdoption: "true"},
 		SizeGi:       volume.Spec.SizeGi,
-		StorageClass: volume.Spec.StorageClass,
+		StorageClass: class,
 	}, spec), nil
 }
 

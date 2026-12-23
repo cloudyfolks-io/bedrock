@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -22,6 +23,7 @@ import (
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
@@ -57,6 +59,7 @@ func startFreshEnv(t *testing.T, paths []string) (client.Client, *rest.Config) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	must(t, createDefaultVolumeType(t, cfg))
 	return c, cfg
 }
 
@@ -67,6 +70,8 @@ func startEnv(t *testing.T) (client.Client, *rest.Config) {
 		sharedConfig, sharedErr = sharedEnv.Start()
 		if sharedErr == nil {
 			sharedConfig.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
+			// The operator creates the type block on every installation.
+			sharedErr = createDefaultVolumeType(t, sharedConfig)
 		}
 	})
 	if sharedErr != nil {
@@ -77,6 +82,22 @@ func startEnv(t *testing.T) (client.Client, *rest.Config) {
 		t.Fatal(err)
 	}
 	return c, rest.CopyConfig(sharedConfig)
+}
+
+func createDefaultVolumeType(t *testing.T, cfg *rest.Config) error {
+	c, err := client.New(cfg, client.Options{Scheme: testScheme(t)})
+	if err != nil {
+		return err
+	}
+	volumeType := &storagev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: storagev1.DefaultVolumeType}}
+	if err := c.Create(context.Background(), volumeType); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil
+		}
+		return err
+	}
+	volumeType.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Test", LastTransitionTime: metav1.Now()}}
+	return c.Status().Update(context.Background(), volumeType)
 }
 
 func sharedFabricIPs() client.Reader {

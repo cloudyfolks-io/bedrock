@@ -105,7 +105,7 @@ func blankSource() map[string]any {
 	return map[string]any{"source": map[string]any{"blank": map[string]any{}}}
 }
 
-func RootClaim(vm computev1.VirtualMachine, labels map[string]string, image *ResolvedImage) *unstructured.Unstructured {
+func RootClaim(vm computev1.VirtualMachine, labels map[string]string, image *ResolvedImage, class string) *unstructured.Unstructured {
 	source := blankSource()
 	if image != nil {
 		source = sourceRefOf(*image)
@@ -117,7 +117,7 @@ func RootClaim(vm computev1.VirtualMachine, labels map[string]string, image *Res
 		Annotations:  map[string]string{annotationClaimAdoption: "true"},
 		Owners:       []metav1.OwnerReference{OwnerRef(vm)},
 		SizeGi:       vm.Spec.RootDisk.SizeGi,
-		StorageClass: vm.Spec.RootDisk.StorageClass,
+		StorageClass: class,
 	}, source)
 }
 
