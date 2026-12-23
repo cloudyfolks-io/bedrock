@@ -81,20 +81,37 @@ spec:
   permission: pushPull
 ```
 
-Each `Registry` owns one repository namespace. Its name is `br-` and 40 hex characters.
-Bedrock derives it from the UID of the Namespace and the UID of the Registry. Nobody can choose it or take it over.
-`status.host` and `status.path` show the two parts of the address:
+Each `Registry` owns one path: `<project namespace>/<registry name>`.
+A repository has this form:
+
+```
+<host>/<project namespace>/<registry name>/<repository>
+```
+
+`<repository>` is one path component or more, for example `app` or `team/app`.
+`status.host` and `status.path` show the first two parts of the address:
 
 ```sh
 kubectl -n acme-prod get registry images -o jsonpath='{.status.host}/{.status.path}{"\n"}'
-# registry.example.com/br-b8e5b42ee393073aff29fda188144267b7c84e60
+# registry.example.com/acme-prod/images
 ```
 
-A repository is `<host>/<namespace>/<any path>`.
+A Registry gets its path only when the bucket holds nothing under it.
+Until then `status.path` is empty, and no login can pull from the path or push to it.
+
+| Reason of `Ready` | Meaning |
+|---|---|
+| `Ready` | The path is set. |
+| `RegistryNotAvailable` | The addon is off or `registry.host` is empty. |
+| `StorePending` | The bucket or its user is not ready yet. |
+| `PathNotEmpty` | The bucket holds images of an earlier Registry under this path. |
+| `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
 
 The registry does not enforce `quotaGB`, `retention`, `webhook` or `forceDestroy`.
 A Registry that sets one of them gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
 Deleting a Registry does not delete its images.
+A new Registry with the same name in the same namespace gets `PathNotEmpty`, so it never shows the old images.
+See [Delete the images of a deleted Registry](#delete-the-images-of-a-deleted-registry).
 
 A `RegistryCredential` is a robot login for one Registry.
 
@@ -134,7 +151,7 @@ The project role decides the access to each Registry of a project:
 | `update` the Registry | Pull and push. |
 | `delete` the Registry | Pull, push and delete. |
 
-One token covers at most 4 repository namespaces and 16 scopes.
+One token covers at most 4 registry paths and 16 scopes. The path `seed` counts as one.
 
 ## Seed images without upstream access
 
@@ -164,12 +181,32 @@ A second run uploads nothing. Run the command again after an interruption.
 | `--plain-http` | Allow a registry without TLS. For tests only. |
 | `--max-bytes` | Largest total size of the image. The default is 16 GiB. |
 
-The repository namespace `seed` is shared.
+The path `seed` is shared. A repository there is `<host>/seed/<repository>`.
 Every login can pull from it.
 Only an identity that may `update` the Addon `registry` can push to it or delete from it.
-A project seeds its own images into its own namespace with a `pushPull` credential.
+A project seeds its own images into its own Registry with a `pushPull` credential.
 
 The command does not move tags. Pull a seeded image by digest.
+
+## Delete the images of a deleted Registry
+
+An administrator frees a path by hand. Delete the Registry first.
+This example frees `acme-prod/images`. It needs the AWS CLI.
+
+```sh
+kubectl -n rook-ceph port-forward service/rook-ceph-rgw-bedrock-rgw 8080:80 &
+key() { kubectl -n bedrock-registry get secret bedrock-registry -o jsonpath="{.data.$1}" | base64 -d; }
+AWS_ACCESS_KEY_ID=$(key REGISTRY_STORAGE_S3_ACCESSKEY) \
+AWS_SECRET_ACCESS_KEY=$(key REGISTRY_STORAGE_S3_SECRETKEY) \
+AWS_DEFAULT_REGION=us-east-1 \
+  aws --endpoint-url http://127.0.0.1:8080 s3 rm --recursive \
+  s3://bedrock-registry/hosted/docker/registry/v2/repositories/acme-prod/images/
+```
+
+Keep the slash at the end. Without it the command also deletes paths such as `acme-prod/images-old`.
+Use the bucket of the Setting `registry.bucket`.
+A new Registry with this name gets the path on its next check, within a minute. The registry needs no restart.
+This removes the repositories. Their blobs stay in the bucket until garbage collection.
 
 ## Pull-through cache
 
