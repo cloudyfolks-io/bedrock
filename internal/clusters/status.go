@@ -168,10 +168,16 @@ type Observed struct {
 	Workers          []WorkerView
 	VMNames          map[string]string
 	Certificates     CertificatesObserved
+	// ProjectSuspended is true in a suspended project: its workers stop as with
+	// spec.suspended, and the compute controller stops them.
+	ProjectSuspended bool
 }
 
 func StatusOf(cluster computev1.KubernetesCluster, gate *Gate, observed Observed, address string, now time.Time) computev1.KubernetesClusterStatus {
-	decided := DecideCluster(observed.ControlPlane, observed.Workers, cluster.Spec.Suspended)
+	decided := DecideCluster(observed.ControlPlane, observed.Workers, cluster.Spec.Suspended || observed.ProjectSuspended)
+	if observed.ProjectSuspended && (decided.Reason == ReasonSuspending || decided.Reason == ReasonSuspended) {
+		decided.Reason = commonv1.ReasonProjectSuspended
+	}
 	phase := decided.Phase
 	if gate != nil {
 		phase = computev1.KubernetesClusterPhasePending

@@ -357,5 +357,6 @@ The condition `Ready` has one of these reasons.
 | `WorkerCleanupPending` | The token request of a removed worker has been deleting for more than 5 minutes. | Check that the k0smotron operator runs. |
 | `Suspending` | The workers are still stopping. | Wait. |
 | `Suspended` | Every worker is stopped. | Set `suspended` to `false` to start them. |
+| `ProjectSuspended` | The project is [suspended](tenancy.md#suspend-a-tenant-or-a-project). The workers stop and the control plane runs. | Ask an administrator. |
 | `Ready` | The control plane is ready and every worker VM runs. | None. |
 | `Deleting` | Bedrock deletes the cluster. The message names the step. | Wait. |

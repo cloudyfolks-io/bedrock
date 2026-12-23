@@ -1,5 +1,7 @@
 package clusters
 
+import commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+
 import "github.com/cloudyfolks-io/bedrock/internal/network"
 
 const (
@@ -39,6 +41,6 @@ func Reasons() []string {
 		ReasonTenantManagementRequired, ReasonNotEnoughHosts, ReasonAPIAddressPending,
 		ReasonAddressOutsideSubnet, ReasonAddressReserved, ReasonAddressInUse, ReasonAddressExhausted, ReasonExcludeIPsInvalid,
 		ReasonApplyFailed, ReasonNameConflict, ReasonControlPlaneNotReady, ReasonWorkersNotReady, ReasonWorkerFailed, ReasonWorkerCleanupPending,
-		ReasonSuspending, ReasonSuspended, ReasonReady, ReasonDeleting,
+		ReasonSuspending, ReasonSuspended, ReasonReady, ReasonDeleting, commonv1.ReasonProjectSuspended,
 	}
 }
