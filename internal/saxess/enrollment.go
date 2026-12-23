@@ -110,6 +110,8 @@ func (b *Backend) RegisterDevice(ctx context.Context, r DeviceRegistration) (Reg
 	result := RegisteredEnrollment{Token: token}
 	tokenDigest, inviteDigest := credentialDigest(token), credentialDigest(r.InviteToken)
 	err = b.update(ctx, func(s *State, now time.Time) error {
+		// An abandoned device must not keep its phone from registering again.
+		s.prune(now)
 		invite, ok := s.Invites[inviteDigest]
 		operator := s.Operators[invite.OperatorID]
 		if !ok || invite.Payload != r.InvitePayload || !operator.Active || operator.UserID <= 0 || operator.Email == "" || !now.Before(invite.ExpiresAt) {
@@ -162,6 +164,7 @@ func (b *Backend) RegisterDevice(ctx context.Context, r DeviceRegistration) (Reg
 // the operator, device, and card public key out of band.
 func (b *Backend) ApproveDevice(ctx context.Context, operatorID, deviceID, publicKey string) error {
 	return b.update(ctx, func(s *State, now time.Time) error {
+		s.prune(now)
 		d, ok := s.Devices[deviceID]
 		op := s.Operators[operatorID]
 		if operatorID == "" || deviceID == "" || publicKey == "" || !ok || !op.Active || op.Email == "" ||
@@ -169,7 +172,6 @@ func (b *Backend) ApproveDevice(ctx context.Context, operatorID, deviceID, publi
 			d.TokenDigest == "" || s.Tokens[d.TokenDigest] != deviceID {
 			return ErrEnrollmentRejected
 		}
-		s.prune(now)
 		d.Approved = true
 		s.Devices[deviceID] = d
 		return nil
