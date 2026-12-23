@@ -601,7 +601,7 @@ token. Get a new token with the secret.
 kubectl --kubeconfig=/dev/null --token="$token" --server=https://api.<platform.host> -n acme-web get virtualmachines
 ```
 
-This call goes through the [proxy](proxy.md#use-the-api-from-scripts), on
+This call goes through the [proxy](proxy.md#kubectl-and-scripts), on
 port 443. When the platform has its own CA, add
 `--certificate-authority` with the CA file that `curl` uses. Do not use a
 kubeconfig that holds a client certificate: the certificate wins over the
