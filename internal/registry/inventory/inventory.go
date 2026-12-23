@@ -76,11 +76,66 @@ func (i Inventory) UsedBytes() int64 {
 }
 
 // Scanner reads inventories. It keeps what cannot change: a digest has one
-// size and one content.
+// size and one content, and a link has one digest until it is written again.
 type Scanner struct {
 	mu    sync.Mutex
 	sizes map[string]int64
 	named map[string][]string
+	// tags has the tag links that were read, per prefix and key.
+	tags map[string]map[string]tagLink
+}
+
+type tagLink struct {
+	modified time.Time
+	digest   string
+}
+
+// keep drops what was read of tag links that the listing of the prefix no
+// longer has, or has with another time.
+func (s *Scanner) keep(prefix string, found map[string]*links) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := map[string]tagLink{}
+	for _, held := range found {
+		for _, object := range held.tags {
+			if link, ok := s.tags[prefix][object.Key]; ok && link.modified.Equal(object.Modified) {
+				kept[object.Key] = link
+			}
+		}
+	}
+	if s.tags == nil {
+		s.tags = map[string]map[string]tagLink{}
+	}
+	s.tags[prefix] = kept
+}
+
+// Forget drops the tag links of a prefix that is not scanned again.
+func (s *Scanner) Forget(prefix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.tags, prefix)
+}
+
+// tagged is the digest that a tag link holds. It is kept at once, so that a
+// scan that runs out of time does not start over the next time.
+func (s *Scanner) tagged(ctx context.Context, b Bucket, prefix string, object s3.Object) (string, error) {
+	s.mu.Lock()
+	link, known := s.tags[prefix][object.Key]
+	s.mu.Unlock()
+	if known {
+		return link.digest, nil
+	}
+	body, err := b.get(ctx, object.Key)
+	if err != nil || body == nil {
+		return "", err
+	}
+	link = tagLink{modified: object.Modified, digest: strings.TrimSpace(string(body))}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tags[prefix] != nil {
+		s.tags[prefix][object.Key] = link
+	}
+	return link.digest, nil
 }
 
 type links struct {
@@ -260,6 +315,7 @@ func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory,
 	}); err != nil {
 		return Inventory{}, err
 	}
+	s.keep(prefix, found)
 	inventory := Inventory{Blobs: map[string]int64{}}
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		held := found[name]
@@ -275,7 +331,7 @@ func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory,
 		if len(held.revisions) == 0 {
 			continue
 		}
-		repository, err := s.repository(ctx, b, name, held, inventory.Blobs)
+		repository, err := s.repository(ctx, b, prefix, name, held, inventory.Blobs)
 		if err != nil {
 			return Inventory{}, err
 		}
@@ -284,16 +340,15 @@ func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory,
 	return inventory, nil
 }
 
-func (s *Scanner) repository(ctx context.Context, b Bucket, name string, held *links, sizes map[string]int64) (Repository, error) {
+func (s *Scanner) repository(ctx context.Context, b Bucket, prefix, name string, held *links, sizes map[string]int64) (Repository, error) {
 	repository := Repository{Name: name}
 	tagged := map[string]bool{}
 	for _, tag := range slices.Sorted(maps.Keys(held.tags)) {
 		object := held.tags[tag]
-		body, err := b.get(ctx, object.Key)
+		digest, err := s.tagged(ctx, b, prefix, object)
 		if err != nil {
 			return Repository{}, err
 		}
-		digest := strings.TrimSpace(string(body))
 		// A tag whose manifest is deleted names no image.
 		if !held.revisions[digest] {
 			continue

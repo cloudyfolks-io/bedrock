@@ -1,8 +1,11 @@
 package inventory_test
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
@@ -119,9 +122,82 @@ func TestScanReadsAListingOfManyPagesAndKeepsWhatCannotChange(t *testing.T) {
 	if found := scan(t, scanner, bucket); found.UsedBytes() != want {
 		t.Fatalf("used %d on the second scan", found.UsedBytes())
 	}
-	// Two pages of the repository and the link of the tag.
-	if calls := bucket.Calls()[before:]; len(calls) > 4 {
-		t.Fatalf("the second scan made %d calls", len(calls))
+	// Only the two pages of the listing: nothing is read again.
+	if calls := bucket.Calls()[before:]; len(calls) != 2 || len(gets(calls)) != 0 {
+		t.Fatalf("the second scan made %q", calls)
+	}
+}
+
+// gets are the calls that read an object.
+func gets(calls []string) []string {
+	return slices.DeleteFunc(slices.Clone(calls), func(call string) bool {
+		return !strings.HasPrefix(call, "GET ") || strings.Contains(call, "list-type=")
+	})
+}
+
+func TestScanReadsOnlyTheTagsThatAreNewOrMoved(t *testing.T) {
+	bucket := inventorytest.New(t)
+	const repository = "acme/images/app"
+	config := bucket.Blob(repository, "config")
+	first := bucket.Image(repository, config, bucket.Blob(repository, "first"))
+	second := bucket.Image(repository, config, bucket.Blob(repository, "second"))
+	bucket.Tag(repository, "a", first)
+	bucket.Tag(repository, "b", first)
+	scanner := &inventory.Scanner{}
+	scan(t, scanner, bucket)
+
+	bucket.Tag(repository, "b", second)
+	bucket.Tag(repository, "c", first)
+	before := len(bucket.Calls())
+	tags := scan(t, scanner, bucket).Repositories[0].Tags
+	if len(tags) != 3 || tags[0].Digest != first || tags[1].Digest != second || tags[2].Digest != first {
+		t.Fatalf("tags %+v", tags)
+	}
+	// The new manifest is read too.
+	read := slices.DeleteFunc(gets(bucket.Calls()[before:]), func(call string) bool { return !strings.Contains(call, "/tags/") })
+	if len(read) != 2 || !strings.Contains(read[0], "/tags/b/") || !strings.Contains(read[1], "/tags/c/") {
+		t.Fatalf("read %q", read)
+	}
+
+	// A tag that the listing no longer has is not kept.
+	link := tree + "app/_manifests/tags/c/current/link"
+	bucket.Delete(link)
+	scan(t, scanner, bucket)
+	bucket.Tag(repository, "c", second)
+	if tags := scan(t, scanner, bucket).Repositories[0].Tags; len(tags) != 3 || tags[2].Digest != second {
+		t.Fatalf("tags %+v", tags)
+	}
+}
+
+func TestScanThatFailsKeepsTheTagsThatItRead(t *testing.T) {
+	bucket := inventorytest.New(t)
+	const repository = "acme/images/app"
+	image := bucket.Image(repository, bucket.Blob(repository, "config"))
+	bucket.Tag(repository, "a", image)
+	bucket.Tag(repository, "b", image)
+	var down atomic.Bool
+	down.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() && strings.Contains(r.URL.Path, "/tags/b/") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		bucket.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	at := location(bucket)
+	at.Endpoint = server.URL
+	scanner := &inventory.Scanner{}
+	if _, err := scanner.Scan(t.Context(), at, tree); err == nil {
+		t.Fatal("the scan passed")
+	}
+	down.Store(false)
+	before := len(bucket.Calls())
+	if _, err := scanner.Scan(t.Context(), at, tree); err != nil {
+		t.Fatal(err)
+	}
+	if read := gets(bucket.Calls()[before:]); len(read) != 1 || !strings.Contains(read[0], "/tags/b/") {
+		t.Fatalf("read %q", read)
 	}
 }
 

@@ -40,6 +40,7 @@ It forwards a write without a token too, and the registry answers with its chall
 It refuses:
 
 - a token that it cannot verify,
+- a token that does not grant the write to a path under a project namespace. So only a writer learns whether a path has a `Registry`,
 - a write with a token to a path that no `Registry` owns. A deleted Registry owns none. The path `seed` needs none,
 - a path that it does not know,
 - the delete of a blob. Delete the manifest instead.
@@ -185,6 +186,7 @@ kubectl -n acme-prod get registry images -o jsonpath='{range .status.repositorie
 
 The operator reads a Registry a few seconds after a write, and every five minutes.
 When it cannot read, the numbers stay and `Ready` is `False` with the reason `ScanFailed`. Logins keep working.
+One reading takes at most 30 seconds. A first reading of very many tags takes several attempts, with `ScanFailed` in between.
 
 `usedBytes` includes the layers that no manifest names any more, and the blobs of an upload that never got a manifest, until garbage collection removes them. It does not include an upload that still runs.
 

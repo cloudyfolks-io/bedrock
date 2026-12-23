@@ -64,6 +64,9 @@ const (
 	reasonNotEmpty          = "NotEmpty"
 	reasonDeleting          = "Deleting"
 	credentialRequeue       = 10 * time.Minute
+	// A scan holds one of the few workers, and a path can hold any number of
+	// tags. What a scan has read is kept, so the next one goes further.
+	scanDeadline = 30 * time.Second
 	// A scan or a deletion that waits for something is tried again.
 	retryRequeue = time.Minute
 
@@ -88,6 +91,8 @@ type RegistryReconciler struct {
 	S3       *s3.Client
 	Endpoint string
 	Now      func() time.Time
+	// ScanTimeout ends a scan; zero means thirty seconds.
+	ScanTimeout time.Duration
 
 	scanner inventory.Scanner
 }
@@ -211,6 +216,8 @@ func (r *RegistryReconciler) scan(ctx context.Context, registry *registryv1.Regi
 	if !found {
 		return errors.New("the object store identity is not ready")
 	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.ScanTimeout, scanDeadline))
+	defer cancel()
 	held, err := r.scanner.Scan(ctx, bucket, tree)
 	if err != nil {
 		return err
@@ -304,6 +311,7 @@ func (r *RegistryReconciler) purge(ctx context.Context, registry *registryv1.Reg
 	if err := r.S3.DeletePrefix(ctx, r.Endpoint, objectstorage.Region, bucket.Credentials, bucket.Name, tree); err != nil {
 		return unavailable(err)
 	}
+	r.scanner.Forget(tree)
 	return wait{}, nil
 }
 
@@ -409,14 +417,25 @@ func (r *RegistryReconciler) written() handler.Funcs {
 		if !okBefore || !okAfter {
 			return
 		}
+		marked := map[string]bool{}
+		for uid, mark := range after.Data {
+			if before.Data[uid] != mark {
+				marked[uid] = true
+			}
+		}
+		if len(marked) == 0 {
+			return
+		}
+		// Every stored blob is a mark, and a status is large: nothing here is
+		// written to, so no copy is needed.
 		var registries registryv1.RegistryList
-		if err := r.Client.List(ctx, &registries); err != nil {
+		if err := r.Client.List(ctx, &registries, client.UnsafeDisableDeepCopy); err != nil {
 			logf.FromContext(ctx).Error(err, "list the registries that were written")
 			return
 		}
-		for _, registry := range registries.Items {
-			if uid := string(registry.UID); after.Data[uid] != before.Data[uid] {
-				queue.AddAfter(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&registry)}, markSettle)
+		for i := range registries.Items {
+			if registry := &registries.Items[i]; marked[string(registry.UID)] {
+				queue.AddAfter(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(registry)}, markSettle)
 			}
 		}
 	}}

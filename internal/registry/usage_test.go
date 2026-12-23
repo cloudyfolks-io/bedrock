@@ -1,7 +1,10 @@
 package registry
 
 import (
+	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -12,8 +15,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
@@ -350,4 +357,67 @@ func TestASuspendedProjectKeepsItsImages(t *testing.T) {
 	if err := u.cluster.Get(t.Context(), client.ObjectKey{Name: "acme"}, &stored); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAScanThatDoesNotEndGivesItsWorkerBack(t *testing.T) {
+	u := newUsage(t, append(platformOn(), registry("acme", "images", "reg-a"))...)
+	stuck := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The claim of the path is answered, the scan of it is not.
+		if r.URL.Query().Get("prefix") == treeKey("acme/images") && u.reconciler.ScanTimeout > 0 {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(20 * time.Second):
+			}
+		}
+		u.bucket.ServeHTTP(w, r)
+	}))
+	t.Cleanup(stuck.Close)
+	u.reconciler.Endpoint = stuck.URL
+	u.reconcile("images")
+	u.reconciler.ScanTimeout = 100 * time.Millisecond
+
+	started := time.Now()
+	result := u.reconcile("images")
+	live, _ := u.live("images")
+	if took := time.Since(started); took > 10*time.Second || readyReason(live.Status) != reasonScanFailed || result.RequeueAfter != retryRequeue {
+		t.Fatalf("after %s: %+v, again in %s", took, live.Status, result.RequeueAfter)
+	}
+}
+
+func TestOnlyAMovedMarkListsTheRegistries(t *testing.T) {
+	var lists []client.ListOptions
+	cluster := interceptor.NewClient(fakeCluster(t, nil, registry("acme", "images", "reg-a"), registry("acme", "other", "reg-b")).(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			var applied client.ListOptions
+			applied.ApplyOptions(opts)
+			lists = append(lists, applied)
+			return c.List(ctx, list, opts...)
+		},
+	})
+	handle := (&RegistryReconciler{Client: cluster}).written()
+	queue := &recordedQueue{}
+	update := func(before, after map[string]string) {
+		handle.UpdateFunc(t.Context(), event.UpdateEvent{ObjectOld: &corev1.ConfigMap{Data: before}, ObjectNew: &corev1.ConfigMap{Data: after}}, queue)
+	}
+	update(map[string]string{"reg-a": "1"}, map[string]string{"reg-a": "1"})
+	update(map[string]string{"reg-a": "1", "gone": "1"}, map[string]string{"reg-a": "1"})
+	if len(lists) != 0 || len(queue.added) != 0 {
+		t.Fatalf("%d lists, queued %v", len(lists), queue.added)
+	}
+	update(map[string]string{"reg-a": "1"}, map[string]string{"reg-a": "1", "reg-b": "1"})
+	if len(lists) != 1 || lists[0].UnsafeDisableDeepCopy == nil || !*lists[0].UnsafeDisableDeepCopy {
+		t.Fatalf("lists %+v", lists)
+	}
+	if len(queue.added) != 1 || queue.added[0].Name != "other" {
+		t.Fatalf("queued %v", queue.added)
+	}
+}
+
+type recordedQueue struct {
+	workqueue.TypedRateLimitingInterface[reconcile.Request]
+	added []reconcile.Request
+}
+
+func (q *recordedQueue) AddAfter(request reconcile.Request, _ time.Duration) {
+	q.added = append(q.added, request)
 }
