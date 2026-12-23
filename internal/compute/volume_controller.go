@@ -44,6 +44,9 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Client.Get(ctx, req.NamespacedName, &volume); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if err := disownClaims(ctx, r.Client, req.NamespacedName, volume.UID, volumeClaims()...); err != nil {
+		return ctrl.Result{}, fmt.Errorf("disown the claim: %w", err)
+	}
 	holders, err := listVolumeHolders(ctx, r.Client, volume.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -130,6 +133,9 @@ func (r *VolumeReconciler) release(ctx context.Context, volume bedrockstoragev1.
 	}
 	if owner != "" {
 		return r.writeStatus(ctx, volume, volumeOutcome{Gate: gateOf(ReasonInUse, "the virtual machine %q uses the volume", owner), AttachedTo: owner, Phase: computev1.VolumePhaseInUse})
+	}
+	if err := deleteClaims(ctx, r.Client, client.ObjectKeyFromObject(&volume), "Volume", volume.Name, volumeClaims()...); err != nil {
+		return fmt.Errorf("delete the claim: %w", err)
 	}
 	return r.removeFinalizer(ctx, volume)
 }
@@ -357,7 +363,7 @@ func (r *VolumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("compute-volume").
 		For(&bedrockstoragev1.Volume{}).
-		Owns(emptyOf(dataVolumeGVK)).
+		Watches(emptyOf(dataVolumeGVK), handler.EnqueueRequestsFromMapFunc(sameName)).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(sameName)).
 		Watches(&computev1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(listedVolumes)).
 		Watches(&bedrockstoragev1.VolumeSnapshot{}, handler.EnqueueRequestsFromMapFunc(r.cloningFrom)).

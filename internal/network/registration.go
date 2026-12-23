@@ -166,7 +166,7 @@ func (r *SubnetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		})).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(everything(subnetLister(c))), builder.WithPredicates(settingsOfNetworkArea())).
 		Watches(fabricObject("Subnet"), ownerAnnotationHandler(), builder.WithPredicates(managedOnly())).
-		Watches(newObject(attachmentGVK, ""), handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &networkv1.Subnet{}, handler.OnlyControllerOwner())).
+		Watches(newObject(attachmentGVK, ""), handler.EnqueueRequestsFromMapFunc(subnetOfAttachment)).
 		Watches(fabricObject("SecurityGroup"), handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 			if obj.GetLabels()[commonv1.LabelKind] != "Namespace" {
 				return nil
@@ -200,7 +200,7 @@ func (r *SecurityGroupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return GroupsOfContainer(*obj.(*computev1.Container))
 		})).
 		Watches(fabricObject("SecurityGroup"), ownerAnnotationHandler(), builder.WithPredicates(managedOnly())).
-		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &networkv1.SecurityGroup{}, handler.OnlyControllerOwner())).
+		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(groupOfPolicy)).
 		Complete(r)
 }
 

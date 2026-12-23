@@ -82,7 +82,10 @@ The short name has at most 63 characters.
 It ends with 12 hex characters of a hash, so two projects can use the same name.
 Every Fabric object has the labels `bedrock.cloudyfolks.io/kind` and `bedrock.cloudyfolks.io/name`.
 It also has the label `network.bedrock.cloudyfolks.io/managed` and three owner annotations.
-A sweeper deletes Fabric objects whose owner is gone.
+The `NetworkAttachmentDefinition` and the `NetworkPolicy` have no owner reference.
+The operator deletes them when the delete of their Subnet or SecurityGroup ends.
+So a delete that waits (`InUse`) keeps them, with every propagation policy.
+A sweeper deletes Fabric objects, `NetworkAttachmentDefinition`s and `NetworkPolicy`s whose owner is gone.
 The sweeper runs every 10 minutes and ignores objects that are younger than one minute.
 
 ## How a VM attaches
