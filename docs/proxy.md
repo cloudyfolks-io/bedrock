@@ -153,12 +153,13 @@ The verb comes from the method:
 These pairs are different:
 
 - `start`, `stop`, `restart`, `migrate` and `snapshot` with `POST` on `virtualmachines` use `update`.
-- `snapshot` with `GET`, `console/vnc` and `console/serial` on `virtualmachines` use `get`.
+- `snapshot` with `GET`, `console/vnc`, `console/serial` and `portforward` on `virtualmachines` use `get`.
 - `upload` on `images` uses `create`.
 - `logs` and `exec` with `GET` on `containers` use `get`.
 - `restart` with `POST` on `containers` uses `update`.
 
 The roles of the projects must grant these verbs.
+The proxy checks an open `portforward` again every 30 seconds and ends it when the right is gone (`docs/compute.md`).
 The handler gets the client of the proxy service account.
 The handler does no access check of its own.
 A handler that needs more rights ships a ClusterRole with the label `bedrock.cloudyfolks.io/aggregate-to-proxy: "true"`.

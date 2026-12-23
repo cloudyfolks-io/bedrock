@@ -58,7 +58,7 @@ Read `docs/authn.md` for users, groups, LDAP and OIDC, API tokens,
 
 - [Datacenter install](docs/install-datacenter.md): hardware, network plan and the steps for three or more hosts.
 - [Authentication](docs/authn.md): users, groups, tokens and login.
-- [The kubectl plugin](docs/kubectl-plugin.md): sign-in, VM consoles and host operations.
+- [The kubectl plugin](docs/kubectl-plugin.md): sign-in, VM consoles, SSH and host operations.
 - [Tenancy](docs/tenancy.md): tenants, projects, roles and quota.
 - [Images](docs/images.md): images, uploads and the catalog.
 - [Compute](docs/compute.md): virtual machines, volumes, snapshots, SSH keys and consoles.

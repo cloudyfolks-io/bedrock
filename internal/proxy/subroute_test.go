@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -151,6 +153,7 @@ func TestSubresourceVerbFollowsTheTable(t *testing.T) {
 		{"virtualmachines", "snapshot", "GET", "get"},
 		{"virtualmachines", "console/vnc", "GET", "get"},
 		{"virtualmachines", "console/serial", "GET", "get"},
+		{"virtualmachines", "portforward", "GET", "get"},
 		{"images", "upload", "POST", "create"},
 		{"containers", "logs", "GET", "get"},
 		{"containers", "exec", "GET", "get"},
@@ -251,6 +254,45 @@ func TestClusterScopedSubresource(t *testing.T) {
 	keys := called.calls()
 	if rec.Code != http.StatusOK || len(keys) != 1 || keys[0] != (client.ObjectKey{Name: "ubuntu"}) {
 		t.Fatalf("%d %v", rec.Code, keys)
+	}
+}
+
+func TestSubresourceRequestLogNamesTheUser(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	_, _, _, _, router, _ := routerFixture(t, allowAll)
+	do(requestLog(asCaller(router, "caller-token")), httptest.NewRequest(http.MethodPost, vmStart, nil))
+	if !strings.Contains(logs.String(), "user=bedrock:alice") {
+		t.Fatalf("log %q", logs.String())
+	}
+}
+
+func TestARefusedPortForwardIsLoggedWithItsUser(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	subs, _, called, _, router, _ := routerFixture(t, func(authorizationv1.ResourceAttributes) bool { return false })
+	if err := subs.Register("virtualmachines", "portforward", called.handler(http.StatusOK)); err != nil {
+		t.Fatal(err)
+	}
+	rec := do(requestLog(asCaller(router, "caller-token")), httptest.NewRequest(http.MethodGet, forwardURL, nil))
+	if rec.Code != http.StatusForbidden || len(called.calls()) != 0 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{
+		`msg="port forward refused" user=bedrock:alice namespace=forward-web vm=vm1 port=22`,
+		`status=403`,
+		`user=bedrock:alice`,
+	} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the log lacks %s: %q", want, logs.String())
+		}
+	}
+	if strings.Count(logs.String(), "user=bedrock:alice") != 2 {
+		t.Errorf("the line of the request names the user too: %q", logs.String())
 	}
 }
 

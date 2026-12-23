@@ -27,7 +27,7 @@ func Serial(d Deps) func(ctx context.Context, c client.Client, key client.Object
 }
 
 func serveConsole(d Deps, ctx context.Context, c client.Client, key client.ObjectKey, w http.ResponseWriter, r *http.Request, upstream string) {
-	if err := checkConsoleRequest(r); err != nil {
+	if err := checkUpgrade(r, "the console"); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -84,9 +84,9 @@ func handshakeHeaders(in http.Header) http.Header {
 	return out
 }
 
-func checkConsoleRequest(r *http.Request) error {
+func checkUpgrade(r *http.Request, what string) error {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		return badRequest("the console needs a WebSocket upgrade")
+		return badRequest("%s needs a WebSocket upgrade", what)
 	}
 	origin := r.Header.Get("Origin")
 	if origin == "" {

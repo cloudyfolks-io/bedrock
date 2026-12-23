@@ -281,7 +281,7 @@ The default retention is 168 hours. The maximum is 720 hours.
 The operator deletes the VM snapshot when the retention ends.
 The area has no restore of a VM snapshot. Use backups to restore a VM.
 
-## Actions and consoles
+## Actions, consoles and ports
 
 The proxy checks the right of the caller before it runs an action.
 The path is `/apis/compute.cloudyfolks.io/v1alpha1/namespaces/<namespace>/virtualmachines/<name>/<subresource>`.
@@ -296,6 +296,7 @@ The path is `/apis/compute.cloudyfolks.io/v1alpha1/namespaces/<namespace>/virtua
 | `snapshot` | GET | `get` | 200 with the list of snapshots. |
 | `console/vnc` | GET with WebSocket | `get` | 101. A byte stream to the VNC console. |
 | `console/serial` | GET with WebSocket | `get` | 101. A byte stream to the serial console. |
+| `portforward?port=<port>` | GET with WebSocket | `get` | 101. A byte stream to a TCP port of the VM. |
 
 Project owners and editors can use all subresources except `migrate`.
 Project viewers cannot use a subresource.
@@ -307,6 +308,57 @@ The proxy removes the credentials of the caller before it calls KubeVirt.
 The VM status shows the console paths in `status.console`.
 From a terminal, use `kubectl bedrock console` and `kubectl bedrock vnc`
 (`docs/kubectl-plugin.md`).
+
+### Port forwards
+
+`portforward` carries one TCP connection to the VM. Each binary WebSocket
+message is a piece of the stream. An empty text message says that the client
+sends no more: the VM sees the end of the input, and its answer still comes.
+`kubectl bedrock ssh` and `kubectl bedrock port-forward` use it. It needs a Running or Migrating VM
+with an IPv4 address on its first network: the first of `spec.networks`, or
+the `default` Subnet without `spec.networks`.
+
+The proxy has no route into a Network. The `portforward` subresource of
+KubeVirt has none either: `virt-api` dials the address of the VM from its
+own pod. So the proxy starts a relay pod for each connection:
+
+- The pod runs in the namespace of the VM, on the Subnet of the first
+  network of the VM, with the default security group of the project.
+- It runs `bedrock relay wait` from the image of the proxy. It mounts
+  nothing and has no token.
+- The proxy opens the connection with `pods/exec` of `bedrock relay dial`
+  in that pod.
+- The pod ends with the connection, and after 12 hours at the latest. A
+  relay pod of a stopped proxy ends when the VM closes the connection, and
+  the next port forward in the namespace removes it.
+
+The traffic to the VM comes from the address of the relay pod. A security
+group of the VM must allow the port from the Subnet.
+The relay pod takes an address of the Subnet. It requests 10m CPU and
+32 MiB of memory, which count against the quota of the project.
+
+The limits are 8 open port forwards for one user and 256 for all users,
+on each replica of the proxy. The proxy answers 429 or 503 above them.
+It sends a ping every 25 seconds and ends a connection whose client is
+silent for 60 seconds. The plugin also sends a pong every 20 seconds, so a
+paused output does not end a connection. The proxy ends the connections of
+a panel session when the session ends.
+
+Every 30 seconds the proxy checks the right of each open connection. It
+sends a `SubjectAccessReview` for the user and the current groups, and it
+reads whether the User is disabled. It does not use the token of the user,
+which expires after an hour. An API token is the exception: the proxy
+reviews it with the token, so a revoked token ends the connection. A review
+that fails ends nothing.
+
+The admission policy `bedrock-port-forward-relay` lets the proxy make and
+delete relay pods only. It adds the annotations
+`bedrock-port-forward-relay/user`, `.../virtual-machine` and `.../port` to
+the audit event of the API server, so the audit log says who reached which
+port of which VM. The log of the proxy says the same, with the duration
+and the number of bytes. It also names the user, the VM and the port of a
+refused port forward. A refused one makes no pod, so it has no such
+annotations in the audit log.
 
 ## Dedicated CPUs
 

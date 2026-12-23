@@ -41,6 +41,7 @@ func registerWith(reg *proxy.Subresources, d Deps) error {
 		{"snapshot", snapshotHandler(d)},
 		{"console/vnc", proxy.SubresourceHandler(VNC(d))},
 		{"console/serial", proxy.SubresourceHandler(Serial(d))},
+		{"portforward", NewForwarder(d.Config, ownPod()).Handle},
 	}
 	for _, entry := range handlers {
 		if err := reg.Register(subresourceKind, entry.name, entry.handler); err != nil {
