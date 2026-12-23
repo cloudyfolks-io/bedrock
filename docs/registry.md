@@ -106,6 +106,7 @@ Until then `status.path` is empty, and no login can pull from the path or push t
 | `StorePending` | The bucket or its user is not ready yet. |
 | `PathNotEmpty` | The bucket holds images of an earlier Registry under this path. |
 | `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
+| `PathTooLong` | The namespace and the name together hold more than 199 characters. Make a Registry with a shorter name. |
 
 The registry does not enforce `quotaGB`, `retention`, `webhook` or `forceDestroy`.
 A Registry that sets one of them gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.

@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -47,7 +48,11 @@ const (
 	reasonNamespaceReserved = "NamespaceReserved"
 	reasonPathNotEmpty      = "PathNotEmpty"
 	reasonStorePending      = "StorePending"
+	reasonPathTooLong       = "PathTooLong"
 	credentialRequeue       = 10 * time.Minute
+
+	// A repository name holds at most 255 characters, the path included.
+	maxPathLength = 200
 )
 
 // RegistryReconciler gives a Registry its repository namespace,
@@ -80,6 +85,9 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonNamespaceReserved, "the registry paths under "+registry.Namespace+"/ are reserved"
 	case !ok:
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonNotAvailable, "the addon registry is off or the Setting "+hostSetting+" is empty"
+	case path == "" && len(registry.Namespace+"/"+registry.Name) > maxPathLength:
+		ready.Status, ready.Reason = metav1.ConditionFalse, reasonPathTooLong
+		ready.Message = fmt.Sprintf("the namespace and the name together hold more than %d characters; make a Registry with a shorter name", maxPathLength-1)
 	case path == "":
 		want := registry.Namespace + "/" + registry.Name
 		reason, message, err := r.claim(ctx, want)

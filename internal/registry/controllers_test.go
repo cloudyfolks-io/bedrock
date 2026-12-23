@@ -369,6 +369,22 @@ func TestRegistryTakesNoPathThatHoldsImages(t *testing.T) {
 	}
 }
 
+func TestRegistryTakesNoPathThatLeavesNoRoomForARepository(t *testing.T) {
+	fits, long := strings.Repeat("a", maxPathLength-len("acme/")), strings.Repeat("b", maxPathLength-len("acme/")+1)
+	object := func(name string) *registryv1.Registry {
+		return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: name, Generation: 1}}
+	}
+	cluster := fakeCluster(t, nil, object(fits), object(long), storeSecret(), addon(true), setting(hostSetting, "registry.example.com"))
+	if live := reconcileRegistry(t, cluster, "acme", fits); live.Status.Path != "acme/"+fits {
+		t.Fatalf("status %+v", live.Status)
+	}
+	live := reconcileRegistry(t, cluster, "acme", long)
+	ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reasonPathTooLong || live.Status.Path != "" {
+		t.Fatalf("status %+v", live.Status)
+	}
+}
+
 func TestRegistryWaitsForTheStore(t *testing.T) {
 	plain := func() *registryv1.Registry {
 		return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-a", Generation: 1}}
