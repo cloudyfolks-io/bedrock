@@ -48,8 +48,8 @@ affected controller can resolve the issuer and reach both URLs with the CA
 used by its authentication configuration.
 
 kube-apiserver accepts only access tokens with the audience `bedrock`.
-Only the first-party clients `bedrock-cli` and `bedrock-console` get
-that audience. Any other `OAuthClient` gets access tokens for its own
+Only the first-party clients `bedrock-cli` and `bedrock-console` and the
+[service accounts](#service-accounts) get that audience. Any other `OAuthClient` gets access tokens for its own
 client ID only, so a sign-in to a third-party service never hands that
 service a Kubernetes credential.
 
@@ -429,6 +429,111 @@ such connections that go through it.
 A password change on the account page revokes all of the user's API
 tokens, their other sessions and those sessions' refresh tokens. The browser
 session that made the change and its refresh tokens stay signed in.
+
+## Service accounts
+
+A `ServiceAccount` of `iam.cloudyfolks.io` is an identity that is not a
+person. It gets tokens with the OAuth grant `client_credentials`. It is
+namespaced and its short name is `bsa`. The names `serviceaccounts` and
+`sa` in `kubectl` mean the ServiceAccounts of Kubernetes.
+
+An account lives in one of two places:
+
+- In the namespace of a project. `spec.role` is required. It is `owner`,
+  `editor`, `viewer` or a [custom role](tenancy.md#custom-roles) of the
+  tenant. The account has that role in this project and nothing else.
+- In `bedrock-system`. `spec.groups` names its groups, without the prefix
+  `bedrock:`. A group does not start with `scope:`. Only a cluster
+  administrator writes these accounts.
+
+An admission policy refuses an account in any other namespace, a role in
+`bedrock-system` and groups in a project. In a project, only the owners
+write accounts. Editors and viewers read them.
+
+Kubernetes sees the account as the user `bedrock:sa:<namespace>:<name>`.
+A project account is in the [scope group](tenancy.md#scope-groups) of its
+role.
+
+### Create an account
+
+Make the secret yourself. It is `brs_` and at least 40 more characters.
+Bedrock stores only its SHA-256, so keep the secret in your own secret
+store. Do not put it in a Secret of the project, because editors read
+those.
+
+```sh
+secret="brs_$(openssl rand -hex 24)"
+hash=$(printf '%s' "$secret" | openssl dgst -sha256 -r | cut -d' ' -f1)
+kubectl apply -f - <<EOF
+apiVersion: iam.cloudyfolks.io/v1alpha1
+kind: ServiceAccount
+metadata:
+  name: ci
+  namespace: acme-web
+spec:
+  description: The deploy job.
+  role: editor
+  secrets:
+    - sha256: $hash
+EOF
+```
+
+A secret can have an `expiresAt` time.
+
+### Get a token
+
+```sh
+printf 'client_secret=%s' "$secret" | curl --fail-with-body \
+  -d grant_type=client_credentials -d client_id=acme-web/ci -d @- \
+  https://sso.<platform.host>/oauth/v2/token
+```
+
+When the platform has its own CA, add `--cacert` with the file of
+`https://console.<platform.host>/ca.crt`. The client ID is
+`<namespace>/<name>`. The client can also send ID and secret with HTTP
+basic authentication.
+
+The answer holds an `access_token` that lives 10 minutes, and no refresh
+token. Get a new token with the secret.
+
+```sh
+kubectl --token="$token" --server=https://api.<platform.host>:6443 -n acme-web get virtualmachines
+```
+
+Do not use a kubeconfig that holds a client certificate for this call:
+the certificate wins over the token.
+
+A wrong, short or expired secret, a disabled account and an unknown
+account get `invalid_client`. An account whose role its project does not
+have gets `invalid_grant`. `status.lastUsed` tells when the account last
+got a token, to the minute.
+
+### Rotate the secret
+
+An account holds at most two secrets. Make a new secret and its `hash` as
+above. Add the hash, move the clients, then remove the old one.
+
+```sh
+kubectl -n acme-web patch bsa ci --type json \
+  -p "[{\"op\":\"add\",\"path\":\"/spec/secrets/-\",\"value\":{\"sha256\":\"$hash\"}}]"
+kubectl -n acme-web patch bsa ci --type json -p '[{"op":"remove","path":"/spec/secrets/0"}]'
+```
+
+### Stop an account
+
+```sh
+kubectl -n acme-web patch bsa ci --type merge -p '{"spec":{"disabled":true}}'
+```
+
+A disabled or deleted account gets no new token. Its last token works at
+the API server for 10 minutes at most. The
+[proxy](proxy.md#open-connections) ends open connections of the account
+sooner. It also ends a connection when the secret of its token is removed
+or expires.
+
+An account and its secrets stay when the member who made them leaves the
+project. The project owners and the tenant owners list and delete the
+accounts.
 
 ## `kubectl bedrock login` and kubeconfig
 
