@@ -505,7 +505,7 @@ VM
 }
 
 container_share_vm_said() {
-  guest_console_log share-vm | tr -d '\r' | grep -q "SHARE-$1"
+  [[ $(guest_console_log share-vm | tr -d '\r') == *"SHARE-$1"* ]]
 }
 
 # container_share_vm mounts the share of the containers in a VM. It leaves the VM
