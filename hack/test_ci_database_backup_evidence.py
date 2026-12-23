@@ -71,7 +71,7 @@ e2e_cleanup() { echo "cleanup:$(have_evidence)"; }
         password.touch()
         return subprocess.run(
             ["bash", HARNESS.name], cwd=self.root, capture_output=True, text=True,
-            env=dict(self.env, ADMIN_PASSWORD_FILE=str(password), E2E_TEST="/bin/bash", **env))
+            env=dict(self.env, ADMIN_PASSWORD_FILE=str(password), E2E_TEST="/bin/bash", CRANE="/bin/bash", **env))
 
     def read_evidence(self, result, case, exit_status, last_checkpoint):
         self.assertEqual(result.returncode, exit_status, result.stderr)
