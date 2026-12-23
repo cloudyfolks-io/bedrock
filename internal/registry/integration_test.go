@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,12 +20,14 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
@@ -35,6 +38,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ktypes "k8s.io/apimachinery/pkg/types"
@@ -147,9 +151,11 @@ type integration struct {
 	store   func(prefix string) []string
 	purge   func(prefix string)
 	claim   func(namespace, name string) string
-	images  layout.Path
-	index   v1.Hash
-	blob    v1.Hash
+	// controller is the one that claimed the paths.
+	controller *RegistryReconciler
+	images     layout.Path
+	index      v1.Hash
+	blob       v1.Hash
 
 	docker            docker
 	upstream          string
@@ -311,10 +317,11 @@ func newIntegration(t *testing.T) *integration {
 	credentials := s3.Credentials{AccessKey: "regtestaccess", SecretKey: "regtest-secret-key-not-in-any-config"}
 	identity := storeSecret()
 	identity.Data = map[string][]byte{StoreAccessKey: []byte(credentials.AccessKey), StoreSecretKey: []byte(credentials.SecretKey)}
-	i.cluster = fakeCluster(t, access, identity, namespace("acme", "ns-a"), namespace("globex", "ns-g"),
-		unclaimed("acme", "reg-a"), unclaimed("globex", "reg-g"),
+	i.cluster = fakeCluster(t, access, identity, namespace("acme", "ns-a"), namespace("globex", "ns-g"), namespace("initech", "ns-i"),
+		unclaimed("acme", "reg-a"), unclaimed("globex", "reg-g"), unclaimed("initech", "reg-initech"),
 		credential("acme", "ci", "pushPull"), credential("acme", "reader", "pull"), credential("acme", "owner", "manage"), credential("globex", "ci", "pushPull"),
-		addon(true), setting(hostSetting, integrationHost))
+		credential("initech", "owner", "manage"), addon(true), setting(hostSetting, integrationHost),
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StateConfigMap}})
 
 	// Keys as the platform reconciler makes them. The token service signs
 	// with "current"; the registries also trust "next".
@@ -383,6 +390,7 @@ func newIntegration(t *testing.T) *integration {
 	}
 	// The controller gives the paths, from the listing of the real store.
 	reconciler := &RegistryReconciler{Client: i.cluster, S3: store, Endpoint: "http://" + storeAddress}
+	i.controller = reconciler
 	i.claim = func(ns, name string) string {
 		t.Helper()
 		key := ktypes.NamespacedName{Namespace: ns, Name: name}
@@ -395,12 +403,12 @@ func newIntegration(t *testing.T) *integration {
 		}
 		return live.Status.Path
 	}
-	for _, ns := range []string{"acme", "globex"} {
+	for _, ns := range []string{"acme", "globex", "initech"} {
 		if path := i.claim(ns, "images"); path != ns+"/images" {
 			t.Fatalf("path of %s/images: %q", ns, path)
 		}
 	}
-	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}} {
+	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}, {"initech", "owner"}} {
 		reconcileCredential(t, i.cluster, nil, key[0], key[1])
 	}
 
@@ -464,6 +472,7 @@ func newIntegration(t *testing.T) *integration {
 	direct := &url.URL{Scheme: "http", Host: start("registry")}
 	gate := NewGate(GateConfig{
 		Upstream: direct, JWKSFile: trust, Realm: i.realm,
+		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster),
 		Tokens: &tokenserver.Handler{
 			Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
 			Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
@@ -842,43 +851,195 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		}
 	})
 
-	t.Run("a new Registry of the same name sees nothing until the bucket is purged", func(t *testing.T) {
+	t.Run("the status shows what Distribution holds", func(t *testing.T) {
+		user, password := robot("initech", "owner")
+		reference := func(tag string) name.Reference {
+			t.Helper()
+			parsed, err := name.ParseReference(i.hosted+"/initech/images/team/app"+tag, name.Insecure)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return parsed
+		}
+		login := []remote.Option{remote.WithContext(t.Context()), remote.WithAuth(&authn.Basic{Username: user, Password: password})}
+		// What the push puts into the repository, counted from the client side.
+		linked := map[v1.Hash]int64{}
+		sizeOf := func(images ...v1.Image) int64 {
+			t.Helper()
+			blobs := map[v1.Hash]int64{}
+			for _, image := range images {
+				manifest, err := image.Manifest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := image.RawManifest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				digest, err := image.Digest()
+				if err != nil {
+					t.Fatal(err)
+				}
+				blobs[digest] = int64(len(raw))
+				for _, descriptor := range append(manifest.Layers, manifest.Config) {
+					blobs[descriptor.Digest] = descriptor.Size
+				}
+			}
+			var total int64
+			for digest, size := range blobs {
+				linked[digest] = size
+				total += size
+			}
+			return total
+		}
+		made := func() v1.Image {
+			t.Helper()
+			image, err := random.Image(1024, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return image
+		}
+		tagged, untagged, first, second := made(), made(), made(), made()
+		index := mutate.AppendManifests(empty.Index, mutate.IndexAddendum{Add: first}, mutate.IndexAddendum{Add: second})
+		untaggedDigest, err := untagged.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := remote.Write(reference(":v1"), tagged, login...); err != nil {
+			t.Fatal(err)
+		}
+		if err := remote.Write(reference(":stable"), tagged, login...); err != nil {
+			t.Fatal(err)
+		}
+		if err := remote.Write(reference("@"+untaggedDigest.String()), untagged, login...); err != nil {
+			t.Fatal(err)
+		}
+		if err := remote.WriteIndex(reference(":multi"), index, login...); err != nil {
+			t.Fatal(err)
+		}
+		rawIndex, err := index.RawManifest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexDigest, err := index.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		taggedBytes, _ := sizeOf(tagged), sizeOf(untagged)
+		multiBytes := sizeOf(first, second) + int64(len(rawIndex))
+		linked[indexDigest] = int64(len(rawIndex))
+
+		var marked corev1.ConfigMap
+		if err := i.cluster.Get(t.Context(), client.ObjectKey{Namespace: Namespace, Name: StateConfigMap}, &marked); err != nil || marked.Data["reg-initech"] == "" {
+			t.Fatalf("the pushes left no mark: %v %v", marked.Data, err)
+		}
+		status := func() registryv1.RegistryStatus {
+			t.Helper()
+			i.claim("initech", "images")
+			var live registryv1.Registry
+			if err := i.cluster.Get(t.Context(), client.ObjectKey{Namespace: "initech", Name: "images"}, &live); err != nil {
+				t.Fatal(err)
+			}
+			if readyReason(live.Status) != reasonReady {
+				t.Fatalf("status %+v", live.Status)
+			}
+			return live.Status
+		}
+		used := func() int64 {
+			var total int64
+			for _, size := range linked {
+				total += size
+			}
+			return total
+		}
+		live := status()
+		if value(live.UsedBytes) != used() || value(live.RepositoryCount) != 1 || value(live.TagCount) != 3 || value(live.UntaggedCount) != 1 {
+			t.Fatalf("status %+v, want %d bytes", live, used())
+		}
+		sizes := map[string]int64{}
+		for _, tag := range live.Repositories[0].Tags {
+			sizes[tag.Name] = tag.SizeBytes
+			if tag.PushedAt.IsZero() || time.Since(tag.PushedAt.Time) > time.Hour {
+				t.Errorf("tag %s pushed at %s", tag.Name, tag.PushedAt)
+			}
+		}
+		if live.Repositories[0].Name != "team/app" || !maps.Equal(sizes, map[string]int64{"v1": taggedBytes, "stable": taggedBytes, "multi": multiBytes}) {
+			t.Fatalf("repositories %+v, want %d and %d bytes", live.Repositories, taggedBytes, multiBytes)
+		}
+
+		// A deleted manifest loses its tags. Its layers stay until garbage
+		// collection, and they still take space.
+		digest, err := tagged.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		manage, _ := i.bearer(Service, user, password, scope("initech/images/team/app", "delete"))
+		if status, _, _ := i.call(http.MethodDelete, i.hosted, "/v2/initech/images/team/app/manifests/"+digest.String(), manage, nil, nil); status != http.StatusAccepted {
+			t.Fatalf("delete: HTTP %d", status)
+		}
+		delete(linked, digest)
+		live = status()
+		if value(live.UsedBytes) != used() || value(live.TagCount) != 1 || value(live.UntaggedCount) != 1 {
+			t.Fatalf("status after a delete %+v, want %d bytes", live, used())
+		}
+	})
+
+	t.Run("a deleted Registry takes its images and its name stays taken until then", func(t *testing.T) {
 		blob := "/v2/" + acme + "/app/blobs/" + i.blob.String()
-		pull := func() (string, int) {
+		pull := func(want int) {
+			t.Helper()
 			bearer, status := i.bearer(Service, ownerUser, ownerPassword, scope(acme+"/app", "pull"))
 			if status != http.StatusOK {
 				t.Fatalf("token: HTTP %d", status)
 			}
-			status, _, _ = i.call(http.MethodHead, i.hosted, blob, bearer, nil, nil)
-			return bearer, status
+			if status, _, _ = i.call(http.MethodHead, i.hosted, blob, bearer, nil, nil); status != want {
+				t.Fatalf("the blob: HTTP %d, want %d", status, want)
+			}
 		}
-		if _, status := pull(); status != http.StatusOK {
-			t.Fatalf("the blob before the delete: HTTP %d", status)
-		}
+		pull(http.StatusOK)
+		others := i.store(repositoriesPrefix + "initech/")
+		key := client.ObjectKey{Namespace: "acme", Name: "images"}
 		var old registryv1.Registry
-		if err := i.cluster.Get(t.Context(), client.ObjectKey{Namespace: "acme", Name: "images"}, &old); err != nil {
+		if err := i.cluster.Get(t.Context(), key, &old); err != nil {
 			t.Fatal(err)
 		}
 		if err := i.cluster.Delete(t.Context(), &old); err != nil {
 			t.Fatal(err)
 		}
-		if err := i.cluster.Create(t.Context(), &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-new"}}); err != nil {
+		successor := func() error {
+			return i.cluster.Create(t.Context(), &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-new"}})
+		}
+		if err := successor(); !apierrors.IsAlreadyExists(err) {
+			t.Fatalf("a new Registry while the old one is deleted: %v", err)
+		}
+		i.claim("acme", "images")
+		var live registryv1.Registry
+		if err := i.cluster.Get(t.Context(), key, &live); err != nil || readyReason(live.Status) != reasonNotEmpty {
+			t.Fatalf("status %+v: %v", live.Status, err)
+		}
+		live.Spec.ForceDestroy = true
+		if err := i.cluster.Update(t.Context(), &live); err != nil {
 			t.Fatal(err)
 		}
-		if path := i.claim("acme", "images"); path != "" {
-			t.Fatalf("a path over the images of an earlier Registry: %q", path)
+		i.controller.Now = func() time.Time { return time.Now().Add(tokenDrain) }
+		if _, err := i.controller.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
 		}
-		if _, status := pull(); status != http.StatusUnauthorized {
-			t.Fatalf("pull before the purge: HTTP %d", status)
+		if left := i.store(repositoriesPrefix + acme + "/"); len(left) != 0 {
+			t.Fatalf("left %q", left)
 		}
-		i.purge(repositoriesPrefix + acme + "/")
+		if kept := i.store(repositoriesPrefix + "initech/"); !slices.Equal(kept, others) {
+			t.Fatalf("another Registry lost %d of %d keys", len(others)-len(kept), len(others))
+		}
+		if err := successor(); err != nil {
+			t.Fatal(err)
+		}
 		if path := i.claim("acme", "images"); path != acme {
-			t.Fatalf("path after the purge: %q", path)
+			t.Fatalf("path of the new Registry: %q", path)
 		}
 		// Without a restart of the registry.
-		if _, status := pull(); status != http.StatusNotFound {
-			t.Fatalf("a purged blob: HTTP %d", status)
-		}
+		pull(http.StatusNotFound)
 	})
 }
 
