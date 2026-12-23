@@ -63,6 +63,18 @@ func TestOwnerRoleOfASuspendedTenantOnlyReads(t *testing.T) {
 	}
 }
 
+// actingForACustomer is an admin whose requests name a customer.
+func actingForACustomer(t *testing.T, cfg *rest.Config) client.Client {
+	t.Helper()
+	behalf := rest.CopyConfig(cfg)
+	behalf.Impersonate = rest.ImpersonationConfig{UserName: "bedrock:root", Groups: []string{"bedrock:bedrock-admins"}, Extra: map[string][]string{iamv1.ExtraOnBehalfOf: {"cust-7"}}}
+	acting, err := client.New(behalf, client.Options{Scheme: newScheme(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acting
+}
+
 // suspensionWorld runs the tenancy controllers with the policies of a release,
 // and a project shop with an editor bob and a member carol with a custom role.
 func suspensionWorld(t *testing.T) (client.Client, *rest.Config) {
@@ -123,12 +135,7 @@ func TestSuspendedProjectRefusesTheWritesOfUsers(t *testing.T) {
 	carol := actingAs(t, cfg, "bedrock:carol")
 	runner := actingAs(t, cfg, "bedrock:sa:acme-shop:runner", iamv1.ScopeGroup("acme-shop", "editor"))
 	root := actingAs(t, cfg, "bedrock:root", "bedrock:bedrock-admins")
-	behalf := rest.CopyConfig(cfg)
-	behalf.Impersonate = rest.ImpersonationConfig{UserName: "bedrock:root", Groups: []string{"bedrock:bedrock-admins"}, Extra: map[string][]string{iamv1.ExtraOnBehalfOf: {"cust-7"}}}
-	acting, err := client.New(behalf, client.Options{Scheme: newScheme(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	acting := actingForACustomer(t, cfg)
 	controller := actingAs(t, cfg, "system:serviceaccount:kube-system:generic-garbage-collector", "system:masters")
 
 	waitFor(t, func() bool { return bob.Create(ctx, configMap("acme-shop", "kept")) == nil })
@@ -210,15 +217,45 @@ func TestSuspendedTenantCoversItsProjectsAndOwners(t *testing.T) {
 		t.Errorf("read a project of a suspended tenant: %v", err)
 	}
 
+	// Project early is suspended through its tenant only.
+	projectReady(t, admin, "early", hasCondition(ConditionSuspended, metav1.ConditionTrue, ReasonTenantSuspended))
+	root := actingAs(t, cfg, "bedrock:root", "bedrock:bedrock-admins")
+	acting := actingForACustomer(t, cfg)
+	early := projectFor("early", "acme")
+	for name, attempt := range map[string]func() error{
+		"changes a project": func() error { return patch(t, acting, early.DeepCopy(), `{"spec":{"displayName":"x"}}`) },
+		"deletes a project": func() error { return acting.Delete(ctx, early.DeepCopy()) },
+		"resumes the tenant": func() error {
+			return patch(t, acting, tenantWith("acme", ""), `{"spec":{"suspended":false}}`)
+		},
+		"changes the tenant": func() error {
+			return patch(t, acting, tenantWith("acme", ""), `{"spec":{"displayName":"x"}}`)
+		},
+		"deletes the tenant": func() error { return acting.Delete(ctx, tenantWith("acme", "")) },
+	} {
+		if err := attempt(); !apierrors.IsForbidden(err) {
+			t.Errorf("on behalf %s: %v", name, err)
+		}
+	}
+	if err := patch(t, root, early.DeepCopy(), `{"spec":{"displayName":"Early"}}`); err != nil {
+		t.Errorf("admin changes a project of a suspended tenant: %v", err)
+	}
+	if err := patch(t, root, tenantWith("acme", ""), `{"spec":{"displayName":"Acme"}}`); err != nil {
+		t.Errorf("admin changes a suspended tenant: %v", err)
+	}
+
 	mustCreate(t, admin, projectFor("late", "acme"))
 	waitFor(t, func() bool {
 		var namespace corev1.Namespace
 		return getInto(t, admin, "acme-late", &namespace) && namespace.Labels[commonv1.LabelSuspended] == "true"
 	})
 
-	if err := patch(t, admin, tenantWith("acme", ""), `{"spec":{"suspended":false}}`); err != nil {
+	if err := patch(t, root, tenantWith("acme", ""), `{"spec":{"suspended":false}}`); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return bob.Create(ctx, configMap("acme-shop", "resumed")) == nil })
 	waitFor(t, func() bool { return alice.Create(ctx, projectFor("more", "acme")) == nil })
+	if err := patch(t, acting, tenantWith("acme", ""), `{"spec":{"suspended":true}}`); !apierrors.IsForbidden(err) {
+		t.Errorf("on behalf suspends the tenant: %v", err)
+	}
 }

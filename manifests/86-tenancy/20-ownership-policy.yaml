@@ -35,8 +35,9 @@ spec:
     - expression: "request.resource.resource != 'networks' || request.operation == 'DELETE' || object.metadata.name == variables.tenantRef || object.metadata.name.startsWith(variables.tenantRef + '-')"
       messageExpression: "'a network of tenant ' + variables.tenantRef + ' must be named ' + variables.tenantRef + ' or start with ' + variables.tenantRef + '-'"
       reason: Forbidden
-    # Only who may suspend sets or lifts a suspension, or touches a suspended Project.
-    - expression: "request.resource.resource != 'projects' || !((request.operation != 'DELETE' && has(object.spec.suspended) && object.spec.suspended) || (request.operation != 'CREATE' && has(oldObject.spec.suspended) && oldObject.spec.suspended)) || variables.maySuspend"
+    # Only who may suspend sets or lifts a suspension, or touches a suspended
+    # Project. The condition also covers a Project that only its tenant suspends.
+    - expression: "request.resource.resource != 'projects' || !((request.operation != 'DELETE' && has(object.spec.suspended) && object.spec.suspended) || (request.operation != 'CREATE' && ((has(oldObject.spec.suspended) && oldObject.spec.suspended) || (has(oldObject.status) && has(oldObject.status.conditions) && oldObject.status.conditions.exists(c, c.type == 'Suspended' && c.status == 'True'))))) || variables.maySuspend"
       message: "the user may not suspend or resume a project, or change a suspended one"
       reason: Forbidden
 ---

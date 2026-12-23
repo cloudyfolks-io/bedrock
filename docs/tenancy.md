@@ -167,7 +167,7 @@ kubectl patch tenant.iam.cloudyfolks.io acme --type=merge -p '{"spec":{"suspende
 
 A project is suspended when its own field or the field of its tenant is true. The operator sets the label `bedrock.cloudyfolks.io/suspended: "true"` on the namespace of the project. Set the field to false to resume. The operator removes the label, and every user has the same rights as before.
 
-Setting or lifting the suspension of a Project needs the verb `suspend` on `projects.iam.cloudyfolks.io`. So does a change or a delete of a suspended Project. A cluster administrator has this verb. A tenant owner does not. Only a cluster administrator writes Tenants.
+Setting or lifting the suspension of a Tenant or a Project needs the verb `suspend` on `projects.iam.cloudyfolks.io`. So does a change or a delete of a suspended Tenant or Project, also of a Project that only its tenant suspends. A cluster administrator has this verb. A tenant owner does not. Only a cluster administrator writes Tenants.
 
 In a suspended project:
 
@@ -183,7 +183,9 @@ The owners of a suspended tenant keep only the right to read it, its Projects, i
 
 Identities whose name does not start with `bedrock:` are not refused. So the controllers of Bedrock, the garbage collector and namespace deletion work as before. A service account of Kubernetes in the namespace, such as one that a workload uses, is not refused either.
 
-Workloads, addresses and data access keep running. Suspension does not stop VMs, containers or S3 keys.
+Suspension does not stop running VMs or containers. Addresses and S3 keys keep working.
+
+A workload that pulls from the hosted registry with a [robot secret](registry.md#suspended-projects) of a suspended project cannot pull. A Container pulls at each start of a pod. So a new pod of it, for example after a crash, a node drain or a reboot, does not start until the project is resumed.
 
 The operator applies the label. While it does not run, a new suspension waits and an applied one stays.
 
