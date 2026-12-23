@@ -112,7 +112,7 @@ func routerFixture(t *testing.T, allow func(authorizationv1.ResourceAttributes) 
 		reachedNext = true
 		w.WriteHeader(http.StatusTeapot)
 	})
-	router := SubresourceRouter(subs, api.upstream(t), privileged, next)
+	router := SubresourceRouter(subs, api.upstream(t), privileged, privileged, next)
 	return subs, api, called, privileged, router, &reachedNext
 }
 
@@ -193,7 +193,7 @@ func containerRouter(t *testing.T, allow func(authorizationv1.ResourceAttributes
 		}
 	}
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	return api, called, SubresourceRouter(subs, api.upstream(t), fakeReader(t), next)
+	return api, called, SubresourceRouter(subs, api.upstream(t), fakeReader(t), fakeReader(t), next)
 }
 
 func TestContainerSubresourcesAreAuthorizedPerSubresource(t *testing.T) {
@@ -373,7 +373,7 @@ func TestHandlerCanHijack(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := newReviewAPI(t, allowAll)
-	router := SubresourceRouter(subs, api.upstream(t), fakeReader(t), http.NotFoundHandler())
+	router := SubresourceRouter(subs, api.upstream(t), fakeReader(t), fakeReader(t), http.NotFoundHandler())
 	console := Authenticate(CookieAuth(aliceSessions()), RequireOrigin(labHost, router))
 	front := httptest.NewServer(Dispatch(labHost, Routes{Console: console, API: http.NotFoundHandler(), Health: http.NotFoundHandler()}))
 	t.Cleanup(front.Close)
@@ -422,7 +422,7 @@ func TestHandlerErrorsAreNotRewritten(t *testing.T) {
 		}
 	}
 	api := newReviewAPI(t, allowAll)
-	router := asCaller(SubresourceRouter(subs, api.upstream(t), fakeReader(t), http.NotFoundHandler()), "caller-token")
+	router := asCaller(SubresourceRouter(subs, api.upstream(t), fakeReader(t), fakeReader(t), http.NotFoundHandler()), "caller-token")
 	base := "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/"
 	if rec := do(router, httptest.NewRequest(http.MethodPost, base+"stop", nil)); rec.Code != http.StatusNotFound || rec.Body.String() != "from handler" {
 		t.Errorf("stop: %d %s", rec.Code, rec.Body.String())

@@ -53,8 +53,11 @@ rules:
   - apiGroups: [iam.cloudyfolks.io]
     resources: [sessions, users]
     verbs: [get]
-  # An open stream checks the groups and the identity provider of its user
-  # again.
+  # An open stream checks its API token and the groups and the identity
+  # provider of its user again.
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [apitokens]
+    verbs: [get]
   - apiGroups: [iam.cloudyfolks.io]
     resources: [groups]
     verbs: [list]

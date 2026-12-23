@@ -10,7 +10,7 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/kubernetes"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -75,14 +75,16 @@ func whileAllowed(parent context.Context, every time.Duration, check openAccess,
 	return ctx, cancel
 }
 
-// accessLeft reviews the access of user again, to each of attributes. The token
-// of a sign-in expires after an hour while the right stays, so the proxy asks
-// for the user itself. An API token is reviewed as the caller: that also sees a
-// revoked one.
-func accessLeft(privileged client.Client, caller kubernetes.Interface, token string, user User, attributes ...authorizationv1.ResourceAttributes) openAccess {
+// accessLeft reviews the access of user again, to each of attributes. It does
+// not ask with the token. The token of a sign-in expires after an hour while the
+// right stays. For an API token the API server answers 401 when the token is
+// revoked and also when authn is away, so the proxy reads the APIToken itself.
+func accessLeft(privileged client.Client, token string, user User, attributes ...authorizationv1.ResourceAttributes) openAccess {
 	return func(ctx context.Context) (bool, error) {
 		if secret.IsAPIToken(token) {
-			return callerMay(ctx, caller, attributes)
+			if holds, err := apiTokenHolds(ctx, privileged, token, user.Name); err != nil || !holds {
+				return false, err
+			}
 		}
 		groups, mayUse, err := currentGroups(ctx, privileged, user)
 		if err != nil || !mayUse {
@@ -92,25 +94,37 @@ func accessLeft(privileged client.Client, caller kubernetes.Interface, token str
 	}
 }
 
+// apiTokenHolds says whether the token of user is neither revoked nor expired.
+func apiTokenHolds(ctx context.Context, reader client.Reader, token, user string) (bool, error) {
+	var stored iamv1.APIToken
+	err := reader.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: secret.SHA256Hex(token)}, &stored)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	expires := stored.Spec.ExpiresAt
+	return iamv1.AuthnPrefix+stored.Spec.UserRef == user && (expires == nil || time.Now().Before(expires.Time)), nil
+}
+
 // impersonatedAccessLeft is accessLeft for a caller that acts as another user:
 // the caller still may do that, and the other user still has the right.
-func impersonatedAccessLeft(privileged client.Client, config *rest.Config, token string, user User, as rest.ImpersonationConfig, attributes []authorizationv1.ResourceAttributes) (openAccess, error) {
-	if secret.IsAPIToken(token) {
-		config.Impersonate = as
-		reviews, err := kubernetes.NewForConfig(config)
-		if err != nil {
-			return nil, err
-		}
-		return accessLeft(privileged, reviews, token, user, attributes...), nil
+func impersonatedAccessLeft(privileged client.Client, token string, user User, as rest.ImpersonationConfig, attributes []authorizationv1.ResourceAttributes) openAccess {
+	stillImpersonates := accessLeft(privileged, token, user, rightToImpersonate(as)...)
+	groups := as.Groups
+	// The API server gives a service account that is named without groups the
+	// groups of its namespace.
+	if namespace, _, err := serviceaccount.SplitUsername(as.UserName); err == nil && len(groups) == 0 {
+		groups = serviceaccount.MakeGroupNames(namespace)
 	}
-	stillImpersonates := accessLeft(privileged, nil, token, user, rightToImpersonate(as)...)
 	return func(ctx context.Context) (bool, error) {
 		allowed, err := stillImpersonates(ctx)
 		if err != nil || !allowed {
 			return false, err
 		}
-		return userMay(ctx, privileged, as.UserName, as.Groups, attributes)
-	}, nil
+		return userMay(ctx, privileged, as.UserName, groups, attributes)
+	}
 }
 
 func rightToImpersonate(as rest.ImpersonationConfig) []authorizationv1.ResourceAttributes {
@@ -124,19 +138,6 @@ func rightToImpersonate(as rest.ImpersonationConfig) []authorizationv1.ResourceA
 		rights = append(rights, authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: "groups", Name: group})
 	}
 	return rights
-}
-
-func callerMay(ctx context.Context, caller kubernetes.Interface, attributes []authorizationv1.ResourceAttributes) (bool, error) {
-	for _, one := range attributes {
-		allowed, err := reviewAccess(ctx, caller, one)
-		if apierrors.IsUnauthorized(err) {
-			return false, nil
-		}
-		if err != nil || !allowed {
-			return false, err
-		}
-	}
-	return true, nil
 }
 
 func userMay(ctx context.Context, privileged client.Client, user string, groups []string, attributes []authorizationv1.ResourceAttributes) (bool, error) {

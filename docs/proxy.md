@@ -178,11 +178,15 @@ The proxy checks these connections:
 - Each other request to the API server that upgrades the connection, such as a console of KubeVirt.
 
 A connection ends when the user loses the right, is disabled or is cut off by its identity provider, or when the API token is revoked.
-For a sign-in token, the proxy sends a `SubjectAccessReview` for the user and the current groups, because the token expires while the right stays.
-For an API token, it reviews with the token, so a revoked token ends the connection.
+The proxy sends a `SubjectAccessReview` for the user and the current groups.
+It does not use the token, because a sign-in token expires while the right stays.
+For an API token, it also reads the `APIToken`, so a revoked or expired token ends the connection.
+An outage of authn ends no connection.
 For a request with `Impersonate-User`, it checks that the caller may still impersonate and that the other user still has the right.
 A review that fails ends nothing.
-A new answer can take up to a minute: the check runs every 30 seconds, and the API server keeps the answer of a token for up to 30 seconds.
+Connections that ask the same question share the answer for 15 seconds.
+So a connection ends within 45 seconds.
+These checks have their own client, with a limit of 200 requests for each second and resource.
 
 A WebSocket closes with the code `4403` and the reason `access ended`.
 Other connections end without a reason: the protocol has no place for one.

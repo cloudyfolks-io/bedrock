@@ -3,7 +3,6 @@ package proxy
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -13,7 +12,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,34 +28,36 @@ const (
 
 var streamToken = "brk_" + strings.Repeat("a", 40)
 
-// streamAPI is an API server whose streams never end by themselves. Its
-// revoked token is refused only on new requests, as by the real one.
+// streamAPI is an API server whose streams never end by themselves, with what
+// the proxy reads to review them.
 type streamAPI struct {
 	*fakeAPI
-	revoked  atomic.Bool
-	reviews  chan authorizationv1.SelfSubjectAccessReview
-	reviewAs chan http.Header
-	closed   chan struct{}
+	rights  client.WithWatch
+	reviews chan authorizationv1.SubjectAccessReviewSpec
+	closed  chan struct{}
+}
+
+func (a *streamAPI) revoke(t *testing.T) {
+	t.Helper()
+	if err := a.rights.Delete(context.Background(), apiToken(streamToken, "alice")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newStreamAPI(t *testing.T) *streamAPI {
 	t.Helper()
-	api := &streamAPI{reviews: make(chan authorizationv1.SelfSubjectAccessReview, 1024), reviewAs: make(chan http.Header, 1024), closed: make(chan struct{}, 8)}
+	api := &streamAPI{reviews: make(chan authorizationv1.SubjectAccessReviewSpec, 1024), closed: make(chan struct{}, 8)}
+	api.rights = openRights(t, func(review authorizationv1.SubjectAccessReviewSpec) {
+		select {
+		case api.reviews <- review:
+		default:
+		}
+	}, apiToken(streamToken, "alice"), userNamed("alice"))
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	api.fakeAPI = newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case api.revoked.Load():
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Unauthorized","code":401}`))
 		case strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews"):
-			var review authorizationv1.SelfSubjectAccessReview
-			_ = json.NewDecoder(r.Body).Decode(&review)
-			select {
-			case api.reviews <- review:
-				api.reviewAs <- r.Header.Clone()
-			default:
-			}
 			_, _ = w.Write([]byte(`{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`))
 		case strings.HasSuffix(r.URL.Path, "/selfsubjectreviews"):
 			_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"SelfSubjectReview","status":{"userInfo":{"username":"bedrock:alice"}}}`))
@@ -143,7 +143,7 @@ func streamServer(t *testing.T, api *streamAPI) *httptest.Server {
 			t.Fatal(err)
 		}
 	}
-	router := SubresourceRouter(subs, upstream, fakeReader(t), APIPassThrough(upstream))
+	router := SubresourceRouter(subs, upstream, fakeReader(t), api.rights, APIPassThrough(upstream))
 	server := httptest.NewServer(requestLog(asCaller(router, streamToken)))
 	t.Cleanup(server.Close)
 	return server
@@ -176,7 +176,7 @@ func TestARevokedTokenClosesAWebSocketWithItsReason(t *testing.T) {
 			if _, data, err := ws.ReadMessage(); err != nil || string(data) != "ls" {
 				t.Fatalf("the stream of a user with the right: %q %v", data, err)
 			}
-			api.revoked.Store(true)
+			api.revoke(t)
 			_, _, err = ws.ReadMessage()
 			var closed *websocket.CloseError
 			if !errors.As(err, &closed) || closed.Code != 4403 || closed.Text != "access ended" {
@@ -202,7 +202,7 @@ func TestARevokedTokenEndsAStreamOfAnotherProtocol(t *testing.T) {
 	if err != nil || response.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("open: %v %v", response, err)
 	}
-	api.revoked.Store(true)
+	api.revoke(t)
 	if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
 		t.Fatalf("the stream did not end: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestARevokedTokenEndsAFollowedLog(t *testing.T) {
 	if line, err := reader.ReadString('\n'); err != nil || line != "line\n" {
 		t.Fatalf("log: %q %v", line, err)
 	}
-	api.revoked.Store(true)
+	api.revoke(t)
 	// The response breaks off or ends, as the upstream stream closes first.
 	if _, err := reader.ReadString('\n'); !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		t.Fatalf("the log did not end: %v", err)
@@ -238,19 +238,24 @@ func TestTheReviewOfAPodStreamAsksWhatTheAPIServerAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.Close()
-	for _, verb := range []string{"get", "create"} {
+	exec := authorizationv1.ResourceAttributes{Namespace: "web", Verb: "get", Version: "v1", Resource: "pods", Subresource: "exec", Name: "p1"}
+	create := exec
+	create.Verb = "create"
+	for _, want := range []struct {
+		user       string
+		attributes authorizationv1.ResourceAttributes
+	}{
+		{"bedrock:alice", authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: "users", Name: "bob"}},
+		{"bob", exec},
+		{"bob", create},
+	} {
 		select {
 		case review := <-api.reviews:
-			got := *review.Spec.ResourceAttributes
-			want := authorizationv1.ResourceAttributes{Namespace: "web", Verb: verb, Version: "v1", Resource: "pods", Subresource: "exec", Name: "p1"}
-			if got != want {
-				t.Fatalf("review = %+v, want %+v", got, want)
-			}
-			if as := (<-api.reviewAs).Get("Impersonate-User"); as != "bob" {
-				t.Fatalf("reviewed as %q, want bob", as)
+			if review.User != want.user || *review.ResourceAttributes != want.attributes {
+				t.Fatalf("review = %s %+v, want %s %+v", review.User, *review.ResourceAttributes, want.user, want.attributes)
 			}
 		case <-time.After(30 * time.Second):
-			t.Fatal("no review for " + verb)
+			t.Fatalf("no review %+v", want)
 		}
 	}
 }

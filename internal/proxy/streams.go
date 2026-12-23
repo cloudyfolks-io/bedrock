@@ -22,7 +22,7 @@ import (
 // An exec, an attach, a port forward, a followed log and a proxy to a workload
 // are reviewed while they are open. A watch is not: thousands can be open, so it
 // ends after defaultWatchTimeout and the API server authorizes the next one.
-func guardStreams(u *Upstream, privileged client.Client, identities *identityCache, next http.Handler) http.Handler {
+func guardStreams(u *Upstream, checks client.Client, identities *identityCache, next http.Handler) http.Handler {
 	requests := &request.RequestInfoFactory{APIPrefixes: sets.NewString("api", "apis"), GrouplessAPIPrefixes: sets.NewString("api")}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, found := CallerFrom(r.Context())
@@ -40,8 +40,7 @@ func guardStreams(u *Upstream, privileged client.Client, identities *identityCac
 			next.ServeHTTP(w, r)
 			return
 		}
-		config := u.RESTConfig(caller.Token)
-		reviews, err := kubernetes.NewForConfig(config)
+		reviews, err := kubernetes.NewForConfig(u.RESTConfig(caller.Token))
 		if err != nil {
 			upstreamFailure(w, r, "build the review client", err)
 			return
@@ -73,13 +72,9 @@ func guardStreams(u *Upstream, privileged client.Client, identities *identityCac
 		if caller.Principal == nil {
 			as = impersonationOf(r.Header)
 		}
-		check := accessLeft(privileged, reviews, caller.Token, user, attributes...)
+		check := accessLeft(checks, caller.Token, user, attributes...)
 		if as.UserName != "" {
-			check, err = impersonatedAccessLeft(privileged, config, caller.Token, user, as, attributes)
-			if err != nil {
-				upstreamFailure(w, r, "build the review client", err)
-				return
-			}
+			check = impersonatedAccessLeft(checks, caller.Token, user, as, attributes)
 		}
 		w, r, stop := guard(w, r, check, []any{"user", user.Name, "path", r.URL.Path})
 		defer stop()

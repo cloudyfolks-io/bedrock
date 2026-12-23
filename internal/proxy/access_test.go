@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,8 +24,10 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 )
 
 const forwardURL = "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/forward-web/virtualmachines/vm1/portforward?port=22"
@@ -89,7 +92,7 @@ func openForward(t *testing.T, upstream *Upstream, privileged client.Client, tok
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := asCaller(SubresourceRouter(subs, upstream, privileged, http.NotFoundHandler()), token)
+	router := asCaller(SubresourceRouter(subs, upstream, privileged, privileged, http.NotFoundHandler()), token)
 	served := make(chan *httptest.ResponseRecorder, 1)
 	go func() { served <- do(router, httptest.NewRequest(http.MethodGet, forwardURL, nil)) }()
 	select {
@@ -168,7 +171,7 @@ func TestAnOpenPortForwardEndsWithTheRightOfItsUser(t *testing.T) {
 		t.Helper()
 		deadline := time.Now().Add(30 * time.Second)
 		for {
-			answer, err := accessLeft(privileged, nil, "jwt", User{Name: "bedrock:alice"}, subresourceAttributes(subresourceTarget{plural: "virtualmachines", subresource: "portforward", key: client.ObjectKey{Namespace: "forward-web", Name: "vm1"}}, http.MethodGet))(context.Background())
+			answer, err := accessLeft(privileged, "jwt", User{Name: "bedrock:alice"}, subresourceAttributes(subresourceTarget{plural: "virtualmachines", subresource: "portforward", key: client.ObjectKey{Namespace: "forward-web", Name: "vm1"}}, http.MethodGet))(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,13 +215,44 @@ func TestAnOpenPortForwardEndsWithTheRightOfItsUser(t *testing.T) {
 	stop()
 }
 
-// An API token is reviewed as the caller, so a revoked one ends what it opened.
+// openRights is a client that holds objects and allows every access that is
+// asked about.
+func openRights(t *testing.T, seen func(authorizationv1.SubjectAccessReviewSpec), objects ...client.Object) client.WithWatch {
+	t.Helper()
+	return interceptor.NewClient(fakeReader(t, objects...), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			review, isReview := obj.(*authorizationv1.SubjectAccessReview)
+			if !isReview {
+				return c.Create(ctx, obj, opts...)
+			}
+			if seen != nil {
+				seen(review.Spec)
+			}
+			review.Status.Allowed = true
+			return nil
+		},
+	})
+}
+
+func apiToken(token, user string) *iamv1.APIToken {
+	return &iamv1.APIToken{
+		ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(token), Namespace: "bedrock-system"},
+		Spec:       iamv1.APITokenSpec{UserRef: user},
+	}
+}
+
+func userNamed(name string) *iamv1.User {
+	return &iamv1.User{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "bedrock-system"}, Spec: iamv1.UserSpec{Username: name}}
+}
+
+// The API server answers 401 for a revoked token and also while the webhook of
+// authn is away, so a 401 ends nothing and the APIToken decides.
 func TestAnOpenPortForwardEndsWithItsAPIToken(t *testing.T) {
-	var revoked atomic.Bool
+	var away atomic.Bool
 	api := newFakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case revoked.Load():
+		case away.Load():
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Unauthorized","code":401}`))
 		case strings.HasSuffix(r.URL.Path, "/selfsubjectaccessreviews"):
@@ -228,10 +262,70 @@ func TestAnOpenPortForwardEndsWithItsAPIToken(t *testing.T) {
 		}
 	})
 	checkAccessEvery(t, 20*time.Millisecond)
-	ended, _ := openForward(t, api.upstream(t), fakeReader(t), "brk_"+strings.Repeat("a", 40))
-	staysOpen(t, ended)
-	revoked.Store(true)
-	endsSoon(t, ended)
+	token := "brk_" + strings.Repeat("a", 40)
+	for name, revoke := range map[string]func(client.Client) error{
+		"revoked": func(c client.Client) error { return c.Delete(context.Background(), apiToken(token, "alice")) },
+		"expired": func(c client.Client) error {
+			stored := apiToken(token, "alice")
+			if err := c.Get(context.Background(), client.ObjectKeyFromObject(stored), stored); err != nil {
+				return err
+			}
+			past := metav1.NewTime(time.Now().Add(-time.Minute))
+			stored.Spec.ExpiresAt = &past
+			return c.Update(context.Background(), stored)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			away.Store(false)
+			rights := openRights(t, nil, apiToken(token, "alice"), userNamed("alice"))
+			ended, _ := openForward(t, api.upstream(t), rights, token)
+			away.Store(true)
+			staysOpen(t, ended)
+			if err := revoke(rights); err != nil {
+				t.Fatal(err)
+			}
+			endsSoon(t, ended)
+		})
+	}
+}
+
+// Connections that ask the same share the reads and the review.
+func TestOpenConnectionsShareTheirReviews(t *testing.T) {
+	var reviews, reads atomic.Int32
+	counted := interceptor.NewClient(openRights(t, func(authorizationv1.SubjectAccessReviewSpec) { reviews.Add(1) }, userNamed("alice")), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			reads.Add(1)
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			reads.Add(1)
+			return c.List(ctx, list, opts...)
+		},
+	})
+	const life = 200 * time.Millisecond
+	shared := shareAnswers(counted, life)
+	check := accessLeft(shared, "jwt", User{Name: "bedrock:alice"}, authorizationv1.ResourceAttributes{Namespace: "web", Verb: "get", Resource: "pods"})
+	ask := func() {
+		t.Helper()
+		var waiting sync.WaitGroup
+		for range 50 {
+			waiting.Go(func() {
+				if allowed, err := check(context.Background()); err != nil || !allowed {
+					t.Errorf("check = %v, %v", allowed, err)
+				}
+			})
+		}
+		waiting.Wait()
+	}
+	ask()
+	if reads.Load() != 2 || reviews.Load() != 1 {
+		t.Fatalf("%d reads and %d reviews, want 2 and 1", reads.Load(), reviews.Load())
+	}
+	time.Sleep(life)
+	ask()
+	if reads.Load() != 4 || reviews.Load() != 2 {
+		t.Fatalf("after the life of an answer: %d reads and %d reviews, want 4 and 2", reads.Load(), reviews.Load())
+	}
 }
 
 // A review that fails says nothing about the right, so it ends nothing.
@@ -263,14 +357,19 @@ func TestTheAccessOfAnImpersonatingCaller(t *testing.T) {
 	startEnv(t)
 	privileged := proxyRights(t)
 	createIfMissing(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "impersonate-web"}})
+	token := "brk_" + strings.Repeat("c", 40)
+	createIfMissing(t, userNamed("carol"), apiToken(token, "carol"))
 	actor := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "impersonate-bob"},
-		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"users"}, ResourceNames: []string{"bob"}, Verbs: []string{"impersonate"}}},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{""}, Resources: []string{"users"}, ResourceNames: []string{"bob"}, Verbs: []string{"impersonate"}},
+			{APIGroups: []string{""}, Resources: []string{"serviceaccounts"}, ResourceNames: []string{"runner"}, Verbs: []string{"impersonate"}},
+		},
 	}
 	mayImpersonate := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "impersonate-bob"},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "impersonate-bob"},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "carol"}},
+		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "bedrock:carol"}},
 	}
 	role := &rbacv1.Role{
 		ObjectMeta: metav1.ObjectMeta{Name: "exec", Namespace: "impersonate-web"},
@@ -279,42 +378,51 @@ func TestTheAccessOfAnImpersonatingCaller(t *testing.T) {
 	mayExec := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "exec", Namespace: "impersonate-web"},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "exec"},
-		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "bob"}},
+		Subjects: []rbacv1.Subject{
+			{APIGroup: rbacv1.GroupName, Kind: "User", Name: "bob"},
+			{APIGroup: rbacv1.GroupName, Kind: "Group", Name: "system:serviceaccounts:impersonate-web"},
+		},
 	}
 	for _, obj := range []client.Object{actor, mayImpersonate, role, mayExec} {
 		createIfMissing(t, obj)
 		t.Cleanup(func() { _ = testClient.Delete(context.Background(), obj) })
 	}
 	exec := []authorizationv1.ResourceAttributes{{Namespace: "impersonate-web", Verb: "create", Version: "v1", Resource: "pods", Subresource: "exec", Name: "p1"}}
-	check, err := impersonatedAccessLeft(privileged, testCfg, "jwt", User{Name: "carol"}, rest.ImpersonationConfig{UserName: "bob"}, exec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	becomes := func(want bool) {
-		t.Helper()
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			got, err := check(context.Background())
-			if err != nil {
-				t.Fatal(err)
+	for name, caller := range map[string]struct{ token, target string }{
+		"a sign-in":                 {"jwt", "bob"},
+		"an API token":              {token, "bob"},
+		"as a service account":      {"jwt", "system:serviceaccount:impersonate-web:runner"},
+		"a token and such a target": {token, "system:serviceaccount:impersonate-web:runner"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			check := impersonatedAccessLeft(privileged, caller.token, User{Name: "bedrock:carol"}, rest.ImpersonationConfig{UserName: caller.target}, exec)
+			becomes := func(want bool) {
+				t.Helper()
+				deadline := time.Now().Add(30 * time.Second)
+				for {
+					got, err := check(context.Background())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got == want {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("access = %v, want %v", got, want)
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
 			}
-			if got == want {
-				return
+			becomes(true)
+			for _, binding := range []client.Object{mayImpersonate, mayExec} {
+				if err := testClient.Delete(context.Background(), binding); err != nil {
+					t.Fatal(err)
+				}
+				becomes(false)
+				binding.SetResourceVersion("")
+				createIfMissing(t, binding)
+				becomes(true)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("access = %v, want %v", got, want)
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-	becomes(true)
-	for _, binding := range []client.Object{mayImpersonate, mayExec} {
-		if err := testClient.Delete(context.Background(), binding); err != nil {
-			t.Fatal(err)
-		}
-		becomes(false)
-		binding.SetResourceVersion("")
-		createIfMissing(t, binding)
-		becomes(true)
+		})
 	}
 }
