@@ -3,7 +3,9 @@ package tenancy
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -12,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/storagequota"
 )
 
 const (
@@ -65,6 +68,32 @@ var dimensions = []dimension{
 	},
 }
 
+// dimensionsFor adds to the fixed dimensions one for each volume type that
+// limits name. Its accessors read a copy: usage writes the map itself.
+func dimensionsFor(limits map[string]resource.Quantity) []dimension {
+	all := slices.Clone(dimensions)
+	for _, volumeType := range slices.Sorted(maps.Keys(limits)) {
+		all = append(all, dimension{
+			typeDimension(volumeType), storagequota.Key(volumeType),
+			func(q *iamv1.ProjectQuota) **resource.Quantity { return entry(q.StorageByType, volumeType) },
+			func(q *iamv1.TenantQuota) **resource.Quantity { return entry(q.StorageByType, volumeType) },
+		})
+	}
+	return all
+}
+
+func typeDimension(volumeType string) string {
+	return "storage of the volume type " + volumeType
+}
+
+func entry(limits map[string]resource.Quantity, name string) **resource.Quantity {
+	var value *resource.Quantity
+	if found, ok := limits[name]; ok {
+		value = ptr.To(found.DeepCopy())
+	}
+	return &value
+}
+
 type allocation struct {
 	count int32
 	total map[string]resource.Quantity
@@ -105,7 +134,7 @@ func holdsNoSlot(project iamv1.Project) bool {
 
 func QuotaHard(quota iamv1.ProjectQuota) corev1.ResourceList {
 	hard := corev1.ResourceList{}
-	for _, d := range dimensions {
+	for _, d := range dimensionsFor(quota.StorageByType) {
 		if value := *d.project(&quota); value != nil {
 			hard[d.key] = value.DeepCopy()
 		}
@@ -135,6 +164,11 @@ func ProjectUsage(used corev1.ResourceList) iamv1.ProjectQuota {
 			*d.project(&usage) = ptr.To(value.DeepCopy())
 		}
 	}
+	for name, value := range used {
+		if volumeType := storagequota.TypeOfKey(name); volumeType != "" {
+			usage.StorageByType = set(usage.StorageByType, volumeType, value)
+		}
+	}
 	if value, found := used[resourceCountVMs]; found {
 		usage.VMs = ptr.To(int32(value.Value()))
 	}
@@ -155,22 +189,38 @@ func ProjectUsage(used corev1.ResourceList) iamv1.ProjectQuota {
 
 func TenantUsage(projects []iamv1.Project, elasticIPs int) iamv1.TenantQuota {
 	total := allocation{}
+	types := map[string]resource.Quantity{}
 	for _, project := range projects {
 		total = total.with(project.Status.Usage)
+		maps.Copy(types, project.Status.Usage.StorageByType)
 	}
 	usage := iamv1.TenantQuota{Projects: ptr.To(total.count), ElasticIPs: ptr.To(int32(elasticIPs))}
 	for _, d := range dimensions {
 		*d.tenant(&usage) = ptr.To(total.total[d.name])
 	}
+	for volumeType := range types {
+		usage.StorageByType = set(usage.StorageByType, volumeType, total.total[typeDimension(volumeType)])
+	}
 	return usage
 }
 
 func (a allocation) with(quota iamv1.ProjectQuota) allocation {
-	next := allocation{count: a.count + 1, total: map[string]resource.Quantity{}}
-	for _, d := range dimensions {
+	next := allocation{count: a.count + 1, total: maps.Clone(a.total)}
+	if next.total == nil {
+		next.total = map[string]resource.Quantity{}
+	}
+	for _, d := range dimensionsFor(quota.StorageByType) {
 		next.total[d.name] = sum(a.total[d.name], *d.project(&quota))
 	}
 	return next
+}
+
+func set(limits map[string]resource.Quantity, name string, value resource.Quantity) map[string]resource.Quantity {
+	if limits == nil {
+		limits = map[string]resource.Quantity{}
+	}
+	limits[name] = value.DeepCopy()
+	return limits
 }
 
 func sum(base resource.Quantity, extra *resource.Quantity) resource.Quantity {
@@ -211,7 +261,7 @@ func judge(ceiling iamv1.TenantQuota, next allocation, project iamv1.Project) De
 	over := overAllocated(ceiling, next)
 	missing := missingRequired(ceiling, project.Spec.Quota)
 	overAllocation := Decision{Reason: ReasonTenantQuotaExceeded, Message: fmt.Sprintf("tenant %s has no %s left to allocate", tenant, over)}
-	required := Decision{Reason: ReasonQuotaRequired, Message: fmt.Sprintf("the project must set %s because tenant %s limits it", missing, tenant)}
+	required := Decision{Reason: ReasonQuotaRequired, Message: fmt.Sprintf("the project must set %s because tenant %s limits it", fieldOf(missing), tenant)}
 	if provisioned(project) {
 		switch {
 		case missing != "":
@@ -235,7 +285,7 @@ func judge(ceiling iamv1.TenantQuota, next allocation, project iamv1.Project) De
 }
 
 func missingRequired(ceiling iamv1.TenantQuota, quota iamv1.ProjectQuota) string {
-	for _, d := range dimensions {
+	for _, d := range dimensionsFor(ceiling.StorageByType) {
 		if *d.tenant(&ceiling) != nil && *d.project(&quota) == nil {
 			return d.name
 		}
@@ -243,8 +293,15 @@ func missingRequired(ceiling iamv1.TenantQuota, quota iamv1.ProjectQuota) string
 	return ""
 }
 
+func fieldOf(dimensionName string) string {
+	if volumeType, found := strings.CutPrefix(dimensionName, typeDimension("")); found {
+		return "storageByType." + volumeType
+	}
+	return dimensionName
+}
+
 func overAllocated(ceiling iamv1.TenantQuota, next allocation) string {
-	for _, d := range dimensions {
+	for _, d := range dimensionsFor(ceiling.StorageByType) {
 		if exceeds(*d.tenant(&ceiling), next.total[d.name]) {
 			return d.name
 		}

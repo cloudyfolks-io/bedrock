@@ -156,6 +156,22 @@ spec:
                     description: Storage capacity.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                  storageByType:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: Storage capacity per VolumeType, by the name of the
+                      type. It counts in storage too.
+                    maxProperties: 16
+                    type: object
+                    x-kubernetes-validations:
+                    - message: a key must be the name of a volume type
+                      rule: self.all(name, name.size() <= 40 && name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))
+                    - message: a limit must not be negative
+                      rule: self.all(name, !string(self[name]).startsWith('-'))
                 type: object
               suspended:
                 default: false
@@ -279,6 +295,22 @@ spec:
                     description: Storage capacity.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
+                  storageByType:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: Storage capacity per VolumeType, by the name of the
+                      type. It counts in storage too.
+                    maxProperties: 16
+                    type: object
+                    x-kubernetes-validations:
+                    - message: a key must be the name of a volume type
+                      rule: self.all(name, name.size() <= 40 && name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))
+                    - message: a limit must not be negative
+                      rule: self.all(name, !string(self[name]).startsWith('-'))
                 type: object
               vpc:
                 description: The router of the tenant network.

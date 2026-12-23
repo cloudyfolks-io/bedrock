@@ -6,6 +6,7 @@ package v1alpha1
 
 import (
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 )
@@ -1214,6 +1215,13 @@ func (in *ProjectQuota) DeepCopyInto(out *ProjectQuota) {
 		x := (*in).DeepCopy()
 		*out = &x
 	}
+	if in.StorageByType != nil {
+		in, out := &in.StorageByType, &out.StorageByType
+		*out = make(map[string]resource.Quantity, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val.DeepCopy()
+		}
+	}
 	if in.FileStorage != nil {
 		in, out := &in.FileStorage, &out.FileStorage
 		x := (*in).DeepCopy()
@@ -1949,6 +1957,13 @@ func (in *TenantQuota) DeepCopyInto(out *TenantQuota) {
 		in, out := &in.Storage, &out.Storage
 		x := (*in).DeepCopy()
 		*out = &x
+	}
+	if in.StorageByType != nil {
+		in, out := &in.StorageByType, &out.StorageByType
+		*out = make(map[string]resource.Quantity, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val.DeepCopy()
+		}
 	}
 	if in.FileStorage != nil {
 		in, out := &in.FileStorage, &out.FileStorage

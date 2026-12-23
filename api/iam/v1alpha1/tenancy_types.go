@@ -23,6 +23,12 @@ type TenantQuota struct {
 	// Storage capacity.
 	// +optional
 	Storage *resource.Quantity `json:"storage,omitempty"`
+	// Storage capacity per VolumeType, by the name of the type. It counts in storage too.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=16
+	// +kubebuilder:validation:XValidation:rule="self.all(name, name.size() <= 40 && name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))",message="a key must be the name of a volume type"
+	// +kubebuilder:validation:XValidation:rule="self.all(name, !string(self[name]).startsWith('-'))",message="a limit must not be negative"
+	StorageByType map[string]resource.Quantity `json:"storageByType,omitempty"`
 	// Capacity of file shares. It counts in storage too.
 	// +optional
 	FileStorage *resource.Quantity `json:"fileStorage,omitempty"`
@@ -125,6 +131,12 @@ type ProjectQuota struct {
 	// Storage capacity.
 	// +optional
 	Storage *resource.Quantity `json:"storage,omitempty"`
+	// Storage capacity per VolumeType, by the name of the type. It counts in storage too.
+	// +optional
+	// +kubebuilder:validation:MaxProperties=16
+	// +kubebuilder:validation:XValidation:rule="self.all(name, name.size() <= 40 && name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))",message="a key must be the name of a volume type"
+	// +kubebuilder:validation:XValidation:rule="self.all(name, !string(self[name]).startsWith('-'))",message="a limit must not be negative"
+	StorageByType map[string]resource.Quantity `json:"storageByType,omitempty"`
 	// Capacity of file shares. It counts in storage too.
 	// +optional
 	FileStorage *resource.Quantity `json:"fileStorage,omitempty"`
