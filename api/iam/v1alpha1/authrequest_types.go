@@ -22,7 +22,7 @@ type LoginState struct {
 	// +optional
 	// +listType=set
 	Completed []string `json:"completed,omitempty"`
-	// The methods that are still needed.
+	// What is still needed: second-factor.
 	// +optional
 	// +listType=set
 	Required []string `json:"required,omitempty"`

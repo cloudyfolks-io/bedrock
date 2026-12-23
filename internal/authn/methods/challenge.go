@@ -11,6 +11,7 @@ type Challenge struct {
 	SAxess        bool             `json:"saxess,omitempty"`
 	SignInMethods []FactorChoice   `json:"signInMethods,omitempty"`
 	Factor        *FactorChallenge `json:"factor,omitempty"`
+	Factors       []FactorChoice   `json:"factors,omitempty"`
 	Redirect      string           `json:"redirect,omitempty"`
 	Enroll        *TOTPEnrollment  `json:"enroll,omitempty"`
 	RecoveryCodes []string         `json:"recoveryCodes,omitempty"`

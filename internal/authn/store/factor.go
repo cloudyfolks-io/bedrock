@@ -39,10 +39,53 @@ func OutsideCredential(ctx context.Context, reader client.Reader, user iamv1.Use
 		return none, false, client.IgnoreNotFound(err)
 	}
 	if credential.Spec.UserRef != user.Name || credential.Spec.Method != method || credential.UID == "" ||
-		credential.Status.EnrolledAt == nil || !credential.DeletionTimestamp.IsZero() || !ownedBy(credential, user) {
+		credential.Status.EnrolledAt == nil || !credential.DeletionTimestamp.IsZero() || !ownedBy(credential, user) ||
+		(use == iamv1.FactorUseSecondFactor && !credential.Spec.SecondFactor) {
 		return none, false, nil
 	}
 	return credential, true, nil
+}
+
+// SecondFactorMethods returns the outside methods that are a second factor of
+// the owner of the credentials. The Credential alone decides this, so that no
+// change to a FactorProvider lowers what a sign-in needs.
+func SecondFactorMethods(credentials []iamv1.Credential) []string {
+	var demanded []string
+	for _, credential := range credentials {
+		switch credential.Spec.Method {
+		case iamv1.MethodPassword, iamv1.MethodTOTP, iamv1.MethodRecovery:
+			continue
+		}
+		if credential.Spec.SecondFactor && credential.Status.EnrolledAt != nil {
+			demanded = append(demanded, credential.Spec.Method)
+		}
+	}
+	slices.Sort(demanded)
+	return demanded
+}
+
+// UsableSecondFactors returns the providers of those methods with which the
+// user can confirm now.
+func UsableSecondFactors(ctx context.Context, reader client.Reader, user iamv1.User, groups, methods []string) ([]iamv1.FactorProvider, error) {
+	var usable []iamv1.FactorProvider
+	for _, method := range methods {
+		_, found, err := OutsideCredential(ctx, reader, user, groups, method, iamv1.FactorUseSecondFactor)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		var provider iamv1.FactorProvider
+		if err := reader.Get(ctx, objectKey(method), &provider); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return nil, err
+		}
+		usable = append(usable, provider)
+	}
+	return usable, nil
 }
 
 // A user that is created again under the same name has another UID and does not

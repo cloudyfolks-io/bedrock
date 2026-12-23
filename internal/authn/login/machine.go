@@ -13,6 +13,8 @@ const (
 	answerProvider         = "providers"
 	errorExpired           = "expired"
 	maxSecondFactorGuesses = 5
+	// requiredSecondFactor stands in LoginState.Required for any second factor.
+	requiredSecondFactor = "second-factor"
 )
 
 type Facts struct {
@@ -26,6 +28,10 @@ type Facts struct {
 	Device        *iamv1.DeviceRequest
 	SAxess        bool
 	Factors       []iamv1.FactorProvider
+	// SecondMethods are the outside methods that are a second factor of the
+	// user, and SecondFactors are those of them that can confirm now.
+	SecondMethods []string
+	SecondFactors []iamv1.FactorProvider
 }
 
 type Step struct {
@@ -80,8 +86,8 @@ func AfterMethod(state iamv1.LoginState, method string, result methods.Result, f
 	case result.Subject.User.Spec.Disabled:
 		return failed(state, methods.FailureDisabled)
 	case len(state.Completed) == 0 && method == state.Primary:
-		return next(primaryDone(state, method, Required(facts, method, result.Subject.AMR)), facts)
-	case len(state.Required) == 0 || !isSecondFactor(method):
+		return next(primaryDone(state, method, Required(facts, state, result.Subject.AMR)), facts)
+	case len(state.Required) == 0 || !isSecondFactor(facts, state, method):
 		return failed(state, methods.FailureInvalidCredentials)
 	case state.Step == methods.ChallengeTOTPEnroll && method != iamv1.MethodTOTP:
 		return failed(state, methods.FailureInvalidCredentials)
@@ -99,16 +105,36 @@ func AfterDeviceDeny(state iamv1.LoginState) Step {
 	return Step{State: at(state, methods.ChallengeDone), Challenge: methods.Challenge{Type: methods.ChallengeDone}}
 }
 
-func Required(facts Facts, primary string, amr []string) []string {
+func Required(facts Facts, state iamv1.LoginState, amr []string) []string {
 	switch {
 	case facts.User == nil:
 		return nil
-	case primary == iamv1.MethodOIDC && policy.SecondFactorSatisfied(amr):
+	case state.Primary == iamv1.MethodOIDC && policy.SecondFactorSatisfied(amr):
 		return nil
-	case slices.Contains(facts.Enrolled, iamv1.MethodTOTP), policy.SecondFactorRequired(facts.Settings, *facts.User, facts.Groups, facts.Client):
-		return []string{iamv1.MethodTOTP}
+	case slices.Contains(facts.Enrolled, iamv1.MethodTOTP), hasSecondMethod(facts, state),
+		policy.SecondFactorRequired(facts.Settings, *facts.User, facts.Groups, facts.Client):
+		return []string{requiredSecondFactor}
 	}
 	return nil
+}
+
+// outsidePrimary is the outside method that was the first one. It is not a
+// second factor of its own sign-in.
+func outsidePrimary(state iamv1.LoginState) string {
+	if state.PrimaryCredential == "" {
+		return ""
+	}
+	return state.Primary
+}
+
+func hasSecondMethod(facts Facts, state iamv1.LoginState) bool {
+	primary := outsidePrimary(state)
+	return slices.ContainsFunc(facts.SecondMethods, func(method string) bool { return method != primary })
+}
+
+func offeredSecondFactors(facts Facts, state iamv1.LoginState) []iamv1.FactorProvider {
+	primary := outsidePrimary(state)
+	return slices.DeleteFunc(slices.Clone(facts.SecondFactors), func(provider iamv1.FactorProvider) bool { return provider.Name == primary })
 }
 
 func afterProvider(_ iamv1.LoginState, name string, facts Facts) Step {
@@ -122,11 +148,8 @@ func afterProvider(_ iamv1.LoginState, name string, facts Facts) Step {
 	}
 }
 
-func toRecovery(state iamv1.LoginState) Step {
-	return Step{
-		State:     at(state, methods.ChallengeRecovery),
-		Challenge: methods.Challenge{Type: methods.ChallengeRecovery, Username: state.Username},
-	}
+func toRecovery(state iamv1.LoginState, facts Facts) Step {
+	return ask(at(state, methods.ChallengeRecovery), facts)
 }
 
 func afterRecoveryCodes(state iamv1.LoginState, facts Facts) Step {
@@ -144,8 +167,12 @@ func resume(state iamv1.LoginState, facts Facts) Step {
 	case methods.ChallengeDeviceConfirm:
 		return resumeDevice(state, facts.Device)
 	case methods.ChallengeFactor:
-		if state.Factor == nil {
+		if state.Factor == nil && len(state.Required) == 0 {
 			return failed(state, errorExpired)
+		}
+	case methods.ChallengeTOTPEnroll:
+		if hasSecondMethod(facts, state) {
+			return next(state, facts)
 		}
 	case methods.ChallengeErrorType:
 		return failed(state, state.Error)
@@ -190,8 +217,10 @@ func next(state iamv1.LoginState, facts Facts) Step {
 	switch {
 	case facts.User != nil && facts.User.Spec.Disabled:
 		return failed(state, methods.FailureDisabled)
-	case len(state.Required) > 0 && slices.Contains(facts.Enrolled, state.Required[0]):
+	case len(state.Required) > 0 && slices.Contains(facts.Enrolled, iamv1.MethodTOTP):
 		return ask(at(state, methods.ChallengeTOTP), facts)
+	case len(state.Required) > 0 && hasSecondMethod(facts, state):
+		return ask(at(state, methods.ChallengeFactor), facts)
 	case len(state.Required) > 0:
 		return ask(at(state, methods.ChallengeTOTPEnroll), facts)
 	case facts.Device != nil:
@@ -207,13 +236,34 @@ func ask(state iamv1.LoginState, facts Facts) Step {
 func challengeFor(state iamv1.LoginState, facts Facts) methods.Challenge {
 	switch state.Step {
 	case methods.ChallengeTOTP:
-		return methods.Challenge{Type: methods.ChallengeTOTP, Username: state.Username, Methods: secondFactors(facts.Enrolled)}
+		return methods.Challenge{Type: methods.ChallengeTOTP, Username: state.Username, Methods: secondFactors(facts.Enrolled), Factors: factorChoices(offeredSecondFactors(facts, state))}
+	case methods.ChallengeRecovery:
+		return methods.Challenge{Type: methods.ChallengeRecovery, Username: state.Username, Factors: factorChoices(offeredSecondFactors(facts, state))}
 	case stepRecoveryCodes:
 		return methods.Challenge{Type: methods.ChallengeTOTPEnroll, Username: state.Username}
 	case methods.ChallengeFactor:
-		return methods.Challenge{Type: methods.ChallengeFactor, Username: state.Username, Factor: factorChallenge(*state.Factor, facts)}
+		return factorStepChallenge(state, facts)
 	}
 	return methods.Challenge{Type: state.Step, Username: state.Username}
+}
+
+// factorStepChallenge is the wait of a sign-in, or the second factor step with
+// or without a wait. A sign-in wait shows nothing of the user.
+func factorStepChallenge(state iamv1.LoginState, facts Facts) methods.Challenge {
+	challenge := methods.Challenge{Type: methods.ChallengeFactor, Username: state.Username}
+	if state.Factor != nil {
+		challenge.Factor = factorChallenge(*state.Factor, facts)
+	}
+	if len(state.Required) == 0 {
+		return challenge
+	}
+	for _, method := range []string{iamv1.MethodTOTP, iamv1.MethodRecovery} {
+		if slices.Contains(facts.Enrolled, method) {
+			challenge.Methods = append(challenge.Methods, method)
+		}
+	}
+	challenge.Factors = factorChoices(offeredSecondFactors(facts, state))
+	return challenge
 }
 
 func recoveryCodesStep(state iamv1.LoginState) Step {
@@ -311,7 +361,7 @@ func factorChoices(providers []iamv1.FactorProvider) []methods.FactorChoice {
 
 func factorChallenge(wait iamv1.LoginFactor, facts Facts) *methods.FactorChallenge {
 	challenge := &methods.FactorChallenge{Name: wait.Method, DisplayName: wait.Method, Code: wait.Code, ExpiresAt: wait.ExpiresAt.Time}
-	if provider, found := factorProvider(facts.Factors, wait.Method); found {
+	if provider, found := factorProvider(slices.Concat(facts.Factors, facts.SecondFactors), wait.Method); found {
 		challenge.DisplayName = provider.Spec.DisplayName
 	}
 	return challenge
@@ -343,8 +393,12 @@ func isGuessStep(step string) bool {
 	return step == methods.ChallengeTOTP || step == methods.ChallengeRecovery
 }
 
-func isSecondFactor(method string) bool {
-	return method == iamv1.MethodTOTP || method == iamv1.MethodRecovery
+func isSecondFactor(facts Facts, state iamv1.LoginState, method string) bool {
+	if method == iamv1.MethodTOTP || method == iamv1.MethodRecovery {
+		return true
+	}
+	_, offered := factorProvider(offeredSecondFactors(facts, state), method)
+	return offered
 }
 
 func challengeError(code string) *methods.ChallengeError {

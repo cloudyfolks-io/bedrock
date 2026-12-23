@@ -132,7 +132,7 @@ func TestLocalUserPasswordThenTOTP(t *testing.T) {
 	if !reflect.DeepEqual(step.Challenge.Methods, []string{iamv1.MethodTOTP, iamv1.MethodRecovery}) {
 		t.Fatalf("methods %v", step.Challenge.Methods)
 	}
-	if !reflect.DeepEqual(step.State.Required, []string{iamv1.MethodTOTP}) {
+	if !reflect.DeepEqual(step.State.Required, []string{requiredSecondFactor}) {
 		t.Fatalf("required %v", step.State.Required)
 	}
 	step = AfterMethod(step.State, iamv1.MethodTOTP, passed(alice, "otp"), facts)
@@ -195,7 +195,7 @@ func TestRecoveryInsteadOfTOTP(t *testing.T) {
 	alice := localUser("alice")
 	facts := Facts{User: alice, Enrolled: []string{iamv1.MethodPassword, iamv1.MethodTOTP, iamv1.MethodRecovery}}
 	totp := afterPassword(t, facts)
-	switched := toRecovery(totp.State)
+	switched := toRecovery(totp.State, facts)
 	if switched.Challenge.Type != methods.ChallengeRecovery || switched.State.Step != methods.ChallengeRecovery {
 		t.Fatalf("switch %+v, want recovery", switched)
 	}
@@ -319,7 +319,7 @@ func TestSecondFactorGuessesEndTheLogin(t *testing.T) {
 	}
 	for guess := int32(1); guess < maxSecondFactorGuesses; guess++ {
 		if guess == 3 {
-			step = toRecovery(step.State)
+			step = toRecovery(step.State, facts)
 		}
 		method := iamv1.MethodTOTP
 		if step.State.Step == methods.ChallengeRecovery {
