@@ -309,6 +309,9 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if _, err := host.EnsureContainerdAppArmor(ctx, deps.Exec, deps.Root); err != nil {
 		return fail(stderr, err)
 	}
+	if err := host.EnsureRegistryConfig(deps.Root); err != nil {
+		return fail(stderr, err)
+	}
 	if mirror := cfg.Spec.Registry.Mirror; mirror != "" {
 		step(stdout, "registry mirror %s", mirror)
 		if err := host.EnsureMirror(deps.Root, mirror); err != nil {

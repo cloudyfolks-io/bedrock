@@ -528,7 +528,7 @@ func TestBuildkitdConfigGroupsSeveralMirrorsOfOneUpstream(t *testing.T) {
 	got := BuildkitdConfig([]settings.RegistryMirror{
 		{Upstream: "docker.io", Target: "r.test/b"},
 		{Upstream: "docker.io", Target: "r.test/a"},
-	})
+	}, "")
 	want := "[registry.\"docker.io\"]\n  mirrors = [\"r.test/a\", \"r.test/b\"]\n"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)

@@ -64,8 +64,21 @@ func requeueOf(phase string) time.Duration {
 }
 
 func decideByMode(s Subject, w World) Plan {
-	if UsesCron(s.Spec) {
+	switch {
+	case UsesCron(s.Spec) && s.Hosted:
+		return refuseSchedule(w)
+	case UsesCron(s.Spec):
 		return decideCron(s, w)
 	}
 	return decideVolume(s, w)
+}
+
+// refuseSchedule: CDI polls a schedule from the namespace cdi, where neither
+// the login that the hosted registry asks for nor its CA is.
+func refuseSchedule(w World) Plan {
+	plan := failed(ReasonScheduleNotSupported, "an image of the hosted registry cannot have a schedule")
+	if w.Cron != nil {
+		plan.Delete = []*unstructured.Unstructured{w.Cron.DeepCopy()}
+	}
+	return plan
 }

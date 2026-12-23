@@ -183,7 +183,7 @@ The key `ca.crt` of the git Secret holds the PEM certificates that sign the cert
 The operator accepts the key only when it holds PEM certificates and nothing else. If not, the Build waits with the reason `SecretTypeInvalid`.
 The pod mounts only this key, as the file `/git-ca/ca.crt`, read only, in the `git-clone` container. The user name and the token are never in a volume.
 The variable `GIT_SSL_CAINFO` names the file. With it, the clone trusts only these certificates, not the public ones.
-The CA is for the clone only. It does not change how the build reaches the registry: the registry needs a certificate that the build image trusts.
+The CA is for the clone only. It does not change how the build reaches a registry: a registry needs a certificate that the build image trusts. The [hosted registry](#the-hosted-registry) is the exception.
 
 ### A self-managed GitLab
 
@@ -245,6 +245,14 @@ If not, the condition `Ready` shows the reason `KataUnavailable` and the operato
 The operator never runs a build without Kata.
 The Setting `container.runtime-class` does not change this.
 A cluster with no KVM cannot run builds.
+
+## The hosted registry
+
+A build trusts the certificate of the [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry), so it can read `FROM` lines from it and push to it.
+The operator puts its CA into the ConfigMap of the Build.
+BuildKit reads it through `buildkitd.toml`. The buildpacks phases that reach the registry get it as `SSL_CERT_DIR`, next to the certificates of the builder image.
+A build takes the CA when it starts.
+The build pod resolves `registry.host` with the DNS servers of its network, so they must know the name.
 
 ## Registry mirrors
 

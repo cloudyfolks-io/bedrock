@@ -21,6 +21,7 @@ import (
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -146,6 +147,8 @@ func TestAgentReadsAuthnFiles(t *testing.T) {
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-authn-apiserver", Namespace: "bedrock-system"}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-authn-webhook", Namespace: "bedrock-system"}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "other-config", Namespace: "bedrock-system"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: hostruntime.RegistriesSecret, Namespace: "bedrock-system"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "other-secret", Namespace: "bedrock-system"}},
 	} {
 		if err := admin.Create(ctx, obj); err != nil {
 			t.Fatal(err)
@@ -160,6 +163,18 @@ func TestAgentReadsAuthnFiles(t *testing.T) {
 	var secret corev1.Secret
 	if err := node.Get(ctx, client.ObjectKey{Namespace: "bedrock-system", Name: "bedrock-authn-webhook"}, &secret); err != nil {
 		t.Fatalf("a node must read the webhook Secret: %v", err)
+	}
+	if err := node.Get(ctx, client.ObjectKey{Namespace: "bedrock-system", Name: hostruntime.RegistriesSecret}, &secret); err != nil {
+		t.Fatalf("a node must read the registries Secret: %v", err)
+	}
+	for _, refused := range []error{
+		node.Get(ctx, client.ObjectKey{Namespace: "bedrock-system", Name: "other-secret"}, &secret),
+		node.List(ctx, &corev1.SecretList{}, client.InNamespace("bedrock-system")),
+		node.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: hostruntime.RegistriesSecret}}),
+	} {
+		if !apierrors.IsForbidden(refused) {
+			t.Fatalf("a node must only get the registries Secret, got %v", refused)
+		}
 	}
 	var other corev1.ConfigMap
 	if err := node.Get(ctx, client.ObjectKey{Namespace: "bedrock-system", Name: "other-config"}, &other); !apierrors.IsForbidden(err) {

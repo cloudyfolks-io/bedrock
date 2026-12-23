@@ -429,24 +429,35 @@ directories there, for example an air-gap block that keeps the host off the
 internet (`_default/hosts.toml` with `server = "https://127.0.0.1:1"`) or a
 private CA for one registry. Bedrock never changes or removes them.
 
-Bedrock writes a directory only for `spec.registry.mirror` of the Cluster
-(the registry `_default`): `bedrock init` and `bedrock join` write it, and
-the agent of a Host with `spec.management.enabled: true` writes it, changes
-it when the mirror changes and removes it when the mirror is unset. Each
-directory Bedrock writes holds a file `.bedrock-managed` (containerd reads
-only `hosts.toml` there); Bedrock changes and removes only directories with
-this file. Bedrock also writes `/etc/k0s/containerd.d/cri-registry.toml`
-(it only points containerd at `certs.d`) when a mirror is set.
+containerd reads no registry configuration from another directory:
+`bedrock init` and `bedrock join` write
+`/etc/k0s/containerd.d/cri-registry.toml`, which points containerd at
+`certs.d`.
 
-- **A directory of yours where Bedrock would write the mirror.** If
-  `certs.d/_default` exists without `.bedrock-managed` and differs from
+Bedrock writes two directories at most:
+
+- `_default`, for `spec.registry.mirror` of the Cluster: `bedrock init` and
+  `bedrock join` write it, and the agent of a Host with
+  `spec.management.enabled: true` writes it, changes it when the mirror
+  changes and removes it when the mirror is unset.
+- `<registry.host>`, with the CA of the
+  [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry):
+  the agent of every Host writes and removes it, with and without management.
+
+Each directory Bedrock writes holds a file `.bedrock-managed` (containerd
+does not read it); Bedrock changes and removes only directories with this
+file.
+
+- **A directory of yours where Bedrock would write.** If
+  `certs.d/_default` or `certs.d/<registry.host>` exists without `.bedrock-managed` and differs from
   what Bedrock would write, Bedrock leaves it alone: it does not overwrite
-  registry configuration it did not write. `bedrock init` and `bedrock join`
+  registry configuration it did not write. For `<registry.host>`, the Host
+  only reports it. For `_default`, `bedrock init` and `bedrock join`
   stop with an error that names the directory. On a managed Host the step
   `containerdMirrors` fails and the condition `ManagementApplied` is
   `False` with the reason `StepFailed` and the same message; the agent
-  tries again each interval. Remove the directory to let Bedrock write the
-  mirror, or unset `spec.registry.mirror` to keep your configuration.
+  tries again each interval. Remove the directory to let Bedrock write it.
+  To keep your mirror configuration, unset `spec.registry.mirror`.
 - **A directory Bedrock wrote before the marker existed.** A `_default`
   directory that holds only the `hosts.toml` Bedrock writes for the current
   mirror is Bedrock's: Bedrock adds `.bedrock-managed` to it.

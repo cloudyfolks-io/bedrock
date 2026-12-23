@@ -368,7 +368,7 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 		conditions = append(conditions, managed)
 		conditions = append(conditions, legsPresence(deps, legs, current.Generation)...)
 	} else {
-		conditions = append(conditions, condition(platformv1.ConditionManagementApplied, metav1.ConditionFalse, "ManagementDisabled", "", current.Generation))
+		conditions = append(conditions, condition(platformv1.ConditionManagementApplied, metav1.ConditionFalse, "ManagementDisabled", trustRegistries(ctx, c, deps), current.Generation))
 	}
 	conditions = append(conditions, importsCondition(deps, current.Generation)...)
 	conditions = append(conditions, shipCondition(deps, current.Generation)...)
@@ -388,8 +388,23 @@ func reportTime(previous *metav1.Time, deps Deps) *metav1.Time {
 	return &reported
 }
 
-// manage keeps the host as the Cluster asks. A Cluster that cannot be read
-// says nothing about the host, so the host stays as it is: an empty Cluster
+// trustRegistries gives a host without management the CA of the registries
+// too: nothing on it can be pulled from them otherwise. It returns what went
+// wrong.
+func trustRegistries(ctx context.Context, c client.Client, deps Deps) string {
+	registries, err := hostruntime.Registries(ctx, c)
+	if err != nil {
+		return "the registry entries are left as they are: " + err.Error()
+	}
+	if err := host.EnsureTrustedRegistries(deps.Root, registries); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// manage keeps the host as the Cluster asks. A Cluster or a list of
+// registries that cannot be read says nothing about the host, so the host
+// stays as it is: an empty Cluster
 // would remove the tenant leg guard. The guard that the host holds is kept.
 func manage(ctx context.Context, c client.Client, deps Deps, current platformv1.Host) (*platformv1.AppliedConfig, metav1.Condition, []platformv1.TenantLegSpec) {
 	applied := current.Status.Applied
@@ -397,15 +412,23 @@ func manage(ctx context.Context, c client.Client, deps Deps, current platformv1.
 	unapplied := func(reason, message string) metav1.Condition {
 		return condition(platformv1.ConditionManagementApplied, metav1.ConditionFalse, reason, message, current.Generation)
 	}
-	var cluster platformv1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
+	leftAlone := func(reason string, err error) (*platformv1.AppliedConfig, metav1.Condition, []platformv1.TenantLegSpec) {
 		message := "the host is left as it is: " + err.Error()
 		if guardErr := deps.KeepGuard(ctx, hostDeps); guardErr != nil {
 			message += "; the tenant leg guard failed: " + guardErr.Error()
 		}
-		return applied, unapplied("ClusterUnreadable", message), nil
+		return applied, unapplied(reason, message), nil
+	}
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
+		return leftAlone("ClusterUnreadable", err)
+	}
+	registries, err := hostruntime.Registries(ctx, c)
+	if err != nil {
+		return leftAlone("RegistriesUnreadable", err)
 	}
 	config := hostruntime.Render(cluster)
+	config.ContainerdMirrors = append(config.ContainerdMirrors, registries...)
 	hash := config.Hash(deps.Version)
 	record := filepath.Join(deps.Root, hostRuntimeRecord)
 	// A record that cannot be read does not match, so the agent applies.
@@ -413,8 +436,11 @@ func manage(ctx context.Context, c client.Client, deps Deps, current platformv1.
 	var recordErr error
 	if applied == nil || len(applied.Steps) == 0 || hostruntime.Failed(applied.Steps) || string(recorded) != hash {
 		applied, recordErr = applyAndRecord(ctx, deps, hostDeps, config, record, hash)
-	} else if err := deps.Guard(ctx, hostDeps, config); err != nil {
-		return applied, unapplied("GuardFailed", err.Error()), config.TenantLegs
+	} else {
+		applied = &platformv1.AppliedConfig{Steps: hostruntime.Refresh(ctx, hostDeps, config, applied.Steps)}
+		if err := deps.Guard(ctx, hostDeps, config); err != nil {
+			return applied, unapplied("GuardFailed", err.Error()), config.TenantLegs
+		}
 	}
 	if hostruntime.Failed(applied.Steps) {
 		return applied, unapplied("StepFailed", firstFailure(applied.Steps)), config.TenantLegs

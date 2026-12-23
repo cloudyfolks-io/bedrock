@@ -92,6 +92,10 @@ func cnbContainer(in BuildInput, phase cnbPhase) corev1.Container {
 	if phase.auth(in.Build.Spec) {
 		mounts = append(mounts, corev1.VolumeMount{Name: pushSecretVolume, MountPath: dockerConfigDir, ReadOnly: true})
 		env = append(env, corev1.EnvVar{Name: "DOCKER_CONFIG", Value: dockerConfigDir})
+		if in.RegistryCA != "" {
+			mounts = append(mounts, corev1.VolumeMount{Name: mirrorConfigVolume, MountPath: cnbCADir, ReadOnly: true})
+			env = append(env, corev1.EnvVar{Name: "SSL_CERT_DIR", Value: "/etc/ssl/certs:" + cnbCADir})
+		}
 	}
 	return corev1.Container{
 		Name:            phase.name,
@@ -117,11 +121,15 @@ func cnbCommand(phase cnbPhase) []string {
 
 func buildpacksVolumes(in BuildInput) []corev1.Volume {
 	tier := tierOf(in.Build.Spec.Size)
-	return append([]corev1.Volume{
+	volumes := []corev1.Volume{
 		scratchVolume(workspaceVolume, tier),
 		scratchVolume(layersVolume, tier),
 		pushSecretVolumeOf(in),
-	}, gitCAVolumes(in)...)
+	}
+	if in.RegistryCA != "" {
+		volumes = append(volumes, buildConfigVolume(in))
+	}
+	return append(volumes, gitCAVolumes(in)...)
 }
 
 func renderBuildpacksBuild(in BuildInput) (Rendered, error) {
@@ -134,5 +142,13 @@ func renderBuildpacksBuild(in BuildInput) (Rendered, error) {
 	if err != nil {
 		return Rendered{}, err
 	}
-	return Rendered{Job: job}, nil
+	var data map[string]string
+	if in.RegistryCA != "" {
+		data = map[string]string{registryCAKey: in.RegistryCA}
+	}
+	configMap, err := renderConfigMap(in, data)
+	if err != nil {
+		return Rendered{}, err
+	}
+	return Rendered{Job: job, ConfigMap: configMap}, nil
 }

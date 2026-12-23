@@ -17,6 +17,8 @@ type Deps struct {
 	Root string
 }
 
+const mirrorsStepName = "containerdMirrors"
+
 type step struct {
 	name string
 	run  func(ctx context.Context, deps Deps, config Config) (string, error)
@@ -66,8 +68,16 @@ func sysctlsStep(ctx context.Context, deps Deps, config Config) (string, error) 
 	return "", err
 }
 
+// mirrorsStep fails when the mirror of the Cluster is not written. An admin's
+// own entry for a registry that needs a CA is only reported: it may well be
+// how that host trusts the registry.
 func mirrorsStep(_ context.Context, deps Deps, config Config) (string, error) {
-	return "", host.EnsureMirrors(deps.Root, config.ContainerdMirrors)
+	err := host.EnsureMirrors(deps.Root, config.ContainerdMirrors)
+	var handWritten *host.HandWrittenRegistriesError
+	if errors.As(err, &handWritten) && !handWritten.Mirrors() {
+		return handWritten.Error(), nil
+	}
+	return "", err
 }
 
 func devicesStep(_ context.Context, deps Deps, _ Config) (string, error) {

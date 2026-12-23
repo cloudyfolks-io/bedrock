@@ -14,5 +14,8 @@ func setupRegistry(mgr ctrl.Manager, bundle release.Bundle) error {
 	if _, ok := bundle.Addons[addons.Registry]; !ok {
 		return nil
 	}
-	return registry.SetupWithManager(mgr)
+	if err := registry.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return (&registry.HostConfigReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)
 }
