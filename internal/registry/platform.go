@@ -22,6 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -486,7 +487,18 @@ func (r *PlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A change by hand is applied over, and a roll is seen at once.
 		Watches(&appsv1.Deployment{}, toAddon, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetNamespace() == Namespace }))).
 		Watches(&corev1.Node{}, toAddon, builder.WithPredicates(release.NodeAddressesChanged())).
+		// An upgrade that ends lets the workloads change.
+		Watches(&platformv1.Cluster{}, toAddon, builder.WithPredicates(releaseChanged())).
 		Complete(r)
+}
+
+// releaseChanged passes a Cluster whose release starts or ends to be applied.
+func releaseChanged() predicate.Funcs {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		before, okBefore := e.ObjectOld.(*platformv1.Cluster)
+		after, okAfter := e.ObjectNew.(*platformv1.Cluster)
+		return okBefore && okAfter && (before.Status.Version != after.Status.Version || before.ReleaseBeingApplied() != after.ReleaseBeingApplied())
+	}}
 }
 
 // componentImage is the Distribution image that the release carries.

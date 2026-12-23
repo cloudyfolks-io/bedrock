@@ -147,6 +147,16 @@ func TestAPIServerRunsTheRegistryWorkloadsWhileTheAddonIsOn(t *testing.T) {
 		}
 	}
 
+	// An apply of the same objects writes nothing, or the watch on the
+	// Deployments would never rest.
+	reconcile()
+	for name, again := range deployments() {
+		if again.ResourceVersion != found[name].ResourceVersion {
+			t.Fatalf("a second pass wrote Deployment %s", name)
+		}
+	}
+	found = deployments()
+
 	// A change by hand is applied over.
 	edited := found["registry"]
 	edited.Spec.Template.Spec.Containers[0].Image = "someone/else:1"
