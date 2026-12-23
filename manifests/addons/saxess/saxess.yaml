@@ -164,7 +164,7 @@ metadata:
   name: saxess
   namespace: saxess
 spec:
-  minAvailable: 1
+  maxUnavailable: 1
   selector:
     matchLabels:
       app: saxess
