@@ -2,9 +2,11 @@ package tenancy
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -58,4 +60,93 @@ func TestLauncherPodsWithAShareKeepTheModesOfItsFiles(t *testing.T) {
 	if got := policyOf(launcherPod("platform", "vm", "share-media")); got != nil {
 		t.Errorf("a pod outside the projects: %v", *got)
 	}
+}
+
+// virtiofsContainer is the container that KubeVirt v1.9.0 adds to a launcher pod
+// for a share.
+func virtiofsContainer(share string) corev1.Container {
+	return corev1.Container{
+		Name:    "virtiofs-" + share,
+		Image:   "registry.test/virt-launcher",
+		Command: []string{"/usr/libexec/virtiofsd"},
+		Args:    []string{"--socket-path=/var/run/kubevirt/virtiofs-containers/" + share + ".sock", "--shared-dir=/" + share, "--sandbox=none", "--cache=auto"},
+		SecurityContext: &corev1.SecurityContext{
+			RunAsUser:                ptr.To(int64(107)),
+			RunAsGroup:               ptr.To(int64(107)),
+			RunAsNonRoot:             ptr.To(true),
+			AllowPrivilegeEscalation: ptr.To(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		},
+	}
+}
+
+func TestVirtiofsdOfAShareRunsAsRoot(t *testing.T) {
+	admin, _ := startEnv(t)
+	ctx := context.Background()
+	mustCreate(t, admin, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "virtiofsd-web", Labels: map[string]string{commonv1.LabelTenant: "virtiofsd"}}})
+	applyFile(t, admin, manifestPath("86-tenancy", "47-file-share-policy.yaml"))
+
+	create := func(claim string, containers ...corev1.Container) []corev1.Container {
+		pod := launcherPod("virtiofsd-web", "vm", claim)
+		pod.Spec.Containers = append(pod.Spec.Containers, containers...)
+		if err := admin.Create(ctx, pod, client.DryRunAll); err != nil {
+			t.Fatal(err)
+		}
+		return pod.Spec.Containers
+	}
+	waitFor(t, func() bool {
+		return ptr.Deref(create("share-media", virtiofsContainer("media"))[1].SecurityContext.RunAsUser, 0) == 0
+	})
+
+	want := func(share string) corev1.Container {
+		container := virtiofsContainer(share)
+		container.Args = append(container.Args, "--socket-group=qemu", "--modcaps=-mknod:-setfcap")
+		container.SecurityContext.RunAsUser = ptr.To(int64(0))
+		container.SecurityContext.RunAsGroup = ptr.To(int64(0))
+		container.SecurityContext.RunAsNonRoot = ptr.To(false)
+		container.SecurityContext.Capabilities.Add = []corev1.Capability{"CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID", "SETPCAP"}
+		return container
+	}
+	got := create("share-media", virtiofsContainer("media"), virtiofsContainer("docs"))
+	for index, expected := range []corev1.Container{want("media"), want("docs")} {
+		container := got[index+1]
+		if !equality.Semantic.DeepEqual(container.Args, expected.Args) || !equality.Semantic.DeepEqual(container.SecurityContext, expected.SecurityContext) {
+			t.Errorf("%s: args %v, security context %s", container.Name, container.Args, toJSON(t, container.SecurityContext))
+		}
+	}
+	if got[0].SecurityContext != nil || len(got[0].Args) != 0 {
+		t.Errorf("the compute container changed: %v %v", got[0].Args, got[0].SecurityContext)
+	}
+
+	// A KubeVirt that renders the container differently gets it back unchanged:
+	// a second --socket-group would stop virtiofsd and with it the VM.
+	for name, change := range map[string]func(*corev1.Container){
+		"another name":    func(c *corev1.Container) { c.Name = "fs-media" },
+		"another command": func(c *corev1.Container) { c.Command = []string{"/usr/bin/virtiofsd"} },
+		"another user":    func(c *corev1.Container) { c.SecurityContext.RunAsUser = ptr.To(int64(1001)) },
+		"socket group":    func(c *corev1.Container) { c.Args = append(c.Args, "--socket-group=qemu") },
+		"capabilities":    func(c *corev1.Container) { c.Args = append(c.Args, "--modcaps=+sys_admin") },
+		"no security":     func(c *corev1.Container) { c.SecurityContext = nil },
+		"no arguments":    func(c *corev1.Container) { c.Args = nil },
+	} {
+		container := virtiofsContainer("media")
+		change(&container)
+		sent := container.DeepCopy()
+		after := create("share-media", container)[1]
+		if !equality.Semantic.DeepEqual(after.Args, sent.Args) || !equality.Semantic.DeepEqual(after.SecurityContext, sent.SecurityContext) {
+			t.Errorf("%s: changed to args %v, security context %s", name, after.Args, toJSON(t, after.SecurityContext))
+		}
+	}
+	if after := create("data1", virtiofsContainer("media"))[1]; ptr.Deref(after.SecurityContext.RunAsUser, 0) != 107 {
+		t.Errorf("a launcher pod without a share: %s", toJSON(t, after.SecurityContext))
+	}
+}
+
+func toJSON(t *testing.T, value any) string {
+	t.Helper()
+	out, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }

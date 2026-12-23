@@ -15,9 +15,9 @@ const (
 const (
 	// FileShareClass is the StorageClass of the claim of a FileShare.
 	FileShareClass = "filesystem"
-	// FileShareGroup is the group of the files of a share: virtiofsd of
-	// KubeVirt runs as this group, so a workload of the same group can share
-	// files with a virtual machine.
+	// FileShareGroup is the group of the files of a share. Every pod with the
+	// share is in it, so the workloads can share files. It is the group of QEMU
+	// in KubeVirt.
 	FileShareGroup = int64(107)
 )
 

@@ -44,3 +44,72 @@ spec:
       matchExpressions:
         - key: bedrock.cloudyfolks.io/tenant
           operator: Exists
+---
+# KubeVirt runs virtiofsd as user 107 without capabilities, so only a guest user
+# with that number could create a file on a share. virtiofsd as root creates
+# each file as the guest user who asks for it. It gets no capability that a
+# container of the project does not have. A KubeVirt that renders the container
+# differently keeps its own: the policy changes nothing then, and no
+# error of it holds back a VM.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: bedrock-file-share-virtiofsd
+  labels:
+    bedrock.cloudyfolks.io/kind: MutatingAdmissionPolicy
+    bedrock.cloudyfolks.io/name: bedrock-file-share-virtiofsd
+spec:
+  failurePolicy: Ignore
+  reinvocationPolicy: Never
+  matchConstraints:
+    objectSelector:
+      matchLabels:
+        kubevirt.io: virt-launcher
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  matchConditions:
+    - name: mounts-a-file-share
+      expression: >-
+        object.spec.?volumes.orValue([]).exists(v, has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('share-'))
+  variables:
+    - name: virtiofsd
+      expression: >-
+        object.spec.containers.filter(c,
+        c.name.startsWith('virtiofs-') &&
+        c.?command.orValue([]) == ['/usr/libexec/virtiofsd'] &&
+        c.?securityContext.?runAsUser.orValue(0) == 107 &&
+        has(c.securityContext.capabilities) &&
+        has(c.args) &&
+        !c.args.exists(a, a.startsWith('--socket-group') || a.startsWith('--modcaps')))
+  mutations:
+    # One patch: a second one would no longer find the containers. The socket
+    # keeps the group of QEMU, which runs as 107. SETPCAP lets virtiofsd drop the
+    # capabilities that it does not use.
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          variables.virtiofsd.map(c, JSONPatch{op: "add", path: "/spec/containers/" + string(object.spec.containers.indexOf(c)) + "/args",
+          value: c.args + ["--socket-group=qemu", "--modcaps=-mknod:-setfcap"]}) +
+          variables.virtiofsd.map(c, JSONPatch{op: "add", path: "/spec/containers/" + string(object.spec.containers.indexOf(c)) + "/securityContext/runAsUser", value: 0}) +
+          variables.virtiofsd.map(c, JSONPatch{op: "add", path: "/spec/containers/" + string(object.spec.containers.indexOf(c)) + "/securityContext/runAsGroup", value: 0}) +
+          variables.virtiofsd.map(c, JSONPatch{op: "add", path: "/spec/containers/" + string(object.spec.containers.indexOf(c)) + "/securityContext/runAsNonRoot", value: false}) +
+          variables.virtiofsd.map(c, JSONPatch{op: "add", path: "/spec/containers/" + string(object.spec.containers.indexOf(c)) + "/securityContext/capabilities/add",
+          value: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETGID", "SETUID", "SETPCAP"]})
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-file-share-virtiofsd
+  labels:
+    bedrock.cloudyfolks.io/kind: MutatingAdmissionPolicyBinding
+    bedrock.cloudyfolks.io/name: bedrock-file-share-virtiofsd
+spec:
+  policyName: bedrock-file-share-virtiofsd
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: bedrock.cloudyfolks.io/tenant
+          operator: Exists
