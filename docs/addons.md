@@ -86,6 +86,7 @@ are ready. An operator that restarts goes on with the recorded roll.
 
 While a roll runs, Bedrock applies its target, whatever `spec.version` says.
 A roll cannot be stopped. A newer Bedrock release repairs a broken target.
+A stalled patch roll of the installed version is the one exception, see below.
 Turning the addon off removes it, also during a roll.
 
 The first install starts at once. Every other roll waits until:
@@ -103,10 +104,14 @@ The first install starts at once. Every other roll waits until:
 While a change of the version waits, Bedrock goes on applying the installed
 version. While a patch roll waits, Bedrock applies nothing of the addon. A new
 release is applied to the installed version before a change of the version
-starts.
+starts. If that patch roll stalls, a change that `spec.version` asks for takes
+its place. It waits for the gates of a change, also the health check.
 
 A roll that runs for more than one hour is stalled. A stalled roll does not
 block host maintenance or another addon.
+
+Bedrock reads the Hosts again after it records a roll other than a first install.
+If a maintenance was asked for in between, it removes the record and waits.
 
 No addon of this release has a health check or blocks host maintenance.
 

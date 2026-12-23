@@ -2,6 +2,7 @@ package addons
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,6 +33,8 @@ type rollPlan struct {
 	start bool
 	// hold says that nothing may be applied.
 	hold bool
+	// gated says that the roll had to pass the gates.
+	gated bool
 	// reason and message say which gate a roll waits for.
 	reason, message string
 }
@@ -51,6 +54,15 @@ func rolling(status platformv1.AddonStatus) bool {
 
 func stalled(status platformv1.AddonStatus, now time.Time) bool {
 	return rolling(status) && now.Sub(status.RollStartedAt.Time) >= StallAfter
+}
+
+// locked says that a roll runs which spec.version cannot replace. The patch
+// roll of the installed version goes before a change of the version. Once it is
+// stalled, the change takes its place, because the newer version may be what
+// repairs the addon. A newer release starts the patch roll over first.
+func locked(status platformv1.AddonStatus, release string, now time.Time) bool {
+	replaceable := stalled(status, now) && status.TargetVersion == status.Version && status.ReleaseVersion == release
+	return rolling(status) && !replaceable
 }
 
 // MaintenanceBlockers lists the addons whose running roll holds back host
@@ -100,12 +112,13 @@ func (r *Reconciler) planRoll(ctx context.Context, def Definition, status platfo
 	}
 	reason, message, err := r.gate(ctx, def, health)
 	if err != nil || reason == "" {
+		plan.gated = true
 		return plan, err
 	}
 	blocked := rollPlan{hold: true, reason: reason, message: message}
 	// A blocked change keeps applying the installed version. A blocked patch
 	// roll applies nothing: the hosts may not have its images.
-	if !patch && !rolling(status) && installedListed {
+	if !patch && (!rolling(status) || status.TargetVersion == status.Version) && installedListed {
 		blocked.version, blocked.hold = status.Version, false
 	}
 	return blocked, nil
@@ -118,17 +131,14 @@ func (r *Reconciler) gate(ctx context.Context, def Definition, health bool) (str
 	if err := r.Reader.List(ctx, &hosts); err != nil {
 		return "", "", err
 	}
-	var maintained, behind []string
+	if maintained := maintainedHosts(hosts.Items); len(maintained) > 0 {
+		return reasonHostInMaintenance, maintenanceMessage(maintained), nil
+	}
+	var behind []string
 	for _, host := range hosts.Items {
-		if host.Spec.Maintenance || host.Status.Maintenance != nil {
-			maintained = append(maintained, host.Name)
-		}
 		if host.Status.AgentVersion != r.Bundle.Spec.Version || r.Bundle.Spec.K0sVersion != "" && host.Status.K0sVersion != r.Bundle.Spec.K0sVersion {
 			behind = append(behind, host.Name)
 		}
-	}
-	if len(maintained) > 0 {
-		return reasonHostInMaintenance, "waiting for the maintenance of " + strings.Join(maintained, ", "), nil
 	}
 	// Every host has the images of the release once it runs it.
 	if len(behind) > 0 {
@@ -158,13 +168,45 @@ func (r *Reconciler) gate(ctx context.Context, def Definition, health bool) (str
 	return "", "", nil
 }
 
+func maintainedHosts(hosts []platformv1.Host) []string {
+	var maintained []string
+	for _, host := range hosts {
+		if host.Spec.Maintenance || host.Status.Maintenance != nil {
+			maintained = append(maintained, host.Name)
+		}
+	}
+	return maintained
+}
+
+func maintenanceMessage(hosts []string) string {
+	return "waiting for the maintenance of " + strings.Join(hosts, ", ")
+}
+
 // startRoll records the roll. Nothing of it is applied before this write.
-func (r *Reconciler) startRoll(ctx context.Context, name, version string) error {
-	return r.writeStatus(ctx, name, func(status *platformv1.AddonStatus) {
-		status.TargetVersion = version
+//
+// A maintenance can be asked for between the gate and the write. Its admission
+// reads the record after spec.maintenance is set, so the Hosts are read again
+// after the write: one of the two sees the other.
+func (r *Reconciler) startRoll(ctx context.Context, addon platformv1.Addon, plan rollPlan) (rollPlan, error) {
+	if err := r.writeStatus(ctx, addon.Name, func(status *platformv1.AddonStatus) {
+		status.TargetVersion = plan.version
 		status.ReleaseVersion = r.Bundle.Spec.Version
 		status.RollStartedAt = &metav1.Time{Time: time.Now()}
+	}); err != nil || !plan.gated {
+		return plan, err
+	}
+	var hosts platformv1.HostList
+	err := r.Reader.List(ctx, &hosts)
+	maintained := maintainedHosts(hosts.Items)
+	if err == nil && len(maintained) == 0 {
+		return plan, nil
+	}
+	undo := r.writeStatus(ctx, addon.Name, func(status *platformv1.AddonStatus) {
+		status.TargetVersion = addon.Status.TargetVersion
+		status.ReleaseVersion = addon.Status.ReleaseVersion
+		status.RollStartedAt = addon.Status.RollStartedAt
 	})
+	return rollPlan{hold: true, reason: reasonHostInMaintenance, message: maintenanceMessage(maintained)}, errors.Join(err, undo)
 }
 
 // liveReady is the Ready condition of an addon that is not applied: the state

@@ -84,14 +84,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	decision := Decide(input.decision)
 	listed := r.Bundle.AddonVersions(addon.Name)
-	choice := chooseVersion(listed, addon.Spec.Version, currentVersion(addon.Status), rolling(addon.Status))
+	choice := chooseVersion(listed, addon.Spec.Version, currentVersion(addon.Status), locked(addon.Status, r.Bundle.Spec.Version, time.Now()))
 	var plan rollPlan
 	if decision.Action == ActionApply {
 		if plan, err = r.planRoll(ctx, def, addon.Status, choice); err != nil {
 			return ctrl.Result{}, err
 		}
 		if plan.start {
-			if err := r.startRoll(ctx, addon.Name, plan.version); err != nil {
+			if plan, err = r.startRoll(ctx, addon, plan); err != nil {
 				return ctrl.Result{}, fmt.Errorf("record the roll of addon %s: %w", addon.Name, err)
 			}
 		}
@@ -116,14 +116,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return
 		}
 		current := currentVersion(*status)
-		status.AvailableVersions = availableVersions(listed, current, rolling(*status))
+		held := locked(*status, r.Bundle.Spec.Version, time.Now())
+		status.AvailableVersions = availableVersions(listed, current, held)
 		// A prune can have ended what was wrong with the installed version.
-		left := chooseVersion(listed, addon.Spec.Version, current, rolling(*status))
+		left := chooseVersion(listed, addon.Spec.Version, current, held)
 		switch {
 		case plan.reason != "":
 			setCondition(status, versionCurrent(metav1.ConditionFalse, plan.reason, plan.message), addon.Generation)
 		case len(listed) > 0 && !result.pruned && stalled(*status, time.Now()):
-			setCondition(status, versionCurrent(metav1.ConditionFalse, reasonStalled, fmt.Sprintf("version %s is not ready after %s", current, StallAfter)), addon.Generation)
+			setCondition(status, versionCurrent(metav1.ConditionFalse, reasonStalled, stalledMessage(current, status.AvailableVersions, left)), addon.Generation)
 		case left.reason != "":
 			setCondition(status, versionCurrent(metav1.ConditionFalse, left.reason, left.message), addon.Generation)
 		case result.pruned || len(listed) == 0:
@@ -147,6 +148,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: r.Interval}, nil
 	}
 	return ctrl.Result{RequeueAfter: r.requeueAfter(result)}, nil
+}
+
+// stalledMessage names what ends a stalled roll, and why an edit of
+// spec.version does not.
+func stalledMessage(current string, available []string, left versionChoice) string {
+	message := fmt.Sprintf("version %s is not ready after %s; a newer Bedrock release repairs it", current, StallAfter)
+	if others := slices.DeleteFunc(slices.Clone(available), func(v string) bool { return v == current }); len(others) > 0 {
+		message += ", or set spec.version to " + strings.Join(others, " or ")
+	}
+	if left.reason != "" {
+		message += "; " + left.message
+	}
+	return message
 }
 
 func versionCurrent(status metav1.ConditionStatus, reason, message string) metav1.Condition {

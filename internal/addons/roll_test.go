@@ -382,3 +382,124 @@ func TestCRDsAreEstablishedBeforeTheOtherObjectsAndStayAfterTheirVersion(t *test
 		t.Fatal(err)
 	}
 }
+
+func ageRoll(t *testing.T, c client.Client) {
+	t.Helper()
+	setStatus(t, c, Loki, func(s *platformv1.AddonStatus) { s.RollStartedAt = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)} })
+}
+
+// stuckPatchRoll has 3.6 installed, a new release whose patch of 3.6 never
+// becomes ready, and spec.version 3.7.
+func stuckPatchRoll(t *testing.T) (*Reconciler, client.Client) {
+	t.Helper()
+	r, c := installedOld(t)
+	define(r, Loki, func(d *Definition) {
+		d.Done = func(_ context.Context, _ client.Reader, _ []*unstructured.Unstructured) (bool, string, error) {
+			return installed(c, "3.7"), "not ready", nil
+		}
+	})
+	upgradeBedrock(t, r, c)
+	setSpecVersion(t, c, Loki, "3.7")
+	runReconcile(t, r, Loki)
+	checkRoll(t, c, "3.6", "3.6")
+	checkVersionCurrent(t, c, metav1.ConditionFalse, "ChangeInProgress")
+	ageRoll(t, c)
+	return r, c
+}
+
+func TestTheChangeReplacesAStalledPatchRoll(t *testing.T) {
+	r, c := stuckPatchRoll(t)
+	healthy := false
+	define(r, Loki, func(d *Definition) {
+		d.Start = func(context.Context, client.Reader) (bool, string, error) { return healthy, "sick", nil }
+	})
+	forget(t, c, "3.6")
+	runReconcile(t, r, Loki)
+	if installed(c, "3.7") || !installed(c, "3.6") {
+		t.Fatal("the health gate does not hold the change on the installed version")
+	}
+	checkVersionCurrent(t, c, metav1.ConditionFalse, "WaitingForHealth")
+	checkVersions(t, c, "3.6", "3.6", "3.7")
+	healthy = true
+	runReconcile(t, r, Loki)
+	if !installed(c, "3.7") {
+		t.Fatal("the change did not replace the stalled patch roll")
+	}
+}
+
+func TestANewerReleaseRestartsAStalledPatchRollBeforeTheChange(t *testing.T) {
+	r, c := stuckPatchRoll(t)
+	r.Bundle.Spec.Version = "v11.0.0"
+	setClusterVersion(t, c, "v11.0.0")
+	runReconcile(t, r, Loki)
+	if installed(c, "3.7") {
+		t.Fatal("the change went before the patch roll of the newer release")
+	}
+	checkRoll(t, c, "3.6", "3.6")
+	checkVersionCurrent(t, c, metav1.ConditionFalse, "ChangeInProgress")
+}
+
+func TestAStalledRollAnswersAnEditOfSpecVersion(t *testing.T) {
+	r, c := installedOld(t)
+	define(r, Loki, func(d *Definition) {
+		d.Done = func(context.Context, client.Reader, []*unstructured.Unstructured) (bool, string, error) {
+			return false, "not ready", nil
+		}
+	})
+	setSpecVersion(t, c, Loki, "3.7")
+	runReconcile(t, r, Loki)
+	ageRoll(t, c)
+	setSpecVersion(t, c, Loki, "3.6")
+	runReconcile(t, r, Loki)
+	checkVersionCurrent(t, c, metav1.ConditionFalse, "Stalled")
+	got := condition(t, c, Loki, ConditionVersionCurrent).Message
+	for _, want := range []string{"a newer Bedrock release repairs", "has to finish before version 3.6"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("message %q lacks %q", got, want)
+		}
+	}
+}
+
+func TestARollTargetThatTheReleaseLacksIsNotCalledInstalled(t *testing.T) {
+	r, c := versionedFixture(t, "3.7")
+	createAddon(t, c, Loki, true, "")
+	runReconcile(t, r, Loki)
+	r.Bundle = withVersions("3.8")
+	upgradeBedrock(t, r, c)
+	runReconcile(t, r, Loki)
+	checkVersionCurrent(t, c, metav1.ConditionFalse, "VersionNotInRelease")
+	got := condition(t, c, Loki, ConditionVersionCurrent).Message
+	if strings.Contains(got, "installed") || !strings.Contains(got, "roll to version 3.7 has not finished") || !strings.Contains(got, "off and on") {
+		t.Errorf("message %q", got)
+	}
+}
+
+// The maintenance is asked for after the gate read the Hosts and before the
+// roll is recorded.
+func TestAMaintenanceAskedForWhileARollStartsStopsIt(t *testing.T) {
+	for name, start := range map[string]func(*testing.T, *Reconciler, client.Client){
+		"change": func(t *testing.T, _ *Reconciler, c client.Client) { setSpecVersion(t, c, Loki, "3.7") },
+		"patch": func(t *testing.T, r *Reconciler, c client.Client) {
+			upgradeBedrock(t, r, c)
+			setHostRelease(t, c, "w1", nextRelease)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, c := installedOld(t)
+			addRunningHost(t, c, "w1", r.Bundle.Spec.Version)
+			before := getAddon(t, c, Loki).Status
+			forget(t, c, "3.6")
+			start(t, r, c)
+			r.Client = &writesBefore{Client: c, other: func() { setMaintenance(t, c, "w1", true) }}
+			runReconcile(t, r, Loki)
+			if installed(c, "3.6") || installed(c, "3.7") {
+				t.Fatal("applied although a maintenance was asked for")
+			}
+			checkRoll(t, c, "3.6", "")
+			checkVersionCurrent(t, c, metav1.ConditionFalse, "HostInMaintenance")
+			if got := getAddon(t, c, Loki).Status.ReleaseVersion; got != before.ReleaseVersion {
+				t.Errorf("release version %q, want %q", got, before.ReleaseVersion)
+			}
+		})
+	}
+}

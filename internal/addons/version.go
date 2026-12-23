@@ -3,6 +3,7 @@ package addons
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -41,7 +42,15 @@ func chooseVersion(listed []platformv1.ReleaseAddonVersion, wanted, current stri
 	case wanted != "" && slices.Contains(available, wanted):
 		return versionChoice{target: wanted}
 	case current != "" && !slices.Contains(names, current):
-		return versionChoice{hold: true, reason: reasonVersionNotInRelease, message: fmt.Sprintf("version %s is installed and this release does not have it", current)}
+		state := fmt.Sprintf("version %s is installed", current)
+		if rolling {
+			state = fmt.Sprintf("the roll to version %s has not finished", current)
+		}
+		way := "turn the addon off and on again"
+		if len(available) > 0 {
+			way = "set spec.version to " + strings.Join(available, " or ") + ", or " + way
+		}
+		return versionChoice{hold: true, reason: reasonVersionNotInRelease, message: fmt.Sprintf("%s and this release does not have it; %s", state, way)}
 	case wanted == "" || wanted == current:
 		return versionChoice{target: current}
 	}
