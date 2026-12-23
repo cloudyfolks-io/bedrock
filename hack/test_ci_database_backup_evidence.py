@@ -41,8 +41,7 @@ class DatabaseBackupEvidenceTest(unittest.TestCase):
         for file, definitions in (("encryption", core), ("database", legacy)):
             (steps / (file + ".sh")).write_text(
                 "".join(f"{name}() {{ :; }}\n" for name in definitions.split() if name.isidentifier()))
-        for file in ("database-import", "registry"):
-            (steps / (file + ".sh")).touch()
+        (steps / "database-import.sh").touch()
         (self.root / "e2e/lib.sh").write_text("""
 kubectl() {
   case "$*" in
@@ -151,9 +150,10 @@ e2e_cleanup() {{ echo "cleanup:$(have_evidence)"; exit 73; }}
         result = self.run_harness("")
         self.assertEqual(result.returncode, 0, result.stderr)
         steps = re.findall(r"^=== (\w+)$", result.stdout, re.M)
-        self.assertFalse(any(step.startswith(("database_", "registry_")) for step in steps))
+        self.assertFalse(any(step.startswith("database_") for step in steps))
         for step in ("compute_vm", "compute_snapshot", "container_lifecycle",
                      "clusters_provision", "clusters_delete", "addons_no_legacy_runtime",
+                     "registry_enable", "registry_push_and_pull", "registry_disable",
                      "backup_once", "backup_restore_replace", "backup_restore_deleted",
                      "cascade_project", "cascade_tenant"):
             self.assertIn(step, steps)

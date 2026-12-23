@@ -115,7 +115,7 @@ e2e-tenant: crane
 	CGO_ENABLED=0 $(GO) test -c -tags e2e -o dist/e2e-tenant.test ./test/e2e/tenant
 	CRANE=$(CRANE) hack/e2e-tenant-images.sh
 	E2E_OSD_DEVICE=loop E2E_PROVIDER_NETWORK=public BUNDLE=dist/bedrock-$(VERSION)-bundle-$(BUNDLE_ARCH).tar.zst hack/e2e-init.sh
-	E2E_TEST=dist/e2e-tenant.test hack/e2e-tenant.sh
+	CRANE=$(CRANE) E2E_TEST=dist/e2e-tenant.test hack/e2e-tenant.sh
 
 local-ci:
 	hack/local-ci.sh $(JOBS)

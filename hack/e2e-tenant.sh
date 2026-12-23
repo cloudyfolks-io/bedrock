@@ -18,14 +18,13 @@ fi
 
 legacy_steps=()
 case "${E2E_ONLY:-${E2E_FROM:-}}" in
-  database_*|registry_*) legacy_services=1 ;;
+  database_*) legacy_services=1 ;;
   *) legacy_services=${E2E_LEGACY_SERVICES:-0} ;;
 esac
 if [ "$legacy_services" = 1 ]; then
   source "$steps_dir/database-backup-evidence.sh"
   source "$steps_dir/database.sh"
   source "$steps_dir/database-import.sh"
-  source "$steps_dir/registry.sh"
   legacy_steps=(
     database_prepare
     database_import_frontend
@@ -47,13 +46,6 @@ if [ "$legacy_services" = 1 ]; then
     database_mysql_resize
     database_postgres_upgrade
     database_extras_cleanup
-    registry_enable
-    registry_project_and_names
-    registry_login
-    registry_spikes
-    registry_quota_and_retention
-    registry_force_destroy
-    registry_disable
   )
 fi
 
@@ -145,11 +137,11 @@ dump_workloads() {
     kubectl -n cnpg get pods -o wide || true
     kubectl -n cnpg logs deploy/cnpg-cloudnative-pg --tail=150 || true
     kubectl -n cnpg logs deploy/barman-cloud --tail=100 || true
-    echo "--- registry"
-    kubectl -n bedrock-registry get pods,pvc,cluster.postgresql.cnpg.io,certificate,ingressroute -o wide || true
-    kubectl -n bedrock-registry logs deploy/harbor-core --tail=150 || true
-    kubectl get addon registry -o yaml || true
   fi
+  echo "--- registry"
+  kubectl -n bedrock-registry get pods,certificate,ingressroute -o wide || true
+  kubectl -n bedrock-registry logs deploy/registry --tail=150 || true
+  kubectl -n bedrock-registry logs deploy/registry-token --tail=150 || true
   echo "--- object storage"
   kubectl -n rook-ceph get pods,cephobjectstore,cephobjectstoreaccount,cephobjectstoreuser -o wide || true
   kubectl -n rook-ceph logs deploy/rook-ceph-operator --tail=150 || true
@@ -213,7 +205,7 @@ k0s ctr --namespace k8s.io images import "$cache/aws-cli.tar"
 k0s ctr --namespace k8s.io images import "$cache/busybox.tar"
 k0s ctr --namespace k8s.io images import "$cache/registry.tar"
 
-for step_file in restore node-images encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering storage cascade; do
+for step_file in restore node-images encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam registry backup panel metering storage cascade; do
   source "$steps_dir/$step_file.sh"
 done
 
@@ -335,6 +327,9 @@ steps=(
   objectstorage_suspend
   objectstorage_force_destroy
   objectstorage_public_host
+  registry_enable
+  registry_push_and_pull
+  registry_disable
   "${legacy_steps[@]}"
   backup_target
   backup_once
