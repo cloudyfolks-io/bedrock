@@ -11,7 +11,6 @@ HELM ?= helm
 CRANE ?= $(shell $(GO) env GOPATH)/bin/crane
 CRANE_VERSION ?= v0.22.1
 RELEASE_CONFIG ?= release/components.yaml
-RELEASE_OPTIONAL ?=
 PIN_DIGESTS ?=
 BUNDLE_ARCH ?= amd64
 K0S_VERSION ?=
@@ -89,7 +88,7 @@ release: build binaries
 
 release-from-build:
 	@command -v $(HELM) >/dev/null || { echo "helm is required"; exit 1; }
-	$(BIN) release build --config $(RELEASE_CONFIG) --version $(VERSION) --image $(IMAGE) --out dist/release --helm $(HELM) --cache-dir dist/cache --binaries dist $(if $(RELEASE_OPTIONAL),--with $(RELEASE_OPTIONAL),) $(if $(PIN_DIGESTS),--pin-digests,) $(if $(K0S_VERSION),--k0s-version $(K0S_VERSION),)
+	$(BIN) release build --config $(RELEASE_CONFIG) --version $(VERSION) --image $(IMAGE) --out dist/release --helm $(HELM) --cache-dir dist/cache --binaries dist $(if $(PIN_DIGESTS),--pin-digests,) $(if $(K0S_VERSION),--k0s-version $(K0S_VERSION),)
 
 rbac: build
 	$(BIN) release rbac --release dist/release --out manifests/90-bedrock/operator-rbac.yaml

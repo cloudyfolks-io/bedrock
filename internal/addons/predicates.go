@@ -13,7 +13,7 @@ import (
 
 const retentionSetting = "loki.retention-days"
 
-var registryInputSettings = []string{"registry.host", "registry.storage-class", "registry.bucket", "registry.http-proxy", "registry.replicas", "registry.hold", "database.enabled"}
+var registryInputSettings = []string{"registry.host", "registry.replicas", "registry.bucket", "registry.cache-upstream", "registry.cache-host", "registry.cache-ttl"}
 
 func kvmOf(host *platformv1.Host) *bool {
 	if host.Status.Checks == nil {

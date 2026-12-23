@@ -28,14 +28,14 @@ providers:
       - bedrock-system
       - cdi
       - rook-ceph
-      - bedrock-oci-registry
+      - bedrock-registry
   kubernetesIngress:
     namespaces:
       - traefik
       - bedrock-system
       - cdi
       - rook-ceph
-      - bedrock-oci-registry
+      - bedrock-registry
     publishedService:
       enabled: true
 tlsStore:

@@ -248,10 +248,13 @@ func TestCoreReleaseExcludesLegacyDatabaseAndHarbor(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle, _ := buildRealConfig(t, cfg)
-	for _, name := range []string{"cnpg", "percona-ps", "registry", "registry-native"} {
+	for _, name := range []string{"cnpg", "percona-ps", "registry-native"} {
 		if _, ok := bundle.Addons[name]; ok {
 			t.Errorf("legacy or optional addon %s is in the core release", name)
 		}
+	}
+	if _, ok := bundle.Addons["registry"]; !ok {
+		t.Error("the core release lacks the addon registry")
 	}
 	for _, group := range bundle.Groups {
 		for _, obj := range group.Objects {
@@ -264,7 +267,7 @@ func TestCoreReleaseExcludesLegacyDatabaseAndHarbor(t *testing.T) {
 	}
 	for _, image := range bundle.Images {
 		for _, legacy := range []string{
-			"cloudnative-pg/", "goharbor/", "percona/", "valkey/", "library/registry:",
+			"cloudnative-pg/", "goharbor/", "percona/", "valkey/",
 			"redis_exporter:", "rclone/rclone:", "library/haproxy:",
 		} {
 			if strings.Contains(image, legacy) {

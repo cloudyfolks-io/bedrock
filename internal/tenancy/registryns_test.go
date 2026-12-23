@@ -12,7 +12,7 @@ func TestProjectRolesCannotReachTheRegistryNamespace(t *testing.T) {
 	c := projectRoleEnv(t, "bedrock-registry")
 	targets := []authorizationv1.ResourceAttributes{
 		{Group: "", Resource: "secrets", Namespace: "bedrock-registry"},
-		{Group: "", Resource: "secrets", Namespace: "bedrock-registry", Name: "harbor-admin"},
+		{Group: "", Resource: "secrets", Namespace: "bedrock-registry", Name: "registry-token-keys"},
 		{Group: "", Resource: "pods", Namespace: "bedrock-registry"},
 		{Group: "", Resource: "pods", Subresource: "exec", Namespace: "bedrock-registry"},
 		{Group: "", Resource: "configmaps", Namespace: "bedrock-registry"},

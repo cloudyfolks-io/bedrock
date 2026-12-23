@@ -356,6 +356,6 @@ jobs:
         with:
           cache: test
       # The test starts the registry image that the addon ships, on this S3 store.
-      - run: go test -tags registryintegration -run Integration -count=1 -v ./internal/registry/native
+      - run: go test -tags registryintegration -run Integration -count=1 -v ./internal/registry
         env:
           REGTEST_S3_IMAGE: docker.io/chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
