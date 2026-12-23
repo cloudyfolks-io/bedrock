@@ -1,0 +1,17 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: bedrock-audit-forward
+  namespace: monitoring
+spec:
+  namespaceSelector:
+    matchNames:
+      - bedrock-system
+  selector:
+    matchLabels:
+      app: bedrock-audit-forward
+  podMetricsEndpoints:
+    - port: metrics
+      relabelings:
+        - targetLabel: job
+          replacement: bedrock-audit-forward

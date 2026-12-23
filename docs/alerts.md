@@ -143,6 +143,40 @@ Read the message of the condition and status.components of the Cluster. Fix the 
 
 Read the message in `kubectl get host <name> -o yaml`. Read the journal of bedrock-agent on the host.
 
+## Audit export
+
+These alerts exist only while the Setting `audit.export-url` is set. See
+[Export of the audit log](addons.md#export-of-the-audit-log).
+`kubectl -n bedrock-system logs ds/bedrock-audit-forward` shows why an
+attempt fails. Use `kubectl -n bedrock-system get pods -l
+app=bedrock-audit-forward -o wide` to find the pod of one host.
+
+### BedrockAuditExportBehind
+
+More than 500 MiB of the audit log of one controller are not sent. Fix the
+receiver, its URL, its CA or its token. The API server keeps 11 files of 100
+MiB. When the oldest unsent file is removed, its events are lost for the
+receiver.
+
+### BedrockAuditExportStalled
+
+The pod has events to send and no batch arrived for one hour. The log of the
+pod names the answer of the receiver or the error of the connection. An answer
+outside 2xx, also a redirect, counts as not delivered.
+
+### BedrockAuditEventsLost
+
+A log file was removed before the export sent it. The other controllers have
+their own logs, so these events are gone for the receiver. Read what is left in
+`/var/log/bedrock/audit` on the host. The alert ends after one day.
+
+### BedrockAuditExportDown
+
+Prometheus cannot reach the metrics of an export pod. The pod does not run, or
+it fails. `kubectl -n bedrock-system describe pod` shows the reason. A pod that
+stays Pending on a new controller waits for `/var/log/bedrock/audit`, which the
+agent creates.
+
 ## Certificates
 
 cert-manager exposes the certificate series. The alerts do not cover the CA of k0s and the client certificates of the API server. The stock rule `KubeClientCertificateExpiration` covers the API server.

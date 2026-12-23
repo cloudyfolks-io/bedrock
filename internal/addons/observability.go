@@ -255,6 +255,8 @@ type ObservabilityReconciler struct {
 	Client client.Client
 	Reader client.Reader
 	Random io.Reader
+	// Image is the Bedrock image, which the audit export runs.
+	Image string
 }
 
 type routingSettingRevision struct {
@@ -303,6 +305,7 @@ func (r *ObservabilityReconciler) Reconcile(ctx context.Context, _ ctrl.Request)
 	targets := alertmanagerTargets(values)
 	err := errors.Join(
 		r.applyAudit(ctx, values["audit.level"]),
+		r.applyAuditExport(ctx, values),
 		r.applyEmail(ctx, &targets, values, revisions),
 		r.applyAlertmanager(ctx, targets, revisions),
 		r.ensureGrafanaAdmin(ctx),
