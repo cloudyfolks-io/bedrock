@@ -3,10 +3,13 @@ package database
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -63,6 +66,16 @@ func (w *world) hibernation() string {
 	return w.cluster().GetAnnotations()["cnpg.io/hibernation"]
 }
 
+// setHibernated does what CNPG does once the last pod is gone.
+func (w *world) setHibernated() {
+	w.t.Helper()
+	cluster := w.cluster()
+	conditions := []any{map[string]any{"type": "cnpg.io/hibernation", "status": "True", "reason": "Hibernated",
+		"message": "Cluster has been hibernated", "lastTransitionTime": w.clock.UTC().Format(time.RFC3339)}}
+	must(w.t, unstructured.SetNestedSlice(cluster.Object, conditions, "status", "conditions"))
+	must(w.t, w.c.Status().Update(context.Background(), cluster))
+}
+
 func (w *world) scheduleSuspended() bool {
 	w.t.Helper()
 	schedule := &unstructured.Unstructured{}
@@ -84,6 +97,8 @@ func TestASuspendedProjectStopsItsPostgreSQLDatabaseAndAResumeStartsIt(t *testin
 	w.suspendProject(true)
 	w.reconcile()
 	w.wantEndpoints(0)
+	w.setHibernated()
+	w.reconcile()
 	if w.hibernation() != "on" || !w.scheduleSuspended() {
 		t.Fatalf("hibernation %q, schedule suspended %v", w.hibernation(), w.scheduleSuspended())
 	}
@@ -247,6 +262,104 @@ func TestAMySQLEngineThatStartsStopsOnceItIsHealthy(t *testing.T) {
 	}
 }
 
+func TestAPostgreSQLEngineCountsAsRunningUntilItHibernates(t *testing.T) {
+	w := newWorld(t, nil)
+	w.bringUp()
+	w.setClusterStatus("Failing over", 0)
+	w.suspendProject(true)
+	result := w.reconcile()
+	w.wantEndpoints(0)
+	if w.hibernation() != "on" || w.db.Status.Applied.Suspended || !strings.Contains(w.readyMessage(), "once it is healthy") || result.RequeueAfter != progressRequeue {
+		t.Fatalf("hibernation %q applied %v message %q requeue %s", w.hibernation(), w.db.Status.Applied, w.readyMessage(), result.RequeueAfter)
+	}
+	w.setHibernated()
+	w.reconcile()
+	if !w.db.Status.Applied.Suspended || strings.Contains(w.readyMessage(), "once it is healthy") {
+		t.Fatalf("hibernated: applied %v message %q", w.db.Status.Applied, w.readyMessage())
+	}
+}
+
+// restoringMySQL returns a MySQL database whose restore is created and runs.
+func restoringMySQL(t *testing.T) (*world, *unstructured.Unstructured) {
+	t.Helper()
+	w := restoringMySQLWorld(t, string(uuid.NewUUID()))
+	w.reconcile()
+	w.setMySQLReady()
+	w.setSecurityGroupReady()
+	w.reconcile()
+	restore, found := w.mysqlRestore()
+	if !found {
+		t.Fatal("no restore")
+	}
+	return w, restore
+}
+
+// pauseForRestore does what the Percona restore controller does before its job.
+func (w *world) pauseForRestore() {
+	w.t.Helper()
+	cluster := w.mysqlCluster()
+	before := cluster.DeepCopy()
+	must(w.t, unstructured.SetNestedField(cluster.Object, true, "spec", "pause"))
+	must(w.t, w.c.Patch(context.Background(), cluster, client.MergeFrom(before)))
+	must(w.t, unstructured.SetNestedField(cluster.Object, "paused", "status", "state"))
+	must(w.t, w.c.Status().Update(context.Background(), cluster))
+}
+
+func (w *world) setRestoreState(restore *unstructured.Unstructured, state string) {
+	w.t.Helper()
+	must(w.t, unstructured.SetNestedField(restore.Object, state, "status", "state"))
+	must(w.t, w.c.Status().Update(context.Background(), restore))
+}
+
+func TestAResumeLeavesAClusterThatAFailedRestorePaused(t *testing.T) {
+	for _, state := range []string{"Failed", "Error"} {
+		t.Run("failed before the suspension "+state, func(t *testing.T) {
+			w, restore := restoringMySQL(t)
+			w.pauseForRestore()
+			w.setRestoreState(restore, state)
+			w.suspendProject(true)
+			w.reconcile()
+			w.wantEndpoints(0)
+			w.suspendProject(false)
+			w.reconcile()
+			w.wantEndpoints(1)
+			if !w.mysqlPaused() {
+				t.Fatal("the resume unpaused a partly restored cluster")
+			}
+		})
+	}
+	t.Run("failed during the suspension", func(t *testing.T) {
+		w, restore := restoringMySQL(t)
+		w.pauseForRestore()
+		w.suspendProject(true)
+		w.reconcile()
+		w.setRestoreState(restore, "Failed")
+		w.reconcile()
+		w.suspendProject(false)
+		w.reconcile()
+		w.wantEndpoints(1)
+		if !w.mysqlPaused() {
+			t.Fatal("the resume unpaused a partly restored cluster")
+		}
+	})
+}
+
+func TestAResumeStartsAClusterWhoseRestoreFailedWithoutAPause(t *testing.T) {
+	w, restore := restoringMySQL(t)
+	w.setRestoreState(restore, "Error")
+	w.suspendProject(true)
+	w.reconcile()
+	if !w.mysqlPaused() {
+		t.Fatal("the cluster is not paused")
+	}
+	w.reconcile()
+	w.suspendProject(false)
+	w.reconcile()
+	if w.mysqlPaused() {
+		t.Fatal("after resume the cluster is still paused")
+	}
+}
+
 func TestAMySQLRestoreFinishesBeforeTheEngineStops(t *testing.T) {
 	source := string(uuid.NewUUID())
 	w := restoringMySQLWorld(t, source)
@@ -268,6 +381,11 @@ func TestAMySQLRestoreFinishesBeforeTheEngineStops(t *testing.T) {
 	w.reconcile()
 	if !w.mysqlPaused() {
 		t.Fatal("the restored cluster is not paused")
+	}
+	w.suspendProject(false)
+	w.reconcile()
+	if w.mysqlPaused() {
+		t.Fatal("after resume the restored cluster is still paused")
 	}
 }
 
@@ -346,4 +464,12 @@ func TestAPendingBackupRequestWaitsForTheResume(t *testing.T) {
 	if request == nil || request.Phase != databasev1.DatabaseBackupRequestPending {
 		t.Fatalf("request %+v", request)
 	}
+}
+
+func (w *world) readyMessage() string {
+	condition := meta.FindStatusCondition(w.db.Status.Conditions, commonv1.ConditionReady)
+	if condition == nil {
+		return ""
+	}
+	return condition.Message
 }

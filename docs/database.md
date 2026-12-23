@@ -105,7 +105,7 @@ A database is stopped when `spec.suspended` is `true` or when its [project is su
 |---|---|
 | Gate and proxy | No pod. No client reaches the database, also not through a legacy frontend, which is removed. |
 | PostgreSQL | The cluster hibernates. CNPG waits until the cluster is healthy, so a first setup, a restore or an upgrade ends first. |
-| MySQL | The cluster pauses, with its HAProxy pods. The operator waits until a restore ends and the cluster is healthy. |
+| MySQL | The cluster pauses, with its HAProxy pods. The operator waits until a restore ends and the cluster is healthy. A cluster that a failed restore left paused stays paused after the resume. |
 | Valkey | The engine and its metrics sidecar have no pod. |
 | Backups | The PostgreSQL schedule is suspended, the MySQL schedule skips a paused cluster, and a requested backup stays `Pending`. A PostgreSQL or MySQL backup that runs when the engine stops fails. The next schedule makes a new one. Backups and their retention stay. |
 | Volumes, Secrets, address, SecurityGroup | Stay. |

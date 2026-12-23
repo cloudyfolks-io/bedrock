@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -39,8 +40,8 @@ func suspensionOf(ctx context.Context, c client.Reader, db databasev1.Database) 
 }
 
 // halt stops what runs for a database. It works on the live objects, so that a
-// database without a valid spec stops too. It reports an engine that has to run
-// on for now: nothing reaches it, because the gate and the proxy are stopped.
+// database without a valid spec stops too. It reports an engine that still runs:
+// nothing reaches it, because the gate and the proxy are stopped.
 func (r *Reconciler) halt(ctx context.Context, db databasev1.Database) (bool, error) {
 	err := errors.Join(r.scaleEndpoints(ctx, db, 0, true), r.suspendSchedule(ctx, db, true))
 	primary, found, primaryErr := r.clusterOf(ctx, db)
@@ -48,15 +49,35 @@ func (r *Reconciler) halt(ctx context.Context, db databasev1.Database) (bool, er
 		return false, errors.Join(err, primaryErr)
 	}
 	if primary.GetAnnotations()[commonv1.AnnotationStoppedBySuspension] == "" {
-		if markErr := r.mark(ctx, db, `"true"`); markErr != nil {
-			return false, errors.Join(err, markErr)
+		// The mark makes wake start the engine, so it is not set on a cluster
+		// that a restore pauses or has left paused.
+		held, heldErr := r.restoreHoldsPause(ctx, db, primary)
+		if heldErr != nil {
+			return false, errors.Join(err, heldErr)
+		}
+		if !held {
+			if markErr := r.mark(ctx, db, `"true"`); markErr != nil {
+				return false, errors.Join(err, markErr)
+			}
 		}
 	}
 	waits, waitErr := r.engineMustRun(ctx, db, primary)
-	if waitErr != nil || waits || engineStopped(db.Spec.Engine, primary) {
+	if waitErr != nil || waits {
 		return waits, errors.Join(err, waitErr)
 	}
-	return false, errors.Join(err, r.suspendEngine(ctx, db, true))
+	if !engineStopped(db.Spec.Engine, primary) {
+		err = errors.Join(err, r.suspendEngine(ctx, db, true))
+	}
+	// CNPG keeps every pod until the cluster is healthy.
+	return db.Spec.Engine == databasev1.DatabaseEnginePostgreSQL && !hibernated(primary), err
+}
+
+func hibernated(cluster *unstructured.Unstructured) bool {
+	conditions, _, _ := unstructured.NestedSlice(cluster.Object, "status", "conditions")
+	return slices.ContainsFunc(conditions, func(entry any) bool {
+		condition, _ := entry.(map[string]any)
+		return condition["type"] == "cnpg.io/hibernation" && condition["status"] == "True"
+	})
 }
 
 // wake starts again what halt stopped. It does not wait for a spec that renders,
@@ -136,17 +157,38 @@ func (r *Reconciler) engineMustRun(ctx context.Context, db databasev1.Database, 
 	return !engineStopped(db.Spec.Engine, primary) && !mysql.Health(primary).Ready, nil
 }
 
+// restoreHoldsPause says whether the pause of the cluster belongs to a restore:
+// one that runs, or one that failed and left the data half restored.
+func (r *Reconciler) restoreHoldsPause(ctx context.Context, db databasev1.Database, primary *unstructured.Unstructured) (bool, error) {
+	restore, err := r.mysqlRestoreOf(ctx, db)
+	if restore == nil {
+		return false, err
+	}
+	if !mysql.RestoreEnded(restore) {
+		return true, nil
+	}
+	return !mysql.RestoreHealth(restore).Ready && engineStopped(db.Spec.Engine, primary), nil
+}
+
 func (r *Reconciler) mysqlRestoreRuns(ctx context.Context, db databasev1.Database) (bool, error) {
+	restore, err := r.mysqlRestoreOf(ctx, db)
+	return restore != nil && !mysql.RestoreEnded(restore), err
+}
+
+func (r *Reconciler) mysqlRestoreOf(ctx context.Context, db databasev1.Database) (*unstructured.Unstructured, error) {
 	if db.Spec.Engine != databasev1.DatabaseEngineMySQL || db.Spec.Restore == nil {
-		return false, nil
+		return nil, nil
 	}
 	restore := &unstructured.Unstructured{}
 	restore.SetGroupVersionKind(mysql.RestoreGVK)
 	err := r.Live.Get(ctx, client.ObjectKey{Namespace: PlatformNamespace, Name: mysql.RestoreName(Name(db.UID))}, restore)
 	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-		return false, nil
+		return nil, nil
 	}
-	return err == nil && !mysql.RestoreEnded(restore), err
+	if err != nil {
+		return nil, err
+	}
+	return restore, nil
 }
 
 func (r *Reconciler) scaleEndpoints(ctx context.Context, db databasev1.Database, replicas int64, proxy bool) error {
