@@ -437,7 +437,7 @@ Bedrock writes two directories at most:
   changes and removes it when the mirror is unset.
 - `<registry.host>`, with the CA of the
   [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry):
-  the agent writes and removes it.
+  the agent of every Host writes and removes it, with and without management.
 
 Each directory Bedrock writes holds a file `.bedrock-managed` (containerd
 does not read it); Bedrock changes and removes only directories with this
@@ -446,7 +446,8 @@ file.
 - **A directory of yours where Bedrock would write.** If
   `certs.d/_default` or `certs.d/<registry.host>` exists without `.bedrock-managed` and differs from
   what Bedrock would write, Bedrock leaves it alone: it does not overwrite
-  registry configuration it did not write. For `_default`, `bedrock init` and `bedrock join`
+  registry configuration it did not write. For `<registry.host>`, the Host
+  only reports it. For `_default`, `bedrock init` and `bedrock join`
   stop with an error that names the directory. On a managed Host the step
   `containerdMirrors` fails and the condition `ManagementApplied` is
   `False` with the reason `StepFailed` and the same message; the agent

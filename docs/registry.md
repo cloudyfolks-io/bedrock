@@ -67,14 +67,14 @@ With `bedrock-ca`, Bedrock hands its CA to everything in the cluster that reache
 
 | Who | How |
 |---|---|
-| containerd on each Host with `spec.management.enabled: true` | The agent writes `/etc/k0s/containerd.d/certs.d/<registry.host>` with `hosts.toml` and `ca.crt`. containerd reads them at the next pull. Nothing restarts, and running containers and VMs do not notice. |
+| containerd on each Host | The agent writes `/etc/k0s/containerd.d/certs.d/<registry.host>` with `hosts.toml` and `ca.crt`. containerd reads them at the next pull. Nothing restarts, and running containers and VMs do not notice. It does this with and without [host management](maintenance.md#host-management). |
 | [Builds](builds.md) | The CA is in the ConfigMap of the Build. BuildKit and the buildpacks phases read it. |
 | [Images](images.md) with a registry source on `registry.host` | The ConfigMap `bedrock-registry-ca` in the namespace of the Image, for the import pods of CDI. |
 
 The operator writes the list to the Secret `bedrock-host-registries` in `bedrock-system`. A node can read this one Secret.
 With Let's Encrypt the list is empty: the certificate is public.
 The operator reads the certificate again every few minutes, so a new or renewed CA arrives with that delay.
-A directory `certs.d/<registry.host>` that you wrote yourself stays. See [registry configuration on the hosts](install-datacenter.md#registry-configuration-on-the-hosts).
+A directory `certs.d/<registry.host>` that you wrote yourself stays. The Host reports it in the message of the step `containerdMirrors`, or of the condition `ManagementApplied` when management is off. See [registry configuration on the hosts](install-datacenter.md#registry-configuration-on-the-hosts).
 
 Every host and every build must resolve `registry.host` and reach it. Bedrock does not add a DNS record.
 The pull-through cache has its own host name. Bedrock does not hand its CA to anyone.
@@ -265,7 +265,6 @@ The token service reads the new key without a restart.
 - No NetworkPolicy for the namespace `bedrock-registry`.
 - One upstream per cache.
 - Hosts, builds and images trust only `registry.host`, not `registry.cache-host`. With the `bedrock-ca` issuer, give a client of the cache the CA of the platform.
-- A Host without `spec.management.enabled: true` does not get the CA.
 - A client outside the cluster needs the CA of the platform with the `bedrock-ca` issuer.
 
 ## Test against a real registry

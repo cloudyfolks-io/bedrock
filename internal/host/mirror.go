@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -48,6 +49,9 @@ type Mirror struct {
 
 const registryCAFile = "ca.crt"
 
+// defaultRegistry is the certs.d directory of the mirror of the Cluster.
+const defaultRegistry = "_default"
+
 // registryConfigPath is the drop-in that makes containerd read certs.d.
 const registryConfigPath = "[plugins.\"io.containerd.cri.v1.images\".registry]\nconfig_path = \"" + hostpaths.ContainerdDropInDir + "/certs.d\"\n"
 
@@ -66,7 +70,7 @@ func MirrorFilesFor(mirrors []Mirror) map[string]string {
 }
 
 func MirrorFiles(mirror string) map[string]string {
-	return MirrorFilesFor([]Mirror{{Registry: "_default", Endpoint: mirror}})
+	return MirrorFilesFor([]Mirror{{Registry: defaultRegistry, Endpoint: mirror}})
 }
 
 func hostsTOML(mirror Mirror) string {
@@ -124,8 +128,30 @@ func EnsureMirror(root, mirror string) error {
 		return err
 	}
 	certsDir := filepath.Join(root, containerdDropInDir, "certs.d")
-	handWritten, err := writeRegistries(certsDir, []Mirror{{Registry: "_default", Endpoint: mirror}})
+	handWritten, err := writeRegistries(certsDir, []Mirror{{Registry: defaultRegistry, Endpoint: mirror}})
 	if err != nil {
+		return err
+	}
+	return handWrittenError(certsDir, handWritten)
+}
+
+// EnsureTrustedRegistries writes the entries of the registries that hosts
+// must trust, on a host whose other files Bedrock does not manage. _default
+// is left to init and join.
+func EnsureTrustedRegistries(root string, registries []Mirror) error {
+	if len(registries) > 0 {
+		if err := EnsureRegistryConfig(root); err != nil {
+			return err
+		}
+	}
+	certsDir := filepath.Join(root, containerdDropInDir, "certs.d")
+	handWritten, err := writeRegistries(certsDir, registries)
+	if err != nil {
+		return err
+	}
+	keep := registriesOf(registries)
+	keep[defaultRegistry] = struct{}{}
+	if err := removeStaleRegistries(certsDir, keep); err != nil {
 		return err
 	}
 	return handWrittenError(certsDir, handWritten)
@@ -146,6 +172,12 @@ func writeRegistries(certsDir string, mirrors []Mirror) (handWritten []string, e
 		}
 	}
 	return handWritten, nil
+}
+
+// Mirrors tells whether the entry of the mirror of the Cluster is one of the
+// hand-written ones.
+func (e *HandWrittenRegistriesError) Mirrors() bool {
+	return slices.Contains(e.Registries, defaultRegistry)
 }
 
 func handWrittenError(certsDir string, handWritten []string) error {

@@ -368,7 +368,7 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 		conditions = append(conditions, managed)
 		conditions = append(conditions, legsPresence(deps, legs, current.Generation)...)
 	} else {
-		conditions = append(conditions, condition(platformv1.ConditionManagementApplied, metav1.ConditionFalse, "ManagementDisabled", "", current.Generation))
+		conditions = append(conditions, condition(platformv1.ConditionManagementApplied, metav1.ConditionFalse, "ManagementDisabled", trustRegistries(ctx, c, deps), current.Generation))
 	}
 	conditions = append(conditions, importsCondition(deps, current.Generation)...)
 	conditions = append(conditions, shipCondition(deps, current.Generation)...)
@@ -386,6 +386,20 @@ func reportTime(previous *metav1.Time, deps Deps) *metav1.Time {
 	}
 	reported := metav1.NewTime(now)
 	return &reported
+}
+
+// trustRegistries gives a host without management the CA of the registries
+// too: nothing on it can be pulled from them otherwise. It returns what went
+// wrong.
+func trustRegistries(ctx context.Context, c client.Client, deps Deps) string {
+	registries, err := hostruntime.Registries(ctx, c)
+	if err != nil {
+		return "the registry entries are left as they are: " + err.Error()
+	}
+	if err := host.EnsureTrustedRegistries(deps.Root, registries); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // manage keeps the host as the Cluster asks. A Cluster or a list of
@@ -422,8 +436,11 @@ func manage(ctx context.Context, c client.Client, deps Deps, current platformv1.
 	var recordErr error
 	if applied == nil || len(applied.Steps) == 0 || hostruntime.Failed(applied.Steps) || string(recorded) != hash {
 		applied, recordErr = applyAndRecord(ctx, deps, hostDeps, config, record, hash)
-	} else if err := deps.Guard(ctx, hostDeps, config); err != nil {
-		return applied, unapplied("GuardFailed", err.Error()), config.TenantLegs
+	} else {
+		applied = &platformv1.AppliedConfig{Steps: hostruntime.Refresh(ctx, hostDeps, config, applied.Steps)}
+		if err := deps.Guard(ctx, hostDeps, config); err != nil {
+			return applied, unapplied("GuardFailed", err.Error()), config.TenantLegs
+		}
 	}
 	if hostruntime.Failed(applied.Steps) {
 		return applied, unapplied("StepFailed", firstFailure(applied.Steps)), config.TenantLegs
