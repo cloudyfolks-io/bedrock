@@ -240,6 +240,7 @@ The token service reads the new key without a restart.
 ## Limits
 
 - No quota, retention or webhook. See `SpecSupported`.
+- A `Registry` reports no storage use and no repository count. The panel shows these columns empty.
 - No garbage collection. A deleted manifest frees no space. Run `registry garbage-collect` by hand, with the registry stopped or read-only.
 - No limit on failed logins in the token service. Limit them at the edge.
 - No NetworkPolicy for the namespace `bedrock-registry`.
