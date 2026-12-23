@@ -234,7 +234,7 @@ The scripts do not delete an image file that they did not create.
 If the file at `E2E_OSD_IMAGE` exists before the run, the run stops.
 `hack/e2e-init.sh` runs the cleanup when it fails.
 `hack/e2e-tenant.sh` runs the cleanup when it ends.
-It also puts back the cluster state that its steps changed: a step records the state before it changes it (`hack/e2e/tenant/restore.sh`), and the EXIT trap restores the records on success and on failure, newest first. These are the Addons `loki` (with the volume claim of Loki that the suite created) and `clusters`, the namespace `objectstorage-e2e`, the registry on each host with its `docker.io` entry for containerd, the three Settings `network.services.*` that `network_services_identity` sets, and the management of the Hosts if `network_host_guard` could not restore it itself. A record that cannot be restored fails the run, and the trap prints its command.
+It also puts back the cluster state that its steps changed: a step records the state before it changes it (`hack/e2e/tenant/restore.sh`), and the EXIT trap restores the records on success and on failure, newest first. These are the Addons `loki` (with the volume claim of Loki that the suite created), `clusters` and `registry`, the Settings `registry.host` and `registry.replicas`, the namespace `objectstorage-e2e`, the registry on each host with its `docker.io` entry for containerd, the three Settings `network.services.*` that `network_services_identity` sets, and the management of the Hosts if `network_host_guard` could not restore it itself. A record that cannot be restored fails the run, and the trap prints its command.
 To tear down by hand, run `source hack/e2e/lib.sh && e2e_cleanup` as root.
 
 ## Provider network
@@ -311,7 +311,7 @@ If a name changes in an area, change it in that file only.
 | `restore.sh` | No step. The record of the cluster state that a step changes and its restore (see the cleanup above). |
 | `node-images.sh` | No step. On a cluster of more hosts, the import of the test images (seaweedfs, aws-cli, busybox, registry) into every other Ready Node before the first step: the pods of the steps start on any host, and an offline host cannot pull them. A privileged pod of the image of `daemonset/fabric-cni` on each Node enters the host and runs `k0s ctr images import` on the archive that `kubectl exec` streams to it, then the pod is deleted. On every host, also a single one: a Container pulls its image at each start, so the DaemonSet `e2e-registry` runs a registry on `127.0.0.1:5099`, the host pushes busybox into it, and `/etc/k0s/containerd.d/certs.d/docker.io/hosts.toml` sends pulls from `docker.io` there. The end of the suite removes both. |
 | `encryption.sh` | The fetch of the encryption file with a control-plane token. This step runs first. |
-| `addons.sh` | Seeded addons. `kata` is blocked by the preflight when no KVM exists. `loki` is off, then on, then refuses wrong values. Grafana dashboards and the Alertmanager webhook. The core install has no managed database or Harbor runtime. |
+| `addons.sh` | Seeded addons. `kata` is blocked by the preflight when no KVM exists. `loki` is off, then on, then refuses wrong values. Grafana dashboards and the Alertmanager webhook. The core install has no managed database runtime. |
 | `tenancy.sh` | The users and tokens. The tenant `acme` with its Network and owner role. The projects `web` and `data` with quota, the AAQ limit of five VMs, roles and policies. Workload and role checks. Quota edges. |
 | `images.sh` | The ClusterImage `cirros` from the bundle. An image upload through the proxy. |
 | `compute.sh` | An SSH key, a Volume, the SecurityGroup `web` and the VM `vm1`. Hot-plug and expand. A volume snapshot. A custom-size VM with a hot-plugged Volume that the guest reads. A VM that boots from a Volume. The access mode of a block Volume. The proxy actions and the console, which the Go test runs. |
@@ -320,6 +320,7 @@ If a name changes in an area, change it in that file only.
 | `build.sh` | The project roles on `builds` and `builds/logs`. A Build with a missing push Secret and a Build with a push Secret of the wrong type, with no Job. A Build in a cluster with no Kata, with no Job. Managed egress for a Build without a Subnet. The immutable spec. The deletion of every Build, with no child object and no Secret left. |
 | `clusters.sh` | The proof of the control plane: a hand-made k0smotron `Cluster` with the fields of the `KubernetesCluster` kind. Then the kind itself: the addon off, a cluster, a refused address, suspend and the ordered delete. |
 | `objectstorage.sh` | The object store, two users and one bucket. A put and a get from inside the cluster. A denied read by the other user. |
+| `registry.sh` | The addon `registry` with one replica and no cache. A Registry and a RegistryCredential. A push and a pull with crane and the platform CA. The login fails after the credential is deleted. The addon goes off again. It needs crane: `CRANE` names it. |
 | `backup.sh` | The SeaweedFS target. A VM backup with one entry. A restore with `replace: true`. A restore of a missing backup. |
 | `panel.sh` | The panel at `console.<host>`, the redirect from the apex, the API host and the Go test for the login and the watch stream. |
 | `metering.sh` | `Project.status.usage` and `Tenant.status.usage`. The AAQ count of used VMs against the VMs in the project. The metering series in Prometheus with the labels `tenant` and `project`. The proxy route `/proxy/v1/metrics/range`, which returns points for the query `vm.cpu`. The serial console lines in Loki. |
@@ -508,13 +509,11 @@ The tenant job does not check these items.
 - The migration of a VM to a second node, and a full control-plane join of a second node. The [multi-node lab](#multi-node-lab) checks both.
 - The catalog download of the ClusterImage list.
 
-## Legacy database and Harbor steps
+## Legacy database steps
 
-The default tenant E2E suite excludes the managed database and Harbor. The core release does not provide their runtimes.
+The default tenant E2E suite excludes the managed database. The core release does not provide its runtime.
 The historical cases remain available for lab clusters installed from a legacy release.
-Set `E2E_LEGACY_SERVICES=1` to include them in a full run, or select a `database_*` or `registry_*` case explicitly.
-
-The Harbor cases cover naming, quotas, retention, robot credentials, an image push, and forced project deletion.
+Set `E2E_LEGACY_SERVICES=1` to include them in a full run, or select a `database_*` case explicitly.
 
 The steps of `hack/e2e/tenant/database.sh` need the services plane and a kube-vip range.
 Set `E2E_DATABASE_VIP_RANGE` to an IPv4 CIDR inside the reserved `203.0.113.0/24` pool, for example `203.0.113.128/26`. The prefix must be `/29` or shorter.

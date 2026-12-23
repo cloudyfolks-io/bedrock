@@ -1216,8 +1216,8 @@ The Service of Traefik has the address of the API VIP.
 kube-vip elects the leader for Services with the lease of the control plane (`svc_leasename: plndr-cp-lock` in the DaemonSet), so the node that holds the API VIP also announces the Service.
 With two leases, the two leaders can be on two nodes after a failover, and both nodes then answer ARP for the VIP.
 With the policy `Cluster`, all clients would look like one node address.
-The Setting `registry.admin-allow-cidrs` and the rate limit of the public object storage route (`objectstorage.rate-limit`) use the source address.
-Without the policy `Local`, they would act on the node address and not on the client.
+The rate limit of the public object storage route (`objectstorage.rate-limit`) uses the source address.
+Without the policy `Local`, it would act on the node address and not on the client.
 
 ## Run a second ingress
 

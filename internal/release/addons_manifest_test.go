@@ -242,13 +242,13 @@ func TestDeschedulerImageIsInTheImageList(t *testing.T) {
 	}
 }
 
-func TestCoreReleaseExcludesLegacyDatabaseAndHarbor(t *testing.T) {
+func TestCoreReleaseHoldsTheRegistryAndNoLegacyDatabaseOrHarbor(t *testing.T) {
 	cfg, err := LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	bundle, _ := buildRealConfig(t, cfg)
-	for _, name := range []string{"cnpg", "percona-ps", "registry-native"} {
+	for _, name := range []string{"cnpg", "percona-ps"} {
 		if _, ok := bundle.Addons[name]; ok {
 			t.Errorf("legacy or optional addon %s is in the core release", name)
 		}
