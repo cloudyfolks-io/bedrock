@@ -352,6 +352,77 @@ account that may not read the users cuts every LDAP user at the next
 check. Sign in as `admin`, which is a local user, and correct the
 `IdentityProvider`.
 
+## Sign-in with an outside method
+
+An add-on can confirm a sign-in outside Bedrock, such as with a phone. A
+`FactorProvider` in `bedrock-system` connects it:
+
+```yaml
+apiVersion: iam.cloudyfolks.io/v1alpha1
+kind: FactorProvider
+metadata:
+  name: phone
+  namespace: bedrock-system
+spec:
+  displayName: Phone approval
+  service:
+    namespace: phone
+    name: phone
+    port: 8443
+  uses: [sign-in]
+  groups: [bedrock-admins]
+```
+
+**Warning: with the use `sign-in`, whoever controls the add-on can sign
+in as every enrolled user of these groups, without a password.** This
+includes whoever can run commands in its pod, use its ServiceAccount or
+change its data. For `bedrock-admins`, treat control of the add-on as
+control of the cluster.
+
+The sign-in page then has a button with the `displayName`. A user enters
+the username and presses the button. The page shows a code of four digits,
+the match code. The device shows a code too. The user approves only when
+both codes are the same, returns to the page and selects Check approval.
+The wait ends after two minutes at most. A second factor is asked
+afterwards as after any sign-in: TOTP when the user has it or the
+[policy](#second-factor-policy) requires it.
+
+A user can use the method when all of these are true:
+
+- The `FactorProvider` exists and has the use `sign-in`.
+- The user is in one of its `groups` and is not disabled.
+- A `Credential` with the name `<user>-<provider>` has this `spec.userRef`
+  and `spec.method`, has `status.enrolledAt` and has an owner reference to
+  the `User` with the UID of the user.
+
+The page shows the same wait to every other name, so it does not tell who
+can use the method. Bedrock checks these conditions when the wait starts,
+when the add-on approves, at the authorize callback and at the code
+exchange.
+
+The method is only for the console at `console.<platform.host>`. The device
+flow, `kubectl bedrock login` and other OAuth clients do not offer it.
+Each replica allows 10 starts per ten minutes for one username, from any
+address. For one username from one address, it also allows 10 starts and
+10 checks per minute.
+
+The add-on serves the factor API under `/v1` over mutual TLS, at
+`<name>.<namespace>.svc` with the port of `spec.service`. Its certificate
+comes from the `ClusterIssuer` `bedrock-ca` and has that name. It must
+require the client certificate of `bedrock-authn`, which has the DNS name
+`factor-client.bedrock-authn.bedrock-system.svc`.
+
+When the add-on does not answer, the page says that the method is not
+available. Password, LDAP, OIDC and TOTP sign-in never call an add-on.
+
+To stop every use of an add-on, delete its `FactorProvider`. Sessions and
+tokens that a sign-in already made stay. To remove the method from one user,
+run `kubectl -n bedrock-system delete credential <user>-<provider>`.
+
+The use `second-factor` and `spec.secondFactor` of a `Credential` have no
+effect yet: no sign-in asks for an outside second factor. The account page
+cannot add an outside method to a user, and Bedrock ships no add-on.
+
 ## Experimental sAxess Pro sign-in
 
 sAxess Pro can approve browser sign-in for existing Bedrock administrators.
