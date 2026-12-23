@@ -347,7 +347,7 @@ clusters_provision() {
   expect_equal kc-a-join "$(kubectl -n "$NS" get virtualmachine kc-a -o jsonpath='{.spec.cloudInit.secretRef}')" "the worker VM reads the join Secret"
   token=$(kubectl -n "$NS" get secret kc-a-join -o jsonpath='{.data.userdata}' | base64 -d | sed -n '/join.token/,/^runcmd/p' | sed -n 's/^      //p' | head -1)
   test -n "$token"
-  if kubectl -n "$NS" get virtualmachine kc-a -o json | grep -qF "$token"; then
+  if [[ $(kubectl -n "$NS" get virtualmachine kc-a -o json) == *"$token"* ]]; then
     echo "the VM spec holds the join token" >&2
     return 1
   fi

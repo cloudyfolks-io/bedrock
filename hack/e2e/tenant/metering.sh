@@ -424,7 +424,7 @@ reader_probe_finished() {
 
 reader_cleanup() {
   kubectl -n "$NS" delete pod reader-probe --ignore-not-found
-  kubectl -n monitoring delete rolebinding,serviceaccount metering-reader --ignore-not-found
+  kubectl -n monitoring delete rolebinding,sa metering-reader --ignore-not-found
   kubectl delete clusterrole e2e-metering-reader --ignore-not-found
 }
 

@@ -550,6 +550,7 @@ rules:
   - credentials/status
   - devicerequests
   - devicerequests/status
+  - factorproviders
   - groups
   - groups/status
   - identityproviders
@@ -562,6 +563,8 @@ rules:
   - refreshtokens/status
   - roles
   - roles/status
+  - serviceaccounts
+  - serviceaccounts/status
   - sessions
   - sessions/status
   - signingkeys

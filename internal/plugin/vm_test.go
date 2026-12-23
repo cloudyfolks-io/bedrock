@@ -448,6 +448,31 @@ func TestVNCNeedsTheRightBeforeItOpensAPort(t *testing.T) {
 	}
 }
 
+// The downloaded kubeconfig names no CA file: the CA is in its cluster.
+func TestConsoleTLSTrustsTheCAOfTheKubeconfig(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	file := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(file, ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]*rest.Config{
+		"data": {TLSClientConfig: rest.TLSClientConfig{CAData: ca}},
+		"file": {TLSClientConfig: rest.TLSClientConfig{CAFile: file}},
+	} {
+		config, err := proxyTLS(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: config}}).Get(server.URL)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		response.Body.Close()
+	}
+}
+
 func TestProxyOfTheKubeconfigServer(t *testing.T) {
 	got, err := proxyOf("https://api.cloud.test:6443")
 	if err != nil || got.String() != "https://api.cloud.test" {

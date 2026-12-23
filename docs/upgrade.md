@@ -223,6 +223,8 @@ From the start of a newer operator until its release is recorded, these wait:
 - A Host that asks for maintenance: the request is refused with the message "a release is being applied" and is checked again.
 - An encryption-at-rest rotation: one that is requested starts after the release is recorded, and one that already runs does not advance until then.
 
+After the release is recorded, each installed addon gets it in a patch roll. The roll of an addon waits until every Host runs the new release and its k0s version, and no Host is in maintenance. Until then the addon keeps running as it is, and `kubectl get addon <name> -o yaml` shows the reason in the condition `VersionCurrent` (see [Rolls](addons.md#rolls)).
+
 Nothing else waits. Automatic fencing and the restarts that an agent does for its own host are not held back by an apply. A group that fails is applied again with the error backoff of the controller, and the Cluster shows the condition `Degraded` with the reason `GroupFailed`.
 
 There is no rollback. Putting the older operator back after a failed apply does not remove what the newer release already applied, and the Cluster stays `Degraded`. While the hosts still run the newer release, the agent of a controller puts the newer operator back (see [When the new release takes over](#when-the-new-release-takes-over)). Otherwise run the newer operator again, or [restore the control plane](runbooks/restore-control-plane.md).

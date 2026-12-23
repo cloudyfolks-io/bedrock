@@ -54,6 +54,20 @@ func (s tokenServer) CodeExchange(ctx context.Context, r *op.ClientRequest[oidc.
 	return op.NewResponse(response), nil
 }
 
+// ClientCredentialsExchange gives the signed-in ServiceAccount an access token
+// and nothing else.
+func (s tokenServer) ClientCredentialsExchange(ctx context.Context, r *op.ClientRequest[oidc.ClientCredentialsRequest]) (*op.Response, error) {
+	account, ok := r.Client.(store.ServiceAccountClient)
+	if !ok {
+		return nil, oidc.ErrUnauthorizedClient()
+	}
+	accessToken, _, validity, err := op.CreateAccessToken(ctx, account.TokenRequest(), account.AccessTokenType(), s.Provider(), account, "")
+	if err != nil {
+		return nil, err
+	}
+	return op.NewResponse(&oidc.AccessTokenResponse{AccessToken: accessToken, TokenType: oidc.BearerToken, ExpiresIn: uint64(validity.Seconds())}), nil
+}
+
 func (s tokenServer) RefreshToken(ctx context.Context, r *op.ClientRequest[oidc.RefreshTokenRequest]) (*op.Response, error) {
 	request, err := op.RefreshTokenRequestByRefreshToken(ctx, s.Provider().Storage(), r.Data.RefreshToken)
 	if err != nil {

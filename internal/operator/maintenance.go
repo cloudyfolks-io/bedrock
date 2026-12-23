@@ -28,6 +28,7 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -100,6 +101,9 @@ type MaintenanceReconciler struct {
 	Now       func() time.Time
 	// Release is the version of the release that the operator embeds.
 	Release string
+	// Addons are the addons that can hold back a maintenance. Nil is
+	// addons.Known.
+	Addons []addons.Definition
 }
 
 func (r *MaintenanceReconciler) now() time.Time {
@@ -225,6 +229,8 @@ type maintenanceFacts struct {
 	Nodes []corev1.Node
 	// Applying is true while the operator applies a release.
 	Applying bool
+	// Rolling names the addon rolls that hold a maintenance back.
+	Rolling []string
 	// VMIs are the VirtualMachineInstances on the Node of the host.
 	VMIs []unstructured.Unstructured
 	VMs  []unstructured.Unstructured
@@ -313,6 +319,7 @@ func maintenanceOtherProblems(f maintenanceFacts) []string {
 	if f.Applying {
 		problems = append(problems, "a release is being applied")
 	}
+	problems = append(problems, f.Rolling...)
 	return problems
 }
 
@@ -481,6 +488,17 @@ func (r *MaintenanceReconciler) facts(ctx context.Context, host platformv1.Host)
 		return f, err
 	}
 	f.Applying = slices.ContainsFunc(clusters.Items, func(c platformv1.Cluster) bool { return release.Pending(c, r.Release) })
+	// Live, like the Hosts: a roll checks the Hosts the same way before it
+	// starts.
+	var installed platformv1.AddonList
+	if err := r.reader().List(ctx, &installed); err != nil && !meta.IsNoMatchError(err) {
+		return f, err
+	}
+	defs := r.Addons
+	if defs == nil {
+		defs = addons.Known()
+	}
+	f.Rolling = addons.MaintenanceBlockers(defs, installed.Items, f.Now)
 	var err error
 	if f.VMIs, err = vmisOn(ctx, r.Client, host.Name); err != nil {
 		return f, err

@@ -39,6 +39,29 @@ type LoginState struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	Failures int32 `json:"failures,omitempty"`
+	// The wait for an outside method.
+	// +optional
+	Factor *LoginFactor `json:"factor,omitempty"`
+	// The UID of the Credential, when an outside method was the first one.
+	// +optional
+	PrimaryCredential string `json:"primaryCredential,omitempty"`
+}
+
+// A sign-in that waits for the add-on of a FactorProvider.
+type LoginFactor struct {
+	// The FactorProvider.
+	Method string `json:"method"`
+	// The id of the challenge at the add-on. Empty for a name that cannot use
+	// the method.
+	// +optional
+	Challenge string `json:"challenge,omitempty"`
+	// The UID of the Credential. Empty for a name that cannot use the method.
+	// +optional
+	Subject string `json:"subject,omitempty"`
+	// The match code on the sign-in page.
+	Code string `json:"code"`
+	// When the wait ends.
+	ExpiresAt metav1.Time `json:"expiresAt"`
 }
 
 // An OAuth authorization request.

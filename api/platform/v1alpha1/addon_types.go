@@ -28,6 +28,16 @@ type AddonStatus struct {
 	// The installed version.
 	// +optional
 	Version string `json:"version,omitempty"`
+	// The version that is being rolled out. Empty when no roll runs, and for an
+	// addon without versions.
+	// +optional
+	TargetVersion string `json:"targetVersion,omitempty"`
+	// The Bedrock release of the last roll that started.
+	// +optional
+	ReleaseVersion string `json:"releaseVersion,omitempty"`
+	// When the running roll started. Empty when no roll runs.
+	// +optional
+	RollStartedAt *metav1.Time `json:"rollStartedAt,omitempty"`
 	// What spec.version may be set to now.
 	// +optional
 	AvailableVersions []string `json:"availableVersions,omitempty"`

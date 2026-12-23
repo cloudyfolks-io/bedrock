@@ -20,17 +20,15 @@ func TestIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := Binding{ProjectUID: "project-a", RegistryUID: "registry-a"}
-	otherProject := Binding{ProjectUID: "project-b", RegistryUID: target.RegistryUID}
-	otherRegistry := Binding{ProjectUID: target.ProjectUID, RegistryUID: "registry-b"}
-	repo := target.RepositoryNamespace() + "/app"
-	source := target.RepositoryNamespace() + "/base/layer"
+	const target, otherProject, otherRegistry = "acme/images", "globex/images", "acme/tools"
+	repo := target + "/app"
+	source := target + "/base/layer"
 	scope := "repository:" + repo + ":"
 	destinationPush := resourceActions{Type: "repository", Name: repo, Actions: []string{"pull", "push"}}
 
 	for _, tt := range []struct {
 		name       string
-		binding    Binding
+		owned      string
 		service    string
 		permission string
 		scopes     []string
@@ -46,7 +44,7 @@ func TestIssue(t *testing.T) {
 		},
 		{
 			name: "mount without source pull keeps destination push", permission: "pushPull",
-			scopes:     []string{scope + "pull,push repository:" + otherProject.RepositoryNamespace() + "/app:pull"},
+			scopes:     []string{scope + "pull,push repository:" + otherProject + "/app:pull"},
 			wantAccess: []resourceActions{destinationPush},
 		},
 		{
@@ -86,39 +84,48 @@ func TestIssue(t *testing.T) {
 			wantAccess: []resourceActions{destinationPush},
 		},
 		{name: "repository without a namespace", permission: "pushPull", scopes: []string{"repository:app:pull"}, wantAccess: []resourceActions{}},
-		{name: "namespace alone", permission: "pushPull", scopes: []string{"repository:" + target.RepositoryNamespace() + ":pull"}, wantAccess: []resourceActions{}},
+		{name: "the path of the Registry is no repository", permission: "pushPull", scopes: []string{"repository:" + target + ":pull"}, wantAccess: []resourceActions{}},
+		{name: "project namespace alone", permission: "pushPull", scopes: []string{"repository:acme/app:pull"}, wantAccess: []resourceActions{}},
+		{
+			name: "seed is a namespace of one component", owned: SeedNamespace, permission: "pull",
+			scopes:     []string{"repository:seed/nginx:pull repository:seed/library/nginx:pull"},
+			wantAccess: []resourceActions{{Type: "repository", Name: "seed/nginx", Actions: []string{"pull"}}, {Type: "repository", Name: "seed/library/nginx", Actions: []string{"pull"}}},
+		},
 		{name: "too many scopes", permission: "pull", scopes: []string{strings.Repeat(scope+"pull ", maxScopes+1)}},
-		{name: "too many namespaces", permission: "pull", scopes: []string{"repository:a/x:pull repository:b/x:pull repository:c/x:pull repository:d/x:pull repository:e/x:pull"}},
+		{name: "too many namespaces", permission: "pull", scopes: []string{"repository:a/r/x:pull repository:b/r/x:pull repository:c/r/x:pull repository:d/r/x:pull repository:e/r/x:pull"}},
 		{name: "oversized scope", permission: "pull", scopes: []string{"repository:" + strings.Repeat("a/", maxScopeBytes/2) + "x:pull"}},
-		{name: "empty path component", permission: "pull", scopes: []string{"repository:" + target.RepositoryNamespace() + "//app:pull"}},
-		{name: "uppercase name", permission: "pull", scopes: []string{"repository:" + target.RepositoryNamespace() + "/App:pull"}},
-		{name: "wildcard repository", permission: "pushPull", scopes: []string{"repository:" + target.RepositoryNamespace() + "/*:pull"}},
+		{name: "empty path component", permission: "pull", scopes: []string{"repository:" + target + "//app:pull"}},
+		{name: "uppercase name", permission: "pull", scopes: []string{"repository:" + target + "/App:pull"}},
+		{name: "wildcard repository", permission: "pushPull", scopes: []string{"repository:" + target + "/*:pull"}},
 		{name: "malformed actions on foreign repository", permission: "pull", scopes: []string{scope + "pull", "repository:other/app:pull,"}},
-		{name: "malformed name", permission: "pull", scopes: []string{"repository:" + target.RepositoryNamespace() + "/../app:pull"}},
+		{name: "malformed name", permission: "pull", scopes: []string{"repository:" + target + "/../app:pull"}},
 		{name: "missing action list", permission: "pull", scopes: []string{"repository:other/app:"}},
-		{name: "namespace prefix lookalike", permission: "pull", scopes: []string{"repository:" + target.RepositoryNamespace() + "-other/app:pull"}, wantAccess: []resourceActions{}},
-		{name: "cross-project pulls", permission: "pull", scopes: []string{"repository:" + otherProject.RepositoryNamespace() + "/app:pull"}, wantAccess: []resourceActions{}},
+		{name: "namespace prefix lookalike", permission: "pull", scopes: []string{"repository:" + target + "-other/app:pull"}, wantAccess: []resourceActions{}},
+		{name: "cross-project pulls", permission: "pull", scopes: []string{"repository:" + otherProject + "/app:pull"}, wantAccess: []resourceActions{}},
 		{name: "host and port in foreign resource", permission: "pull", scopes: []string{"repository:registry.example:5000/" + repo + ":pull"}, wantAccess: []resourceActions{}},
-		{name: "other registry in same project", permission: "pushPull", scopes: []string{"repository:" + otherRegistry.RepositoryNamespace() + "/app:pull,push"}, wantAccess: []resourceActions{}},
-		{name: "credential of another project", binding: otherProject, permission: "pushPull", scopes: []string{scope + "pull,push"}, wantAccess: []resourceActions{}},
-		{name: "credential of a recreated registry", binding: otherRegistry, permission: "pushPull", scopes: []string{scope + "pull,push"}, wantAccess: []resourceActions{}},
-		{name: "binding without a registry UID owns nothing", binding: Binding{ProjectUID: "project-a"}, permission: "pushPull", scopes: []string{"repository:/app:pull"}},
-		{name: "binding without a registry UID grants nothing", binding: Binding{ProjectUID: "project-a"}, permission: "pushPull", scopes: []string{"repository:br/app:pull", scope + "pull"}, wantAccess: []resourceActions{}},
+		{name: "other registry in same project", permission: "pushPull", scopes: []string{"repository:" + otherRegistry + "/app:pull,push"}, wantAccess: []resourceActions{}},
+		{name: "credential of another project", owned: otherProject, permission: "pushPull", scopes: []string{scope + "pull,push"}, wantAccess: []resourceActions{}},
+		{name: "credential of another registry", owned: otherRegistry, permission: "pushPull", scopes: []string{scope + "pull,push"}, wantAccess: []resourceActions{}},
+		{name: "no owned path grants nothing", owned: "none", permission: "pushPull", scopes: []string{"repository:acme/app:pull", scope + "pull"}, wantAccess: []resourceActions{}},
 		{name: "wrong service", service: "other.test", permission: "pull"},
 		{name: "unknown permission grants nothing", permission: "admin", scopes: []string{scope + "pull,push"}, wantAccess: []resourceActions{}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			const subject = "credential-uid"
-			binding := target
-			if tt.binding != (Binding{}) {
-				binding = tt.binding
+			owned := target
+			switch tt.owned {
+			case "":
+			case "none":
+				owned = ""
+			default:
+				owned = tt.owned
 			}
 			requestService := service
 			if tt.service != "" {
 				requestService = tt.service
 			}
 
-			response, err := issuer.Issue(subject, requestService, tt.scopes, Only(binding, tt.permission))
+			response, err := issuer.Issue(subject, requestService, tt.scopes, Only(owned, tt.permission))
 			if tt.wantAccess == nil {
 				if !errors.Is(err, ErrDenied) || response != (Response{}) {
 					t.Fatalf("want denial without a token; got response %#v, error %v", response, err)
@@ -172,26 +179,6 @@ func TestIssue(t *testing.T) {
 	}
 }
 
-func TestRepositoryNamespaceFitsALabelAndSeparatesBindings(t *testing.T) {
-	seen := map[string]Binding{}
-	for _, binding := range []Binding{
-		{ProjectUID: "a", RegistryUID: "bc"}, {ProjectUID: "ab", RegistryUID: "c"},
-		{ProjectUID: "1:a", RegistryUID: "b"}, {ProjectUID: "a", RegistryUID: "b"},
-	} {
-		namespace := binding.RepositoryNamespace()
-		if len(namespace) != 43 || !localName.MatchString(namespace+"/app") {
-			t.Fatalf("namespace %q is not a 43-character path component", namespace)
-		}
-		if other, taken := seen[namespace]; taken {
-			t.Fatalf("%v and %v share %s", binding, other, namespace)
-		}
-		seen[namespace] = binding
-	}
-	if got := (Binding{RegistryUID: "x"}).RepositoryNamespace(); got != "" {
-		t.Fatalf("a binding without a project owns %q", got)
-	}
-}
-
 func TestJWKSNamesKeysByTheSignerKeyID(t *testing.T) {
 	current := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 	retiredSeed := make([]byte, ed25519.SeedSize)
@@ -214,7 +201,7 @@ func TestJWKSNamesKeysByTheSignerKeyID(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response, err := issuer.Issue("subject", "registry.test", nil, Only(Binding{}, "pull"))
+		response, err := issuer.Issue("subject", "registry.test", nil, Only("", "pull"))
 		if err != nil {
 			t.Fatal(err)
 		}

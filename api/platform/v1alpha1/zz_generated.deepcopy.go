@@ -108,6 +108,10 @@ func (in *AddonSpec) DeepCopy() *AddonSpec {
 func (in *AddonStatus) DeepCopyInto(out *AddonStatus) {
 	*out = *in
 	in.CommonStatus.DeepCopyInto(&out.CommonStatus)
+	if in.RollStartedAt != nil {
+		in, out := &in.RollStartedAt, &out.RollStartedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.AvailableVersions != nil {
 		in, out := &in.AvailableVersions, &out.AvailableVersions
 		*out = make([]string, len(*in))

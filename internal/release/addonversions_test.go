@@ -73,7 +73,7 @@ func TestBuildWritesOneDirectoryPerAddonVersion(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if got := bundle.AddonVersions("demo"); !slices.Equal(got, []string{"1.0", "1.1"}) {
+	if got := bundle.AddonVersions("demo"); len(got) != 2 || got[0].Version != "1.0" || got[1].Version != "1.1" {
 		t.Fatalf("versions %v", got)
 	}
 	if got := objectIDs(bundle.Addons["demo"]["1.0"]); !slices.Equal(got, []string{"Deployment/demo"}) {
@@ -188,12 +188,12 @@ func TestLoadBuildConfigRefusesABadAddonCatalog(t *testing.T) {
 		"from itself":              {catalog(version("1.0", "        from: [\"1.0\"]\n")), "from"},
 		"older moves CRDs": {catalog("      - version: \"1.0\"\n        parts:\n          - {name: demo, dirs: [a], crdsToGroup: crds}\n",
 			version("1.1", "")), "only the newest version"},
-		"no parts":         {catalog("      - version: \"1.0\"\n"), "no parts"},
-		"part twice":       {catalog("      - version: \"1.0\"\n        parts:\n" + part + part), "twice"},
-		"part with order":  {catalog("      - version: \"1.0\"\n        parts:\n          - {name: demo, order: 1}\n"), "part"},
-		"part with addon":  {catalog("      - version: \"1.0\"\n        parts:\n          - {name: demo, addon: true}\n"), "part"},
-		"part bad name":    {catalog("      - version: \"1.0\"\n        parts:\n          - {name: ../demo}\n"), "part"},
-		"a second version": {catalog(version("1.0", ""), version("1.1", "")), "one version"},
+		"no parts":        {catalog("      - version: \"1.0\"\n"), "no parts"},
+		"part twice":      {catalog("      - version: \"1.0\"\n        parts:\n" + part + part), "twice"},
+		"part with order": {catalog("      - version: \"1.0\"\n        parts:\n          - {name: demo, order: 1}\n"), "part"},
+		"part with addon": {catalog("      - version: \"1.0\"\n        parts:\n          - {name: demo, addon: true}\n"), "part"},
+		"part bad name":   {catalog("      - version: \"1.0\"\n        parts:\n          - {name: ../demo}\n"), "part"},
+		"four versions":   {catalog(version("1.0", ""), version("1.1", ""), version("1.2", ""), version("1.3", "")), "at most three"},
 		// YAML reads these as the numbers 1.2 and 2.
 		"unquoted version": {catalog("      - version: 1.20\n        parts:\n" + part), "quotes"},
 		"unquoted major":   {catalog("      - version: 2.0\n        parts:\n" + part), "quotes"},
@@ -207,6 +207,19 @@ func TestLoadBuildConfigRefusesABadAddonCatalog(t *testing.T) {
 		if _, err := LoadBuildConfig(path); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: error %v, want %q", name, err, tc.want)
 		}
+	}
+}
+
+func TestLoadBuildConfigAcceptsASecondAddonVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "components.yaml")
+	config := "k0sVersion: v1\ncomponents:\n  - name: demo\n    addon: true\n    versions:\n" +
+		"      - version: \"1.0\"\n        parts:\n          - {name: demo, dirs: [a]}\n" +
+		"      - version: \"1.1\"\n        from: [\"1.0\"]\n        parts:\n          - {name: demo, dirs: [b]}\n"
+	if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadBuildConfig(path); err != nil {
+		t.Fatal(err)
 	}
 }
 

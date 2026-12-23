@@ -48,8 +48,7 @@ func (c Connection) load() (*rest.Config, string, error) {
 }
 
 // proxyOf is the address of the Bedrock proxy, which serves the consoles.
-// A kubeconfig of Bedrock names api.<host> with the port of the API server;
-// the proxy answers on the same name on port 443.
+// A kubeconfig of Bedrock names api.<host>, where the proxy answers on port 443.
 func proxyOf(server string) (*url.URL, error) {
 	parsed, err := url.Parse(server)
 	if err != nil {
@@ -91,8 +90,8 @@ func bearerOf(ctx context.Context, cfg *rest.Config) (string, error) {
 	return authorization, nil
 }
 
-// proxyTLS trusts the system CAs and the CA file that the sign-in of the
-// kubeconfig uses: the same CA signs sso.<host> and api.<host>.
+// proxyTLS trusts the system CAs, the CA of the kubeconfig and the CA file
+// that its sign-in uses: the same certificate serves sso.<host> and api.<host>.
 func proxyTLS(cfg *rest.Config) (*tls.Config, error) {
 	caFile := ""
 	if cfg.ExecProvider != nil {
@@ -103,21 +102,15 @@ func proxyTLS(cfg *rest.Config) (*tls.Config, error) {
 			}
 		}
 	}
-	if caFile == "" {
-		return &tls.Config{}, nil
+	ca := cfg.CAData
+	if len(ca) == 0 && cfg.CAFile != "" {
+		read, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		ca = read
 	}
-	pem, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, err
-	}
-	pool, err := x509.SystemCertPool()
-	if err != nil || pool == nil {
-		pool = x509.NewCertPool()
-	}
-	if !pool.AppendCertsFromPEM(pem) {
-		return nil, fmt.Errorf("no certificates found in %s", caFile)
-	}
-	return &tls.Config{RootCAs: pool}, nil
+	return trust(caFile, ca)
 }
 
 // dialVM opens a WebSocket subresource of a VM at the proxy with the token

@@ -2,8 +2,6 @@ package login
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"slices"
@@ -42,14 +40,7 @@ type SAxessConfig struct {
 }
 
 func (s SAxessConfig) eligible(spec iamv1.AuthRequestSpec, oauth iamv1.OAuthClientSpec) bool {
-	if s.ClientID == "" || s.RedirectURI == "" || spec.ClientID != s.ClientID || oauth.ClientID != s.ClientID ||
-		spec.RedirectURI != s.RedirectURI || !slices.Contains(oauth.RedirectURIs, s.RedirectURI) ||
-		!slices.Contains(oauth.GrantTypes, iamv1.GrantAuthorizationCode) ||
-		spec.DeviceRequest != "" || spec.ResponseType != "code" || spec.CodeChallengeMethod != "S256" {
-		return false
-	}
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(spec.CodeChallenge)
-	return err == nil && len(raw) == sha256.Size && base64.RawURLEncoding.EncodeToString(raw) == spec.CodeChallenge
+	return consoleAuthorization(s.ClientID, s.RedirectURI, spec, oauth)
 }
 
 func checkSAxessScope(ctx context.Context, deps Deps, request iamv1.AuthRequest) error {
@@ -71,7 +62,7 @@ func checkSAxessScope(ctx context.Context, deps Deps, request iamv1.AuthRequest)
 }
 
 func checkSAxessLogin(ctx context.Context, deps Deps, request iamv1.AuthRequest, state iamv1.LoginState) error {
-	if state.Primary != ChallengeSAxess {
+	if !store.BuiltInSAxess(state) {
 		return nil
 	}
 	if err := checkSAxessScope(ctx, deps, request); err != nil {
@@ -215,18 +206,6 @@ func saxessAdminSubject(ctx context.Context, deps Deps, username string) (method
 	return subject, nil
 }
 
-func claimSAxessAnswer(ctx context.Context, deps Deps, request iamv1.AuthRequest) (string, error) {
-	_, hash, err := NewCSRF(deps.Random)
-	if err != nil {
-		return "", err
-	}
-	saved, err := deps.Store.SaveLogin(ctx, request.Name, withStatus(request.Status.Login.CSRFHash, request.Status, hash))
-	if err != nil {
-		return "", err
-	}
-	return hash, savedWith(saved, hash)
-}
-
 func saxessStartRejected(ctx context.Context, deps Deps, request iamv1.AuthRequest) (Step, iamv1.AuthRequest, error) {
 	facts, err := loadFacts(ctx, deps, request, nil)
 	if err != nil {
@@ -254,7 +233,7 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func checkSAxessUser(state iamv1.LoginState, user iamv1.User) error {
-	if state.Primary == ChallengeSAxess &&
+	if store.BuiltInSAxess(state) &&
 		(user.UID == "" || string(user.UID) != state.Provider || user.Spec.Username != state.Username || user.Spec.Disabled) {
 		return errSAxessUser
 	}

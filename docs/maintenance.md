@@ -180,7 +180,7 @@ the runtime of Bedrock needs:
 | `modules` | `/etc/modules-load.d/bedrock.conf`, and the modules loaded. |
 | `sysctls` | `/etc/sysctl.d/90-bedrock.conf`, and the values set. |
 | `tenantLegs` | The tenant leg guard of `spec.tenantLegs` of the `Cluster` (see [Host guard](network.md#host-guard)). |
-| `containerdMirrors` | The mirror of `spec.registry.mirror` of the `Cluster`. |
+| `containerdMirrors` | The mirror of `spec.registry.mirror` of the `Cluster`, and the CA of the hosted registry. |
 | `containerdDevices` | The device ownership setting of containerd. |
 | `containerdAppArmor` | The AppArmor profile of containerd. |
 | `lvmFilter` | The LVM filter for guest volumes. |
@@ -192,13 +192,16 @@ The agent applies the steps when their input changes: the `Cluster` or the
 release of the agent. It keeps a hash of the input in
 `/var/lib/bedrock/host-runtime`, written after an apply in which no step
 failed. It applies again when the file does not match, when a step failed, or
-when the Host has no result yet. `bedrock reset` removes the file.
+when the Host has no result yet. It runs `containerdMirrors` again while that
+step has a message. `bedrock reset` removes the file.
 
 The result is in `status.applied` and in the condition `ManagementApplied` of
 the Host. An agent that cannot read the `Cluster` leaves the host as it is
 (reason `ClusterUnreadable`). It still loads the tenant leg guard of the host
 again when the table differs. With management off, the agent does not touch
-these files.
+these files. The one exception is the CA of the
+[hosted registry](registry.md#hosts-builds-and-images-trust-the-registry),
+which the agent writes on every Host.
 
 While the API server does not answer, the agent cannot know whether management
 is on, and it keeps the guard whose files are on the host. To end the guard of
@@ -304,6 +307,8 @@ outage. It refuses when:
 
 - another host is in maintenance (any phase, also `Leaving`): one host at
   a time;
+- an addon that blocks host maintenance rolls out, for less than one hour
+  (see [Rolls](addons.md#rolls)). No addon of this release does;
 - another Node is not `Ready` or is cordoned, another host is fenced (any
   phase of `status.fencing`), or `bedrock node remove` removes another
   host;
@@ -339,6 +344,9 @@ outage. It refuses when:
   This is the rule of the maintenance: it never stops a VM
   without that consent, whatever its KubeVirt eviction strategy. The
   message lists each such VM.
+
+No roll of an addon starts while a Host has `spec.maintenance` or is in
+maintenance. The first install of an addon is the exception.
 
 A refusal is not final. `spec.maintenance` stays `true`, the condition says
 `refused, checked again every 30 s`, and the operator starts the

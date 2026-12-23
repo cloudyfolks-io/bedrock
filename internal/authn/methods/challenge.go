@@ -1,5 +1,7 @@
 package methods
 
+import "time"
+
 type Challenge struct {
 	Type          string           `json:"type"`
 	CSRF          string           `json:"csrf,omitempty"`
@@ -7,6 +9,8 @@ type Challenge struct {
 	Methods       []string         `json:"methods,omitempty"`
 	Providers     []ProviderChoice `json:"providers,omitempty"`
 	SAxess        bool             `json:"saxess,omitempty"`
+	SignInMethods []FactorChoice   `json:"signInMethods,omitempty"`
+	Factor        *FactorChallenge `json:"factor,omitempty"`
 	Redirect      string           `json:"redirect,omitempty"`
 	Enroll        *TOTPEnrollment  `json:"enroll,omitempty"`
 	RecoveryCodes []string         `json:"recoveryCodes,omitempty"`
@@ -18,6 +22,20 @@ type ProviderChoice struct {
 	Name        string `json:"name"`
 	DisplayName string `json:"displayName"`
 	Type        string `json:"type"`
+}
+
+// FactorChoice is a FactorProvider that the sign-in page offers.
+type FactorChoice struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName"`
+}
+
+// FactorChallenge is the wait for the add-on of a FactorProvider.
+type FactorChallenge struct {
+	Name        string    `json:"name"`
+	DisplayName string    `json:"displayName"`
+	Code        string    `json:"code"`
+	ExpiresAt   time.Time `json:"expiresAt"`
 }
 
 type TOTPEnrollment struct {
@@ -43,6 +61,7 @@ const (
 	ChallengeTOTPEnroll    = "totp-enroll"
 	ChallengeProviders     = "providers"
 	ChallengeRedirect      = "redirect"
+	ChallengeFactor        = "factor"
 	ChallengeDeviceConfirm = "device-confirm"
 	ChallengeDone          = "done"
 	ChallengeErrorType     = "error"

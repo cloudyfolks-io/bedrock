@@ -23,7 +23,7 @@ func saxessLoginConfig(ctx context.Context, backend *saxess.Backend, host func(c
 		return nil, errors.New("sAxess requires a configured console host")
 	}
 	return &login.SAxessConfig{
-		Backend: backend, ClientID: "bedrock-console", RedirectURI: "https://console." + base + "/oauth/callback",
+		Backend: backend, ClientID: login.ConsoleClientID, RedirectURI: login.ConsoleRedirectURI(base),
 	}, nil
 }
 

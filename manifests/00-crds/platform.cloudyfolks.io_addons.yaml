@@ -140,6 +140,18 @@ spec:
                 description: The generation of the object that this status describes.
                 format: int64
                 type: integer
+              releaseVersion:
+                description: The Bedrock release of the last roll that started.
+                type: string
+              rollStartedAt:
+                description: When the running roll started. Empty when no roll runs.
+                format: date-time
+                type: string
+              targetVersion:
+                description: |-
+                  The version that is being rolled out. Empty when no roll runs, and for an
+                  addon without versions.
+                type: string
               version:
                 description: The installed version.
                 type: string

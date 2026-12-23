@@ -20,7 +20,9 @@ const (
 
 	AdditionalCAConfigMap = "platform-additional-ca"
 	AdditionalCAKey       = "ca.crt"
+	RegistryCAConfigMap   = "bedrock-registry-ca"
 	AnnotationSourceHash  = "bedrock.cloudyfolks.io/source-hash"
+	AnnotationRegistryCA  = "bedrock.cloudyfolks.io/registry-ca"
 	AnnotationDigest      = "bedrock.cloudyfolks.io/digest"
 	AnnotationAttach      = "bedrock.cloudyfolks.io/attach"
 	AnnotationTarget      = "bedrock.cloudyfolks.io/target-image"

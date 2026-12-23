@@ -13,7 +13,8 @@ import (
 )
 
 const (
-	maxBearerLength = 8192
+	// A sign-in token names every group of its user.
+	maxBearerLength = 64 << 10
 	fetchSiteHeader = "Sec-Fetch-Site"
 	fetchCrossSite  = "cross-site"
 )

@@ -29,7 +29,7 @@ The condition `Ready` shows the reason `NotInProject`.
 | `probes` | `liveness` and `readiness`. Each has one `exec`, `httpGet`, `tcpSocket` or `grpc` handler. Network handlers need tenant management networking. |
 | `autoscale` | `min`, `max`, `cpuPercent` and `memoryPercent`. |
 | `shares` | At most 8 FileShares with a `shareRef` and a `mountPath`. See [File shares](#file-shares). |
-| `imagePullSecrets` | Names of Secrets of the type `kubernetes.io/dockerconfigjson` in the namespace. The node pulls the image at each start of a pod, so the registry checks these credentials each time. |
+| `imagePullSecrets` | Names of Secrets of the type `kubernetes.io/dockerconfigjson` in the namespace. The node pulls the image at each start of a pod, so the registry checks these credentials each time. The node trusts the [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry) and must resolve its name. |
 | `network` | `subnetRef` (the default is `default`), an optional `address` or `addresses`, and `securityGroups`. |
 
 The name of a Container has at most 52 characters and is a DNS label.

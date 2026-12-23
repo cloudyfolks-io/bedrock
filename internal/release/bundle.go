@@ -52,17 +52,13 @@ type Bundle struct {
 
 // AddonVersions returns the versions that the release lists for the addon,
 // oldest first. An addon without versions has none.
-func (b Bundle) AddonVersions(name string) []string {
-	var versions []string
+func (b Bundle) AddonVersions(name string) []platformv1.ReleaseAddonVersion {
 	for _, addon := range b.Spec.Addons {
-		if addon.Name != name {
-			continue
-		}
-		for _, version := range addon.Versions {
-			versions = append(versions, version.Version)
+		if addon.Name == name {
+			return addon.Versions
 		}
 	}
-	return versions
+	return nil
 }
 
 // AddonObjects returns the objects of every version of the addon.
