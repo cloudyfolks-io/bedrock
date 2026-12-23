@@ -304,6 +304,8 @@ outage. It refuses when:
 
 - another host is in maintenance (any phase, also `Leaving`): one host at
   a time;
+- an addon that blocks host maintenance rolls out, for less than one hour
+  (see [Rolls](addons.md#rolls)). No addon of this release does;
 - another Node is not `Ready` or is cordoned, another host is fenced (any
   phase of `status.fencing`), or `bedrock node remove` removes another
   host;
@@ -339,6 +341,9 @@ outage. It refuses when:
   This is the rule of the maintenance: it never stops a VM
   without that consent, whatever its KubeVirt eviction strategy. The
   message lists each such VM.
+
+No roll of an addon starts while a Host has `spec.maintenance` or is in
+maintenance. The first install of an addon is the exception.
 
 A refusal is not final. `spec.maintenance` stays `true`, the condition says
 `refused, checked again every 30 s`, and the operator starts the

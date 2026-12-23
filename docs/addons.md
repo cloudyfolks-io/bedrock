@@ -56,11 +56,11 @@ A release carries one version of each of these addons:
 | `descheduler` | `0.35` |
 
 `status.version` is the installed version. A version counts as installed only
-after all its workloads were ready. Until then, a new release applies its
-newest version over the objects. Bedrock clears `status.version` when it has
-removed the objects of an addon that is off. A failed preflight keeps it.
-`status.availableVersions` lists what `spec.version` can be now.
-`kubectl get addons` shows the installed version.
+after all its workloads were ready. `status.targetVersion` is the version that
+is rolling out. `status.availableVersions` lists what `spec.version` can be now.
+`kubectl get addons` shows the installed version. Bedrock clears the fields
+when it has removed the objects of an addon that is off. A failed preflight
+keeps them.
 
 Choose a version with `spec.version`:
 
@@ -71,22 +71,71 @@ kubectl patch addon loki --type merge -p '{"spec":{"version":"3.7"}}'
 An empty `spec.version` keeps the installed version. If none is installed,
 Bedrock installs the newest version of the release.
 
+A release lists for each version the older versions that can move to it
+(`from`). A version moves only along this list. Bedrock refuses a downgrade and
+a skip, and keeps the installed version.
+
+### Rolls
+
+A roll is the first install of an addon, a change of its version, or the apply
+of a new Bedrock release to it (a patch roll). Bedrock records a roll in
+`status.targetVersion`, `status.releaseVersion` and `status.rollStartedAt`
+before it applies the first object. It applies the CustomResourceDefinitions
+first and waits until they are established. The roll ends when all workloads
+are ready. An operator that restarts goes on with the recorded roll.
+
+While a roll runs, Bedrock applies its target, whatever `spec.version` says.
+A roll cannot be stopped. A newer Bedrock release repairs a broken target.
+Turning the addon off removes it, also during a roll.
+
+The first install starts at once. Every other roll waits until:
+
+- no Host has `spec.maintenance` or `status.maintenance`, also when the
+  maintenance was refused;
+- every Host runs the Bedrock release of the operator and its k0s version.
+  Then every host has the images. Remove a dead host with `bedrock node remove`;
+- for a change of the version, the health check of the addon passes, if it has
+  one. A patch roll has no health check, so a new release can repair a broken
+  addon;
+- for an addon that is part of the platform and blocks host maintenance, no
+  other such addon is rolling.
+
+While a change of the version waits, Bedrock goes on applying the installed
+version. While a patch roll waits, Bedrock applies nothing of the addon. A new
+release is applied to the installed version before a change of the version
+starts.
+
+A roll that runs for more than one hour is stalled. A stalled roll does not
+block host maintenance or another addon.
+
+No addon of this release has a health check or blocks host maintenance.
+
+### Version condition
+
 The condition `VersionCurrent` shows whether the installed version is the
-wanted one.
+wanted one. An addon without versions has it only while a patch roll waits.
 
 | Reason of `VersionCurrent` | Status | Meaning |
 |---|---|---|
 | `Current` | `True` | The wanted version is installed. |
-| `Progressing` | `False` | The version is not ready yet. |
+| `Upgrading` | `False` | A roll runs. |
+| `Stalled` | `False` | A roll runs for more than one hour. |
+| `HostInMaintenance` | `False` | A roll waits for a host maintenance. |
+| `WaitingForHosts` | `False` | A roll waits for hosts to run the release. |
+| `WaitingForAddon` | `False` | A roll waits for the roll of another addon. |
+| `WaitingForHealth` | `False` | A change of the version waits for the health of the addon. |
+| `Downgrade` | `False` | `spec.version` is older than the installed version. |
+| `SkippedVersion` | `False` | The installed version cannot move to `spec.version` directly. |
+| `ChangeInProgress` | `False` | `spec.version` changed while a roll runs. |
 | `UnknownVersion` | `False` | The release has no version `spec.version`. Bedrock keeps the installed version. With none installed, it installs nothing. An addon without versions ignores `spec.version` and is applied. |
-| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. To install the version of the release, turn the addon off and on again. |
+| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. |
 
-The file `release/components.yaml` lists the versions. Each version has
-parts, and each part says what it installs. `bedrock release build` writes
-the objects to `manifests/addons/<name>/<version>/` and lists the versions
-in `release.yaml`. It refuses a second version of an addon. A second version
-needs its own chart directory, values file, manifest directories and test
-CRDs.
+The file `release/components.yaml` lists the versions, one to three for each
+addon. Each version has parts, and each part says what it installs.
+`bedrock release build` writes the objects to
+`manifests/addons/<name>/<version>/` and lists the versions in `release.yaml`.
+A second version needs its own chart directory, values file, manifest
+directories and test CRDs.
 
 ### Values
 
@@ -835,8 +884,11 @@ Loki keeps logs for the number of days in the Setting
 ## Troubleshooting
 
 - `kubectl get addon <name> -o yaml` shows the conditions and the message.
-- `VersionCurrent` is `False` with `UnknownVersion`: set `spec.version` to a
-  value of `status.availableVersions`, or remove it.
+- `VersionCurrent` is `False` with `UnknownVersion`, `Downgrade` or
+  `SkippedVersion`: set `spec.version` to a value of
+  `status.availableVersions`, or remove it.
+- `VersionCurrent` is `False` with `WaitingForHosts`: the message names the
+  hosts. Upgrade them, or remove a dead host with `bedrock node remove`.
 - `Ready` is `False` with `ApplyFailed`: read the message. It names the
   object. A new `persistence.size` on a running StatefulSet gives this
   error.
