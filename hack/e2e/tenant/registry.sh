@@ -32,6 +32,32 @@ registry_enable() {
   wait_condition 300 certificate registry-public Ready True -n bedrock-registry
 }
 
+# A blob delete is a write, and only the gate answers it with 405: the registry
+# asks for a login first.
+registry_writes_pass_the_gate() {
+  local digest
+  digest=sha256:$(printf 'bedrock' | sha256sum | cut -d' ' -f1)
+  expect_equal 405 "$(curl -s -o /dev/null -w '%{http_code}' --cacert "$BEDROCK_CA" -X DELETE \
+    "https://$(registry_host)/v2/$1/blobs/$digest")" "status of a blob delete"
+}
+
+# A pod outside the namespace reaches the gate but not the registry port: a
+# write that goes around the gate is one that Bedrock does not see.
+registry_port_is_closed() {
+  local pod=registry-reach
+  kubectl -n default run "$pod" --restart=Never --image="$container_proof_image" --image-pull-policy=IfNotPresent --command -- sh -c '
+    wget -q -T 10 -O /dev/null http://registry-gate.bedrock-registry.svc:8080/healthz || exit 1
+    out=$(wget -T 10 -O /dev/null http://registry.bedrock-registry.svc:5000/v2/ 2>&1) && exit 1
+    echo "$out"
+    case $out in *HTTP/*) exit 1 ;; esac'
+  if ! kubectl -n default wait pod "$pod" --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
+    kubectl -n default logs "$pod" >&2 || true
+    kubectl -n default delete pod "$pod" --wait=false
+    return 1
+  fi
+  kubectl -n default delete pod "$pod" --wait=false
+}
+
 registry_push_and_pull() {
   # The images of a run stay in the bucket, so each run needs a name of its own.
   local name path image
@@ -64,6 +90,8 @@ REGISTRY
   retry_until 300 registry_crane push "$cache/busybox.tar" "$image"
   registry_crane pull "$image" "$workdir/registry-pulled.tar"
   test -s "$workdir/registry-pulled.tar"
+  registry_writes_pass_the_gate "$path/$registry_repository"
+  registry_port_is_closed
   kubectl -n "$NS" delete registrycredential ci --wait=true
   wait_gone 300 secret ci-docker -n "$NS"
   retry_until 120 registry_login_refused "$image"
@@ -86,5 +114,6 @@ REGISTRY
 registry_disable() {
   restore_run addon/registry
   restore_run setting/registry.
-  expect_refused NotFound kubectl -n bedrock-registry get deployment registry
+  wait_gone 300 deployment registry -n bedrock-registry
+  wait_gone 300 deployment registry-gate -n bedrock-registry
 }

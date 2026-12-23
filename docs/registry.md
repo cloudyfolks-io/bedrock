@@ -18,8 +18,34 @@ A project member cannot read this namespace.
 | Part | What it does |
 |---|---|
 | `registry` | The hosted registry. It holds the images of projects and the seeded images. It never drops an image by itself. |
-| `registry-token` | The token service. It checks a login and signs a token for the repositories that the login may use. |
+| `registry-gate` | The gate. It checks a login and signs a token for the repositories that the login may use. Every write to the hosted registry passes it. |
 | `registry-cache` | The pull-through cache of one upstream registry. Only with the Setting `registry.cache-upstream`. |
+
+## Who runs what
+
+The manifests of the addon hold its ServiceAccount and its rights.
+The Bedrock operator renders everything that runs: the configuration, the Deployments, the Services, the PodDisruptionBudgets, the certificates, the routes and a NetworkPolicy.
+It applies them again every few minutes and after a change of a Deployment, so a change by hand does not stay.
+During a platform upgrade they stay as they are until the cluster runs the new release.
+Turning the addon off deletes them. The bucket, the keys and the namespace stay.
+A stopped operator leaves the registry running.
+
+The routes of `registry.host` send `GET` and `HEAD` on `/v2/` to the hosted registry, so a pull does not pass the gate.
+Every other request goes to the gate: `/token` and each write.
+
+The gate forwards a write that carries a valid token, and the registry then checks what the token grants.
+It forwards a write without a token too, and the registry answers with its challenge.
+It refuses:
+
+- a token that it cannot verify,
+- a path that it does not know,
+- the delete of a blob. Delete the manifest instead.
+
+The NetworkPolicy admits only the gate, Traefik and the hosts to port 5000 of the hosted registry, so no pod writes around the gate.
+It does not guard the cache, which takes no write.
+
+The gate has no time limit for an upload. When a gate Pod stops, an upload that runs has ten minutes to end.
+While no gate Pod runs, nobody can log in, push or start a new pull.
 
 ## Turn it on
 
@@ -39,21 +65,25 @@ The preflight of the addon waits for these:
 |---|---|---|
 | `registry.enabled` | `false` | First state of the addon. Change the Addon object after install. |
 | `registry.host` | empty | DNS name of the registry. |
-| `registry.replicas` | `2` | Replicas of the registry, the token service and the cache. From 1 to 5. |
+| `registry.replicas` | `2` | Replicas of the registry, the gate and the cache. From 1 to 5. |
 | `registry.bucket` | `bedrock-registry` | Bucket of the image blobs. |
 | `registry.cache-upstream` | empty | `https` URL of the one upstream registry of the cache. Empty means no cache. |
 | `registry.cache-host` | empty | DNS name of the cache. Empty keeps the cache inside the cluster. |
 | `registry.cache-ttl` | `168h` | Time after which the cache drops a cached image. At least `1h`. |
 
 Bedrock makes the namespace, the object store user `bedrock-registry`, the bucket, the token keys and the HTTP secret of the registry.
+The addon is `Ready` only when the Deployments of the registry are.
 The condition `RuntimeReady` of the Addon shows this work:
 
 | Reason | Meaning |
 |---|---|
-| `Ready` | The keys, the bucket and its user exist. |
+| `Ready` | The workloads run. The keys, the bucket and its user exist. |
+| `RolloutPending` | A Deployment of the registry is not ready yet. |
+| `ApplyFailed` | The API server refused an object of the registry. The message says why. |
+| `Disabled` | The addon is off. |
 | `StorePending` | The object store user or the bucket is not ready yet. |
 | `BucketNotOwned` | The bucket exists and another identity owns it. Bedrock never changes the owner. |
-| `MissingCRD` | Rook is not installed. |
+| `MissingCRD` | Rook, cert-manager or Traefik is not installed. |
 | `InvalidSettings` | A Setting of the addon has a wrong value. |
 | `RotationPending` | A key rotation waits for the registries to load the new keys. |
 
@@ -294,22 +324,22 @@ kubectl annotate addon registry bedrock.cloudyfolks.io/rotate-registry-token-key
 
 Each new value of the annotation rotates once: `next` becomes `current`, and Bedrock makes a new `next`.
 Bedrock waits until every registry Pod runs with the published keys. Until then the reason is `RotationPending`.
-The token service reads the new key without a restart.
+The gate reads the new key without a restart.
 
 ## Limits
 
 - No quota, retention or webhook. See `SpecSupported`.
 - A `Registry` reports no storage use and no repository count. The panel shows these columns empty.
 - No garbage collection. A deleted manifest frees no space. Run `registry garbage-collect` by hand, with the registry stopped or read-only.
-- No limit on failed logins in the token service. Limit them at the edge.
-- No NetworkPolicy for the namespace `bedrock-registry`.
+- No limit on failed logins in the gate. Limit them at the edge.
+- The NetworkPolicy guards only the hosted registry. The cache and the gate accept connections from every pod.
 - One upstream per cache.
 - Hosts, builds and images trust only `registry.host`, not `registry.cache-host`. With the `bedrock-ca` issuer, give a client of the cache the CA of the platform.
 - A client outside the cluster needs the CA of the platform with the `bedrock-ca` issuer.
 
 ## Test against a real registry
 
-The integration test starts Distribution containers and an S3 server. It uses the manifests and the registry image of the addon. It needs Docker.
+The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It needs Docker.
 CI runs it on every change to the code.
 
 ```sh
