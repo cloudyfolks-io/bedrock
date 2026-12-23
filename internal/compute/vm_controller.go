@@ -60,7 +60,13 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if !vm.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
-	done, err := r.converge(ctx, vm)
+	var ns corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: vm.Namespace}, &ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	suspended := commonv1.Suspended(&ns)
+	vm = effective(vm, suspended)
+	done, err := r.converge(ctx, vm, ns, suspended)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -81,7 +87,7 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, err
 		}
 	}
-	if err := r.writeStatus(ctx, vm, done.Gate, obs); err != nil {
+	if err := r.writeStatus(ctx, vm, done.Gate, obs, suspended); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the virtual machine status: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: requeueAfter(vm, done, obs, expiring)}, nil
@@ -100,14 +106,25 @@ func requeueAfter(vm computev1.VirtualMachine, done outcome, obs observation, ex
 	return 0
 }
 
-func (r *VirtualMachineReconciler) converge(ctx context.Context, vm computev1.VirtualMachine) (outcome, error) {
-	var ns corev1.Namespace
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: vm.Namespace}, &ns); err != nil {
-		return outcome{}, err
-	}
+// effective is the VM that the controller works with. A suspended project runs
+// nothing, and spec.running stays as the user wrote it.
+func effective(vm computev1.VirtualMachine, suspended bool) computev1.VirtualMachine {
+	vm.Spec.Running = vm.Spec.Running && !suspended
+	return vm
+}
+
+func (r *VirtualMachineReconciler) converge(ctx context.Context, vm computev1.VirtualMachine, ns corev1.Namespace, suspended bool) (outcome, error) {
 	labels, ok := OwnerLabels("VirtualMachine", vm.Name, ns)
 	if !ok {
 		return outcome{Gate: gateOf(ReasonNotInProject, "the namespace is not a project namespace")}, nil
+	}
+	// The stop comes before every gate: a VM that no longer renders, or that a
+	// restore holds, must not keep running.
+	if suspended {
+		if err := r.halt(ctx, vm, labels); err != nil {
+			logf.FromContext(ctx).Error(err, "cannot stop the virtual machine", "virtualMachine", client.ObjectKeyFromObject(&vm))
+			return outcome{Gate: gateOf(ReasonApplyFailed, "the virtual machine of the suspended project cannot be stopped"), RequeueAfter: applyFailureRetry}, nil
+		}
 	}
 	if holder, held := commonv1.RestoreHolder(&vm); held {
 		return outcome{Gate: gateOf(ReasonRestoreInProgress, "the restore %q holds the virtual machine", holder)}, nil
@@ -120,6 +137,26 @@ func (r *VirtualMachineReconciler) converge(ctx context.Context, vm computev1.Vi
 		return outcome{Gate: gate, RequeueAfter: retryFor(gate)}, err
 	}
 	return r.apply(ctx, in)
+}
+
+// halt sets the KubeVirt VM of vm to Halted and changes nothing else.
+func (r *VirtualMachineReconciler) halt(ctx context.Context, vm computev1.VirtualMachine, labels map[string]string) error {
+	existing := emptyOf(kubeVirtVMGVK)
+	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), existing); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	mine := &metav1.ObjectMeta{Name: vm.Name, Labels: labels, OwnerReferences: []metav1.OwnerReference{OwnerRef(vm)}}
+	if ensureOwned(existing, mine, kubeVirtVMGVK.Kind) != nil {
+		return nil
+	}
+	if strategy, _, _ := unstructured.NestedString(existing.Object, "spec", "runStrategy"); strategy == runStrategyOf(false) {
+		return nil
+	}
+	patch, err := rawMergePatch(map[string]any{"spec": map[string]any{"runStrategy": runStrategyOf(false)}})
+	if err != nil {
+		return err
+	}
+	return r.Client.Patch(ctx, existing, patch, client.FieldOwner(computev1.ComputeFieldManager))
 }
 
 func (r *VirtualMachineReconciler) secretReader() client.Reader {
@@ -438,19 +475,31 @@ func mergeConditions(old, desired []metav1.Condition, now time.Time) []metav1.Co
 	return out
 }
 
-func (r *VirtualMachineReconciler) writeStatus(ctx context.Context, vm computev1.VirtualMachine, gate *Gate, obs observation) error {
+func (r *VirtualMachineReconciler) writeStatus(ctx context.Context, vm computev1.VirtualMachine, gate *Gate, obs observation, suspended bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var current computev1.VirtualMachine
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		desired := current.DeepCopy()
-		desired.Status = statusOf(current, gate, obs, r.now())
+		desired.Status = statusOf(effective(current, suspended), gate, obs, r.now())
+		if suspended && gate == nil {
+			markSuspended(desired.Status.Conditions)
+		}
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
 		return r.Client.Status().Update(ctx, desired, client.FieldOwner(computev1.ComputeFieldManager))
 	})
+}
+
+// markSuspended says on the Ready condition why the virtual machine is stopped.
+func markSuspended(conditions []metav1.Condition) {
+	for index := range conditions {
+		if conditions[index].Type == commonv1.ConditionReady {
+			conditions[index].Reason, conditions[index].Message = commonv1.ReasonProjectSuspended, "the project is suspended"
+		}
+	}
 }
 
 func statusOf(vm computev1.VirtualMachine, gate *Gate, obs observation, now time.Time) computev1.VirtualMachineStatus {
