@@ -4,9 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base32"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"path"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -14,9 +18,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/factor/factortest"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/store"
@@ -32,6 +38,8 @@ type factorHarness struct {
 	ahead *atomic.Int64
 	// slots counts the argon2 slots that are held, and taken how often one was.
 	slots, taken *atomic.Int64
+	// onSettings runs once, in the next request that reads the Settings.
+	onSettings *atomic.Pointer[func()]
 }
 
 type addAnswer struct {
@@ -53,9 +61,12 @@ type confirmAnswer struct {
 
 func newFactorHarness(t *testing.T, uses ...string) factorHarness {
 	t.Helper()
-	f := factorHarness{addon: factortest.Start(t), ahead: &atomic.Int64{}, slots: &atomic.Int64{}, taken: &atomic.Int64{}}
+	f := factorHarness{addon: factortest.Start(t), ahead: &atomic.Int64{}, slots: &atomic.Int64{}, taken: &atomic.Int64{}, onSettings: &atomic.Pointer[func()]{}}
 	f.harness = newHarness(t)
 	settings := func(context.Context) (policy.Settings, error) {
+		if hook := f.onSettings.Swap(nil); hook != nil {
+			(*hook)()
+		}
 		return policy.Settings{SessionTTL: 12 * time.Hour, LockoutThreshold: 5, Host: "example.test"}, nil
 	}
 	f.registry[iamv1.MethodLDAP] = methods.NewLDAP(f.client, func(context.Context, iamv1.IdentityProvider, []byte) (methods.LDAPConn, error) {
@@ -267,6 +278,12 @@ func TestProofIsATOTPCodeOnceTOTPIsEnrolled(t *testing.T) {
 		return methods.TOTPCode(seed, methods.TOTPStep(time.Now().Add(time.Duration(f.ahead.Load()))))
 	}
 	decode[recoveryAnswer](t, alice.do(t, f, http.MethodPost, "/api/v1/account/totp/verify", map[string]string{"code": code()}), http.StatusOK)
+	// As if it had been set up before this sign-in.
+	totp, _ := credentialOf(t, f, "alice", iamv1.MethodTOTP)
+	totp.Status.EnrolledAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+	if err := f.client.Status().Update(context.Background(), &totp); err != nil {
+		t.Fatal(err)
+	}
 	f.ahead.Store(int64(time.Minute))
 	if proof := accountOf(t, f.harness, alice.cookie).Proof; proof != "totp" {
 		t.Fatalf("proof %q", proof)
@@ -485,5 +502,204 @@ func TestAStaleCredentialIsReplaced(t *testing.T) {
 	alice.add(t, f)
 	if credential, _ := credentialOf(t, f, "alice", "sax"); credential.UID == stale.UID || credential.OwnerReferences[0].UID != alice.user.UID {
 		t.Fatalf("credential %+v", credential)
+	}
+}
+
+// A session alone can set up TOTP, so that TOTP is no proof for this session.
+func TestTOTPOfTheSessionIsNoProof(t *testing.T) {
+	f := newFactorHarness(t, iamv1.FactorUseSignIn)
+	alice := signedIn(t, f, "alice", "")
+	enrollment := decode[methods.TOTPEnrollment](t, alice.do(t, f, http.MethodPost, "/api/v1/account/totp", nil), http.StatusOK)
+	seed, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(enrollment.Secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := methods.TOTPStep(time.Now())
+	decode[recoveryAnswer](t, alice.do(t, f, http.MethodPost, "/api/v1/account/totp/verify", map[string]string{"code": methods.TOTPCode(seed, step)}), http.StatusOK)
+	if proof := accountOf(t, f.harness, alice.cookie).Proof; proof != "password" {
+		t.Fatalf("proof %q", proof)
+	}
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		if code := errorOf(t, alice.do(t, f, method, factorPath, map[string]string{"code": methods.TOTPCode(seed, step+1)}), http.StatusForbidden); code != "proof_required" {
+			t.Fatalf("%s: %q", method, code)
+		}
+	}
+	if _, found := credentialOf(t, f, "alice", "sax"); found {
+		t.Fatal("a session alone must add nothing")
+	}
+}
+
+// secondProvider adds sox, a second factor next to sax, and enrols both.
+func secondProvider(t *testing.T, f factorHarness, b browser) {
+	t.Helper()
+	provider := factortest.Provider("sox", "ops")
+	provider.Spec.Uses = []string{iamv1.FactorUseSecondFactor}
+	create(t, f.client, provider)
+	b.enrol(t, f)
+	decode[addAnswer](t, b.do(t, f, http.MethodPost, "/api/v1/account/factors/sox", withPassword), http.StatusOK)
+	f.addon.Approve()
+	decode[confirmAnswer](t, b.do(t, f, http.MethodPost, "/api/v1/account/factors/sox/confirm", nil), http.StatusOK)
+}
+
+// held sends a request whose body follows only after meanwhile, which runs
+// when the server waits for the body.
+func held(t *testing.T, f factorHarness, b browser, method, path string, meanwhile func()) *http.Response {
+	t.Helper()
+	body, send := io.Pipe()
+	waiting := make(chan struct{})
+	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{Got100Continue: func() { close(waiting) }})
+	req, err := http.NewRequestWithContext(ctx, method, f.server.URL+path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Expect", "100-continue")
+	req.Header.Set("X-CSRF-Token", b.csrf)
+	req.AddCookie(&http.Cookie{Name: login.CookieSession, Value: b.cookie})
+	transport := f.server.Client().Transport.(*http.Transport).Clone()
+	transport.ExpectContinueTimeout = time.Minute
+	t.Cleanup(transport.CloseIdleConnections)
+	answers := make(chan *http.Response, 1)
+	go func() {
+		resp, err := (&http.Client{Transport: transport}).Do(req)
+		if err != nil {
+			t.Error(err)
+		}
+		answers <- resp
+	}()
+	select {
+	case <-waiting:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server never asked for the body")
+	}
+	meanwhile()
+	if err := json.NewEncoder(send).Encode(withPassword); err != nil {
+		t.Fatal(err)
+	}
+	_ = send.Close()
+	resp := <-answers
+	if resp == nil {
+		t.FailNow()
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	return resp
+}
+
+func TestAHeldBodyDoesNotRemoveTheLastFactor(t *testing.T) {
+	for _, other := range []string{"/api/v1/account/totp", "/api/v1/account/factors/sox"} {
+		t.Run(path.Base(other), func(t *testing.T) {
+			f := newFactorHarness(t, iamv1.FactorUseSecondFactor)
+			alice := signedIn(t, f, "alice", "")
+			if path.Base(other) == "totp" {
+				enrollTOTP(t, f.harness, alice.cookie, alice.csrf)
+				alice.enrol(t, f)
+			} else {
+				secondProvider(t, f, alice)
+			}
+			requireEveryone(t, f)
+			resp := held(t, f, alice, http.MethodDelete, factorPath, func() {
+				var body any
+				if path.Base(other) != "totp" {
+					body = withPassword
+				}
+				noContent(t, alice.do(t, f, http.MethodDelete, other, body))
+			})
+			if code := errorOf(t, resp, http.StatusConflict); code != "second_factor_required" {
+				t.Fatalf("last factor: %q", code)
+			}
+			if _, found := credentialOf(t, f, "alice", "sax"); !found {
+				t.Fatal("the credential must stay")
+			}
+		})
+	}
+}
+
+func TestAHeldBodyDoesNotReplaceTOTP(t *testing.T) {
+	f := newFactorHarness(t, iamv1.FactorUseSecondFactor)
+	alice := signedIn(t, f, "alice", "")
+	alice.enrol(t, f)
+	resp := held(t, f, alice, http.MethodPost, "/api/v1/account/totp", func() {
+		enrollment := decode[methods.TOTPEnrollment](t, alice.do(t, f, http.MethodPost, "/api/v1/account/totp", withPassword), http.StatusOK)
+		seed, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(enrollment.Secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		code := methods.TOTPCode(seed, methods.TOTPStep(time.Now()))
+		decode[recoveryAnswer](t, alice.do(t, f, http.MethodPost, "/api/v1/account/totp/verify", map[string]string{"code": code}), http.StatusOK)
+	})
+	if code := errorOf(t, resp, http.StatusConflict); code != "already_enrolled" {
+		t.Fatalf("held setup: %q", code)
+	}
+	if totp, found := credentialOf(t, f, "alice", iamv1.MethodTOTP); !found || totp.Status.EnrolledAt == nil {
+		t.Fatal("TOTP must stay")
+	}
+}
+
+func TestOneRemovalAtATime(t *testing.T) {
+	f := newFactorHarness(t, iamv1.FactorUseSecondFactor)
+	alice := signedIn(t, f, "alice", "")
+	secondProvider(t, f, alice)
+	requireEveryone(t, f)
+	// The second removal arrives while the first one has not deleted yet.
+	var second []string
+	hook := func() {
+		for _, path := range []string{"/api/v1/account/factors/sox", "/api/v1/account/totp"} {
+			second = append(second, errorOf(t, alice.do(t, f, http.MethodDelete, path, withPassword), http.StatusConflict))
+		}
+	}
+	f.onSettings.Store(&hook)
+	noContent(t, alice.do(t, f, http.MethodDelete, factorPath, withPassword))
+	if !slices.Equal(second, []string{"conflict", "conflict"}) {
+		t.Fatalf("at the same time: %v", second)
+	}
+	var user iamv1.User
+	if !exists(t, f.client, &user, "alice") || user.Annotations[iamv1.AnnotationFactorRemoval] != "" {
+		t.Fatalf("the lock must be released: %v", user.Annotations)
+	}
+	if code := errorOf(t, alice.do(t, f, http.MethodDelete, "/api/v1/account/factors/sox", withPassword), http.StatusConflict); code != "second_factor_required" {
+		t.Fatalf("afterwards: %q", code)
+	}
+}
+
+// A replica that died in a removal must not lock the user out of removing.
+func TestAnOldRemovalLockRunsOut(t *testing.T) {
+	f := newFactorHarness(t, iamv1.FactorUseSignIn)
+	alice := signedIn(t, f, "alice", "")
+	alice.enrol(t, f)
+	var user iamv1.User
+	if !exists(t, f.client, &user, "alice") {
+		t.Fatal("no user")
+	}
+	metav1.SetMetaDataAnnotation(&user.ObjectMeta, iamv1.AnnotationFactorRemoval, time.Now().Add(20*time.Second).UTC().Format(time.RFC3339Nano))
+	if err := f.client.Update(context.Background(), &user); err != nil {
+		t.Fatal(err)
+	}
+	if code := errorOf(t, alice.do(t, f, http.MethodDelete, factorPath, withPassword), http.StatusConflict); code != "conflict" {
+		t.Fatalf("locked: %q", code)
+	}
+	f.ahead.Store(int64(time.Minute))
+	noContent(t, alice.do(t, f, http.MethodDelete, factorPath, withPassword))
+}
+
+// createdFirst creates every object once before the call that asks for it, as
+// a second add at the same time does.
+type createdFirst struct{ client.Client }
+
+func (c createdFirst) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if err := c.Client.Create(ctx, obj.DeepCopyObject().(client.Object), opts...); err != nil {
+		return err
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+func TestTwoFirstAddsShareTheCredential(t *testing.T) {
+	f := newFactorHarness(t, iamv1.FactorUseSignIn)
+	alice := signedIn(t, f, "alice", "")
+	got, err := pendingFactor(context.Background(), Deps{Client: createdFirst{f.client}}, *alice.user, *factortest.Provider("sax", "ops"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, _ := credentialOf(t, f, "alice", "sax"); got.UID == "" || got.UID != stored.UID {
+		t.Fatalf("credential %q, stored %q", got.UID, stored.UID)
 	}
 }

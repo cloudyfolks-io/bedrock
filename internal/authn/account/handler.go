@@ -178,7 +178,7 @@ func show(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		internal(w, r, err)
 		return
 	}
-	proof, err := proofKind(r.Context(), deps.Client, who.user)
+	proof, err := proofKind(r.Context(), deps.Client, who.user, who.session)
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -263,15 +263,6 @@ func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error
 }
 
 func beginTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
-	enrolled, err := hasEnrolled(r.Context(), deps.Client, who.user.Name, iamv1.MethodTOTP)
-	if err != nil {
-		internal(w, r, err)
-		return
-	}
-	if enrolled {
-		httpjson.WriteError(w, http.StatusConflict, "already_enrolled")
-		return
-	}
 	// Next to an outside second factor, a stolen session must not add TOTP.
 	outside, err := secondMethods(r.Context(), deps.Client, who.user.Name)
 	if err != nil {
@@ -279,6 +270,17 @@ func beginTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		return
 	}
 	if len(outside) > 0 && !prove(w, r, deps, who) {
+		return
+	}
+	// Looked at only now: the client can hold back the body of the proof, and
+	// TOTP that was set up meanwhile must not be deleted below.
+	enrolled, err := hasEnrolled(r.Context(), deps.Client, who.user.Name, iamv1.MethodTOTP)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if enrolled {
+		httpjson.WriteError(w, http.StatusConflict, "already_enrolled")
 		return
 	}
 	if err := deleteCredential(r.Context(), deps.Client, who.user.Name, iamv1.MethodTOTP); err != nil {
@@ -316,24 +318,29 @@ func verifyTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 }
 
 func removeTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
-	settings, err := deps.Settings(r.Context())
+	ctx, unlock, ok := lockRemovals(w, r, deps, who)
+	if !ok {
+		return
+	}
+	defer unlock()
+	settings, err := deps.Settings(ctx)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	groups, err := deps.Store.Groups(r.Context())
+	groups, err := deps.Store.Groups(ctx)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	outside, err := secondMethods(r.Context(), deps.Client, who.user.Name)
+	outside, err := secondMethods(ctx, deps.Client, who.user.Name)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
 	// An outside factor keeps a second factor required without any policy.
 	if len(outside) > 0 || policy.SecondFactorRequired(settings, who.user, groups, iamv1.OAuthClient{}) {
-		usable, err := store.UsableSecondFactors(r.Context(), deps.Client, who.user, policy.EffectiveGroups(who.user, groups), outside)
+		usable, err := store.UsableSecondFactors(ctx, deps.Client, who.user, policy.EffectiveGroups(who.user, groups), outside)
 		if err != nil {
 			internal(w, r, err)
 			return
@@ -349,7 +356,7 @@ func removeTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		removed = append(removed, iamv1.MethodRecovery)
 	}
 	for _, method := range removed {
-		if err := deleteCredential(r.Context(), deps.Client, who.user.Name, method); err != nil {
+		if err := deleteCredential(ctx, deps.Client, who.user.Name, method); err != nil {
 			internal(w, r, err)
 			return
 		}

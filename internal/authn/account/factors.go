@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
@@ -30,6 +32,11 @@ const (
 	proofSession  = "session"
 
 	sessionProofAge = 5 * time.Minute
+
+	// A removal is done well within its lock, which outlives only a replica
+	// that dies in the middle.
+	removalTimeout = 10 * time.Second
+	removalLock    = 30 * time.Second
 )
 
 type proofBody struct {
@@ -165,49 +172,19 @@ func confirmFactor(w http.ResponseWriter, r *http.Request, deps Deps, who caller
 // removeFactor works without the add-on and without the provider: the
 // Credential alone holds the factor.
 func removeFactor(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
-	ctx := r.Context()
-	name := r.PathValue("name")
-	credential, found, err := ownFactor(ctx, deps.Client, who.user.Name, name)
-	if err != nil {
-		internal(w, r, err)
-		return
-	}
-	if !found {
-		httpjson.WriteError(w, http.StatusNotFound, "not_found")
-		return
-	}
-	hasTOTP, others, err := otherSecondFactors(ctx, deps.Client, who.user.Name, name)
-	if err != nil {
-		internal(w, r, err)
-		return
-	}
-	enrolled := credential.Status.EnrolledAt != nil
-	if enrolled && credential.Spec.SecondFactor && !hasTOTP {
-		left, err := secondFactorLeft(ctx, deps, who.user, others)
-		if err != nil {
-			internal(w, r, err)
-			return
-		}
-		if !left {
-			httpjson.WriteError(w, http.StatusConflict, "second_factor_required")
-			return
-		}
-	}
+	// The proof reads the body, which a client can hold back for long, so
+	// nothing is looked at before it.
 	if !prove(w, r, deps, who) {
 		return
 	}
-	if err := client.IgnoreNotFound(deps.Client.Delete(ctx, &credential)); err != nil {
-		internal(w, r, err)
+	name := r.PathValue("name")
+	credential, ok := deleteFactor(w, r, deps, who, name)
+	if !ok {
 		return
 	}
-	if enrolled && !hasTOTP && len(others) == 0 {
-		if err := deleteCredential(ctx, deps.Client, who.user.Name, iamv1.MethodRecovery); err != nil {
-			internal(w, r, err)
-			return
-		}
-	}
+	ctx := r.Context()
 	var provider iamv1.FactorProvider
-	err = deps.Client.Get(ctx, clientKey(name), &provider)
+	err := deps.Client.Get(ctx, clientKey(name), &provider)
 	if client.IgnoreNotFound(err) != nil {
 		internal(w, r, err)
 		return
@@ -217,6 +194,94 @@ func removeFactor(w http.ResponseWriter, r *http.Request, deps Deps, who caller)
 		_ = factorClient(deps, provider).Delete(ctx, string(credential.UID))
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteFactor deletes the Credential of an outside method, unless it is the
+// last second factor that the user needs.
+func deleteFactor(w http.ResponseWriter, r *http.Request, deps Deps, who caller, name string) (iamv1.Credential, bool) {
+	var none iamv1.Credential
+	ctx, unlock, ok := lockRemovals(w, r, deps, who)
+	if !ok {
+		return none, false
+	}
+	defer unlock()
+	credential, found, err := ownFactor(ctx, deps.Client, who.user.Name, name)
+	if err != nil {
+		internal(w, r, err)
+		return none, false
+	}
+	if !found {
+		httpjson.WriteError(w, http.StatusNotFound, "not_found")
+		return none, false
+	}
+	hasTOTP, others, err := otherSecondFactors(ctx, deps.Client, who.user.Name, name)
+	if err != nil {
+		internal(w, r, err)
+		return none, false
+	}
+	enrolled := credential.Status.EnrolledAt != nil
+	if enrolled && credential.Spec.SecondFactor && !hasTOTP {
+		left, err := secondFactorLeft(ctx, deps, who.user, others)
+		if err != nil {
+			internal(w, r, err)
+			return none, false
+		}
+		if !left {
+			httpjson.WriteError(w, http.StatusConflict, "second_factor_required")
+			return none, false
+		}
+	}
+	if err := client.IgnoreNotFound(deps.Client.Delete(ctx, &credential)); err != nil {
+		internal(w, r, err)
+		return none, false
+	}
+	if enrolled && !hasTOTP && len(others) == 0 {
+		if err := deleteCredential(ctx, deps.Client, who.user.Name, iamv1.MethodRecovery); err != nil {
+			internal(w, r, err)
+			return none, false
+		}
+	}
+	return credential, true
+}
+
+// lockRemovals lets one removal of a second factor of the user run at a time,
+// on all replicas. Two at once would each count the factor of the other as the
+// one that stays. The lock is an annotation on the User, which an update with
+// its resource version takes. What the removal reads and writes uses the
+// returned context.
+func lockRemovals(w http.ResponseWriter, r *http.Request, deps Deps, who caller) (context.Context, func(), bool) {
+	busy := func() (context.Context, func(), bool) {
+		httpjson.WriteError(w, http.StatusConflict, "conflict")
+		return nil, nil, false
+	}
+	var user iamv1.User
+	if err := deps.Client.Get(r.Context(), clientKey(who.user.Name), &user); err != nil {
+		internal(w, r, err)
+		return nil, nil, false
+	}
+	now := deps.Clock()
+	if until, err := time.Parse(time.RFC3339Nano, user.Annotations[iamv1.AnnotationFactorRemoval]); err == nil && now.Before(until) {
+		return busy()
+	}
+	metav1.SetMetaDataAnnotation(&user.ObjectMeta, iamv1.AnnotationFactorRemoval, now.Add(removalLock).UTC().Format(time.RFC3339Nano))
+	err := deps.Client.Update(r.Context(), &user, client.FieldOwner(iamv1.AuthnFieldManager))
+	switch {
+	case apierrors.IsConflict(err):
+		return busy()
+	case err != nil:
+		internal(w, r, err)
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), removalTimeout)
+	return ctx, func() {
+		cancel()
+		patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+iamv1.AnnotationFactorRemoval+`":null}}}`))
+		release, cancelRelease := context.WithTimeout(context.WithoutCancel(r.Context()), removalTimeout)
+		defer cancelRelease()
+		if err := deps.Client.Patch(release, &user, patch, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
+			slog.Warn("factor removal lock not released", "user", user.Name, "error", err)
+		}
+	}, true
 }
 
 // secondFactorLeft reports whether a user without TOTP can give up an outside
@@ -328,7 +393,18 @@ func pendingFactor(ctx context.Context, deps Deps, user iamv1.User, provider iam
 		},
 		Spec: iamv1.CredentialSpec{UserRef: user.Name, Method: provider.Name, SecondFactor: slices.Contains(provider.Spec.Uses, iamv1.FactorUseSecondFactor)},
 	}
-	if err := deps.Client.Create(ctx, &fresh, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
+	err = deps.Client.Create(ctx, &fresh, client.FieldOwner(iamv1.AuthnFieldManager))
+	if apierrors.IsAlreadyExists(err) {
+		// Another add of the same method, from a second tab, came first.
+		other, found, getErr := ownFactor(ctx, deps.Client, user.Name, provider.Name)
+		if getErr != nil {
+			return iamv1.Credential{}, getErr
+		}
+		if found && ownedBy(other, user) {
+			return other, nil
+		}
+	}
+	if err != nil {
 		return iamv1.Credential{}, err
 	}
 	return fresh, nil
@@ -374,12 +450,15 @@ func viewFactors(ctx context.Context, c client.Client, groups []string, credenti
 	return sorted, nil
 }
 
-func proofKind(ctx context.Context, c client.Client, user iamv1.User) (string, error) {
-	hasTOTP, err := hasEnrolled(ctx, c, user.Name, iamv1.MethodTOTP)
+// proofKind counts TOTP only when it was set up before the sign-in: a session
+// can set up its own without any proof.
+func proofKind(ctx context.Context, c client.Client, user iamv1.User, session iamv1.Session) (string, error) {
+	var totp iamv1.Credential
+	err := c.Get(ctx, clientKey(iamv1.CredentialName(user.Name, iamv1.MethodTOTP)), &totp)
 	switch {
-	case err != nil:
+	case client.IgnoreNotFound(err) != nil:
 		return "", err
-	case hasTOTP:
+	case totp.Status.EnrolledAt != nil && totp.Status.EnrolledAt.Before(&session.Spec.AuthTime):
 		return proofTOTP, nil
 	case user.Spec.Source == "":
 		return proofPassword, nil
@@ -407,7 +486,7 @@ func prove(w http.ResponseWriter, r *http.Request, deps Deps, who caller) bool {
 		}
 		body = decoded
 	}
-	kind, err := proofKind(r.Context(), deps.Client, who.user)
+	kind, err := proofKind(r.Context(), deps.Client, who.user, who.session)
 	if err != nil {
 		internal(w, r, err)
 		return false

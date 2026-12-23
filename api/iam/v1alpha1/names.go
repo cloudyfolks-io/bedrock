@@ -8,6 +8,8 @@ const (
 	GroupAdmins             = "bedrock-admins"
 	UserAdmin               = "admin"
 	AnnotationEnrollWriteAt = "bedrock.cloudyfolks.io/enroll-write-at"
+	// Until when a removal of a second factor of a User is running.
+	AnnotationFactorRemoval = "bedrock.cloudyfolks.io/factor-removal"
 	GrantAuthorizationCode  = "authorization_code"
 	GrantRefreshToken       = "refresh_token"
 	GrantClientCredentials  = "client_credentials"

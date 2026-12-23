@@ -479,6 +479,9 @@ then tells the add-on to forget it, so it also works while the add-on is
 down. Adding the method again creates a new `Credential`. Sessions and
 tokens that a sign-in already made stay.
 
+Bedrock removes one second factor of a user at a time. A removal that
+starts while another one runs gets the answer `conflict`.
+
 A user cannot remove a second factor when no other one is left to
 confirm with and either the [policy](#second-factor-policy) asks for a
 second factor or another outside second factor is enrolled. An
@@ -491,9 +494,12 @@ recovery codes too.
 
 A session alone changes no outside method. The account page asks for:
 
-- a TOTP code, when the user has TOTP,
+- a TOTP code, when the user set up TOTP before this sign-in,
 - else the password, for a local or LDAP user,
 - else, for an OIDC user, a sign-in that is at most 5 minutes old.
+
+TOTP that was set up after the sign-in does not count, because a session
+alone can set it up.
 
 Setting up TOTP asks for the same proof when the user already has an
 outside second factor.
