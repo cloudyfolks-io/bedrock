@@ -60,7 +60,7 @@ func objectNamed(objects []*unstructured.Unstructured, kind, name string) *unstr
 
 func TestKataComponentRendersTheDaemonSetAndRuntimeClasses(t *testing.T) {
 	bundle, _ := buildReal(t, "kata")
-	objects := bundle.Addons["kata"]
+	objects := bundle.AddonObjects("kata")
 	want := map[string]string{
 		"ServiceAccount":     "kata-deploy-sa",
 		"ConfigMap":          "kata-kata-deploy-state",
@@ -111,7 +111,7 @@ func TestKataComponentRendersTheDaemonSetAndRuntimeClasses(t *testing.T) {
 
 func TestKataComponentTunesTheRuntime(t *testing.T) {
 	bundle, _ := buildReal(t, "kata")
-	objects := bundle.Addons["kata"]
+	objects := bundle.AddonObjects("kata")
 	for _, name := range []string{"kata-qemu", "kata"} {
 		class := objectNamed(objects, "RuntimeClass", name)
 		if class == nil {
@@ -141,7 +141,7 @@ func TestKataComponentTunesTheRuntime(t *testing.T) {
 
 func TestKataComponentHasNoHooksAndNoNamespace(t *testing.T) {
 	bundle, _ := buildReal(t, "kata")
-	for _, obj := range bundle.Addons["kata"] {
+	for _, obj := range bundle.AddonObjects("kata") {
 		if obj.GetKind() == "Namespace" {
 			t.Errorf("namespace %s", obj.GetName())
 		}
@@ -166,7 +166,7 @@ func TestKataImageIsInTheImageList(t *testing.T) {
 
 func TestClustersAddonShipsTheK0smotronOperator(t *testing.T) {
 	bundle, out := buildReal(t, "clusters")
-	objects := bundle.Addons["clusters"]
+	objects := bundle.AddonObjects("clusters")
 	for kind, name := range map[string]string{
 		"Namespace": "k0smotron", "Deployment": "k0smotron-controller-manager", "ServiceAccount": "k0smotron-controller-manager",
 		"Certificate": "k0smotron-serving-cert", "MutatingWebhookConfiguration": "k0smotron-mutating-webhook-configuration",
@@ -205,7 +205,7 @@ func TestClustersAddonShipsTheK0smotronOperator(t *testing.T) {
 
 func TestDeschedulerComponentRendersTheLegacyPolicy(t *testing.T) {
 	bundle, _ := buildReal(t, "descheduler")
-	objects := bundle.Addons["descheduler"]
+	objects := bundle.AddonObjects("descheduler")
 	if objectNamed(objects, "CronJob", "descheduler") == nil {
 		t.Fatal("missing CronJob descheduler")
 	}
@@ -285,7 +285,7 @@ func TestBuildProductIsASeparateComponentWithItsOwnImages(t *testing.T) {
 			t.Errorf("the release with the build component lacks the image %s: %v", image, with.Images)
 		}
 	}
-	if objects := with.Addons["build"]; len(objects) != 0 {
+	if objects := with.AddonObjects("build"); len(objects) != 0 {
 		t.Errorf("the build component installs no object, got %d", len(objects))
 	}
 

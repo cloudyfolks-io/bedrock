@@ -48,7 +48,7 @@ func componentsNamed(all []release.ComponentConfig, names ...string) []release.C
 
 func lokiObjects(t *testing.T) []*unstructured.Unstructured {
 	t.Helper()
-	return testBundle.Addons["loki"]
+	return testBundle.AddonObjects("loki")
 }
 
 func find(t *testing.T, objects []*unstructured.Unstructured, kind, name string) *unstructured.Unstructured {
@@ -277,7 +277,7 @@ func TestLokiAlertsWhenLogsAreDropped(t *testing.T) {
 }
 
 func TestLokiInventoryListsTheMonitoringObjects(t *testing.T) {
-	inventory := inventoryOf(testBundle.Addons["loki"])
+	inventory := inventoryOf(testBundle.AddonObjects("loki"))
 	for _, kind := range []string{"ServiceMonitor", "PrometheusRule"} {
 		ref := release.ObjectRef{APIVersion: "monitoring.coreos.com/v1", Kind: kind, Namespace: "monitoring", Name: "loki"}
 		if _, found := inventory[ref]; !found {
@@ -338,7 +338,7 @@ func TestAlloyReadsBothJournalPaths(t *testing.T) {
 
 func TestLokiHostPathsAreReadOnlyAndNeverCreated(t *testing.T) {
 	for _, name := range []string{Loki} {
-		for _, obj := range testBundle.Addons[name] {
+		for _, obj := range testBundle.AddonObjects(name) {
 			if !workloadKinds[obj.GetKind()] {
 				continue
 			}

@@ -25,19 +25,51 @@ func TestVendoredChartsMatchTheirComponentVersions(t *testing.T) {
 	if cfg, err = WithOptional(cfg, optional...); err != nil {
 		t.Fatal(err)
 	}
-	charts := 0
-	for _, component := range cfg.Components {
+	charts := map[string]bool{}
+	for _, component := range unitsOf(cfg) {
 		if component.Chart == "" {
 			continue
 		}
-		charts++
+		charts[component.Name] = true
 		chart := vendoredChart(t, filepath.Join(root, component.Chart))
 		if chart.Version != component.Version {
 			t.Errorf("component %s pins version %q, but %s is chart version %q", component.Name, component.Version, component.Chart, chart.Version)
 		}
 	}
-	if charts == 0 {
-		t.Fatal("no chart component was checked")
+	for _, name := range []string{"fabric", "kata", "descheduler"} {
+		if !charts[name] {
+			t.Errorf("the chart of %s was not checked", name)
+		}
+	}
+}
+
+// The version of an addon is what an admin chooses. It must name what the
+// addon installs.
+func TestEveryReleaseAddonIsVersionedByItsUpstreamMinorLine(t *testing.T) {
+	cfg, err := LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, _ := buildRealConfig(t, cfg)
+	for _, component := range cfg.Components {
+		// build installs nothing.
+		if !component.Addon || component.Name == "build" {
+			continue
+		}
+		if len(component.Versions) == 0 {
+			t.Errorf("addon %s has no version", component.Name)
+			continue
+		}
+		newest := component.Versions[len(component.Versions)-1]
+		upstream := newest.Parts[0].Version
+		for _, image := range ImagesOf([]Group{{Objects: bundle.Addons[component.Name][newest.Version]}}) {
+			if _, tag, found := strings.Cut(image[strings.LastIndexByte(image, '/')+1:], component.Name+":"); found && upstream == "" {
+				upstream = tag
+			}
+		}
+		if !strings.HasPrefix(strings.TrimPrefix(upstream, "v"), newest.Version+".") {
+			t.Errorf("addon %s version %s installs %q", component.Name, newest.Version, upstream)
+		}
 	}
 }
 

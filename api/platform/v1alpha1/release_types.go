@@ -10,6 +10,26 @@ type ReleaseComponent struct {
 	Image string `json:"image"`
 }
 
+// An addon that the release carries in versions.
+type ReleaseAddon struct {
+	// The addon.
+	Name string `json:"name"`
+	// Its versions, oldest first. The newest is the default.
+	Versions []ReleaseAddonVersion `json:"versions"`
+}
+
+// A version of an addon.
+type ReleaseAddonVersion struct {
+	// The minor line of the upstream release, such as 1.21.
+	Version string `json:"version"`
+	// The installed versions that may move to this one.
+	// +optional
+	From []string `json:"from,omitempty"`
+	// What this version installs.
+	// +optional
+	Parts []ReleaseComponent `json:"parts,omitempty"`
+}
+
 // ReleaseSpec is the metadata of a release bundle (release.yaml). It is not a
 // cluster object.
 type ReleaseSpec struct {
@@ -22,6 +42,9 @@ type ReleaseSpec struct {
 	// The components.
 	// +optional
 	Components []ReleaseComponent `json:"components,omitempty"`
+	// The addons that have versions.
+	// +optional
+	Addons []ReleaseAddon `json:"addons,omitempty"`
 	// The supported operating systems.
 	// +optional
 	SupportedOS []string `json:"supportedOS,omitempty"`
