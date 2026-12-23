@@ -33,7 +33,7 @@ func proxyManifest(t *testing.T, file string) []*unstructured.Unstructured {
 func allProxyObjects(t *testing.T) []*unstructured.Unstructured {
 	t.Helper()
 	var objects []*unstructured.Unstructured
-	for _, file := range []string{"00-namespace.yaml", "10-rbac.yaml", "20-workload.yaml"} {
+	for _, file := range []string{"00-namespace.yaml", "10-rbac.yaml", "20-workload.yaml", "30-relay-policy.yaml"} {
 		objects = append(objects, proxyManifest(t, file)...)
 	}
 	return objects
@@ -236,6 +236,9 @@ func TestProxyBaseRoleHoldsNoAuthnKindsAndNoBroadWrites(t *testing.T) {
 			t.Errorf("Role bedrock-proxy must allow only get on %s", plural)
 		}
 	}
+	if !allows(local, groupOf("groups"), "groups", "list") || allows(local, groupOf("groups"), "groups", "get") {
+		t.Error("Role bedrock-proxy must allow only list on groups")
+	}
 	store := rulesOf(findObject(t, objects, "Role", "bedrock-proxy-store"))
 	if allows(store, "", "secrets", "patch") || !allows(store, "", "secrets", "update") {
 		t.Error("the store role must not patch Secrets and must update them")
@@ -321,7 +324,7 @@ func TestProxyServersTransportAndCertificate(t *testing.T) {
 
 func TestProxyObjectsCarryTheGroupComponentLabel(t *testing.T) {
 	for _, obj := range allProxyObjects(t) {
-		if obj.GetNamespace() == "" && obj.GetKind() != "Namespace" && !strings.HasPrefix(obj.GetKind(), "Cluster") {
+		if obj.GetNamespace() == "" && obj.GetKind() != "Namespace" && !strings.HasPrefix(obj.GetKind(), "Cluster") && !strings.HasPrefix(obj.GetKind(), "ValidatingAdmissionPolicy") {
 			t.Errorf("%s %s has no namespace", obj.GetKind(), obj.GetName())
 		}
 		if obj.GetLabels()["bedrock.cloudyfolks.io/component"] != "proxy" {

@@ -23,7 +23,10 @@ import (
 const (
 	apiHostPrefix    = "api."
 	handshakeTimeout = 30 * time.Second
-	caFileArg        = "--ca-file"
+	// A port forward answers when its relay reached the VM.
+	forwardHandshakeTimeout = 90 * time.Second
+	portForwardSubresource  = "portforward"
+	caFileArg               = "--ca-file"
 )
 
 // load reads the kubeconfig with the flags of Connection.
@@ -53,7 +56,7 @@ func proxyOf(server string) (*url.URL, error) {
 		return nil, err
 	}
 	if !strings.HasPrefix(parsed.Hostname(), apiHostPrefix) {
-		return nil, fmt.Errorf("the server of this kubeconfig is %s, not api.<host>: consoles go through the Bedrock proxy. Sign in with %s login --server https://sso.<host> --write-kubeconfig", server, program)
+		return nil, fmt.Errorf("the server of this kubeconfig is %s, not api.<host>: consoles and port forwards go through the Bedrock proxy. Sign in with %s login --server https://sso.<host> --write-kubeconfig", server, program)
 	}
 	return &url.URL{Scheme: "https", Host: parsed.Hostname()}, nil
 }
@@ -83,7 +86,7 @@ func bearerOf(ctx context.Context, cfg *rest.Config) (string, error) {
 	}
 	_ = response.Body.Close()
 	if !strings.HasPrefix(authorization, "Bearer ") {
-		return "", fmt.Errorf("consoles need a token sign-in, and this kubeconfig has none (a client certificate does not pass the proxy). Sign in with %s login --server https://sso.<host> --write-kubeconfig", program)
+		return "", fmt.Errorf("consoles and port forwards need a token sign-in, and this kubeconfig has none (a client certificate does not pass the proxy). Sign in with %s login --server https://sso.<host> --write-kubeconfig", program)
 	}
 	return authorization, nil
 }
@@ -117,9 +120,9 @@ func proxyTLS(cfg *rest.Config) (*tls.Config, error) {
 	return &tls.Config{RootCAs: pool}, nil
 }
 
-// dialConsole opens a console WebSocket of a VM at the proxy with the
-// token of the user.
-func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespace, name, console, flags string) (*websocket.Conn, error) {
+// dialVM opens a WebSocket subresource of a VM at the proxy with the token
+// of the user.
+func dialVM(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespace, name, subresource string, query url.Values, flags string) (*websocket.Conn, error) {
 	authorization, err := bearerOf(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -128,9 +131,14 @@ func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespac
 	if err != nil {
 		return nil, err
 	}
-	target := proxy.JoinPath("apis/compute.cloudyfolks.io/v1alpha1/namespaces", namespace, "virtualmachines", name, "console", console)
+	target := proxy.JoinPath("apis/compute.cloudyfolks.io/v1alpha1/namespaces", namespace, "virtualmachines", name, subresource)
 	target.Scheme = "wss"
-	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConfig, HandshakeTimeout: handshakeTimeout}
+	target.RawQuery = query.Encode()
+	timeout := handshakeTimeout
+	if subresource == portForwardSubresource {
+		timeout = forwardHandshakeTimeout
+	}
+	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConfig, HandshakeTimeout: timeout}
 	if cfg.Proxy != nil {
 		dialer.Proxy = cfg.Proxy
 	}
@@ -150,7 +158,7 @@ func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespac
 		if conn != nil {
 			_ = conn.Close()
 		}
-		return nil, fmt.Errorf("interrupted before the console opened: %w", ctx.Err())
+		return nil, fmt.Errorf("interrupted before the connection opened: %w", ctx.Err())
 	}
 	if err == nil {
 		return conn, nil
@@ -163,11 +171,11 @@ func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespac
 		return nil, fmt.Errorf("connect to %s: %w\nCheck that this machine reaches port 443 of %s", target.Host, err, target.Host)
 	}
 	defer response.Body.Close()
-	return nil, refusal(response, namespace, name, console, flags)
+	return nil, refusal(response, namespace, name, subresource, flags)
 }
 
-// refusal explains why the proxy did not open the console.
-func refusal(response *http.Response, namespace, name, console, flags string) error {
+// refusal explains why the proxy did not open the subresource.
+func refusal(response *http.Response, namespace, name, subresource, flags string) error {
 	var body struct {
 		Message string `json:"message"`
 		Error   string `json:"error"`
@@ -182,9 +190,13 @@ func refusal(response *http.Response, namespace, name, console, flags string) er
 	case http.StatusUnauthorized:
 		hint = fmt.Sprintf("Sign in again with %s login --server https://sso.<host>", program)
 	case http.StatusForbidden:
-		hint = fmt.Sprintf("You need get on virtualmachines/console/%s in the namespace %s: ask for the role editor or owner of the project", console, namespace)
+		hint = fmt.Sprintf("You need get on virtualmachines/%s in the namespace %s: ask for the role editor or owner of the project", subresource, namespace)
 	case http.StatusNotFound:
 		hint = fmt.Sprintf("See the virtual machines with kubectl get virtualmachines.compute.cloudyfolks.io -n %s%s", namespace, flags)
 	}
-	return fmt.Errorf("console of %s/%s refused: %d %s\n%s", namespace, name, response.StatusCode, detail, hint)
+	what := "console of"
+	if subresource == portForwardSubresource {
+		what = "port forward to"
+	}
+	return fmt.Errorf("%s %s/%s refused: %d %s\n%s", what, namespace, name, response.StatusCode, detail, hint)
 }

@@ -142,6 +142,7 @@ func TestPodPolicyAllowsPlatformIdentities(t *testing.T) {
 		"system:serviceaccount:kube-system:multus", "system:serviceaccount:bedrock-system:bedrock-operator",
 		"system:serviceaccount:kube-system:replicaset-controller", "system:serviceaccount:kube-system:statefulset-controller",
 		"system:serviceaccount:kube-system:job-controller",
+		"system:serviceaccount:bedrock-system:bedrock-proxy",
 	} {
 		requirePodAllowed(t, impersonating(t, cfg, user, "system:masters"), podFor(f.ns, unique(t, "pl"), annotations))
 	}

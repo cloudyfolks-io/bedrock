@@ -82,16 +82,21 @@ func TestProxyRules(t *testing.T) {
 		{"snapshot.kubevirt.io", "virtualmachinesnapshots", "create"}, {"snapshot.kubevirt.io", "virtualmachinesnapshots", "list"},
 		{"subresources.kubevirt.io", "virtualmachines/restart", "update"},
 		{"subresources.kubevirt.io", "virtualmachineinstances/vnc", "get"}, {"subresources.kubevirt.io", "virtualmachineinstances/console", "get"},
+		{"", "pods", "create"}, {"", "pods", "delete"}, {"", "pods", "get"}, {"", "pods", "list"},
+		{"", "pods/exec", "create"}, {"", "pods/exec", "get"},
 	}, []grant{
+		{"", "pods", "update"}, {"", "pods", "patch"},
 		{"compute.cloudyfolks.io", "virtualmachines", "list"},
 		{"kubevirt.io", "virtualmachineinstancemigrations", "get"}, {"kubevirt.io", "virtualmachineinstancemigrations", "list"},
 		{"snapshot.kubevirt.io", "virtualmachinesnapshots", "get"},
 	})
-	if len(rules) != 7 {
+	if len(rules) != 9 {
 		t.Errorf("rule count %d", len(rules))
 	}
 	for _, rule := range rules {
-		if contains(rule.Resources, "secrets") || contains(rule.Verbs, "delete") || contains(rule.Verbs, "*") {
+		// The only delete is of relay pods; bedrock-port-forward-relay holds
+		// the proxy to them.
+		if contains(rule.Resources, "secrets") || contains(rule.Verbs, "delete") && !contains(rule.Resources, "pods") || contains(rule.Verbs, "*") {
 			t.Errorf("rule %+v", rule)
 		}
 	}

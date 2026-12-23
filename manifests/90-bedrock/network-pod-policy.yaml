@@ -41,7 +41,8 @@ spec:
         'system:serviceaccount:kube-system:replicaset-controller',
         'system:serviceaccount:kube-system:statefulset-controller',
         'system:serviceaccount:kube-system:job-controller',
-        'system:serviceaccount:bedrock-system:bedrock-operator'] ||
+        'system:serviceaccount:bedrock-system:bedrock-operator',
+        'system:serviceaccount:bedrock-system:bedrock-proxy'] ||
         (size(variables.added) == 0 && size(variables.removed) == 0)
       message: "only the platform may set network selection annotations"
       reason: Forbidden

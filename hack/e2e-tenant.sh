@@ -287,6 +287,7 @@ steps=(
   compute_block_access
   compute_proxy_actions
   compute_console
+  compute_ssh
   network_underlay
   network_frr_agent
   network_subnet_rules

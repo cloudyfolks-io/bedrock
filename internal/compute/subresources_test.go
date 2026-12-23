@@ -18,7 +18,7 @@ func TestRegisterSubresources(t *testing.T) {
 	reg := proxy.NewSubresources()
 	deps := actionDeps(newFakeKubeVirt(t))
 	must(t, registerWith(reg, deps))
-	for _, name := range []string{"start", "stop", "restart", "migrate", "snapshot", "console/vnc", "console/serial"} {
+	for _, name := range []string{"start", "stop", "restart", "migrate", "snapshot", "console/vnc", "console/serial", "portforward"} {
 		if _, found := reg.Lookup("virtualmachines", name); !found {
 			t.Errorf("%s is not registered", name)
 		}

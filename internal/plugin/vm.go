@@ -35,6 +35,9 @@ const escapeKey = 0x1d
 // keeps the escape key unread, and a raw terminal makes no signal.
 var writeTimeout = 30 * time.Second
 
+// keepAlive is well below the silence that the proxy allows a port forward.
+var keepAlive = 20 * time.Second
+
 // VMDeps are the outside dependencies of the console commands.
 type VMDeps struct {
 	Load   func() (*rest.Config, string, error)
@@ -47,10 +50,14 @@ type VMDeps struct {
 	Open func(url string) error
 	// Flags are Connection.hintFlags.
 	Flags string
+	// Conn and Self make the ProxyCommand that runs this plugin again.
+	Conn Connection
+	Self func() (string, error)
+	Run  func(name string, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error)
 }
 
 func defaultVMDeps(conn Connection, stdin *os.File) VMDeps {
-	return VMDeps{Load: conn.load, Client: apiClient, Proxy: proxyOf, Stdin: stdin, Flags: conn.hintFlags(), Raw: func() (func(), error) { return rawTerminal(stdin) }, Open: openURL}
+	return VMDeps{Load: conn.load, Client: apiClient, Proxy: proxyOf, Stdin: stdin, Flags: conn.hintFlags(), Conn: conn, Self: os.Executable, Run: runProgram, Raw: func() (func(), error) { return rawTerminal(stdin) }, Open: openURL}
 }
 
 func rawTerminal(stdin *os.File) (func(), error) {
@@ -69,13 +76,13 @@ func rawTerminal(stdin *os.File) (func(), error) {
 	}, nil
 }
 
-// vmName parses the flags of a command that takes one VM.
-func vmName(flags *flag.FlagSet, args []string, stderr io.Writer) (string, bool) {
+// vmArgs parses the flags wherever they stand and returns the other words.
+func vmArgs(flags *flag.FlagSet, args []string, stderr io.Writer) ([]string, bool) {
 	flags.SetOutput(stderr)
 	var names []string
 	for {
 		if err := flags.Parse(args); err != nil {
-			return "", false
+			return nil, false
 		}
 		args = flags.Args()
 		if len(args) == 0 {
@@ -83,6 +90,15 @@ func vmName(flags *flag.FlagSet, args []string, stderr io.Writer) (string, bool)
 		}
 		names = append(names, args[0])
 		args = args[1:]
+	}
+	return names, true
+}
+
+// vmName parses the flags of a command that takes one VM.
+func vmName(flags *flag.FlagSet, args []string, stderr io.Writer) (string, bool) {
+	names, ok := vmArgs(flags, args, stderr)
+	if !ok {
+		return "", false
 	}
 	if len(names) != 1 {
 		fmt.Fprintf(stderr, "usage: %s %s <vm> [-n namespace]\n", program, flags.Name())
@@ -149,7 +165,7 @@ func (d VMDeps) target(ctx context.Context, name string) (vmTarget, error) {
 }
 
 func (t vmTarget) dial(ctx context.Context, console string) (*websocket.Conn, error) {
-	return dialConsole(ctx, t.cfg, t.proxy, t.namespace, t.name, console, t.flags)
+	return dialVM(ctx, t.cfg, t.proxy, t.namespace, t.name, "console/"+console, nil, t.flags)
 }
 
 func console(ctx context.Context, deps VMDeps, args []string, stdout, stderr io.Writer) int {
@@ -276,17 +292,17 @@ func vnc(ctx context.Context, deps VMDeps, args []string, stdout, stderr io.Writ
 	return 0
 }
 
-// mayOpenVNC asks now what the proxy asks at each connection, so a missing
-// right shows here and not in the viewer.
-func mayOpenVNC(ctx context.Context, target vmTarget) error {
+// mayUse asks now what the proxy asks at each connection, so a missing right
+// shows here and not in the program that connects.
+func mayUse(ctx context.Context, target vmTarget, subresource string) error {
 	review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
-		Namespace: target.namespace, Name: target.name, Verb: "get", Group: computev1.GroupVersion.Group, Resource: "virtualmachines", Subresource: "console/vnc",
+		Namespace: target.namespace, Name: target.name, Verb: "get", Group: computev1.GroupVersion.Group, Resource: "virtualmachines", Subresource: subresource,
 	}}}
 	if err := target.client.Create(ctx, review); err != nil {
 		return err
 	}
 	if !review.Status.Allowed {
-		return fmt.Errorf("you need get on virtualmachines/console/vnc in the namespace %s: ask for the role editor or owner of the project", target.namespace)
+		return fmt.Errorf("you need get on virtualmachines/%s in the namespace %s: ask for the role editor or owner of the project", subresource, target.namespace)
 	}
 	return nil
 }
@@ -296,7 +312,7 @@ func runVNC(ctx context.Context, deps VMDeps, name string, open bool, stdout, st
 	if err != nil {
 		return err
 	}
-	if err := mayOpenVNC(ctx, target); err != nil {
+	if err := mayUse(ctx, target, "console/vnc"); err != nil {
 		return err
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -327,15 +343,16 @@ func runVNC(ctx context.Context, deps VMDeps, name string, open bool, stdout, st
 	if err != nil {
 		return err
 	}
-	if err := pipeVNC(ctx, conn, viewer); err != nil {
+	if err := pipeStream(ctx, conn, viewer, viewer, false); err != nil {
 		return fmt.Errorf("the console closed: %w\nRun the command again to connect a viewer", err)
 	}
 	return nil
 }
 
-// pipeVNC copies the RFB stream of one viewer until either side ends. The
-// error says why the console ended first.
-func pipeVNC(ctx context.Context, conn *websocket.Conn, viewer net.Conn) error {
+// pipeStream copies a byte stream over conn until either side ends. The end
+// of in ends it too, except for a port forward: there it ends only what is
+// sent, and the answer still comes. The error says why conn ended first.
+func pipeStream(ctx context.Context, conn *websocket.Conn, in io.Reader, out io.Writer, forward bool) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	go func() {
@@ -346,22 +363,29 @@ func pipeVNC(ctx context.Context, conn *websocket.Conn, viewer net.Conn) error {
 				cancel(consoleEnded{err})
 				return
 			}
-			if _, err := viewer.Write(data); err != nil {
+			if _, err := out.Write(data); err != nil {
 				return
 			}
 		}
 	}()
+	if forward {
+		go sayAlive(ctx, conn)
+	}
 	go func() {
-		defer cancel(nil)
 		buffer := make([]byte, 32<<10)
 		for {
-			n, err := viewer.Read(buffer)
+			n, err := in.Read(buffer)
 			if n > 0 {
 				if werr := conn.WriteMessage(websocket.BinaryMessage, buffer[:n]); werr != nil {
+					cancel(nil)
 					return
 				}
 			}
 			if err != nil {
+				// An empty text message tells the proxy that no more follows.
+				if !forward || !errors.Is(err, io.EOF) || conn.WriteMessage(websocket.TextMessage, nil) != nil {
+					cancel(nil)
+				}
 				return
 			}
 		}
@@ -373,6 +397,22 @@ func pipeVNC(ctx context.Context, conn *websocket.Conn, viewer net.Conn) error {
 		return nil
 	}
 	return ended.error
+}
+
+// sayAlive sends the proxy a pong now and then. The proxy drops a client that
+// it does not hear, and this one answers no ping while its output takes nothing.
+func sayAlive(ctx context.Context, conn *websocket.Conn) {
+	ticker := time.NewTicker(keepAlive)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			// A deadline that passes in the middle of a write breaks conn.
+			_ = conn.WriteControl(websocket.PongMessage, nil, time.Time{})
+		}
+	}
 }
 
 type consoleEnded struct{ error }
