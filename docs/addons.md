@@ -585,9 +585,94 @@ The API server reads the policy only when it starts. After a change of
 restart grant of the operator, as for the authn files. The API server is
 down for about one minute during the restart.
 
-A `RequestResponse` body can hold cloud-init data and other secrets. Keep
-the audit file and the access to Loki under control when you use this
-level.
+A `RequestResponse` body can hold cloud-init data and other secrets. Writes
+on Bedrock kinds have this level at both values of `audit.level`. Keep the
+audit file, the access to Loki and the audit receiver under control.
+
+### Export of the audit log
+
+The files stay the record. The export sends a copy of them to a receiver
+outside the cluster, so the log survives the loss of a host. Set
+`audit.export-url` to an `https` URL to turn it on. Empty the Setting to turn
+it off. kube-apiserver and k0s are not changed and do not restart.
+
+| Setting or object | Content |
+|---|---|
+| `audit.export-url` | The receiver. It is an `https` URL without user information. |
+| `audit.export-ca` | PEM certificates of the CA of the receiver. The system CAs and `platform.additional-ca` are trusted too. |
+| `audit.export-objects` | `true` also exports the contents of the objects. The default is `false`. |
+| Secret `bedrock-system/bedrock-audit-export`, key `token` | Optional. Sent as `Authorization: Bearer <token>`. |
+
+```
+kubectl -n bedrock-system create secret generic bedrock-audit-export --from-file=token=./token
+kubectl patch setting.platform.cloudyfolks.io audit.export-url --type merge -p '{"spec":{"value":"https://siem.example.com/audit"}}'
+```
+
+A change of the URL or the CA replaces the pods. A change of the token needs
+no restart. A value that the Setting refuses changes nothing: the export runs
+on with what it has.
+
+The receiver gets `POST` requests with an `audit.k8s.io/v1` `EventList` in
+JSON, with up to 1000 events. A batch holds up to 4 MiB of the log, so its
+body is just over 4 MiB at most. With `audit.export-objects` a single event can
+be larger: its two objects can make it several MiB, and it travels alone. Let
+the receiver accept bodies of 8 MiB. With a smaller limit the export sends smaller batches. Only a
+2xx answer counts. A redirect is not followed. After another answer the
+export tries again, first after 1 second and then at most once a minute,
+without an end. Delivery is at least once: the receiver drops duplicates by
+`auditID` and `stage`.
+
+After a 413 answer, or when a request takes longer than 30 seconds, the export
+sends half as many events. After a success the batches grow again. When the
+receiver answers 413 to a single event, the export sends this event without
+`requestObject` and `responseObject` and counts it in
+`bedrock_audit_forward_trimmed_events_total`. The log file keeps the whole
+event. When the receiver refuses it also then, the export waits and drops
+nothing.
+
+The URL is visible in the Setting and in the pods. Do not put a key into it.
+Use the token Secret.
+
+The first start sends the log files that are on the host, also the events from
+before the export was on. Each host keeps its position in
+`/var/lib/bedrock/audit-forward`, also while the export is off. When the files
+of that position are removed in the meantime, the export starts at the oldest
+file and the alert `BedrockAuditEventsLost` fires.
+
+What leaves the cluster is, for each request of the log: the user, groups,
+source addresses, user agent, time, verb, object name and result, and the
+request URL. The URL of an `exec` holds the command and its arguments, so a
+password on a command line leaves the cluster.
+
+The contents of the objects stay in the cluster. The log files on the hosts
+hold them. To export them too, set `audit.export-objects` to `true`. They can
+hold secrets of users:
+
+- A write on a Bedrock kind that has the level `RequestResponse` holds the
+  object as sent and as stored. A VirtualMachine holds `cloudInit.userData`,
+  which can set passwords. A Container holds the values of its environment
+  variables. A DatabaseUser holds a digest of its password.
+- With `audit.level` set to `RequestResponse`, reads of all other kinds hold
+  the answers too, for example Pods with their environment variables and
+  KubeVirt VirtualMachines with their cloud-init data.
+- Never the body of a Secret, a ConfigMap, a service account token, a
+  TokenReview, a Setting or one of the kinds with the level `Metadata` above.
+
+The pods `bedrock-audit-forward` run the Bedrock image on the control plane
+hosts. They have no right in the cluster and no service account token. They
+mount the log directory read-only and write only their position. kube-apiserver
+writes the log as its own user with mode 0600, so a pod runs as user 0 with
+the one capability `DAC_READ_SEARCH`. This capability reads any file that the
+pod can reach, so treat the pods as privileged. A pod uses at most half a CPU
+and 256 MiB.
+
+The pods serve the metrics `bedrock_audit_forward_pending_bytes`,
+`_events_total`, `_batches_total`, `_failures_total`, `_skipped_lines_total`,
+`_trimmed_events_total`,
+`_last_success_timestamp_seconds` and `_last_loss_timestamp_seconds` on port
+8080. The [alerts](alerts.md#audit-export) fire before unsent files are
+removed. A line of the log that is not JSON is not sent and is counted in
+`_skipped_lines_total`.
 
 ## Monitoring
 

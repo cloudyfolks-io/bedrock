@@ -1,0 +1,44 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bedrock-audit-export
+  namespace: monitoring
+spec:
+  groups:
+    - name: bedrock.audit-export
+      rules:
+        - alert: BedrockAuditExportBehind
+          expr: 'bedrock_audit_forward_pending_bytes > 524288000'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'The audit export is far behind.'
+            description: 'More than 500 MiB of the audit log of {{ $labels.instance }} are not sent. The API server keeps 1100 MiB, then the oldest events are gone before they are sent.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockauditexportbehind
+        - alert: BedrockAuditExportStalled
+          expr: 'bedrock_audit_forward_pending_bytes > 0 and time() - bedrock_audit_forward_last_success_timestamp_seconds > 3600'
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The audit receiver takes no events.'
+            description: 'The audit export of {{ $labels.instance }} has events to send and delivered none for more than 1 hour.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockauditexportstalled
+        - alert: BedrockAuditEventsLost
+          expr: 'bedrock_audit_forward_last_loss_timestamp_seconds > 0 and time() - bedrock_audit_forward_last_loss_timestamp_seconds < 86400'
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Audit events were removed before they were sent.'
+            description: 'A log file of the API server on {{ $labels.instance }} rotated away before the audit export sent it. The receiver misses these events.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockauditeventslost
+        - alert: BedrockAuditExportDown
+          expr: 'up{job="bedrock-audit-forward"} == 0'
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'An audit export pod does not answer.'
+            description: 'Prometheus cannot scrape the audit export pod {{ $labels.pod }} for 15 minutes.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockauditexportdown
