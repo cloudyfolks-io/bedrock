@@ -70,7 +70,7 @@ func virtiofsContainer(share string) corev1.Container {
 		Name:    "virtiofs-" + share,
 		Image:   "registry.test/virt-launcher",
 		Command: []string{"/usr/libexec/virtiofsd"},
-		Args:    []string{"--socket-path=/var/run/kubevirt/virtiofs-containers/" + share + ".sock", "--shared-dir=/" + share, "--sandbox=none", "--cache=auto",
+		Args: []string{"--socket-path=/var/run/kubevirt/virtiofs-containers/" + share + ".sock", "--shared-dir=/" + share, "--sandbox=none", "--cache=auto",
 			"--migration-on-error=guest-error", "--migration-mode=find-paths"},
 		SecurityContext: &corev1.SecurityContext{
 			RunAsUser:                ptr.To(int64(107)),
