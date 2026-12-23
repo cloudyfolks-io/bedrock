@@ -15,6 +15,9 @@ vi.mock("../api", async () => {
 
 const challenge = fixtures.find((f) => f.name === "factor")!.challenge as Challenge;
 const name = { displayName: "sAxess Pro" };
+const choice = fixtures.find((f) => f.name === "second-factor")!.challenge as Challenge;
+const { factors: _factors, ...none } = choice;
+const { methods: _methods, ...bare } = none;
 
 describe("Factor", () => {
   beforeEach(() => {
@@ -73,5 +76,32 @@ describe("Factor", () => {
     fireEvent.click(screen.getByText(expectedMessage("en", "login.factor.check")));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(expectedMessage("en", "login.error.rate_limited"));
+  });
+
+  for (const locale of locales) {
+    it(`offers the second factors in ${locale} and starts one`, async () => {
+      vi.mocked(api.factor).mockResolvedValueOnce(challenge);
+      const onChallenge = vi.fn();
+      renderWithLocale(<Factor challenge={choice} onChallenge={onChallenge} />, locale);
+      expect(screen.getByRole("heading").textContent).toBe(expectedMessage(locale, "login.secondFactor.title"));
+      fireEvent.click(screen.getByRole("button", { name: expectedMessage(locale, "login.secondFactor.use", name) }));
+      await waitFor(() => expect(onChallenge).toHaveBeenCalledWith(challenge));
+      expect(api.factor).toHaveBeenCalledWith({ type: "factor-start", method: "sax" }, choice.csrf);
+    });
+
+    it(`says in ${locale} that no second factor is available and takes a recovery code`, () => {
+      const onChallenge = vi.fn();
+      renderWithLocale(<Factor challenge={none} onChallenge={onChallenge} />, locale);
+      expect(screen.getByText(expectedMessage(locale, "login.secondFactor.none"))).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: expectedMessage(locale, "login.totp.useRecovery") }));
+      expect(onChallenge).toHaveBeenCalledWith({ ...none, type: "recovery" });
+      expect(api.factor).not.toHaveBeenCalled();
+    });
+  }
+
+  it("offers no recovery code to a user without codes", () => {
+    renderWithLocale(<Factor challenge={bare} onChallenge={() => {}} />, "en");
+    expect(screen.getByText(expectedMessage("en", "login.secondFactor.noneNoRecovery"))).not.toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });

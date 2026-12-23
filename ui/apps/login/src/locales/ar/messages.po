@@ -82,6 +82,21 @@ msgstr "تحقق"
 msgid "login.totp.useRecovery"
 msgstr "استخدم رمز الاسترداد بدلاً من ذلك"
 
+msgid "login.secondFactor.use"
+msgstr "استخدم {displayName}"
+
+msgid "login.secondFactor.title"
+msgstr "أكّد باستخدام عامل ثانٍ"
+
+msgid "login.secondFactor.none"
+msgstr "لا يتوفر الآن أي عامل ثانٍ. استخدم رمز الاسترداد أو اطلب المساعدة من المسؤول."
+
+msgid "login.secondFactor.noneNoRecovery"
+msgstr "لا يتوفر الآن أي عامل ثانٍ. اطلب المساعدة من المسؤول."
+
+msgid "login.secondFactor.other"
+msgstr "استخدم طريقة أخرى"
+
 msgid "login.recovery.title"
 msgstr "أدخل رمز الاسترداد"
 

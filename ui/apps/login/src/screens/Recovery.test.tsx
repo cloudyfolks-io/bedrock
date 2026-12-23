@@ -10,7 +10,7 @@ import { Recovery } from "./Recovery";
 
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
-  return { ...actual, answer: vi.fn() };
+  return { ...actual, answer: vi.fn(), factor: vi.fn() };
 });
 
 const challenge = fixtures.find((f) => f.name === "recovery")!.challenge as Challenge;
@@ -33,4 +33,14 @@ describe("Recovery", () => {
       });
     });
   }
+
+  it("goes back to the other second factors", async () => {
+    const withFactor: Challenge = { ...challenge, factors: [{ name: "sax", displayName: "sAxess Pro" }] };
+    vi.mocked(api.factor).mockResolvedValueOnce({ type: "totp", csrf: "csrf-2" });
+    const onChallenge = vi.fn();
+    renderWithLocale(<Recovery challenge={withFactor} onChallenge={onChallenge} />, "en");
+    fireEvent.click(screen.getByRole("button", { name: expectedMessage("en", "login.secondFactor.other") }));
+    await waitFor(() => expect(onChallenge).toHaveBeenCalledWith({ type: "totp", csrf: "csrf-2" }));
+    expect(api.factor).toHaveBeenCalledWith({ type: "factor-cancel" }, challenge.csrf);
+  });
 });

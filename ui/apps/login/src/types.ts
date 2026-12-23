@@ -50,6 +50,7 @@ export interface Challenge {
   saxess?: boolean;
   signInMethods?: FactorChoice[];
   factor?: FactorChallenge;
+  factors?: FactorChoice[];
   methods?: string[];
   providers?: ProviderChoice[];
   redirect?: string;

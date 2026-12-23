@@ -82,6 +82,21 @@ msgstr "Verify"
 msgid "login.totp.useRecovery"
 msgstr "Use a recovery code instead"
 
+msgid "login.secondFactor.use"
+msgstr "Use {displayName}"
+
+msgid "login.secondFactor.title"
+msgstr "Confirm with a second factor"
+
+msgid "login.secondFactor.none"
+msgstr "No second factor is available now. Use a recovery code or ask your administrator."
+
+msgid "login.secondFactor.noneNoRecovery"
+msgstr "No second factor is available now. Ask your administrator."
+
+msgid "login.secondFactor.other"
+msgstr "Use another method"
+
 msgid "login.recovery.title"
 msgstr "Enter a recovery code"
 
