@@ -213,16 +213,16 @@ func getProjects(t *testing.T, handler http.Handler) projectsAnswer {
 	return got
 }
 
-func vmListIn(namespaces ...string) func(authorizationv1.ResourceAttributes) bool {
+func quotaListIn(namespaces ...string) func(authorizationv1.ResourceAttributes) bool {
 	return func(a authorizationv1.ResourceAttributes) bool {
-		return a.Resource == "virtualmachines" && a.Verb == "list" && isOneOf(a.Namespace, namespaces...)
+		return a.Group == "" && a.Resource == "resourcequotas" && a.Verb == "list" && isOneOf(a.Namespace, namespaces...)
 	}
 }
 
 func probeCount(api *reviewAPI) int {
 	count := 0
 	for _, attributes := range api.reviews() {
-		if attributes.Resource == "virtualmachines" {
+		if attributes.Resource == "resourcequotas" {
 			count++
 		}
 	}
@@ -230,7 +230,7 @@ func probeCount(api *reviewAPI) int {
 }
 
 func TestProjectsEndpointReturnsOnlyProbedProjects(t *testing.T) {
-	api := newReviewAPI(t, vmListIn("acme-web"))
+	api := newReviewAPI(t, quotaListIn("acme-web"))
 	reader := fakeReader(t, projectNamed("web", "acme-web"), projectNamed("db", "acme-db"), projectNamed("other", "zeta-x"))
 	got := getProjects(t, asCaller(ProjectsHandler(api.upstream(t), reader), "caller-token"))
 	want := []projectView{{Name: "web", DisplayName: "Web", Tenant: "acme", Namespace: "acme-web"}}
@@ -277,7 +277,7 @@ func TestProjectsEndpointWithholdsBlockedNamespaceFromAdministrators(t *testing.
 }
 
 func TestProjectsEndpointDoesNotProbeBlockedNamespaces(t *testing.T) {
-	api := newReviewAPI(t, vmListIn("acme-conflict", "acme-terminating", "acme-historical"))
+	api := newReviewAPI(t, quotaListIn("acme-conflict", "acme-terminating", "acme-historical"))
 	reader := fakeReader(t,
 		projectWithBlockedNamespace("conflict", "acme-conflict", tenancy.ReasonNamespaceConflict),
 		projectWithBlockedNamespace("terminating", "acme-terminating", tenancy.ReasonNamespaceTerminating),

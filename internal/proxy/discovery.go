@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	rbacv1 "k8s.io/api/rbac/v1"
+
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 )
 
@@ -18,7 +20,8 @@ func listsGroups(r *http.Request) bool {
 	return r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == "/apis"
 }
 
-// sortedGroups makes a proxy that puts the groups of Bedrock before all others.
+// sortedGroups makes a proxy that puts the groups of Bedrock before all others
+// but the RBAC group, whose roles share their name with the Role of Bedrock.
 // For a name that several groups have, such as subnets, kubectl takes the first
 // group of this list, and the API server sorts the groups of all CRDs by name.
 func sortedGroups(proxy httputil.ReverseProxy) http.Handler {
@@ -93,8 +96,14 @@ func rankOfGroup(raw json.RawMessage) int {
 			Name string `json:"name"`
 		} `json:"metadata"`
 	}
-	if json.Unmarshal(raw, &group) == nil && (bedrockapi.Serves(group.Name) || bedrockapi.Serves(group.Metadata.Name)) {
-		return 0
+	if json.Unmarshal(raw, &group) != nil {
+		return 2
 	}
-	return 1
+	switch name := group.Name + group.Metadata.Name; {
+	case name == rbacv1.GroupName:
+		return 0
+	case bedrockapi.Serves(name):
+		return 1
+	}
+	return 2
 }

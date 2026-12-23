@@ -3,6 +3,7 @@ package tenancy
 import (
 	"errors"
 	"net/netip"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -80,27 +81,75 @@ func DesiredSubnet(project iamv1.Project, cidr netip.Prefix) networkv1.Subnet {
 	}
 }
 
-func DesiredRoleBindings(project iamv1.Project, tenantOwners []iamv1.SubjectRef) []rbacv1.RoleBinding {
-	byRole := map[string][]iamv1.SubjectRef{iamv1.RoleProjectOwner: tenantOwners}
+type projectGrant struct {
+	member      string
+	clusterRole string
+}
+
+var builtInGrants = []projectGrant{
+	{iamv1.MemberRoleOwner, iamv1.RoleProjectOwner},
+	{iamv1.MemberRoleEditor, iamv1.RoleProjectEditor},
+	{iamv1.MemberRoleViewer, iamv1.RoleProjectViewer},
+}
+
+// DesiredRoleBindings binds each role of the project to its members and its
+// scope group, and all of them to the role that lets them see the project.
+func DesiredRoleBindings(project iamv1.Project, tenantOwners []iamv1.SubjectRef, roles []iamv1.Role) []rbacv1.RoleBinding {
+	members := map[string][]iamv1.SubjectRef{iamv1.MemberRoleOwner: slices.Clone(tenantOwners)}
 	for _, member := range project.Spec.Members {
-		if role, known := memberRoles[member.Role]; known {
-			byRole[role] = append(byRole[role], member.Ref)
-		}
+		members[member.Role] = append(members[member.Role], member.Ref)
+	}
+	grants := slices.Clone(builtInGrants)
+	for _, name := range usableRoles(project, roles) {
+		grants = append(grants, projectGrant{name, iamv1.CustomClusterRole(name)})
 	}
 	bindings := []rbacv1.RoleBinding{}
-	for _, role := range []string{iamv1.RoleProjectOwner, iamv1.RoleProjectEditor, iamv1.RoleProjectViewer} {
-		subjects := subjectsOf(byRole[role])
-		if len(subjects) == 0 {
-			continue
-		}
-		bindings = append(bindings, rbacv1.RoleBinding{
-			TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "RoleBinding"},
-			ObjectMeta: inProject(project, role),
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
-			Subjects:   subjects,
-		})
+	everyone := []rbacv1.Subject{}
+	for _, grant := range grants {
+		scope := rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: iamv1.SubjectKindGroup, Name: iamv1.ScopeGroup(projectNamespace(project), grant.member)}
+		subjects := SortedSubjects(append(subjectsOf(members[grant.member]), scope))
+		everyone = append(everyone, subjects...)
+		bindings = append(bindings, roleBinding(project, grant.clusterRole, subjects))
 	}
-	return bindings
+	return append(bindings, roleBinding(project, iamv1.RoleProjectMember, SortedSubjects(everyone)))
+}
+
+func roleBinding(project iamv1.Project, clusterRole string, subjects []rbacv1.Subject) rbacv1.RoleBinding {
+	return rbacv1.RoleBinding{
+		TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "RoleBinding"},
+		ObjectMeta: inProject(project, clusterRole),
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: clusterRole},
+		Subjects:   subjects,
+	}
+}
+
+// usableRoles names the Ready roles that the tenant of the project may use.
+func usableRoles(project iamv1.Project, roles []iamv1.Role) []string {
+	names := []string{}
+	for _, role := range roles {
+		if roleOfTenant(role, project.Spec.TenantRef) && role.DeletionTimestamp.IsZero() && commonv1.IsConditionTrue(role.Status.Conditions, commonv1.ConditionReady) {
+			names = append(names, role.Name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func roleOfTenant(role iamv1.Role, tenant string) bool {
+	return role.Spec.TenantRef == "" || role.Spec.TenantRef == tenant
+}
+
+func missingRoles(project iamv1.Project, roles []iamv1.Role) []string {
+	usable := usableRoles(project, roles)
+	missing := []string{}
+	for _, member := range project.Spec.Members {
+		builtIn := slices.ContainsFunc(builtInGrants, func(grant projectGrant) bool { return grant.member == member.Role })
+		if !builtIn && !slices.Contains(usable, member.Role) {
+			missing = append(missing, member.Role)
+		}
+	}
+	slices.Sort(missing)
+	return slices.Compact(missing)
 }
 
 func DesiredQuota(project iamv1.Project) *unstructured.Unstructured {
@@ -123,7 +172,7 @@ func ProjectStatus(in ProjectObservation) iamv1.ProjectStatus {
 	ready := firstNotTrue(generation, readinessChain(generation, admitted, steps)...)
 	observed := append(append([]metav1.Condition{admitted}, steps...), ready)
 	progressing := flagged(generation, commonv1.ConditionProgressing, ReasonSettled, observed, ReasonWaitingForSubnet, ReasonNamespaceTerminating, ReasonQuotaUnavailable)
-	degraded := flagged(generation, commonv1.ConditionDegraded, ReasonHealthy, observed, ReasonApplyFailed, ReasonNamespaceConflict, ReasonCIDRExhausted, ReasonTenantQuotaExceeded)
+	degraded := flagged(generation, commonv1.ConditionDegraded, ReasonHealthy, observed, ReasonApplyFailed, ReasonNamespaceConflict, ReasonCIDRExhausted, ReasonTenantQuotaExceeded, ReasonRoleNotFound)
 	return iamv1.ProjectStatus{
 		CommonStatus: commonv1.CommonStatus{
 			ObservedGeneration: generation,
@@ -133,12 +182,6 @@ func ProjectStatus(in ProjectObservation) iamv1.ProjectStatus {
 		Subnet:    in.SubnetCIDR,
 		Usage:     ProjectUsage(in.Used),
 	}
-}
-
-var memberRoles = map[string]string{
-	iamv1.MemberRoleOwner:  iamv1.RoleProjectOwner,
-	iamv1.MemberRoleEditor: iamv1.RoleProjectEditor,
-	iamv1.MemberRoleViewer: iamv1.RoleProjectViewer,
 }
 
 func projectNamespace(project iamv1.Project) string {

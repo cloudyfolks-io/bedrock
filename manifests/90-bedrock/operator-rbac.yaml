@@ -558,6 +558,8 @@ rules:
   - projects/status
   - refreshtokens
   - refreshtokens/status
+  - roles
+  - roles/status
   - sessions
   - sessions/status
   - signingkeys

@@ -114,6 +114,25 @@ the name. The proxy puts the groups of Bedrock first in that list, so
 `subnets` means the Subnets of Bedrock. The names of the built-in kinds of
 Kubernetes do not change.
 
+Bedrock and Kubernetes RBAC both have a kind `Role`. In `kubectl`, the name
+`roles` means the Roles of RBAC, through the proxy and at the API server. A
+member of a project has no right to list them. The custom roles of the projects are
+`prole`, or `roles.iam.cloudyfolks.io`. Only a cluster administrator lists
+them:
+
+```sh
+kubectl get prole
+```
+
+A tenant owner reads one custom role by its name:
+
+```sh
+kubectl get prole <name>
+```
+
+A manifest with `apiVersion: iam.cloudyfolks.io/v1alpha1` needs no group in
+the command.
+
 A kubeconfig that goes to the API server directly, such as `admin.conf` or
 `k0s kubectl`, gets the list as it is, sorted by name. Write the group
 there:
@@ -174,7 +193,8 @@ The answer lists one result for each check in the same order.
 
 `GET /proxy/v1/projects` returns the projects that the user can see.
 A user sees a project when the user can list projects in the cluster.
-A user also sees a project when the user can list virtual machines in the namespace of the project.
+A user also sees a project when the user can list resource quotas in the namespace of the project.
+Every member of a project has this right, also a member with a [custom role](tenancy.md#custom-roles).
 The proxy reads the projects in pages of 500 and checks every project.
 It keeps each access answer for 30 seconds.
 
