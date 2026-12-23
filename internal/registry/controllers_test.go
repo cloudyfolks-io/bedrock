@@ -557,6 +557,33 @@ func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 	}
 }
 
+func TestCredentialIsNotReadyWhileItsRegistryHasNoPath(t *testing.T) {
+	unclaimed := registry("acme", "images", "reg-a")
+	unclaimed.Status = registryv1.RegistryStatus{}
+	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), unclaimed, storeSecret(), addon(true), setting(hostSetting, "registry.example.com"),
+		&registryv1.RegistryCredential{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "ci", UID: "cred-a", Generation: 1},
+			Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: "pull"},
+		})
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "acme", Name: "ci"}}
+	result, err := (&CredentialReconciler{Client: cluster}).Reconcile(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live registryv1.RegistryCredential
+	if err := cluster.Get(t.Context(), request.NamespacedName, &live); err != nil {
+		t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reasonRegistryPending || result.RequeueAfter != pendingRequeue {
+		t.Fatalf("status %+v, requeue %v", live.Status, result.RequeueAfter)
+	}
+	reconcileRegistry(t, cluster, "acme", "images")
+	if live = reconcileCredential(t, cluster, counting(), "acme", "ci"); !commonv1.IsConditionTrue(live.Status.Conditions, commonv1.ConditionReady) || live.Status.SecretName == "" {
+		t.Fatalf("status after the path: %+v", live.Status)
+	}
+}
+
 func TestCredentialWaitsAndNeverTakesAForeignSecret(t *testing.T) {
 	ctx := t.Context()
 	credential := func(name, target string) *registryv1.RegistryCredential {

@@ -143,6 +143,7 @@ Deleting the credential ends the login. A token that was issued before lives for
 |---|---|
 | `RegistryNotAvailable` | The addon is off or `registry.host` is empty. |
 | `RegistryNotFound` | The Registry of `registryRef` does not exist. |
+| `RegistryNotReady` | The Registry of `registryRef` has no path yet. Its `Ready` condition says why. Bedrock writes the Secret when the path is set. |
 | `SecretNameTaken` | A Secret `<name>-docker` exists and the credential does not own it. |
 
 A user or a ServiceAccount can also log in. The user name is free. The password is a token that the Kubernetes API accepts.

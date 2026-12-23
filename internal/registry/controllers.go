@@ -42,6 +42,7 @@ const (
 	reasonReady           = "Ready"
 	reasonNotAvailable    = "RegistryNotAvailable"
 	reasonRegistryMissing = "RegistryNotFound"
+	reasonRegistryPending = "RegistryNotReady"
 	reasonSecretNameTaken = "SecretNameTaken"
 	reasonUnsupported     = "NotEnforced"
 	reasonSupported       = "Supported"
@@ -304,7 +305,11 @@ func (r *CredentialReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := ssa.ApplyStatus(ctx, r.Client, status, fieldManager); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: credentialRequeue}, nil
+	requeue := credentialRequeue
+	if reason == reasonRegistryPending {
+		requeue = pendingRequeue
+	}
+	return ctrl.Result{RequeueAfter: requeue}, nil
 }
 
 func (r *CredentialReconciler) converge(ctx context.Context, credential *registryv1.RegistryCredential, verifier client.ObjectKey, username string) (string, string, error) {
@@ -322,6 +327,9 @@ func (r *CredentialReconciler) converge(ctx context.Context, credential *registr
 	}
 	if !ok {
 		return reasonNotAvailable, "the addon registry is off or the Setting " + hostSetting + " is empty", nil
+	}
+	if ownedPath(&registry) == "" {
+		return reasonRegistryPending, "the Registry " + registry.Name + " has no path; see its Ready condition", nil
 	}
 
 	var tenant corev1.Secret

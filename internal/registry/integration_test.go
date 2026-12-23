@@ -320,9 +320,6 @@ func newIntegration(t *testing.T) *integration {
 		unclaimed("acme", "reg-a"), unclaimed("globex", "reg-g"),
 		credential("acme", "ci", "pushPull"), credential("acme", "reader", "pull"), credential("acme", "owner", "manage"), credential("globex", "ci", "pushPull"),
 		addon(true), setting(hostSetting, integrationHost))
-	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}} {
-		reconcileCredential(t, i.cluster, nil, key[0], key[1])
-	}
 
 	// Keys as the platform reconciler makes them. The token service signs
 	// with "current"; the registries also trust "next".
@@ -406,6 +403,9 @@ func newIntegration(t *testing.T) *integration {
 		if path := i.claim(ns, "images"); path != ns+"/images" {
 			t.Fatalf("path of %s/images: %q", ns, path)
 		}
+	}
+	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}} {
+		reconcileCredential(t, i.cluster, nil, key[0], key[1])
 	}
 
 	// The shipped configuration, with only the addresses of this test changed.
