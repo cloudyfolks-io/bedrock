@@ -30,8 +30,7 @@ func OutsideCredential(ctx context.Context, reader client.Reader, user iamv1.Use
 	if err := reader.Get(ctx, objectKey(method), &provider); err != nil {
 		return none, false, client.IgnoreNotFound(err)
 	}
-	member := func(group string) bool { return slices.Contains(groups, group) }
-	if !slices.Contains(provider.Spec.Uses, use) || (len(provider.Spec.Groups) > 0 && !slices.ContainsFunc(provider.Spec.Groups, member)) {
+	if !slices.Contains(provider.Spec.Uses, use) || !InProviderGroups(provider, groups) {
 		return none, false, nil
 	}
 	var credential iamv1.Credential
@@ -44,6 +43,12 @@ func OutsideCredential(ctx context.Context, reader client.Reader, user iamv1.Use
 		return none, false, nil
 	}
 	return credential, true, nil
+}
+
+// InProviderGroups reports whether a user of the groups can use the provider.
+func InProviderGroups(provider iamv1.FactorProvider, groups []string) bool {
+	member := func(group string) bool { return slices.Contains(groups, group) }
+	return len(provider.Spec.Groups) == 0 || slices.ContainsFunc(provider.Spec.Groups, member)
 }
 
 // SecondFactorMethods returns the outside methods that are a second factor of

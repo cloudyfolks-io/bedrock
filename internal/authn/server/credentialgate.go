@@ -29,17 +29,26 @@ func (g credentialGate) middleware(matches func(*http.Request) bool, next http.H
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), g.wait)
-		defer cancel()
-		select {
-		case g.slots <- struct{}{}:
-		case <-ctx.Done():
+		release, ok := g.acquire(r.Context())
+		if !ok {
 			httpjson.WriteError(w, http.StatusTooManyRequests, methods.FailureRateLimited)
 			return
 		}
-		defer func() { <-g.slots }()
+		defer release()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// acquire waits for a slot and returns how to free it.
+func (g credentialGate) acquire(ctx context.Context) (func(), bool) {
+	ctx, cancel := context.WithTimeout(ctx, g.wait)
+	defer cancel()
+	select {
+	case g.slots <- struct{}{}:
+		return func() { <-g.slots }, true
+	case <-ctx.Done():
+		return nil, false
+	}
 }
 
 func isLoginCredentialCheck(r *http.Request) bool {
