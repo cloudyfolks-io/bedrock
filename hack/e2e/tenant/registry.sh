@@ -39,6 +39,7 @@ apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
 metadata:
   name: images
+spec: {}
 ---
 apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: RegistryCredential

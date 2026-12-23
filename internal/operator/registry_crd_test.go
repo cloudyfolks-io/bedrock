@@ -2,6 +2,8 @@ package operator
 
 import (
 	"context"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 )
@@ -136,4 +139,26 @@ func TestRegistryCredentialSpecIsImmutable(t *testing.T) {
 	}
 	stored.Spec.RegistryRef.Name = "other"
 	updateInvalid(t, c, &stored, "spec is immutable")
+}
+
+func TestRegistryManifestOfTheEndToEndSuiteIsValid(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	script, err := os.ReadFile("../../hack/e2e/tenant/registry.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := regexp.MustCompile(`(?s)<<REGISTRY\n(.*?)\nREGISTRY\n`).FindSubmatch(script)
+	if manifest == nil {
+		t.Fatal("registry.sh has no REGISTRY document")
+	}
+	for _, document := range strings.Split(string(manifest[1]), "\n---\n") {
+		object := &unstructured.Unstructured{}
+		if err := yaml.Unmarshal([]byte(document), &object.Object); err != nil {
+			t.Fatal(err)
+		}
+		object.SetNamespace("default")
+		if err := c.Create(context.Background(), object, client.FieldValidation(metav1.FieldValidationStrict)); err != nil {
+			t.Errorf("%s %s: %v", object.GetKind(), object.GetName(), err)
+		}
+	}
 }
