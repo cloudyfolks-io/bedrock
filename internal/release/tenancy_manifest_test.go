@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-var platformPlurals = []string{"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "groups", "identityproviders", "oauthclients", "refreshtokens", "sessions", "signingkeys", "users"}
+var platformPlurals = []string{"apitokens", "authcodes", "authrequests", "credentials", "devicerequests", "factorproviders", "groups", "identityproviders", "oauthclients", "refreshtokens", "sessions", "signingkeys", "users"}
 
 type roleRule struct {
 	groups, resources, names, verbs []string

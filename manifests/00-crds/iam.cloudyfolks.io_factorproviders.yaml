@@ -1,0 +1,126 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.0
+  name: factorproviders.iam.cloudyfolks.io
+spec:
+  group: iam.cloudyfolks.io
+  names:
+    kind: FactorProvider
+    listKind: FactorProviderList
+    plural: factorproviders
+    singular: factorprovider
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.displayName
+      name: Display name
+      type: string
+    - jsonPath: .spec.uses
+      name: Uses
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          An add-on that confirms a sign-in outside Bedrock, such as with a phone.
+          Deleting it stops every use of the add-on.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: The settings of a factor provider.
+            properties:
+              displayName:
+                description: The name on the sign-in page.
+                maxLength: 64
+                minLength: 1
+                type: string
+              groups:
+                description: |-
+                  The groups whose users can use the add-on. Empty means all users, which
+                  sign-in does not allow.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              service:
+                description: |-
+                  Where the add-on runs. Bedrock reaches it over mutual TLS as
+                  <name>.<namespace>.svc. It takes no URL.
+                properties:
+                  name:
+                    description: The name of the Service.
+                    pattern: ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$
+                    type: string
+                  namespace:
+                    description: The namespace of the Service.
+                    pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                    type: string
+                  port:
+                    description: The port of the Service that serves the factor API.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - name
+                - namespace
+                - port
+                type: object
+              uses:
+                description: |-
+                  What the add-on does: sign-in, second-factor or both. With sign-in,
+                  whoever controls this add-on can sign in as every enrolled user of the
+                  groups.
+                items:
+                  enum:
+                  - sign-in
+                  - second-factor
+                  type: string
+                maxItems: 2
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+            required:
+            - displayName
+            - service
+            - uses
+            type: object
+            x-kubernetes-validations:
+            - message: groups is required with the use sign-in
+              rule: '!(''sign-in'' in self.uses) || (has(self.groups) && size(self.groups)
+                > 0)'
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: name is 2 to 21 lower case letters and digits and starts with a
+            letter
+          rule: self.metadata.name.matches('^[a-z][a-z0-9]{1,20}$')
+        - message: name is reserved for a method of Bedrock
+          rule: '!(self.metadata.name in [''password'', ''totp'', ''recovery'', ''ldap'',
+            ''oidc'', ''webauthn'', ''mfa'', ''otp'', ''hwk'', ''pwd''])'
+    served: true
+    storage: true
+    subresources: {}

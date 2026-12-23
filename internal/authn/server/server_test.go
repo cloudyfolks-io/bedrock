@@ -647,7 +647,7 @@ func TestAuthorizeCallbackNeedsTheLoginBrowser(t *testing.T) {
 	completes(other, otherDone)
 }
 
-func TestCrossSiteRequestsAreRefused(t *testing.T) {
+func TestRequestsFromAnotherOriginAreRefused(t *testing.T) {
 	c, cfg := startTestEnv(t)
 	seedCluster(t, c)
 	server := newTestServer(t, cfg, time.Now)
@@ -675,18 +675,22 @@ func TestCrossSiteRequestsAreRefused(t *testing.T) {
 		return request(t, server.Client(), server, method, host, target, strings.NewReader("{}"), header)
 	}
 	for _, route := range guarded {
-		if code := readJSON[map[string]string](t, send(route.method, route.target, "cross-site"), http.StatusForbidden)["error"]; code != "csrf" {
-			t.Fatalf("cross-site %s %s: %q", route.method, route.target, code)
+		for _, site := range []string{"cross-site", "same-site"} {
+			if code := readJSON[map[string]string](t, send(route.method, route.target, site), http.StatusForbidden)["error"]; code != "csrf" {
+				t.Fatalf("%s %s %s: %q", site, route.method, route.target, code)
+			}
 		}
-		for _, site := range []string{"", "same-origin", "same-site", "none"} {
+		for _, site := range []string{"", "same-origin", "none"} {
 			if resp := send(route.method, route.target, site); resp.StatusCode == http.StatusForbidden {
 				t.Fatalf("%q %s %s was refused", site, route.method, route.target)
 			}
 		}
 	}
 	for _, target := range []string{"/api/v1/account", "/api/v1/account/sessions", "/api/v1/login/providers/corp/callback?state=x&code=y"} {
-		if resp := send(http.MethodGet, target, "cross-site"); resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("cross-site read %s: %d", target, resp.StatusCode)
+		for _, site := range []string{"cross-site", "same-site"} {
+			if resp := send(http.MethodGet, target, site); resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("%s read %s: %d", site, target, resp.StatusCode)
+			}
 		}
 	}
 }

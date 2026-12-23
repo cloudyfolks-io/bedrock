@@ -143,6 +143,7 @@ func fixedRules() []rbacv1.PolicyRule {
 			"authrequests", "authrequests/status",
 			"credentials", "credentials/status",
 			"devicerequests", "devicerequests/status",
+			"factorproviders",
 			"groups", "groups/status",
 			"identityproviders", "identityproviders/status",
 			"oauthclients", "oauthclients/status",

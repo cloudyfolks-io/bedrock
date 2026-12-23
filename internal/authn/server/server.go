@@ -72,6 +72,7 @@ const (
 	upstreamTimeout   = 15 * time.Second
 	platformCAConfig  = "bedrock-platform-ca"
 	crossSite         = "cross-site"
+	sameSite          = "same-site"
 )
 
 type Config struct {
@@ -150,7 +151,7 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 	}
 	withIssuer := op.NewIssuerInterceptor(issuerFromRequest).Handler
 	credentials := newCredentialGate(credentialGateSlots, credentialGateWait)
-	loginHandler := refuseCrossSite(withIssuer(credentials.middleware(isLoginCredentialCheck, login.Handler(login.Deps{
+	loginHandler := refuseOtherOrigins(withIssuer(credentials.middleware(isLoginCredentialCheck, login.Handler(login.Deps{
 		Store:    st,
 		Client:   direct,
 		Methods:  registry,
@@ -163,7 +164,7 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 		LDAPDial: methods.DialLDAP,
 		SAxess:   saxessLogin,
 	}))))
-	accountHandler := refuseCrossSite(withIssuer(credentials.middleware(isAccountCredentialCheck, account.Handler(account.Deps{
+	accountHandler := refuseOtherOrigins(withIssuer(credentials.middleware(isAccountCredentialCheck, account.Handler(account.Deps{
 		Store:    st,
 		Client:   direct,
 		Methods:  registry,
@@ -242,14 +243,19 @@ func sessionMatches(hash string, r *http.Request) bool {
 	return err == nil && hash != "" && cookie.Value != "" && secret.Equal(hash, secret.SHA256Hex(cookie.Value))
 }
 
-func refuseCrossSite(next http.Handler) http.Handler {
+func refuseOtherOrigins(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Sec-Fetch-Site") == crossSite && changesState(r) {
+		if fromOtherOrigin(r) && changesState(r) {
 			httpjson.WriteError(w, http.StatusForbidden, "csrf")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func fromOtherOrigin(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == crossSite || site == sameSite
 }
 
 func changesState(r *http.Request) bool {
