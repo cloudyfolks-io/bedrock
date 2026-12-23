@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -88,7 +89,7 @@ func TestSecurityGroupReconcilerAppliesFabricGroupAndPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(np.OwnerReferences) != 1 || np.Annotations[annotationPolicyFor] != ns+"/default" || np.Labels[LabelManaged] != "true" {
+	if len(np.OwnerReferences) != 0 || np.Annotations[annotationPolicyFor] != ns+"/default" || np.Labels[LabelManaged] != "true" {
 		t.Fatalf("policy %+v", np.ObjectMeta)
 	}
 	requireGroupCondition(t, c, ns, "web", metav1.ConditionFalse, ReasonFabricNotReady)
@@ -279,5 +280,30 @@ func TestDefaultGroupReconcilerKeepsGroupsItDoesNotManage(t *testing.T) {
 	reconcileDefaultGroup(t, c, ns)
 	if _, err := getObject(context.Background(), c, fabric.SecurityGroupGVK, foreign.GetName()); err != nil {
 		t.Fatalf("an unmanaged group must survive: %v", err)
+	}
+}
+
+func TestSecurityGroupInUseKeepsAPolicyItOnceOwned(t *testing.T) {
+	c, ns := groupFixture(t)
+	ctx := context.Background()
+	group := securityGroupOf(ns, "web", nil, nil)
+	requireAccepted(t, c, group)
+	requireAccepted(t, c, virtualMachineUsing(ns, "vm1", "web"))
+	reconcileSecurityGroup(t, c, ns, "web")
+	np, err := policyOf(c, ns, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	np.OwnerReferences = []metav1.OwnerReference{{APIVersion: networkv1.GroupVersion.String(), Kind: "SecurityGroup", Name: group.Name, UID: group.UID, Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true)}}
+	if err := c.Update(ctx, np); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, group); err != nil {
+		t.Fatal(err)
+	}
+	reconcileSecurityGroup(t, c, ns, "web")
+	np, err = policyOf(c, ns, "web")
+	if err != nil || len(np.OwnerReferences) != 0 {
+		t.Fatalf("policy %+v: %v", np.ObjectMeta, err)
 	}
 }

@@ -623,8 +623,10 @@ func TestRunInitAdoptRerunOfAnInstalledClusterWritesTheIdentity(t *testing.T) {
 		if err := c.Create(ctx, &cluster); err != nil {
 			t.Fatal(err)
 		}
+		// The stand-in for the operator writes the same status meanwhile.
+		before := cluster.DeepCopy()
 		cluster.Status.Version = "v0.1.0-test"
-		if err := c.Status().Update(ctx, &cluster); err != nil {
+		if err := c.Status().Patch(ctx, &cluster, client.MergeFrom(before)); err != nil {
 			t.Fatal(err)
 		}
 	})
