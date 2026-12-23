@@ -374,3 +374,24 @@ func TestCatalogDefaultControlPlaneReplicas(t *testing.T) {
 		}
 	}
 }
+
+func TestSAxessSettings(t *testing.T) {
+	enabled, ok := Lookup("saxess.enabled")
+	if !ok || enabled.Default != "false" || !strings.Contains(enabled.Description, "Addon") {
+		t.Fatalf("saxess.enabled %+v", enabled)
+	}
+	host, ok := Lookup("saxess.host")
+	if !ok || host.Default != "" {
+		t.Fatalf("saxess.host %+v", host)
+	}
+	for _, valid := range []string{"", "phone.example.com"} {
+		if err := host.Validate(valid); err != nil {
+			t.Errorf("%q: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"https://phone.example.com", "phone.example.com/app", "phone.example.com:8444", "phone", "a`b.example.com"} {
+		if err := host.Validate(invalid); err == nil {
+			t.Errorf("%q passed", invalid)
+		}
+	}
+}
