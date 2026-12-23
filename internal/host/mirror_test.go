@@ -267,3 +267,71 @@ func TestEnsureMirrorsLeavesDirWhoseMarkerTheAdminRemoved(t *testing.T) {
 		t.Fatalf("hosts.toml %q", got)
 	}
 }
+
+func TestEnsureMirrorsTrustsARegistryWithItsCA(t *testing.T) {
+	root := t.TempDir()
+	trusted := []Mirror{{Registry: "registry.example.com", CA: "pem-1\n"}}
+	if err := EnsureMirrors(root, trusted); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(certsDir(root), "registry.example.com")
+	if got := readTestFile(t, filepath.Join(dir, "hosts.toml")); got != "server = \"https://registry.example.com\"\nca = \"ca.crt\"\n" {
+		t.Fatalf("hosts.toml %q", got)
+	}
+	if got := readTestFile(t, filepath.Join(dir, "ca.crt")); got != "pem-1\n" {
+		t.Fatalf("ca.crt %q", got)
+	}
+	trusted[0].CA = "pem-2\n"
+	if err := EnsureMirrors(root, trusted); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTestFile(t, filepath.Join(dir, "ca.crt")); got != "pem-2\n" {
+		t.Fatalf("renewed ca.crt %q", got)
+	}
+	if err := EnsureMirrors(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the entry of a registry no longer configured must go: %v", err)
+	}
+}
+
+func TestEnsureMirrorsKeepsAHandWrittenEntryOfTheTrustedRegistry(t *testing.T) {
+	root := t.TempDir()
+	hosts := filepath.Join(certsDir(root), "registry.example.com/hosts.toml")
+	writeTestFile(t, hosts, labOfflineHosts)
+	var handWritten *HandWrittenRegistriesError
+	if err := EnsureMirrors(root, []Mirror{{Registry: "registry.example.com", CA: "pem"}}); !errors.As(err, &handWritten) {
+		t.Fatalf("want a hand-written report, got %v", err)
+	}
+	if got := readTestFile(t, hosts); got != labOfflineHosts {
+		t.Fatalf("hand-written entry changed: %q", got)
+	}
+}
+
+// k0s restarts containerd when a drop-in changes, so the path to certs.d is
+// there before the first registry entry.
+func TestEnsureMirrorsAlwaysWritesTheRegistryPath(t *testing.T) {
+	root := t.TempDir()
+	if err := EnsureMirrors(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTestFile(t, filepath.Join(root, "etc/k0s/containerd.d/cri-registry.toml")); got != MirrorFiles("x")["cri-registry.toml"] {
+		t.Fatalf("cri-registry.toml %q", got)
+	}
+}
+
+// init and join write the mirror only; the agent owns the other entries and
+// does not apply them again after a second init.
+func TestEnsureMirrorKeepsTheOtherEntries(t *testing.T) {
+	root := t.TempDir()
+	if err := EnsureMirrors(root, []Mirror{{Registry: "registry.example.com", CA: "pem"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureMirror(root, "https://m.example"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(certsDir(root), "registry.example.com/ca.crt")); err != nil {
+		t.Fatal(err)
+	}
+}
