@@ -27,7 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
-	"github.com/cloudyfolks-io/bedrock/internal/registry/native"
+	"github.com/cloudyfolks-io/bedrock/internal/registry"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/seed"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -75,14 +75,14 @@ func RunRegistryTokenServer(ctx context.Context, args []string, deps RegistryDep
 	flags := flag.NewFlagSet("registry token-server", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	listen := flags.String("listen", ":8080", "address to serve HTTP on; TLS ends at the ingress")
-	keyFile := flags.String("key-file", "/keys/"+native.KeyCurrent, "file with the Ed25519 seed that signs tokens")
-	service := flags.String("service", native.Service, "service name of the registry")
+	keyFile := flags.String("key-file", "/keys/"+registry.KeyCurrent, "file with the Ed25519 seed that signs tokens")
+	service := flags.String("service", registry.Service, "service name of the registry")
 	cacheService := flags.String("cache-service", "", "service name of the pull-through cache; empty means none")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || *service == "" || *service == *cacheService {
 		fmt.Fprintln(stderr, registryUsage)
 		return 2
 	}
-	keys := &tokenserver.KeyFile{Path: *keyFile, Issuer: native.TokenIssuer, Names: map[string]bool{*service: false}}
+	keys := &tokenserver.KeyFile{Path: *keyFile, Issuer: registry.TokenIssuer, Names: map[string]bool{*service: false}}
 	if *cacheService != "" {
 		keys.Names[*cacheService] = true
 	}
@@ -103,7 +103,7 @@ func RunRegistryTokenServer(ctx context.Context, args []string, deps RegistryDep
 	objects, err := cluster.New(cfg, func(options *cluster.Options) {
 		options.Scheme = scheme
 		options.Cache.ByObject = map[client.Object]cache.ByObject{
-			&corev1.Secret{}: {Namespaces: map[string]cache.Config{native.Namespace: {}}},
+			&corev1.Secret{}: {Namespaces: map[string]cache.Config{registry.Namespace: {}}},
 		}
 	})
 	if err != nil {
@@ -111,7 +111,7 @@ func RunRegistryTokenServer(ctx context.Context, args []string, deps RegistryDep
 	}
 	background := make(chan error, 1)
 	go func() { background <- objects.Start(ctx) }()
-	directory := &native.Directory{Reader: objects.GetClient(), Reviews: objects.GetClient()}
+	directory := &registry.Directory{Reader: objects.GetClient(), Reviews: objects.GetClient()}
 	mux := http.NewServeMux()
 	mux.Handle(tokenserver.Path, &tokenserver.Handler{Auth: directory, Services: keys})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })

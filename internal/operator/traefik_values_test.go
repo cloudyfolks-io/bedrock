@@ -72,9 +72,7 @@ func TestTraefikReadsOnlyTheNamespacesOfBedrockRoutes(t *testing.T) {
 		proxyIngressRoute("example.com").GetNamespace(),
 		uploadIngressRoute("example.com").GetNamespace(),
 		objectstorage.StoreNamespace,
-		// The optional native registry routes here. The namespace is absent,
-		// and the list entry idle, in a release without that product.
-		addons.RegistryNativeNamespace,
+		addons.RegistryNamespace,
 	}
 	for name, got := range map[string][]string{"kubernetesCRD": values.Providers.KubernetesCRD.Namespaces, "kubernetesIngress": values.Providers.KubernetesIngress.Namespaces} {
 		for _, namespace := range routed {

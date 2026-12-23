@@ -88,7 +88,6 @@ func releaseBuild(args []string, stdout, stderr io.Writer) int {
 	pin := flags.Bool("pin-digests", false, "rewrite image references to their index digests")
 	k0sVersion := flags.String("k0s-version", "", "k0s version, overrides the build configuration")
 	binaries := flags.String("binaries", "", "directory with bedrock-<version>-linux-<arch> binaries for bedrockChecksums")
-	optional := flags.String("with", "", "comma list of optional product files, such as release/optional/registry-native.yaml")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -97,9 +96,6 @@ func releaseBuild(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg, err := release.LoadBuildConfig(*config)
-	if err == nil {
-		cfg, err = release.WithOptional(cfg, splitList(*optional)...)
-	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
