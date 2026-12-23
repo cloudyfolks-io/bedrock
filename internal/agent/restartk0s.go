@@ -18,11 +18,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
 const (
-	agentUnit          = "bedrock-agent.service"
+	agentUnit          = hostpaths.AgentUnit
 	nodeLeaseNamespace = "kube-node-lease"
 	// kube-vip announces the API VIP, and the Services on it, from the
 	// controller that holds this Lease.
@@ -66,7 +67,7 @@ func RestartK0s(ctx context.Context, c client.Client, deps Deps, controller, wit
 		return restartProblem(waitCtx, c, deps, installed, controller, restarted)
 	})
 	if err != nil {
-		return fmt.Errorf("k0s is not ready after %s, bedrock-agent was not restarted: %s; when k0s is ready, run systemctl restart %s", deps.K0sTimeout, observed, agentUnit)
+		return fmt.Errorf("k0s is not ready after %s, "+hostpaths.AgentUnitName+" was not restarted: %s; when k0s is ready, run systemctl restart %s", deps.K0sTimeout, observed, agentUnit)
 	}
 	if _, err := deps.Exec.Run(ctx, "systemctl", "restart", agentUnit); err != nil {
 		return fmt.Errorf("restart %s: %w", agentUnit, err)

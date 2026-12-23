@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
@@ -92,7 +93,7 @@ func Attachment(namespace, subnet string) string {
 }
 
 func AttachmentConfig(namespace, subnet string) string {
-	return `{"cniVersion":"0.3.0","type":"fabric","server_socket":"/run/openvswitch/fabric-daemon.sock","provider":"` + SubnetProvider(namespace, subnet) + `"}`
+	return `{"cniVersion":"0.3.0","type":"fabric","server_socket":"` + hostpaths.FabricDaemonSocket + `","provider":"` + SubnetProvider(namespace, subnet) + `"}`
 }
 
 func SecurityGroupLabel(securityGroup string) string {

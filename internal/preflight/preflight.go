@@ -14,12 +14,13 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/cephx"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
 	minFreeBytes      = 20 << 30
 	minFreeAdoptBytes = 100 << 30
-	rookConfigPath    = "/var/lib/rook/rook-ceph/rook-ceph.config"
+	rookConfigPath    = hostpaths.RookDataDir + "/rook-ceph/rook-ceph.config"
 )
 
 var (
@@ -270,7 +271,7 @@ func AdoptChecks(adopt platformv1.AdoptSpec, facts host.Facts, adoptFacts host.A
 func monitorChecks(fsid string, monitor platformv1.AdoptMonitor, adoptFacts host.AdoptFacts) []Result {
 	prefix := "adopt-mon-" + monitor.ID + "-"
 	results := []Result{
-		check(prefix+"store", true, adoptFacts.MonStores[monitor.ID], fmt.Sprintf("/var/lib/rook/mon-%s/data/store.db not found", monitor.ID)),
+		check(prefix+"store", true, adoptFacts.MonStores[monitor.ID], fmt.Sprintf("%s/mon-%s/data/store.db not found", hostpaths.RookDataDir, monitor.ID)),
 		check(prefix+"address", true, adoptFacts.MonAddresses[monitor.ID], fmt.Sprintf("monitor address %s is not an address of this host", monitor.Address)),
 		check(prefix+"config", true, adoptFacts.ConfigFSID == fsid, configMessage(fsid, adoptFacts.ConfigFSID)),
 	}

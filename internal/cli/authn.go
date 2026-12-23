@@ -28,6 +28,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/authn/housekeeping"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/server"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/saxess"
@@ -266,7 +267,7 @@ const (
 func RunCreateAdmin(ctx context.Context, args []string, newClient func(string) (client.Client, error), random io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("authn create-admin", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	kubeconfig := flags.String("kubeconfig", "/var/lib/k0s/pki/admin.conf", "admin kubeconfig")
+	kubeconfig := flags.String("kubeconfig", hostpaths.AdminKubeconfig(hostpaths.K0sDataDir), "admin kubeconfig")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -289,7 +290,7 @@ func RunCreateAdmin(ctx context.Context, args []string, newClient func(string) (
 func RunResetPassword(ctx context.Context, args []string, newClient func(string) (client.Client, error), random io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("authn reset-password", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	kubeconfig := flags.String("kubeconfig", "/var/lib/k0s/pki/admin.conf", "admin kubeconfig")
+	kubeconfig := flags.String("kubeconfig", hostpaths.AdminKubeconfig(hostpaths.K0sDataDir), "admin kubeconfig")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}

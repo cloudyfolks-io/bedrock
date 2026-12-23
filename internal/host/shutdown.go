@@ -7,15 +7,17 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 // KubeletConfigDir holds the kubelet configuration drop-ins of Bedrock. The
 // kubelet reads it with --config-dir, after the configuration that k0s
 // writes, which turns the graceful node shutdown off (shutdownGracePeriod 0s).
-const KubeletConfigDir = "/etc/bedrock/kubelet.conf.d"
+const KubeletConfigDir = hostpaths.KubeletConfigDir
 
 // VolumesUnitName releases the Ceph volumes of the host when it stops.
-const VolumesUnitName = "bedrock-volumes.service"
+const VolumesUnitName = hostpaths.VolumesUnit
 
 // The kubelet stops the pods of the host when it shuts down or reboots: the
 // other pods first, then the critical ones (node-critical and
@@ -57,14 +59,14 @@ RebootWatchdogSec=3min
 // systemd-shutdown waits for these mounts for many minutes.
 const volumesUnit = `[Unit]
 Description=Bedrock: release the Ceph volumes of the host before k0s and the network stop
-After=network-online.target k0scontroller.service k0sworker.service bedrock-agent.service
+After=network-online.target ` + hostpaths.ControllerUnit + ` ` + hostpaths.WorkerUnit + ` ` + hostpaths.AgentUnit + `
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/true
-ExecStop=/usr/local/bin/bedrock reset --volumes-only --unmount-only --device-timeout 10s
+ExecStop=` + hostpaths.BedrockBinary + ` reset --volumes-only --unmount-only --device-timeout 10s
 TimeoutStopSec=60
 KillMode=process
 
@@ -87,14 +89,14 @@ ExecStopPost=-` + LeftoverKillCommand + `
 `
 
 // LeftoverKillCommand is the ExecStopPost of the k0s units.
-const LeftoverKillCommand = "/usr/local/bin/bedrock reset --leftover-processes"
+const LeftoverKillCommand = hostpaths.BedrockBinary + " reset --leftover-processes"
 
 // k0sShutdownDropInPaths are the drop-ins of both k0s units; a drop-in of a
 // unit that the host does not have does nothing.
 func k0sShutdownDropInPaths(root string) []string {
 	paths := make([]string, 0, len(k0sUnits))
 	for _, unit := range k0sUnits {
-		paths = append(paths, filepath.Join(root, "etc", "systemd", "system", unit+".d", "zz-bedrock-shutdown.conf"))
+		paths = append(paths, filepath.Join(root, hostpaths.SystemdUnitDir, unit+".d", "zz-bedrock-shutdown.conf"))
 	}
 	return paths
 }
@@ -104,15 +106,15 @@ func kubeletShutdownPath(root string) string {
 }
 
 func logindShutdownPath(root string) string {
-	return filepath.Join(root, "etc", "systemd", "logind.conf.d", "zz-bedrock-graceful-shutdown.conf")
+	return filepath.Join(root, hostpaths.LogindDropInDir, "zz-bedrock-graceful-shutdown.conf")
 }
 
 func systemShutdownPath(root string) string {
-	return filepath.Join(root, "etc", "systemd", "system.conf.d", "bedrock-shutdown-watchdog.conf")
+	return filepath.Join(root, hostpaths.SystemDropInDir, "bedrock-shutdown-watchdog.conf")
 }
 
 func volumesUnitPath(root string) string {
-	return filepath.Join(root, "etc", "systemd", "system", VolumesUnitName)
+	return filepath.Join(root, hostpaths.SystemdUnitDir, VolumesUnitName)
 }
 
 // writeIfChanged writes content to path when it differs and says whether it
@@ -197,7 +199,7 @@ func writeK0sShutdownDropIns(root string) (bool, error) {
 func EnsureK0sShutdownDropIn(ctx context.Context, e Exec, root string) error {
 	present := false
 	for _, unit := range k0sUnits {
-		if _, err := os.Stat(filepath.Join(root, "etc", "systemd", "system", unit)); err == nil {
+		if _, err := os.Stat(filepath.Join(root, hostpaths.SystemdUnitDir, unit)); err == nil {
 			present = true
 		}
 	}

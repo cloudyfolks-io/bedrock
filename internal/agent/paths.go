@@ -1,22 +1,27 @@
 package agent
 
-const (
-	backupDir         = "var/lib/bedrock/backups"
-	hostRuntimeRecord = "var/lib/bedrock/host-runtime"
-	ovnDir            = "etc/origin/ovn"
-	containerdSocket  = "run/k0s/containerd.sock"
-	k0sImagesDir      = "var/lib/k0s/images"
-	importStateFile   = "var/lib/bedrock/image-sync.json"
-	unnamedRecordFile = "var/lib/bedrock/image-unnamed"
-	linkRecordFile    = "var/lib/bedrock/image-links"
-	containerdStore   = "var/lib/k0s/containerd"
-	archiveDir        = "var/lib/bedrock/images"
-	airgapFile        = "k0s-airgap.tar"
-	bundleImagesDir   = "images"
-	adminKubeconfig   = "var/lib/k0s/pki/admin.conf"
-	authnDir          = "etc/bedrock/authn"
+import "github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 
-	k0sDataDir        = "var/lib/k0s"
-	k0sControllerUnit = "k0scontroller.service"
-	k0sWorkerUnit     = "k0sworker.service"
+const (
+	airgapFile      = "k0s-airgap.tar"
+	bundleImagesDir = "images"
+
+	k0sControllerUnit = hostpaths.ControllerUnit
+	k0sWorkerUnit     = hostpaths.WorkerUnit
+)
+
+var (
+	backupDir         = hostpaths.Rel(hostpaths.BackupsDir)
+	hostRuntimeRecord = hostpaths.Rel(hostpaths.HostRuntimeRecord)
+	ovnDir            = hostpaths.Rel(hostpaths.OVNDir)
+	containerdSocket  = hostpaths.Rel(hostpaths.ContainerdSocket)
+	k0sImagesDir      = hostpaths.Rel(hostpaths.K0sImagesDir(hostpaths.K0sDataDir))
+	importStateFile   = hostpaths.Rel(hostpaths.ImageSyncState)
+	unnamedRecordFile = hostpaths.Rel(hostpaths.ImageUnnamedRecord)
+	linkRecordFile    = hostpaths.Rel(hostpaths.ImageLinksRecord)
+	containerdStore   = hostpaths.Rel(hostpaths.ContainerdDir(hostpaths.K0sDataDir))
+	archiveDir        = hostpaths.Rel(hostpaths.ImageArchiveDir)
+	adminKubeconfig   = hostpaths.Rel(hostpaths.AdminKubeconfig(hostpaths.K0sDataDir))
+	authnDir          = hostpaths.Rel(hostpaths.AuthnDir)
+	k0sDataDir        = hostpaths.Rel(hostpaths.K0sDataDir)
 )

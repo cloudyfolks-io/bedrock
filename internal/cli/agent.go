@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 	"github.com/cloudyfolks-io/bedrock/internal/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
@@ -42,7 +42,7 @@ func agentCommand(args []string, _, stderr io.Writer) int {
 	flags := flag.NewFlagSet("agent", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var o agentOptions
-	flags.StringVar(&o.kubeconfig, "kubeconfig", filepath.Join("/var/lib/k0s", "kubelet.conf"), "kubelet kubeconfig with the node identity")
+	flags.StringVar(&o.kubeconfig, "kubeconfig", hostpaths.KubeletKubeconfig(hostpaths.K0sDataDir), "kubelet kubeconfig with the node identity")
 	flags.StringVar(&o.node, "node", "", "node name, default is the lowercase hostname")
 	flags.StringVar(&o.root, "root", "/", "host root")
 	flags.DurationVar(&o.interval, "interval", platformv1.AgentReportInterval, "reconcile interval")

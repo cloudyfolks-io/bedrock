@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 // JoinImagesFile lists the images of the bundle that bedrock join gave to
@@ -13,7 +15,7 @@ import (
 // before the import ends. The node keeps the taint
 // bedrock.cloudyfolks.io/images-importing while the file exists; the agent
 // removes the file when containerd has every image.
-const JoinImagesFile = "var/lib/bedrock/join-images.json"
+var JoinImagesFile = hostpaths.Rel(hostpaths.JoinImagesFile)
 
 type JoinImages struct {
 	Images  []string `json:"images"`

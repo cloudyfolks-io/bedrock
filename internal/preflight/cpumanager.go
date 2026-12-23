@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
+
+var cpuManagerState = hostpaths.Rel(hostpaths.CPUManagerState)
 
 const (
 	cpuManagerNone   = "none"
 	cpuManagerStatic = "static"
-	cpuManagerState  = "var/lib/kubelet/cpu_manager_state"
 )
 
 // CPUManagerChecks checks a host against the CPU manager policy that the
