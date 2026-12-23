@@ -363,6 +363,9 @@ Windows guests are not tested.
 
 The host serves a share to a VM as user 107 and group 107, with no capabilities.
 
+- In the guest, only a process with user 0 or 107 and group 0 or 107 can create a file, a directory or a symbolic link on a share.
+  Every other process gets `Operation not permitted`, also in a directory with mode 0777 and as a member of group 107.
+  Run a program that creates files on a share as root.
 - Files that the VM creates belong to 107:107.
 - `chown` fails in the guest, and extended attributes do not work.
 - The guest can change only what user or group 107 may change on the share.
@@ -378,7 +381,7 @@ A start of the VM does not change the files of the share: the launcher pod has t
 
 Each share adds one container to the launcher pod of the VM.
 It requests 10m CPU and 1M memory, is limited to 100m CPU and 80M memory, and counts in the compute quota of the project.
-A VM with dedicated CPUs requests its limit of CPU.
+A VM with dedicated CPUs requests its limits of CPU and memory.
 
 A VM with a share can live-migrate, so [host maintenance](maintenance.md#host-maintenance) moves it like any other VM.
 A file that was deleted while the guest still held it open gives I/O errors after a migration.
