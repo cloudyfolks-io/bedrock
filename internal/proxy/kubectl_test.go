@@ -19,6 +19,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -307,4 +312,68 @@ func TestKubectlThroughTheProxy(t *testing.T) {
 		}
 		mustContain(t, "client certificate", out, "logged in")
 	})
+}
+
+// Argo CD and controllers hold many watches on one HTTP/2 connection, more than
+// one such connection carries to the proxy or from it to the API server.
+func TestManyWatchesThroughTheProxy(t *testing.T) {
+	front := serveKubectl(t)
+	config := &rest.Config{
+		Host: front.URL, BearerToken: "jwt.shaped.admin", QPS: -1,
+		TLSClientConfig: rest.TLSClientConfig{CAData: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: front.Certificate().Raw})},
+	}
+	clients, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	configMaps := clients.CoreV1().ConfigMaps("default")
+	watches := make([]watch.Interface, 400)
+	for i := range watches {
+		if watches[i], err = configMaps.Watch(ctx, metav1.ListOptions{LabelSelector: "many=watches"}); err != nil {
+			t.Fatalf("watch %d: %v", i, err)
+		}
+		defer watches[i].Stop()
+	}
+	createIfMissing(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "seen-by-all", Namespace: "default", Labels: map[string]string{"many": "watches"}}})
+	for i, open := range watches {
+		select {
+		case event, ok := <-open.ResultChan():
+			if !ok || event.Type != watch.Added {
+				t.Fatalf("watch %d: %v %v", i, ok, event.Type)
+			}
+		case <-ctx.Done():
+			t.Fatalf("watch %d saw nothing", i)
+		}
+	}
+
+	// An informer goes on when the proxy ends its watches.
+	previous := watchLimit
+	watchLimit = time.Second
+	t.Cleanup(func() { watchLimit = previous })
+	factory := informers.NewSharedInformerFactoryWithOptions(clients, 0, informers.WithNamespace("default"))
+	added := make(chan string, 1000)
+	if _, err := factory.Core().V1().ConfigMaps().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) { added <- obj.(*corev1.ConfigMap).Name },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	defer factory.Shutdown()
+	defer close(stop)
+	factory.Start(stop)
+	factory.WaitForCacheSync(stop)
+	time.Sleep(3 * watchLimit)
+	createIfMissing(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "seen-later", Namespace: "default"}})
+	for {
+		select {
+		case name := <-added:
+			if name == "seen-later" {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("the informer saw nothing after its first watch")
+		}
+	}
 }

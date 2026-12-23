@@ -230,3 +230,13 @@ func TestWebSocketUpgradeIsDetected(t *testing.T) {
 		t.Error("request without the upgrade token counts as an upgrade")
 	}
 }
+
+func TestASignInTokenWithManyGroupsIsABearer(t *testing.T) {
+	groups := strings.Repeat("YmVkcm9jazp0ZWFt", 2000)
+	if !ValidBearer("header." + groups + ".signature") {
+		t.Fatalf("a token of %d bytes is refused", len(groups))
+	}
+	if ValidBearer("header." + strings.Repeat("a", 64<<10) + ".signature") {
+		t.Fatal("a token of more than 64 KiB is accepted")
+	}
+}
