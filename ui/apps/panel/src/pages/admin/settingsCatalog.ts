@@ -12,7 +12,7 @@ export interface SettingMeta {
 }
 
 const booleanKeys = new Set(["kata.enabled", "loki.enabled", "authn.require-second-factor", "virt.emulation"]);
-const multilineKeys = new Set(["platform.additional-ca", "backup.archive-recipients"]);
+const multilineKeys = new Set(["platform.additional-ca", "audit.export-ca", "backup.archive-recipients"]);
 const enums: Record<string, string[]> = {
   "platform.tls-mode": ["SelfSigned", "LetsEncrypt", "Custom"],
   "letsencrypt.solver": ["http01", "dns01"],

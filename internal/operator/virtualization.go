@@ -85,7 +85,8 @@ func kubeVirt(emulation bool, tuning kubeVirtTuning, migration migrationTuning, 
 				"memoryOvercommit":   tuning.MemoryOvercommit,
 			},
 		}, smbios),
-		"workloadUpdateStrategy": map[string]any{"workloadUpdateMethods": []any{"LiveMigrate", "Evict"}},
+		// No Evict: it shuts down every VM that cannot live-migrate.
+		"workloadUpdateStrategy": map[string]any{"workloadUpdateMethods": []any{"LiveMigrate"}},
 	})
 }
 

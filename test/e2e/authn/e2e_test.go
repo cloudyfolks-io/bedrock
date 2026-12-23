@@ -249,6 +249,10 @@ func TestAuthnEndToEnd(t *testing.T) {
 	t.Run("an unreachable LDAP cuts nobody and a deleted LDAP user loses everything", func(t *testing.T) {
 		testLDAPLeaver(t, e)
 	})
+
+	t.Run("the audit log is exported without a restart of the API server", func(t *testing.T) {
+		testAuditExport(t, e)
+	})
 }
 
 func requireAdmin(t *testing.T, admin adminLogin) {

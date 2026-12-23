@@ -51,6 +51,7 @@ var BedrockClusterStatePaths = []string{
 	hostpaths.Rel(hostpaths.ImageLinksRecord),
 	hostpaths.Rel(hostpaths.DepotDir),
 	hostpaths.Rel(hostpaths.HostRuntimeRecord),
+	hostpaths.Rel(hostpaths.AuditForwardDir),
 }
 
 // PresentPaths returns the paths of the list that exist under the root.

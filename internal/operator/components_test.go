@@ -361,26 +361,41 @@ func TestWaitForAddon(t *testing.T) {
 	}
 }
 
-func TestWaitForLaunchers(t *testing.T) {
-	c, _ := StartTestEnv(t)
-	ctx := context.Background()
-	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}); err != nil {
-		t.Fatal(err)
-	}
-	launcher := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "virt-launcher-db-abcde", Namespace: "tenant-a", Labels: map[string]string{outdatedLauncherLabel: ""}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "compute", Image: "quay.io/kubevirt/virt-launcher:v1.8.0"}}}}
-	if err := c.Create(ctx, &launcher); err != nil {
-		t.Fatal(err)
-	}
-	short, cancel := context.WithTimeout(ctx, time.Second)
+// A VM that cannot live-migrate keeps its old launcher until it is restarted,
+// so a release must not wait for the launchers.
+func TestKubeVirtRolloutFinishesWithAnOutdatedLauncher(t *testing.T) {
+	c, _ := startTestEnvWithCRDs(t, "../../manifests/50-kubevirt")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := waitForLaunchers(short, c, 50*time.Millisecond); err == nil || !strings.HasPrefix(err.Error(), "outdated virt-launcher pods: tenant-a/virt-launcher-db-abcde: ") {
-		t.Fatalf("error %v", err)
+	for _, name := range []string{kubevirtNamespace, "outdated-launcher"} {
+		if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := c.Delete(ctx, &launcher); err != nil {
+	createPod(t, ctx, c, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "virt-launcher-db-abcde", Namespace: "outdated-launcher", Labels: map[string]string{"kubevirt.io/outdatedLauncherImage": ""}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "compute", Image: "quay.io/kubevirt/virt-launcher:v1.8.0"}}}})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.0.9"})
+	go deployVirtualization(ctx, c)
+
+	env := rolloutEnv{Client: c, PollInterval: 50 * time.Millisecond}
+	if err := componentHook(env, getCluster(t, ctx, c))(ctx, release.Group{Name: "kubevirt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForLaunchers(ctx, c, 50*time.Millisecond); err != nil {
-		t.Fatal(err)
+}
+
+// deployVirtualization stands in for virt-operator and cdi-operator.
+func deployVirtualization(ctx context.Context, c client.Client) {
+	for ctx.Err() == nil {
+		for gvk, key := range map[schema.GroupVersionKind]client.ObjectKey{kubeVirtGVK: {Namespace: kubevirtNamespace, Name: "kubevirt"}, cdiGVK: {Name: "cdi"}} {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(gvk)
+			if c.Get(ctx, key, obj) != nil {
+				continue
+			}
+			if unstructured.SetNestedField(obj.Object, "Deployed", "status", "phase") == nil && c.Status().Update(ctx, obj) != nil {
+				_ = c.Update(ctx, obj)
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

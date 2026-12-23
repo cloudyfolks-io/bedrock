@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -23,12 +22,11 @@ import (
 )
 
 const (
-	fabricNamespace       = "kube-system"
-	ovsDaemonSet          = "ovs-ovn"
-	ovsPodLabel           = "app.kubernetes.io/name"
-	ovsPodLabelValue      = "kube-ovn-ovs"
-	revisionHashLabel     = "controller-revision-hash"
-	outdatedLauncherLabel = "kubevirt.io/outdatedLauncherImage"
+	fabricNamespace   = "kube-system"
+	ovsDaemonSet      = "ovs-ovn"
+	ovsPodLabel       = "app.kubernetes.io/name"
+	ovsPodLabelValue  = "kube-ovn-ovs"
+	revisionHashLabel = "controller-revision-hash"
 
 	ovsDelete = "delete"
 	ovsWait   = "wait"
@@ -94,10 +92,7 @@ func componentHook(env rolloutEnv, cluster platformv1.Cluster) func(context.Cont
 		case "rook-csi":
 			return waitForAddon(ctx, env, cluster, storageAddon)
 		case "kubevirt":
-			if err := waitForAddon(ctx, env, cluster, virtualizationAddon); err != nil {
-				return err
-			}
-			return waitForLaunchers(ctx, env.Client, env.PollInterval)
+			return waitForAddon(ctx, env, cluster, virtualizationAddon)
 		case "traefik":
 			return waitForAddon(ctx, env, cluster, platformAddon)
 		}
@@ -347,18 +342,4 @@ func waitForAddon(ctx context.Context, env rolloutEnv, cluster platformv1.Cluste
 		return fmt.Errorf("%s addon: %w", addon.Name, err)
 	}
 	return nil
-}
-
-func waitForLaunchers(ctx context.Context, c client.Client, interval time.Duration) error {
-	return waitUntil(ctx, interval, func(ctx context.Context) (bool, string, error) {
-		var pods corev1.PodList
-		if err := c.List(ctx, &pods, client.HasLabels{outdatedLauncherLabel}); err != nil {
-			return false, err.Error(), nil
-		}
-		names := make([]string, 0, len(pods.Items))
-		for _, pod := range pods.Items {
-			names = append(names, pod.Namespace+"/"+pod.Name)
-		}
-		return len(names) == 0, "outdated virt-launcher pods: " + strings.Join(names, ", "), nil
-	})
 }
