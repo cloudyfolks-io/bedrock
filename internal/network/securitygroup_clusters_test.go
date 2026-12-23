@@ -25,7 +25,7 @@ func TestSecurityGroupDeletionWaitsForKubernetesClusters(t *testing.T) {
 	cluster := &computev1.KubernetesCluster{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "prod"},
 		Spec: computev1.KubernetesClusterSpec{
-			Version:      "v1.36.3+k0s.1",
+			Version:      "v1.36.8+k0s.0",
 			ControlPlane: computev1.KubernetesControlPlane{SecurityGroups: []string{"control"}},
 			Workers: []computev1.KubernetesWorker{{
 				Name: "a", Image: commonv1.ImageRef{Name: "ubuntu"}, SecurityGroups: []string{"workers"},

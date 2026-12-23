@@ -1,10 +1,12 @@
 package audit
 
+import "github.com/cloudyfolks-io/bedrock/internal/hostpaths"
+
 const (
-	Dir           = "/etc/bedrock/audit"
+	Dir           = hostpaths.AuditDir
 	PolicyFile    = "policy.yaml"
 	ConfigMapName = "bedrock-audit-policy"
-	LogDir        = "/var/log/bedrock/audit"
+	LogDir        = hostpaths.AuditLogDir
 	LogFile       = "audit.log"
 )
 

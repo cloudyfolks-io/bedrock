@@ -37,42 +37,27 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
-func TestContainerdAppArmorProfileIsUpstreamPlusStackedPeers(t *testing.T) {
-	root := appArmorHost(t)
-	got, err := ContainerdAppArmorProfile(root)
+func TestContainerdAppArmorProfileIsTheOneOfTheShippedContainerd(t *testing.T) {
+	got, err := ContainerdAppArmorProfile(appArmorHost(t))
 	if err != nil {
 		t.Fatal(err)
-	}
-	base, err := renderAppArmor(containerdAppArmorTemplate, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{stackedSignal, stackedPtrace} {
-		if strings.Count(got, want) != 1 {
-			t.Fatalf("profile lacks %q:\n%s", want, got)
-		}
-	}
-	added := strings.TrimPrefix(got, strings.TrimSuffix(base, "}\n"))
-	if added == got || !strings.HasSuffix(added, stackedSignal+stackedPtrace+"}\n") {
-		t.Fatalf("profile is not containerd's template plus the stacked rules:\n%s", got)
-	}
-	for _, line := range strings.Split(strings.TrimSuffix(added, "}\n"), "\n") {
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") && !strings.Contains(line, "peer=cri-containerd.apparmor.d//&unconfined,") {
-			t.Fatalf("unexpected extra rule %q", line)
-		}
 	}
 	for _, want := range []string{
 		"abi <abi/3.0>,\n",
 		"#include <tunables/global>\n",
 		"profile cri-containerd.apparmor.d flags=(attach_disconnected,mediate_deleted) {\n",
 		"  #include <abstractions/base>\n",
+		"  deny network alg,\n",
+		"  deny network vsock,\n",
 		"  signal (receive) peer=unconfined,\n  # runc may",
 		"  signal (send,receive) peer=cri-containerd.apparmor.d,\n",
+		stackedSignal,
 		"  ptrace (trace,tracedby,read,readby) peer=cri-containerd.apparmor.d,\n",
+		stackedPtrace,
 		"  deny mount,\n",
 	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("profile lacks %q:\n%s", want, got)
+		if strings.Count(got, want) != 1 {
+			t.Fatalf("profile needs %q once:\n%s", want, got)
 		}
 	}
 }

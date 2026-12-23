@@ -25,14 +25,18 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/backup/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/seal"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/target"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
+var (
+	shipStateFile = hostpaths.Rel(hostpaths.EtcdShipState)
+	shipMetricDir = hostpaths.Rel(hostpaths.TextfileDir)
+)
+
 const (
-	shipStateFile = "var/lib/bedrock/etcd-ship.json"
-	shipMetricDir = "var/lib/node_exporter/textfile_collector"
-	shipMetric    = "bedrock_backup.prom"
-	shipKeyDir    = "etcd"
+	shipMetric = "bedrock_backup.prom"
+	shipKeyDir = "etcd"
 
 	targetKey      = "backup.target"
 	credentialsKey = "backup.credentials-secret"

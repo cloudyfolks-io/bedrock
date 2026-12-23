@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 )
 
@@ -36,7 +37,7 @@ func programOr(program string) string {
 
 func kubeconfigFlag(flags *flag.FlagSet, program string, target *string) {
 	if programOr(program) == hostProgram {
-		flags.StringVar(target, "kubeconfig", "/var/lib/k0s/pki/admin.conf", "admin kubeconfig of this controller")
+		flags.StringVar(target, "kubeconfig", hostpaths.AdminKubeconfig(hostpaths.K0sDataDir), "admin kubeconfig of this controller")
 		return
 	}
 	flags.StringVar(target, "kubeconfig", "", "kubeconfig file, as in kubectl")

@@ -1,4 +1,4 @@
-k0sVersion: v1.36.3+k0s.1
+k0sVersion: v1.36.8+k0s.0
 supportedOS:
   - ubuntu-26.04
   - ubuntu-24.04
@@ -165,7 +165,7 @@ components:
     dirs: [manifests/addons/clusters]
     crdsToGroup: crds
     extraImages:
-      - quay.io/k0sproject/k0s:v1.36.3-k0s.1
+      - quay.io/k0sproject/k0s:v1.36.8-k0s.0
       # The etcd of a highly available KubernetesCluster (internal/clusters.EtcdImage).
       - quay.io/k0sproject/etcd:v3.7.1
   # The optional Build product. It has no manifests of its own: the component

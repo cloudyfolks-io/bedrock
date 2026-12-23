@@ -57,6 +57,7 @@ func TestProxyBaseRoleGrantsExactlyTheNeededRules(t *testing.T) {
 	want := []string{
 		"platform.cloudyfolks.io|settings|get|platform.host",
 		"iam.cloudyfolks.io|projects|list|",
+		"authorization.k8s.io|subjectaccessreviews|create|",
 	}
 	want = append(want, ruleKeys(compute.ProxyRules())...)
 	want = append(want, ruleKeys(container.ProxyRules())...)

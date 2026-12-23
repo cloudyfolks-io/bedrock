@@ -15,6 +15,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
@@ -22,7 +24,7 @@ const (
 	KubectlKoBundlePath = "fabric/kubectl-ko"
 	// KubectlKoBinary is where Bedrock installs the kubectl plugin of
 	// Fabric on every host: kubectl ko nb|sb status|stale|backup ...
-	KubectlKoBinary = "/usr/local/bin/kubectl-ko"
+	KubectlKoBinary = hostpaths.KubectlKoBinary
 	// kubectlKoImagePath is the script in the Fabric image
 	// (dist/images/Dockerfile: COPY kubectl-ko /fabric/).
 	kubectlKoImagePath = "fabric/kubectl-ko"

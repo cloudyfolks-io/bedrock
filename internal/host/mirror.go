@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
-const containerdDropInDir = "etc/k0s/containerd.d"
+var containerdDropInDir = hostpaths.Rel(hostpaths.ContainerdDropInDir)
 
 // RegistryMarker is the file Bedrock puts in every certs.d/<registry>
 // directory it writes. Bedrock rewrites and removes only directories that
@@ -46,7 +48,7 @@ func MirrorFilesFor(mirrors []Mirror) map[string]string {
 	if len(mirrors) == 0 {
 		return map[string]string{}
 	}
-	files := map[string]string{"cri-registry.toml": "[plugins.\"io.containerd.cri.v1.images\".registry]\nconfig_path = \"/etc/k0s/containerd.d/certs.d\"\n"}
+	files := map[string]string{"cri-registry.toml": "[plugins.\"io.containerd.cri.v1.images\".registry]\nconfig_path = \"" + hostpaths.ContainerdDropInDir + "/certs.d\"\n"}
 	for _, mirror := range mirrors {
 		files["certs.d/"+mirror.Registry+"/hosts.toml"] = hostsTOML(mirror.Endpoint)
 	}

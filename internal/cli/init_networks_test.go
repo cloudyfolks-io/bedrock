@@ -118,7 +118,7 @@ func TestRunInitRefusesOtherNetworksOfAStoppedK0sBeforeItChangesTheHost(t *testi
 	if err := writeK0sConfig(filepath.Join(root, "etc", "k0s", "k0s.yaml"), initNetworksConfig(), "", nil); err != nil {
 		t.Fatal(err)
 	}
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, Executable: fakeExecutable(t)}
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir, "--timeout", "30s"}, deps, &out, &errOut)

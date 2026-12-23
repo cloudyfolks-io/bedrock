@@ -2,17 +2,19 @@ package k0s
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 const (
-	DefaultKubeletRootDir = "/var/lib/kubelet"
-	DefaultBinary         = "/usr/local/bin/k0s"
+	DefaultKubeletRootDir = hostpaths.KubeletRootDir
+	DefaultBinary         = hostpaths.K0sBinary
 )
 
 type InstallOptions struct {
@@ -100,9 +102,34 @@ func (c Client) Start(ctx context.Context) error {
 	return err
 }
 
+// Status is the answer of the k0s that runs on this host.
+type Status struct {
+	Role    string
+	K0sVars struct{ DataDir string }
+}
+
+// Running reports whether any k0s runs on this host. k0s status asks the one
+// status socket of the host and takes no data directory, so the answer can be
+// from a k0s with another data directory than c.DataDir.
 func (c Client) Running(ctx context.Context) bool {
-	_, err := c.Exec.Run(ctx, c.Binary, "status", "--data-dir", c.DataDir)
+	_, err := c.statusJSON(ctx)
 	return err == nil
+}
+
+func (c Client) Status(ctx context.Context) (Status, error) {
+	var status Status
+	out, err := c.statusJSON(ctx)
+	if err != nil {
+		return status, err
+	}
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		return status, fmt.Errorf("k0s status: %w", err)
+	}
+	return status, nil
+}
+
+func (c Client) statusJSON(ctx context.Context) (string, error) {
+	return c.Exec.Run(ctx, c.Binary, "status", "-o", "json")
 }
 
 func (c Client) Stop(ctx context.Context) error {

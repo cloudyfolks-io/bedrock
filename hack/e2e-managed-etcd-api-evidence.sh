@@ -96,11 +96,11 @@ cluster=etcd-source
 service=etcd-endpoint
 controller_set=kmc-etcd-source
 controller_pod=kmc-etcd-source-0
-controller_image=quay.io/k0sproject/k0s:v1.36.3-k0s.1
+controller_image=quay.io/k0sproject/k0s:v1.36.8-k0s.0
 marker=bedrock-etcd-continuity
 endpoint=$(jq -er --arg guest "$guest_uid" --arg ns "$namespace" --arg cluster "$cluster" --arg service "$service" \
   --arg set "$controller_set" --arg pod "$controller_pod" --arg marker "$marker" --arg uid "$uid_pattern" '
-  select(.version==1 and .guest_uid==$guest and .namespace==$ns and .cluster==$cluster and .k0s_version=="v1.36.3+k0s.1" and
+  select(.version==1 and .guest_uid==$guest and .namespace==$ns and .cluster==$cluster and .k0s_version=="v1.36.8+k0s.0" and
     .api_service.name==$service and .api_endpoint==("https://" + .api_service.address + ":6443") and
     .konnectivity_endpoint==(.api_service.address + ":8132") and .marker.name==$marker and
     (.marker.revision | test("^[1-9][0-9]*$")) and

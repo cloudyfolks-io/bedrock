@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 type AdoptMonitor struct {
@@ -26,7 +28,7 @@ type AdoptFacts struct {
 }
 
 func GatherAdopt(ctx context.Context, e Exec, root string, monitors []AdoptMonitor) (AdoptFacts, error) {
-	rook := filepath.Join(root, "var", "lib", "rook")
+	rook := filepath.Join(root, hostpaths.RookDataDir)
 	stores := make(map[string]bool, len(monitors))
 	held := make(map[string]bool, len(monitors))
 	for _, monitor := range monitors {
@@ -45,7 +47,7 @@ func GatherAdopt(ctx context.Context, e Exec, root string, monitors []AdoptMonit
 	if err != nil {
 		return AdoptFacts{}, err
 	}
-	return AdoptFacts{MonStores: stores, MonAddresses: held, ConfigFSID: fsid, ListeningPorts: listeningPorts(out), BedrockInstalled: exists(agentUnitPath(root))}, nil
+	return AdoptFacts{MonStores: stores, MonAddresses: held, ConfigFSID: fsid, ListeningPorts: listeningPorts(out), BedrockInstalled: exists(agentUnitPath(root)) || exists(filepath.Join(root, ClusterIdentityFile))}, nil
 }
 
 func configFSID(path string) (string, error) {

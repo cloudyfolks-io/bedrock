@@ -1,0 +1,88 @@
+# The proxy may make and remove one kind of Pod: the relay of a port forward,
+# in a project namespace. The audit annotations put the user, the virtual
+# machine and the port into the audit event of the API server.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-port-forward-relay
+  labels:
+    bedrock.cloudyfolks.io/component: proxy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: from-the-proxy
+      expression: request.userInfo.username == 'system:serviceaccount:bedrock-system:bedrock-proxy'
+  variables:
+    - name: created
+      expression: "request.operation == 'CREATE'"
+    - name: pod
+      expression: "request.operation == 'CREATE' ? object : oldObject"
+    - name: annotations
+      expression: "has(variables.pod.metadata.annotations) ? variables.pod.metadata.annotations : {}"
+    - name: labels
+      expression: "has(variables.pod.metadata.labels) ? variables.pod.metadata.labels : {}"
+    - name: spec
+      expression: "variables.pod.spec"
+  validations:
+    - expression: "'bedrock.cloudyfolks.io/component' in variables.labels && variables.labels['bedrock.cloudyfolks.io/component'] == 'port-forward'"
+      message: the proxy may make and delete only the relay pods of port forwards
+    - expression: "!variables.created || (has(namespaceObject.metadata.labels) && 'bedrock.cloudyfolks.io/tenant' in namespaceObject.metadata.labels)"
+      message: a relay pod belongs in a project namespace
+    - expression: >-
+        !variables.created || (size(variables.spec.containers) == 1
+        && has(variables.spec.containers[0].command) && variables.spec.containers[0].command == ['/bedrock', 'relay', 'wait']
+        && !has(variables.spec.containers[0].args) && !has(variables.spec.containers[0].lifecycle)
+        && !has(variables.spec.initContainers) && !has(variables.spec.ephemeralContainers))
+      message: a relay pod runs the relay and nothing else
+    - expression: >-
+        !variables.created || (!has(variables.spec.volumes) && !has(variables.spec.containers[0].envFrom)
+        && (!has(variables.spec.containers[0].env) || variables.spec.containers[0].env.all(e, !has(e.valueFrom)))
+        && has(variables.spec.automountServiceAccountToken) && variables.spec.automountServiceAccountToken == false
+        && (!has(variables.spec.serviceAccountName) || variables.spec.serviceAccountName == 'default'))
+      message: a relay pod reads no volume, Secret or token
+    - expression: >-
+        !variables.created || (!has(variables.spec.nodeName)
+        && !(has(variables.spec.hostNetwork) && variables.spec.hostNetwork)
+        && !(has(variables.spec.hostPID) && variables.spec.hostPID)
+        && !(has(variables.spec.hostIPC) && variables.spec.hostIPC)
+        && has(variables.spec.securityContext) && has(variables.spec.securityContext.runAsNonRoot) && variables.spec.securityContext.runAsNonRoot
+        && has(variables.spec.containers[0].securityContext)
+        && has(variables.spec.containers[0].securityContext.allowPrivilegeEscalation)
+        && !variables.spec.containers[0].securityContext.allowPrivilegeEscalation
+        && !has(variables.spec.containers[0].securityContext.privileged)
+        && !has(variables.spec.containers[0].securityContext.runAsNonRoot)
+        && !(has(variables.spec.containers[0].securityContext.capabilities) && has(variables.spec.containers[0].securityContext.capabilities.add)))
+      message: a relay pod has no privilege and no access to its host
+    - expression: "!variables.created || (has(variables.spec.activeDeadlineSeconds) && variables.spec.activeDeadlineSeconds <= 43200)"
+      message: a relay pod ends within 12 hours
+    - expression: >-
+        !variables.created || ('v1.multus-cni.io/default-network' in variables.annotations
+        && variables.annotations['v1.multus-cni.io/default-network'].startsWith(request.namespace + '/')
+        && variables.annotations.all(k,
+        (!k.startsWith('v1.multus-cni.io/') || k == 'v1.multus-cni.io/default-network')
+        && !k.startsWith('k8s.v1.cni.cncf.io/') && !k.startsWith('ovn.kubernetes.io/')
+        && (!k.contains('fabric.cloudyfolks.io/') || k.contains('.' + request.namespace + '.fabric.cloudyfolks.io/'))))
+      message: a relay pod has one interface, on a Subnet of its namespace
+  auditAnnotations:
+    - key: user
+      valueExpression: "'bedrock.cloudyfolks.io/user' in variables.annotations ? string(variables.annotations['bedrock.cloudyfolks.io/user']) : ''"
+    - key: virtual-machine
+      valueExpression: "'bedrock.cloudyfolks.io/virtual-machine' in variables.annotations ? request.namespace + '/' + string(variables.annotations['bedrock.cloudyfolks.io/virtual-machine']) : ''"
+    - key: port
+      valueExpression: "'bedrock.cloudyfolks.io/port' in variables.annotations ? string(variables.annotations['bedrock.cloudyfolks.io/port']) : ''"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-port-forward-relay
+  labels:
+    bedrock.cloudyfolks.io/component: proxy
+spec:
+  policyName: bedrock-port-forward-relay
+  validationActions: [Deny]

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -21,13 +22,15 @@ const usage = `usage: kubectl bedrock <command> [args]
   login --server https://sso.<host> --write-kubeconfig   sign in and set up kubectl
   console <vm> [-n namespace]                            serial console of a VM
   vnc <vm> [-n namespace] [--open]                       screen of a VM on a local port
+  ssh [user@]<vm> [-n namespace] [-p port] [-i key]      SSH to a VM, with or without a public address
+  port-forward <vm> [local:]remote [-n namespace]        TCP port of a VM on a local port
   node maintenance|fence|unfence|remove ...              host operations, for admins
   version
 -n/--namespace, --context and --kubeconfig work as in kubectl.`
 
 // Run runs kubectl bedrock <args>.
 func Run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) int {
-	conn, args, err := connectionFlags(args)
+	conn, args, tail, err := commandLine(args)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -36,7 +39,11 @@ func Run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.W
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
-	switch args[0] {
+	command := args[0]
+	if command != "ssh" {
+		args = append(args, tail...)
+	}
+	switch command {
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, usage)
 		return 0
@@ -49,6 +56,10 @@ func Run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.W
 		return console(ctx, defaultVMDeps(conn, stdin), args[1:], stdout, stderr)
 	case "vnc":
 		return vnc(ctx, defaultVMDeps(conn, stdin), args[1:], stdout, stderr)
+	case "ssh":
+		return sshCommand(ctx, defaultVMDeps(conn, stdin), args[1:], tail, stdout, stderr)
+	case "port-forward":
+		return portForward(ctx, defaultVMDeps(conn, stdin), args[1:], stdout, stderr)
 	case "node":
 		return nodeCommand(conn, stdin).Run(ctx, args[1:], stdout, stderr)
 	}
@@ -83,6 +94,17 @@ func (c Connection) hintFlags() string {
 		flags += " --kubeconfig " + shellWord(c.Kubeconfig)
 	}
 	return flags
+}
+
+// commandLine splits args at the first "--": what follows stays as it is, and
+// for ssh it is for ssh.
+func commandLine(args []string) (Connection, []string, []string, error) {
+	var tail []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, tail = args[:i], args[i+1:]
+	}
+	conn, args, err := connectionFlags(args)
+	return conn, args, tail, err
 }
 
 // connectionFlags takes the flags of Connection out of args, wherever they

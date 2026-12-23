@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
@@ -174,11 +175,11 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	}
 	step(stdout, "stopping the bedrock agent")
 	agentCtx, cancel := context.WithTimeout(ctx, o.deviceTimeout)
-	if _, err := deps.Exec.Run(agentCtx, "systemctl", "disable", "--now", "bedrock-agent.service"); err != nil {
+	if _, err := deps.Exec.Run(agentCtx, "systemctl", "disable", "--now", hostpaths.AgentUnit); err != nil {
 		fmt.Fprintf(stderr, "    %v\n", err)
 	}
 	cancel()
-	step(stdout, "removing bedrock-vip.service and bedrock-agent.service")
+	step(stdout, "removing "+hostpaths.VIPUnit+" and "+hostpaths.AgentUnit)
 	unitsCtx, cancel := context.WithTimeout(ctx, o.deviceTimeout)
 	if err := host.RemoveHostUnits(unitsCtx, deps.Exec, deps.Root); err != nil {
 		fmt.Fprintf(stderr, "    %v\n", err)
@@ -208,7 +209,7 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	// under its data directory and keeps /var/lib/kubelet, with the kubelet
 	// serving certificate of the old cluster CA: on a new cluster the API
 	// server then refuses that kubelet for logs, exec and metrics.
-	resetArgs := []string{"reset"}
+	resetArgs := []string{"reset", "--data-dir", hostpaths.K0sDataDir}
 	if o.kubeletDir != "" {
 		resetArgs = append(resetArgs, "--kubelet-root-dir", o.kubeletDir)
 	}
@@ -250,12 +251,12 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	step(stdout, "removing the Ceph monitor stores and Rook files in /var/lib/rook")
+	step(stdout, "removing the Ceph monitor stores and Rook files in "+hostpaths.RookDataDir)
 	if _, err := host.RemoveRookState(deps.Root); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	step(stdout, "removing the image archive in /var/lib/bedrock/images")
+	step(stdout, "removing the image archive in "+hostpaths.ImageArchiveDir)
 	if _, err := host.RemoveImageArchive(deps.Root); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -275,14 +276,11 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	return 0
 }
 
-// k0sUnits are the systemd units of k0s install controller and worker.
-var k0sUnits = []string{"k0scontroller.service", "k0sworker.service"}
-
 // disableK0sUnits disables the k0s units that exist, so a reboot before k0s
 // reset ends does not start the old cluster.
 func disableK0sUnits(ctx context.Context, deps ResetDeps, timeout time.Duration, stderr io.Writer) {
-	for _, unit := range k0sUnits {
-		if _, err := os.Stat(filepath.Join(deps.Root, "etc", "systemd", "system", unit)); err != nil {
+	for _, unit := range hostpaths.K0sUnits() {
+		if _, err := os.Stat(filepath.Join(deps.Root, hostpaths.SystemdUnitDir, unit)); err != nil {
 			continue
 		}
 		unitCtx, cancel := context.WithTimeout(ctx, timeout)

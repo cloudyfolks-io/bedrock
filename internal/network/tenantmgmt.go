@@ -12,6 +12,7 @@ import (
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -28,7 +29,7 @@ const (
 	tenantManagementMTU = 1500
 
 	vpcAttachmentProvider = "vpc.kube-system.fabric"
-	vpcAttachmentSocket   = "/run/openvswitch/fabric-daemon.sock"
+	vpcAttachmentSocket   = hostpaths.FabricDaemonSocket
 
 	aclFromLport       = "from-lport"
 	aclToLport         = "to-lport"

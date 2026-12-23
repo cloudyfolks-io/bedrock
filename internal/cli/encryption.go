@@ -19,6 +19,7 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
@@ -51,7 +52,7 @@ func readEncryptionFacts(root, k0sConfigPath, dataDir string, running bool) (enc
 	case !errors.Is(err, fs.ErrNotExist):
 		return facts, fmt.Errorf("%s: %w", encryption.File, err)
 	}
-	hasEtcd, err := dirExists(filepath.Join(dataDir, "etcd"))
+	hasEtcd, err := dirExists(hostpaths.EtcdDataDir(dataDir))
 	if err != nil {
 		return facts, err
 	}

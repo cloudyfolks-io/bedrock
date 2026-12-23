@@ -221,7 +221,8 @@ The flag accepts 576 to 9000 only.
 Only the platform may add, change or remove network selection annotations on a pod.
 The annotations are all keys with the prefix `k8s.v1.cni.cncf.io/`, `v1.multus-cni.io/` or `ovn.kubernetes.io/`, and all keys with the text `cloudyfolks.io/`.
 The admission policy `bedrock-network-attachments` refuses every other identity in a project namespace.
-The allowed identities are the service accounts `kubevirt-controller` (namespace `kubevirt`), `ovn`, `fabric-cni`, `multus`, `replicaset-controller`, `statefulset-controller` and `job-controller` (namespace `kube-system`) and `bedrock-operator` (namespace `bedrock-system`).
+The allowed identities are the service accounts `kubevirt-controller` (namespace `kubevirt`), `ovn`, `fabric-cni`, `multus`, `replicaset-controller`, `statefulset-controller` and `job-controller` (namespace `kube-system`) and `bedrock-operator` and `bedrock-proxy` (namespace `bedrock-system`).
+The proxy makes only the relay pods of port forwards (`docs/compute.md`).
 The controllers of Kubernetes create the pods of a workload.
 They copy the annotations from the pod template of the workload.
 
@@ -457,7 +458,7 @@ The S1-C round on the simulated fabric ran 10, 7 and 1 seconds and saw etcd stal
 A node that stops loses its addresses to another node after the lease time, plus up to one retry period and the gratuitous ARP: about 19 to 20 seconds (11 to 12 seconds with 10, 7 and 1).
 The DaemonSet sets these values itself, so they win over the ConfigMap `kube-vip` of an older release.
 
-In-cluster clients do not use the API VIP. The `kubernetes` Service in `default` lists the management address of each controller (port 6443): Bedrock disables the k0s component `endpoint-reconciler`, which would write the VIP there, so each kube-apiserver adds its own `--advertise-address` and removes it when it stops (the kube-apiserver lease reconciler). Pods, operators and Velero keep the API while the VIP moves. A controller that stops stays in the list until its lease ends (about 15 seconds), and a client that picks it retries on another one. Upgrades add the component to `--disable-components` of `k0scontroller.service` on each controller at its K0sUpdate or K0sReconfigure step.
+In-cluster clients do not use the API VIP. The `kubernetes` Service in `default` lists the management address of each controller (port 6443): Bedrock disables the k0s component `endpoint-reconciler`, which would write the VIP there, so each kube-apiserver adds its own `--advertise-address` and removes it when it stops (the kube-apiserver lease reconciler). Pods, operators and Velero keep the API while the VIP moves. A controller that stops stays in the list until its lease ends (about 15 seconds), and a client that picks it retries on another one. `bedrock init` and `bedrock join` write this flag on a controller. An upgrade does not change the flags of `k0scontroller.service`.
 In the S1-C round, the API VIP was unreachable for 20 seconds while the `kubernetes` Service (10.201.0.1) answered every request.
 
 ## Shared egress

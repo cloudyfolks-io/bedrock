@@ -38,6 +38,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 	"github.com/cloudyfolks-io/bedrock/internal/preflight"
@@ -52,8 +53,9 @@ const (
 	monitoringStackGroup = "kube-prometheus-stack"
 )
 
+var authnBootstrapDir = hostpaths.Rel(hostpaths.AuthnBootstrapDir)
+
 const (
-	authnBootstrapDir       = "var/lib/bedrock/authn"
 	bootstrapCACert         = "ca.crt"
 	bootstrapCAKey          = "ca.key"
 	bootstrapBearer         = "webhook-token"
@@ -104,11 +106,11 @@ func parseInitFlags(args []string, stderr io.Writer) (initOptions, error) {
 	flags.StringVar(&o.releaseDir, "release-dir", "", "release directory, default is extracted from the image")
 	flags.StringVar(&o.image, "image", "ghcr.io/cloudyfolks-io/bedrock:"+Version, "bedrock image")
 	flags.StringVar(&o.imagesDir, "images-dir", "", "directory of image tarballs to preload")
-	flags.StringVar(&o.dataDir, "data-dir", "/var/lib/k0s", "k0s data directory")
+	flags.StringVar(&o.dataDir, "data-dir", hostpaths.K0sDataDir, "k0s data directory")
 	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
 	flags.StringVar(&o.k0sBaseURL, "k0s-base-url", release.DefaultK0sBaseURL, "k0s download base url")
 	flags.StringVar(&o.bundle, "bundle", "", "install from this bundle archive")
-	flags.StringVar(&o.workDir, "work-dir", "/var/lib/bedrock", "directory for extracted bundles")
+	flags.StringVar(&o.workDir, "work-dir", hostpaths.StateDir, "directory for extracted bundles")
 	flags.DurationVar(&o.timeout, "timeout", 30*time.Minute, "overall timeout")
 	flags.Var(&o.kubelet, "kubelet-setting", "kubelet setting as key=value, repeatable")
 	if err := flags.Parse(args); err != nil {
@@ -221,12 +223,15 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	bootstrapDir := filepath.Join(deps.Root, authnBootstrapDir)
 	running := k0sClient.Running(ctx)
 	if running {
+		if err := checkRunningK0s(ctx, k0sClient, deps.Root, k0sController, ""); err != nil {
+			return fail(stderr, err)
+		}
 		if err := checkRunningInit(ctx, k0sClient, deps.NewClient, o.dataDir, bootstrapDir, bundle.Spec.Version, config.NetworksOf(cfg)); err != nil {
 			return fail(stderr, err)
 		}
 	}
 
-	configPath := filepath.Join(deps.Root, "etc", "k0s", "k0s.yaml")
+	configPath := filepath.Join(deps.Root, hostpaths.K0sConfigFile)
 	if err := checkK0sNetworks(configPath, o.dataDir, running, config.NetworksOf(cfg)); err != nil {
 		return fail(stderr, err)
 	}
@@ -322,7 +327,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 
 	if o.imagesDir != "" {
 		step(stdout, "preloading images from %s", o.imagesDir)
-		n, err := release.PreloadImages(o.imagesDir, filepath.Join(o.dataDir, "images"))
+		n, err := release.PreloadImages(o.imagesDir, hostpaths.K0sImagesDir(o.dataDir))
 		if err != nil {
 			return fail(stderr, err)
 		}
@@ -373,11 +378,15 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
-	c, err := deps.NewClient(filepath.Join(o.dataDir, "pki", "admin.conf"))
+	c, err := deps.NewClient(hostpaths.AdminKubeconfig(o.dataDir))
 	if err != nil {
 		return fail(stderr, err)
 	}
 	if err := checkInitVersion(ctx, c, bundle.Spec.Version); err != nil {
+		return fail(stderr, err)
+	}
+	installed, err := clusterInstalled(ctx, c)
+	if err != nil {
 		return fail(stderr, err)
 	}
 	recordInitIdentity(deps.Root, o.dataDir, stderr)
@@ -390,9 +399,11 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
-	step(stdout, "configuring kube-vip")
-	if err := applyKubeVIPConfig(ctx, c, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
-		return fail(stderr, err)
+	if !installed {
+		step(stdout, "configuring kube-vip")
+		if err := applyKubeVIPConfig(ctx, c, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
+			return fail(stderr, err)
+		}
 	}
 
 	step(stdout, "authn secrets")
@@ -405,57 +416,17 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 
-	step(stdout, "installing release %s", bundle.Spec.Version)
-	report := func(group release.Group, err error) {
-		if err != nil {
-			fmt.Fprintf(stdout, "group %s failed\n", group.Name)
-			return
-		}
-		fmt.Fprintf(stdout, "group %s ready\n", group.Name)
-	}
-	vars, err := clusterVars(ctx, c, bundle, cfg.Spec.API.VIP)
-	if err != nil {
-		return fail(stderr, err)
-	}
-	vars = release.WithNetworks(release.WithPodMTU(vars, cfg.Spec.Network.PodMTU), config.NetworksOf(cfg))
-	settingValues := config.SettingValues(cfg)
-	if usesOVNTLS {
-		mode, err := initOVNTLSMode(ctx, c, settingValues[initOVNTLSSetting], time.Now())
-		if err != nil {
-			return fail(stderr, err)
-		}
-		settingValues[initOVNTLSSetting] = mode
-	}
-	maps.Copy(vars, release.SettingVars(settingValues, cfg.Spec.API.VIP, config.NetworksOf(cfg)))
-	grafanaHook := grafanaAdminHook(c, rand.Reader)
-	beforeGroup := grafanaHook
-	if o.bundleDir != "" {
-		beforeGroup = func(ctx context.Context, group release.Group) error {
-			images := release.ImagesOf([]release.Group{group})
-			if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, deps.pause(2*time.Second)); err != nil {
-				return err
-			}
-			return grafanaHook(ctx, group)
-		}
-	}
-	if err := release.InstallGroups(ctx, c, bundle, vars, release.Gates{}, deps.pause(2*time.Second), 30*time.Minute, report, beforeGroup, rookIdentityHook(c, adopt, rookSecret)); err != nil {
-		return fail(stderr, err)
-	}
-
-	step(stdout, "creating cluster objects")
-	if settingValues[initOVNTLSSetting] == "true" && cfg.Spec.Network.Fabric.OVNTLS == nil {
-		if err := recordInstalledOVNTLS(ctx, c); err != nil {
-			return fail(stderr, err)
-		}
-	}
-	if err := recordFreshInstallHealthCheck(ctx, c); err != nil {
-		return fail(stderr, err)
-	}
 	nodeName, err := k0sClient.NodeName(ctx)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if err := createObjects(ctx, c, cfg, nodeName, o.kubelet); err != nil {
+	settingValues := config.SettingValues(cfg)
+	if installed {
+		step(stdout, "cluster %s is installed: keeping its release, Settings and objects", bundle.Spec.Version)
+		if err := completeInstalled(ctx, c, cfg, nodeName, rookSecret); err != nil {
+			return fail(stderr, err)
+		}
+	} else if err := installRelease(ctx, c, deps, o, bundle, cfg, nodeName, settingValues, rookSecret, stdout); err != nil {
 		return fail(stderr, err)
 	}
 
@@ -471,11 +442,89 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 	fmt.Fprintf(stdout, "cluster %s ready\n", bundle.Spec.Version)
-	fmt.Fprintf(stdout, "kubeconfig: %s\n", filepath.Join(o.dataDir, "pki", "admin.conf"))
+	fmt.Fprintf(stdout, "kubeconfig: %s\n", hostpaths.AdminKubeconfig(o.dataDir))
 	fmt.Fprintf(stdout, "join nodes with: bedrock token create --roles %s\n", strings.Join(cfg.Spec.Roles, ","))
-	printOperationalWarnings(stdout, settingValues)
+	if !installed {
+		printOperationalWarnings(stdout, settingValues)
+	}
 	removeBundleDir(bundleDir)
 	return 0
+}
+
+// installRelease applies the release of the image and the objects of the
+// config to a cluster that is not installed yet. It records the OVN TLS mode
+// it chooses in settingValues.
+func installRelease(ctx context.Context, c client.Client, deps InitDeps, o initOptions, bundle release.Bundle, cfg platformv1.ClusterConfig, nodeName string, settingValues map[string]string, rookSecret *corev1.Secret, stdout io.Writer) error {
+	usesOVNTLS := release.Uses(bundle, release.VarFabricEnableSSL)
+	step(stdout, "installing release %s", bundle.Spec.Version)
+	report := func(group release.Group, err error) {
+		if err != nil {
+			fmt.Fprintf(stdout, "group %s failed\n", group.Name)
+			return
+		}
+		fmt.Fprintf(stdout, "group %s ready\n", group.Name)
+	}
+	vars, err := clusterVars(ctx, c, bundle, cfg.Spec.API.VIP)
+	if err != nil {
+		return err
+	}
+	vars = release.WithNetworks(release.WithPodMTU(vars, cfg.Spec.Network.PodMTU), config.NetworksOf(cfg))
+	if usesOVNTLS {
+		mode, err := initOVNTLSMode(ctx, c, settingValues[initOVNTLSSetting], time.Now())
+		if err != nil {
+			return err
+		}
+		settingValues[initOVNTLSSetting] = mode
+	}
+	maps.Copy(vars, release.SettingVars(settingValues, cfg.Spec.API.VIP, config.NetworksOf(cfg)))
+	grafanaHook := grafanaAdminHook(c, rand.Reader)
+	beforeGroup := grafanaHook
+	if o.bundleDir != "" {
+		beforeGroup = func(ctx context.Context, group release.Group) error {
+			images := release.ImagesOf([]release.Group{group})
+			if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, deps.pause(2*time.Second)); err != nil {
+				return err
+			}
+			return grafanaHook(ctx, group)
+		}
+	}
+	if err := release.InstallGroups(ctx, c, bundle, vars, release.Gates{}, deps.pause(2*time.Second), 30*time.Minute, report, beforeGroup, rookIdentityHook(c, cfg.Spec.Storage.Adopt, rookSecret)); err != nil {
+		return err
+	}
+
+	step(stdout, "creating cluster objects")
+	if settingValues[initOVNTLSSetting] == "true" && cfg.Spec.Network.Fabric.OVNTLS == nil {
+		if err := recordInstalledOVNTLS(ctx, c); err != nil {
+			return err
+		}
+	}
+	if err := recordFreshInstallHealthCheck(ctx, c); err != nil {
+		return err
+	}
+	return createObjects(ctx, c, cfg, nodeName, o.kubelet)
+}
+
+// completeInstalled is what a second init adds to an installed cluster: only
+// what is missing. The operator and the admin own the rest, so the config file
+// must not replace it.
+func completeInstalled(ctx context.Context, c client.Client, cfg platformv1.ClusterConfig, nodeName string, rookSecret *corev1.Secret) error {
+	if adopt := cfg.Spec.Storage.Adopt; adopt != nil {
+		if err := ensureRookIdentity(ctx, c, *adopt, rookSecret); err != nil {
+			return err
+		}
+	}
+	h := config.ToHost(cfg, nodeName)
+	return client.IgnoreAlreadyExists(c.Create(ctx, &h))
+}
+
+// A cluster that records its version is installed.
+func clusterInstalled(ctx context.Context, c client.Client) (bool, error) {
+	var cluster platformv1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
+	if err := client.IgnoreNotFound(err); err != nil && !meta.IsNoMatchError(err) {
+		return false, err
+	}
+	return cluster.Status.Version != "", nil
 }
 
 func grafanaAdminHook(c client.Client, random io.Reader) func(context.Context, release.Group) error {
@@ -519,7 +568,7 @@ func installAgent(ctx context.Context, deps InitDeps, dataDir string) error {
 	if err := host.InstallBinary(self, filepath.Join(deps.Root, host.DefaultAgentBinary)); err != nil {
 		return err
 	}
-	return host.EnsureAgentUnit(ctx, deps.Exec, deps.Root, host.DefaultAgentBinary, filepath.Join(dataDir, "kubelet.conf"))
+	return host.EnsureAgentUnit(ctx, deps.Exec, deps.Root, host.DefaultAgentBinary, hostpaths.KubeletKubeconfig(dataDir))
 }
 
 func clusterVars(ctx context.Context, c client.Client, bundle release.Bundle, vip string) (map[string]string, error) {
@@ -668,7 +717,7 @@ func writeK0sConfig(path string, cfg platformv1.ClusterConfig, address string, e
 // removes the data directory, so the k0s.yaml of a reset host belongs to no
 // cluster and a new init may choose other networks.
 func checkK0sNetworks(path, dataDir string, running bool, networks config.Networks) error {
-	installed, err := dirExists(filepath.Join(dataDir, "etcd"))
+	installed, err := dirExists(hostpaths.EtcdDataDir(dataDir))
 	if err != nil {
 		return err
 	}
@@ -995,7 +1044,7 @@ func checkRunningInit(ctx context.Context, k0sClient k0s.Client, newClient func(
 	if err := k0sClient.WaitReady(readyCtx); err != nil {
 		return err
 	}
-	c, err := newClient(filepath.Join(dataDir, "pki", "admin.conf"))
+	c, err := newClient(hostpaths.AdminKubeconfig(dataDir))
 	if err != nil {
 		return err
 	}

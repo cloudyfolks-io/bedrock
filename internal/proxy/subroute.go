@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -21,8 +22,9 @@ import (
 )
 
 const (
-	identityCacheLife = 30 * time.Second
-	maxSubSegments    = 2
+	identityCacheLife      = 30 * time.Second
+	maxSubSegments         = 2
+	portForwardSubresource = "portforward"
 )
 
 type User struct {
@@ -31,6 +33,10 @@ type User struct {
 }
 
 type userKey struct{}
+
+func WithUser(ctx context.Context, user User) context.Context {
+	return context.WithValue(ctx, userKey{}, user)
+}
 
 func UserFromContext(ctx context.Context) (User, bool) {
 	user, ok := ctx.Value(userKey{}).(User)
@@ -87,6 +93,13 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 			return
 		}
 		if !allowed {
+			// The logs name who was refused. The answer does not depend on it.
+			if user, err := identities.userOf(r.Context(), reviews, caller); err == nil {
+				noteUser(r.Context(), user.Name)
+				if target.subresource == portForwardSubresource {
+					slog.InfoContext(r.Context(), "port forward refused", forwardAttributes(user, target, r)...)
+				}
+			}
 			httpjson.WriteError(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -95,8 +108,20 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 			subresourceReviewFailure(w, r, instantiate, "review the identity", err)
 			return
 		}
-		handler(r.Context(), privileged, target.key, w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
+		noteUser(r.Context(), user.Name)
+		ctx := WithUser(r.Context(), user)
+		if target.subresource == portForwardSubresource {
+			var cancel context.CancelFunc
+			allowedStill := accessLeft(privileged, reviews, caller.Token, user, subresourceAttributes(target, r.Method))
+			ctx, cancel = whileAllowed(ctx, accessCheckEvery, allowedStill, forwardAttributes(user, target, r))
+			defer cancel()
+		}
+		handler(ctx, privileged, target.key, w, r.WithContext(ctx))
 	})
+}
+
+func forwardAttributes(user User, target subresourceTarget, r *http.Request) []any {
+	return []any{"user", user.Name, "namespace", target.key.Namespace, "vm", target.key.Name, "port", r.URL.Query().Get("port")}
 }
 
 func SubresourceVerb(plural, subresource, method string) string {

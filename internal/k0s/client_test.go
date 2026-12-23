@@ -11,7 +11,7 @@ import (
 
 func TestInstallArgsController(t *testing.T) {
 	args := InstallArgs(InstallOptions{Role: "controller", ConfigPath: "/etc/k0s/k0s.yaml", EnableWorker: true, NoTaints: true, DynamicConfig: true, Labels: map[string]string{"b": "2", "a": "1"}, KubeletExtraArgs: []string{"--node-status-update-frequency=4s"}, DataDir: "/var/lib/k0s", KubeletRootDir: DefaultKubeletRootDir, DisableComponents: DefaultDisabledComponents})
-	want := "install controller --config /etc/k0s/k0s.yaml --enable-worker --no-taints --enable-dynamic-config --labels a=1,b=2 --kubelet-extra-args --node-status-update-frequency=4s --data-dir /var/lib/k0s --kubelet-root-dir /var/lib/kubelet --disable-components konnectivity-server,metrics-server,helm,coredns,endpoint-reconciler"
+	want := "install controller --config /etc/k0s/k0s.yaml --enable-worker --no-taints --enable-dynamic-config --labels a=1,b=2 --kubelet-extra-args --node-status-update-frequency=4s --data-dir /var/lib/k0s --kubelet-root-dir /var/lib/kubelet --disable-components konnectivity-server,metrics-server,helm,coredns,endpoint-reconciler,autopilot,update-prober"
 	if got := strings.Join(args, " "); got != want {
 		t.Fatalf("\n got %s\nwant %s", got, want)
 	}
@@ -41,16 +41,22 @@ func TestInstallArgsForceReinstall(t *testing.T) {
 	}
 }
 
-func TestClientRunningTrue(t *testing.T) {
-	e := &host.FakeExec{Responses: map[string]string{"/usr/local/bin/k0s status --data-dir /var/lib/k0s": ""}}
+// k0s status has no --data-dir flag: it asks the status socket of the host,
+// and its answer names the data directory of the k0s that runs.
+func TestClientRunningAsksTheStatusSocket(t *testing.T) {
+	e := &host.FakeExec{Responses: map[string]string{"/usr/local/bin/k0s status -o json": `{"Role":"controller","K0sVars":{"DataDir":"/data/k0s"}}`}}
 	c := Client{Exec: e, Binary: "/usr/local/bin/k0s", DataDir: "/var/lib/k0s"}
 	if !c.Running(context.Background()) {
-		t.Fatal("expected k0s to be reported as running")
+		t.Fatalf("expected k0s to be reported as running, ran %v", e.Calls)
+	}
+	status, err := c.Status(context.Background())
+	if err != nil || status.Role != "controller" || status.K0sVars.DataDir != "/data/k0s" {
+		t.Fatalf("status %+v %v", status, err)
 	}
 }
 
 func TestClientRunningFalse(t *testing.T) {
-	e := &host.FakeExec{Errors: map[string]error{"/usr/local/bin/k0s status --data-dir /var/lib/k0s": &host.ExitError{Code: 1}}}
+	e := &host.FakeExec{Errors: map[string]error{"/usr/local/bin/k0s status -o json": &host.ExitError{Code: 1}}}
 	c := Client{Exec: e, Binary: "/usr/local/bin/k0s", DataDir: "/var/lib/k0s"}
 	if c.Running(context.Background()) {
 		t.Fatal("expected k0s to be reported as not running")

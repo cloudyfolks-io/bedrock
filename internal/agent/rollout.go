@@ -17,14 +17,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-const (
+var (
 	// ReleaseDir holds the release directories that bedrock bundle install
 	// keeps on a controller, one for each version.
-	ReleaseDir = "var/lib/bedrock/release"
+	ReleaseDir = hostpaths.Rel(hostpaths.ReleaseDir)
+)
 
+const (
 	coreRolloutTimeout = 5 * time.Minute
 	coreCRDTimeout     = 2 * time.Minute
 	coreCRDPoll        = time.Second

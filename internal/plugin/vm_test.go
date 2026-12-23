@@ -36,7 +36,7 @@ import (
 func consoleProxy(t *testing.T, status int, paths *[]string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*paths = append(*paths, r.Header.Get("Authorization")+" "+r.URL.Path)
+		*paths = append(*paths, r.Header.Get("Authorization")+" "+strings.TrimSuffix(r.URL.Path+"?"+r.URL.RawQuery, "?"))
 		if status != 0 {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"error":"forbidden"}`))

@@ -5,8 +5,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"text/template"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 // containerdAppArmorProfile is the name containerd gives the runtime-default
@@ -18,11 +19,11 @@ const containerdAppArmorProfile = "cri-containerd.apparmor.d"
 
 // ContainerdAppArmorFile is loaded by apparmor.service at boot, which is
 // ordered Before=sysinit.target and so before the k0s units.
-const ContainerdAppArmorFile = "etc/apparmor.d/bedrock-cri-containerd"
+var ContainerdAppArmorFile = hostpaths.Rel(hostpaths.AppArmorDir + "/bedrock-cri-containerd")
 
-// containerdAppArmorTemplate is defaultTemplate from containerd v2.3.3 (the
-// containerd shipped by k0s v1.36.3+k0s.1), copied verbatim from
-// https://github.com/containerd/containerd/blob/v2.3.3/contrib/apparmor/template.go
+// containerdAppArmorTemplate is defaultTemplate from containerd v2.3.8 (the
+// containerd shipped by k0s v1.36.8+k0s.0), copied verbatim from
+// https://github.com/containerd/containerd/blob/v2.3.8/contrib/apparmor/template.go
 // Update it together with the k0s pin.
 const containerdAppArmorTemplate = `
 {{if .Abi}}abi <{{.Abi}}>,
@@ -37,6 +38,10 @@ profile {{.Name}} flags=(attach_disconnected,mediate_deleted) {
 {{end}}
 
   network,
+  # Disallow AF_ALG (Linux kernel crypto API); see https://copy.fail/
+  deny network alg,
+  # Disallow AF_VSOCK to prevent host/guest communication.
+  deny network vsock,
   capability,
   file,
   umount,
@@ -50,6 +55,10 @@ profile {{.Name}} flags=(attach_disconnected,mediate_deleted) {
   signal (receive) peer={{.DaemonProfile}},
   # Container processes may send signals amongst themselves.
   signal (send,receive) peer={{.Name}},
+  # With kernel.apparmor_restrict_unprivileged_unconfined=1, an unprivileged
+  # profile change is converted to stacking, producing "{{.Name}}//&unconfined".
+  # Allow signals to peers with this stacked label as well.
+  signal (send,receive) peer={{.Name}}//&unconfined,
 {{if .RootlessKit}}
   # https://github.com/containerd/nerdctl/issues/2730
   signal (receive) peer={{.RootlessKit}},
@@ -77,18 +86,7 @@ profile {{.Name}} flags=(attach_disconnected,mediate_deleted) {
   # allow processes within the container to trace each other,
   # provided all other LSM and yama setting allow it.
   ptrace (trace,tracedby,read,readby) peer={{.Name}},
-}
-`
-
-// stackedPeerRules repeat the template's two container-to-container rules for
-// the stacked label. With kernel.apparmor_restrict_unprivileged_unconfined=1
-// (Ubuntu 26.04 default) runc's exec transition is stacked with unconfined, so
-// container processes run as {{.Name}}//&unconfined and the plain peer rules
-// no longer match: QEMU cannot kick its own vCPU threads (SIGUSR1) and Go
-// preemption (SIGURG) is denied. With the sysctl at 0 they never match.
-const stackedPeerRules = `  # Bedrock: the same peers when the runtime's exec transition is stacked
-  # (kernel.apparmor_restrict_unprivileged_unconfined=1).
-  signal (send,receive) peer={{.Name}}//&unconfined,
+  # Same stacked-label peer as the signal rule above.
   ptrace (trace,tracedby,read,readby) peer={{.Name}}//&unconfined,
 }
 `
@@ -113,7 +111,7 @@ func AppArmorEnabled(root string) bool {
 }
 
 // EnsureContainerdAppArmor installs and loads containerd's runtime-default
-// profile with the stacked-peer rules. It reports false and does nothing when
+// profile. It reports false and does nothing when
 // AppArmor is not enabled, as containerd then applies no profile.
 func EnsureContainerdAppArmor(ctx context.Context, e Exec, root string) (bool, error) {
 	if !AppArmorEnabled(root) {
@@ -137,15 +135,7 @@ func EnsureContainerdAppArmor(ctx context.Context, e Exec, root string) (bool, e
 // does, with the daemon profile fixed to unconfined (k0s runs containerd
 // unconfined) and no RootlessKit rule (k0s containerd is not rootless).
 func ContainerdAppArmorProfile(root string) (string, error) {
-	return renderAppArmor(withStackedPeers(containerdAppArmorTemplate), root)
-}
-
-func withStackedPeers(base string) string {
-	body, ok := strings.CutSuffix(base, "}\n")
-	if !ok {
-		panic("containerd AppArmor template does not end with the profile's closing brace")
-	}
-	return body + stackedPeerRules
+	return renderAppArmor(containerdAppArmorTemplate, root)
 }
 
 func renderAppArmor(text, root string) (string, error) {
@@ -153,7 +143,7 @@ func renderAppArmor(text, root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	macros := filepath.Join(root, "etc", "apparmor.d")
+	macros := filepath.Join(root, hostpaths.AppArmorDir)
 	data := appArmorData{Name: containerdAppArmorProfile, DaemonProfile: "unconfined"}
 	if exists(filepath.Join(macros, "abi", "3.0")) {
 		data.Abi = "abi/3.0"

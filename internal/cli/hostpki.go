@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
@@ -26,7 +27,7 @@ type clusterIdentity struct {
 // must not inherit. The audit policy is the same for every cluster.
 func stalePKIPaths() []string {
 	return slices.DeleteFunc(slices.Clone(host.BedrockPKIPaths), func(rel string) bool {
-		return rel == host.ClusterIdentityFile || rel == "etc/bedrock/audit"
+		return rel == host.ClusterIdentityFile || rel == hostpaths.Rel(hostpaths.AuditDir)
 	})
 }
 
@@ -60,7 +61,7 @@ func writeClusterIdentity(root string, record clusterIdentity) error {
 // encryptionPKI is the Secrets key. bedrock init keeps a key that is on the
 // host before the first start (docs/secrets-at-rest.md), so without a record
 // of its cluster init warns and keeps it.
-const encryptionPKI = "etc/bedrock/encryption"
+var encryptionPKI = hostpaths.Rel(hostpaths.EncryptionDir)
 
 // checkHostPKI refuses Bedrock PKI on a host without k0s state that belongs
 // to another cluster than the one being created (want empty, bedrock init) or
@@ -113,7 +114,7 @@ func joinRooted(rels []string) string {
 // its API server. Without the record, a later init or join on this host
 // refuses the PKI that this init made.
 func recordInitIdentity(root, dataDir string, stderr io.Writer) {
-	ca, err := os.ReadFile(filepath.Join(dataDir, "pki", "ca.crt"))
+	ca, err := os.ReadFile(hostpaths.CACertFile(dataDir))
 	if err == nil {
 		var identity string
 		if identity, err = k0s.CAIdentity(ca); err == nil {
@@ -128,15 +129,11 @@ func recordInitIdentity(root, dataDir string, stderr io.Writer) {
 // guardInitPKI runs checkHostPKI for an init on a host without k0s state and
 // marks the PKI that the init makes as its own.
 func guardInitPKI(root, dataDir string, running bool, warn io.Writer) error {
-	installed, err := dirExists(filepath.Join(dataDir, "etcd"))
+	installed, err := dirExists(hostpaths.EtcdDataDir(dataDir))
 	if err != nil || running || installed {
 		return err
 	}
 	if err := checkHostPKI(root, "", []string{encryptionPKI}, warn); err != nil {
-		return err
-	}
-	present, err := host.PresentPaths(root, stalePKIPaths())
-	if err != nil || len(present) > 0 {
 		return err
 	}
 	return writeClusterIdentity(root, clusterIdentity{})

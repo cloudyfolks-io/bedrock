@@ -305,6 +305,7 @@ run_e2e_tenant() {
   hack/e2e-release-config.sh release/components.yaml "$release_config"
   build_offline_release "$release_config"
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -tags e2e -o "dist/e2e-tenant-$arch.test" ./test/e2e/tenant
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o dist/e2e-kubectl-bedrock ./cmd/kubectl-bedrock
   ARCH="$arch" hack/e2e-tenant-images.sh
   vm_osd=1 vm_up
   in_vm "" "command -v jq >/dev/null || { apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq jq; }"

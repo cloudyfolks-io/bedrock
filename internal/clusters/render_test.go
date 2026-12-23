@@ -25,7 +25,7 @@ func testCluster() computev1.KubernetesCluster {
 	return computev1.KubernetesCluster{
 		ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "prod", UID: types.UID("uid-1")},
 		Spec: computev1.KubernetesClusterSpec{
-			Version: "v1.36.3+k0s.1",
+			Version: "v1.36.8+k0s.0",
 			Network: computev1.KubernetesClusterNetwork{SubnetRef: "default", PodCIDR: "100.64.0.0/16", ServiceCIDR: "100.65.0.0/16"},
 			ControlPlane: computev1.KubernetesControlPlane{
 				SecurityGroups: []string{"k8s"},
@@ -86,7 +86,7 @@ func TestRenderControlPlaneIsAV1Beta2Cluster(t *testing.T) {
 func TestRenderControlPlaneSpecFields(t *testing.T) {
 	obj := renderTestControlPlane(t, testCluster())
 	spec := nested[map[string]any](t, obj, "spec")
-	if spec["version"] != "v1.36.3+k0s.1" || spec["replicas"] != int64(1) || spec["externalAddress"] != "10.100.0.10" {
+	if spec["version"] != "v1.36.8+k0s.0" || spec["replicas"] != int64(1) || spec["externalAddress"] != "10.100.0.10" {
 		t.Errorf("spec %v", spec)
 	}
 	service := nested[map[string]any](t, obj, "spec", "service")
@@ -223,7 +223,7 @@ func TestRenderTokenIsAOneDayWorkerRequest(t *testing.T) {
 }
 
 func TestRenderCloudInitForAVersion(t *testing.T) {
-	got := RenderCloudInit("TOKEN123", "v1.36.3+k0s.1")
+	got := RenderCloudInit("TOKEN123", "v1.36.8+k0s.0")
 	want := `#cloud-config
 write_files:
   - path: /etc/k0s/join.token
@@ -231,7 +231,7 @@ write_files:
     content: |
       TOKEN123
 runcmd:
-  - curl -sSLf https://get.k0s.sh | K0S_VERSION=v1.36.3+k0s.1 sh
+  - curl -sSLf https://get.k0s.sh | K0S_VERSION=v1.36.8+k0s.0 sh
   - k0s install worker --token-file /etc/k0s/join.token
   - k0s start
 `
@@ -253,7 +253,7 @@ func TestRenderJoinSecret(t *testing.T) {
 	if secret.Name != "prod-a-join" || secret.Namespace != testNamespace {
 		t.Fatalf("secret %s/%s", secret.Namespace, secret.Name)
 	}
-	if string(secret.Data["userdata"]) != RenderCloudInit("TOKEN123", "v1.36.3+k0s.1") {
+	if string(secret.Data["userdata"]) != RenderCloudInit("TOKEN123", "v1.36.8+k0s.0") {
 		t.Errorf("userdata %q", secret.Data["userdata"])
 	}
 	if len(secret.OwnerReferences) != 1 || secret.OwnerReferences[0].Name != "prod" || secret.OwnerReferences[0].Kind != "KubernetesCluster" {

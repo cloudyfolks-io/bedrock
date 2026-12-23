@@ -171,7 +171,7 @@ func Catalog() []Definition {
 		{"container.runtime-class", "kata", "RuntimeClass of the pods of Container objects. An empty value keeps the default kata. The value none sets no RuntimeClass: use it only on a cluster with no KVM, because a customer pod then shares the node kernel.", dnsLabelValue},
 		{"loki.enabled", "false", "Initial state of the loki addon. Change the Addon object after install.", boolean},
 		{"clusters.enabled", "false", "Initial state of the clusters addon. Change the Addon object after install.", boolean},
-		{"clusters.versions", "v1.36.3+k0s.1", "k0s versions that a KubernetesCluster may use, separated by spaces or new lines. The value any allows every version that matches v<major>.<minor>.<patch>+k0s.<n>. Only the default version has its k0s image in the offline bundle.", k0sVersions},
+		{"clusters.versions", "v1.36.8+k0s.0", "k0s versions that a KubernetesCluster may use, separated by spaces or new lines. The value any allows every version that matches v<major>.<minor>.<patch>+k0s.<n>. Only the default version has its k0s image in the offline bundle.", k0sVersions},
 		{"clusters.default-control-plane-replicas", "1", "Control plane replicas of a new KubernetesCluster that does not set spec.controlPlane.replicas: 1, or 3 for a highly available control plane with etcd. Bedrock writes the value into the spec once, so a later change does not touch existing clusters.", oneOf("1", "3")},
 		{"alertmanager.webhook-url", "", "Webhook that receives Alertmanager notifications.", httpURL},
 		{"alertmanager.critical-webhook-url", "", "Webhook for critical alerts. Empty means the default webhook.", httpURL},

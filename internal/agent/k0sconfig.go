@@ -11,9 +11,10 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
-const k0sConfigFile = "etc/k0s/k0s.yaml"
+var k0sConfigFile = hostpaths.Rel(hostpaths.K0sConfigFile)
 
 type k0sService struct {
 	Unit string

@@ -1,6 +1,6 @@
 clusters_proof_name=cproof
 clusters_proof_address=10.100.0.220
-clusters_proof_version=v1.36.3+k0s.1
+clusters_proof_version=v1.36.8+k0s.0
 clusters_proof_pod_cidr=100.64.0.0/16
 clusters_proof_service_cidr=100.65.0.0/16
 # A worker joins the child cluster only with an image that can install k0s

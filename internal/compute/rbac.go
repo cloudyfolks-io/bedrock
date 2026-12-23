@@ -41,5 +41,9 @@ func ProxyRules() []rbacv1.PolicyRule {
 		rule("subresources.kubevirt.io", []string{"virtualmachines/restart"}, "update"),
 		rule("subresources.kubevirt.io", []string{"virtualmachineinstances/vnc"}, "get"),
 		rule("subresources.kubevirt.io", []string{"virtualmachineinstances/console"}, "get"),
+		// The relay pods of port forwards. The policy
+		// bedrock-port-forward-relay allows the proxy no other pod.
+		rule("", []string{"pods"}, "create", "delete", "get", "list"),
+		rule("", []string{"pods/exec"}, "create", "get"),
 	}
 }

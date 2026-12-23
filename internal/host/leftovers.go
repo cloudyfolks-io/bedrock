@@ -13,11 +13,13 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 )
 
 // k0sUnits are the systemd units of k0s. Their drop-in kills what the
 // graceful node shutdown leaves behind, see LeftoverKill.
-var k0sUnits = []string{"k0scontroller.service", "k0sworker.service"}
+var k0sUnits = hostpaths.K0sUnits()
 
 // podCgroups hold the containers of the pods: kubepods with the cgroupfs
 // driver (k0s), kubepods.slice with the systemd driver. systemd does not

@@ -119,6 +119,24 @@ func TestGatherAdoptFindsTheAgentUnitOfABedrockInstall(t *testing.T) {
 	}
 }
 
+// bedrock init and bedrock join record the cluster before they start k0s,
+// the agent unit comes later: a run that failed between the two is Bedrock's.
+func TestGatherAdoptTakesAnUnfinishedBedrockInstall(t *testing.T) {
+	e := &FakeExec{Responses: map[string]string{"ss -H -ltn": ""}}
+	root := t.TempDir()
+	record := filepath.Join(root, ClusterIdentityFile)
+	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := GatherAdopt(context.Background(), e, root, nil)
+	if err != nil || !facts.BedrockInstalled {
+		t.Fatalf("facts %+v err %v", facts, err)
+	}
+}
+
 func TestGatherAdoptReadsWhichMonitorAddressesTheHostHolds(t *testing.T) {
 	addresses := `[{"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1"}]},{"ifname":"bond0.10","addr_info":[{"family":"inet","local":"10.0.10.11"}]}]`
 	e := &FakeExec{Responses: map[string]string{"ss -H -ltn": "", "ip -json addr": addresses}}
