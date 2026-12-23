@@ -165,6 +165,18 @@ func answer(status int, body string) http.HandlerFunc {
 	}
 }
 
+// raw answers with bytes that no HTTP server of Go would send.
+func raw(response string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, response)
+	}
+}
+
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var out bytes.Buffer
@@ -248,11 +260,12 @@ func TestEveryFailureIsUnavailableAndLoggedOnceWithoutSecrets(t *testing.T) {
 		handler http.HandlerFunc
 		change  func(*setup)
 		client  func(*Client)
+		reason  string
 	}{
-		{name: "wrong ca", change: func(s *setup) { s.issuer = &other }},
+		{name: "wrong ca", change: func(s *setup) { s.issuer = &other }, reason: "certificate signed by unknown authority"},
 		{name: "wrong server name", change: func(s *setup) { s.name = "other.addons.svc" }},
 		{name: "tls 1.2", change: func(s *setup) { s.version = tls.VersionTLS12 }},
-		{name: "client certificate refused", change: func(s *setup) { s.clients = x509.NewCertPool() }},
+		{name: "client certificate refused", change: func(s *setup) { s.clients = x509.NewCertPool() }, reason: "remote error: tls:"},
 		{name: "no client certificate", change: func(s *setup) { _ = os.Remove(filepath.Join(s.dir, "tls.crt")) }},
 		{name: "no ca", change: func(s *setup) { _ = os.Remove(filepath.Join(s.dir, "ca.crt")) }},
 		{name: "empty ca", change: func(s *setup) { _ = os.WriteFile(filepath.Join(s.dir, "ca.crt"), nil, 0o600) }},
@@ -264,7 +277,7 @@ func TestEveryFailureIsUnavailableAndLoggedOnceWithoutSecrets(t *testing.T) {
 			}
 			http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
 		}},
-		{name: "slow", handler: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, client: func(c *Client) { c.timeout = 200 * time.Millisecond }},
+		{name: "slow", handler: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }, client: func(c *Client) { c.timeout = 200 * time.Millisecond }, reason: "context deadline exceeded"},
 		{name: "hung handshake", client: func(c *Client) {
 			c.timeout = 200 * time.Millisecond
 			c.dial = func(context.Context, string, string) (net.Conn, error) {
@@ -274,6 +287,14 @@ func TestEveryFailureIsUnavailableAndLoggedOnceWithoutSecrets(t *testing.T) {
 			}
 		}},
 		{name: "too large", handler: answer(http.StatusOK, approved+strings.Repeat(" ", maxResponse))},
+		{name: "too large header", handler: func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Padding", strings.Repeat("a", 2*maxResponse))
+			answer(http.StatusOK, approved)(w, r)
+		}},
+		{name: "bad status line", handler: raw("HTTP/1.1 " + challengeID + "\r\n\r\n")},
+		{name: "bad header line", handler: raw("HTTP/1.1 200 OK\r\nbad /v1/challenges/" + challengeID + "\r\n\r\n")},
+		{name: "bad location", handler: raw("HTTP/1.1 307 Temporary Redirect\r\nLocation: :///v1/challenges/" + challengeID + "\r\nContent-Length: 0\r\n\r\n")},
+		{name: "bad trailer", handler: raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nbad " + subjectUID + "\r\n\r\n")},
 		{name: "bad json", handler: answer(http.StatusOK, `{"subject":`)},
 		{name: "unknown state", handler: answer(http.StatusOK, `{"subject":"`+subjectUID+`","state":"ready"}`)},
 		{name: "wrong subject", handler: answer(http.StatusOK, `{"subject":"another","state":"approved"}`)},
@@ -300,6 +321,9 @@ func TestEveryFailureIsUnavailableAndLoggedOnceWithoutSecrets(t *testing.T) {
 				t.Fatalf("got %q, %v", state, err)
 			}
 			requireOneLine(t, logged.String(), "provider=sax")
+			if !strings.Contains(logged.String(), tc.reason) {
+				t.Fatalf("want the reason %q, got %q", tc.reason, logged)
+			}
 		})
 	}
 	if redirected {

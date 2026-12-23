@@ -185,21 +185,17 @@ func (c *Client) send(ctx context.Context, method, path string, in any) (int, []
 		Timeout: c.timeout,
 		// A connection for each request: each one reads the certificate files,
 		// and a client that is dropped leaves nothing open.
-		Transport:     &http.Transport{DialTLSContext: c.dialTLS, DisableKeepAlives: true},
+		Transport:     &http.Transport{DialTLSContext: c.dialTLS, DisableKeepAlives: true, MaxResponseHeaderBytes: maxResponse},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		var failed *url.Error
-		if errors.As(err, &failed) {
-			err = failed.Err
-		}
-		return 0, nil, err
+		return 0, nil, reason(err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, reason(err)
 	}
 	if len(body) > maxResponse {
 		return 0, nil, fmt.Errorf("the answer is over %d bytes", maxResponse)
@@ -207,7 +203,38 @@ func (c *Client) send(ctx context.Context, method, path string, in any) (int, []
 	return response.StatusCode, body, nil
 }
 
+// dialError marks an error that is from before the first byte of an answer.
+type dialError struct{ error }
+
+func (e dialError) Unwrap() error { return e.error }
+
+// reason is what of an error of net/http can be logged. The errors about an
+// answer quote it, at any length, so none of their text is kept.
+func reason(err error) error {
+	var dial dialError
+	var network *net.OpError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.As(err, &dial):
+		return dial.error
+	case errors.As(err, &network):
+		return network
+	}
+	return errors.New("the answer is no valid HTTP")
+}
+
 func (c *Client) dialTLS(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := c.connect(ctx, network, address)
+	if err != nil {
+		return nil, dialError{err}
+	}
+	return conn, nil
+}
+
+func (c *Client) connect(ctx context.Context, network, address string) (net.Conn, error) {
 	// The transport does not cancel a dial with its request.
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
