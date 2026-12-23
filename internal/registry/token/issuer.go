@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -45,38 +44,36 @@ var (
 	scopeActions = regexp.MustCompile(`^(?:[a-z]+|\*)(?:,(?:[a-z]+|\*))*$`)
 )
 
-// Binding identifies a Registry instance and its owning Project namespace by
-// their object UIDs.
-type Binding struct {
-	ProjectUID  string
-	RegistryUID string
-}
-
-// RepositoryNamespace is the first component of every repository name for the
-// binding. Recreating either resource must not give access to its old names.
-// The value fits a Kubernetes label so that a controller can index it.
-func (b Binding) RepositoryNamespace() string {
-	if b.ProjectUID == "" || b.RegistryUID == "" {
-		return ""
-	}
-	digest := sha256.Sum256([]byte(fmt.Sprintf("%d:%s%s", len(b.ProjectUID), b.ProjectUID, b.RegistryUID)))
-	return fmt.Sprintf("br-%x", digest[:20])
-}
+// SeedNamespace holds the platform images. It is the one repository namespace
+// of a single path component.
+const SeedNamespace = "seed"
 
 // Authorizer returns the permission that an authenticated identity holds on
-// one repository namespace, the first component of a repository name. It must
-// decide from trusted records only. An empty permission grants nothing.
+// one repository namespace: SeedNamespace or <project namespace>/<registry
+// name>. The namespace is empty for a repository that no Registry can own. It
+// must decide from trusted records only. An empty permission grants nothing.
 type Authorizer func(namespace string) (string, error)
 
-// Only grants permission on the namespace of one binding.
-func Only(binding Binding, permission string) Authorizer {
-	owned := binding.RepositoryNamespace()
+// Only grants permission on one repository namespace. An empty one owns
+// nothing.
+func Only(owned, permission string) Authorizer {
 	return func(namespace string) (string, error) {
 		if owned == "" || namespace != owned {
 			return "", nil
 		}
 		return permission, nil
 	}
+}
+
+func namespaceOf(repository string) string {
+	parts := strings.SplitN(repository, "/", 3)
+	switch {
+	case parts[0] == SeedNamespace:
+		return SeedNamespace
+	case len(parts) == 3:
+		return parts[0] + "/" + parts[1]
+	}
+	return ""
 }
 
 // Response is the Distribution token endpoint's response body.
@@ -214,7 +211,7 @@ func (i *Issuer) Issue(subject, service string, scopes []string, authorize Autho
 			if kind != "repository" || !localName.MatchString(name) {
 				continue
 			}
-			namespace, _, _ := strings.Cut(name, "/")
+			namespace := namespaceOf(name)
 			permission, known := permissions[namespace]
 			if !known {
 				if len(permissions) == maxNamespaces {

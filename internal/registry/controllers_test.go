@@ -2,10 +2,13 @@ package registry
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -18,12 +21,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
-	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
 )
 
@@ -219,10 +223,43 @@ func TestPlatformReportsTheMissingStore(t *testing.T) {
 	}
 }
 
+// bucketOf serves the object listing of the bucket with these keys in it.
+func bucketOf(t *testing.T, keys *[]string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/bedrock-registry" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "<Error><Code>NoSuchBucket</Code></Error>")
+			return
+		}
+		_, _ = io.WriteString(w, "<ListBucketResult>")
+		for _, key := range *keys {
+			if strings.HasPrefix(key, r.URL.Query().Get("prefix")) {
+				_, _ = io.WriteString(w, "<Contents><Key>"+key+"</Key><Size>1</Size></Contents>")
+			}
+		}
+		_, _ = io.WriteString(w, "</ListBucketResult>")
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func storeSecret() *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StoreIdentity},
+		Data:       map[string][]byte{StoreAccessKey: []byte("access"), StoreSecretKey: []byte("secret")},
+	}
+}
+
+func newRegistryReconciler(t *testing.T, cluster client.Client, keys ...string) *RegistryReconciler {
+	t.Helper()
+	return &RegistryReconciler{Client: cluster, S3: &s3.Client{}, Endpoint: bucketOf(t, &keys).URL}
+}
+
 func reconcileRegistry(t *testing.T, cluster client.Client, ns, name string) registryv1.Registry {
 	t.Helper()
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}}
-	if _, err := (&RegistryReconciler{Client: cluster}).Reconcile(t.Context(), request); err != nil {
+	if _, err := newRegistryReconciler(t, cluster).Reconcile(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
 	var live registryv1.Registry
@@ -232,18 +269,16 @@ func reconcileRegistry(t *testing.T, cluster client.Client, ns, name string) reg
 	return live
 }
 
-func TestRegistryGetsItsRepositoryNamespace(t *testing.T) {
+func TestRegistryGetsAReadablePath(t *testing.T) {
 	quota := int64(5)
-	plain := &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-a", Generation: 1,
-		Labels: map[string]string{LabelRepositoryNamespace: "br-forged"}}}
+	plain := &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-a", Generation: 1}}
 	legacy := &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "legacy", UID: "reg-l", Generation: 1},
 		Spec: registryv1.RegistryProjectSpec{QuotaGB: &quota, Retention: &registryv1.RegistryRetention{}, Webhook: &registryv1.RegistryWebhook{URL: "https://hooks.example.com"}}}
-	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), plain, legacy, addon(true), setting(hostSetting, "registry.example.com"))
+	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), plain, legacy, storeSecret(), addon(true), setting(hostSetting, "registry.example.com"))
 
 	live := reconcileRegistry(t, cluster, "acme", "images")
-	want := token.Binding{ProjectUID: "ns-a", RegistryUID: "reg-a"}.RepositoryNamespace()
-	if live.Labels[LabelRepositoryNamespace] != want || live.Status.Path != want || live.Status.Host != "registry.example.com" {
-		t.Fatalf("label %q, status %+v, want %q", live.Labels[LabelRepositoryNamespace], live.Status, want)
+	if live.Status.Path != "acme/images" || live.Status.Host != "registry.example.com" {
+		t.Fatalf("status %+v", live.Status)
 	}
 	if !commonv1.IsConditionTrue(live.Status.Conditions, commonv1.ConditionReady) || !commonv1.IsConditionTrue(live.Status.Conditions, ConditionSpecSupported) {
 		t.Fatalf("conditions %+v", live.Status.Conditions)
@@ -258,8 +293,112 @@ func TestRegistryGetsItsRepositoryNamespace(t *testing.T) {
 	disabled := fakeCluster(t, nil, namespace("acme", "ns-a"), plain.DeepCopy(), addon(false), setting(hostSetting, "registry.example.com"))
 	live = reconcileRegistry(t, disabled, "acme", "images")
 	ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
-	if ready == nil || ready.Reason != reasonNotAvailable || live.Status.Host != "" {
+	if ready == nil || ready.Reason != reasonNotAvailable || live.Status.Host != "" || live.Status.Path != "" {
 		t.Fatalf("status with the addon off: %+v", live.Status)
+	}
+}
+
+func TestRegistryTakesNoPathThatHoldsImages(t *testing.T) {
+	const left = "hosted/docker/registry/v2/repositories/acme/images/app/_layers/sha256/abc/link"
+	object := func(ns, name string) *registryv1.Registry {
+		return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID("reg-" + ns + name), Generation: 1}}
+	}
+	cluster := fakeCluster(t, nil, object("acme", "images"), object("acme", "imag"), object("seed", "images"), object("mirrors", "images"),
+		storeSecret(), addon(true), setting(hostSetting, "registry.example.com"))
+	keys := []string{left}
+	reconciler := &RegistryReconciler{Client: cluster, S3: &s3.Client{}, Endpoint: bucketOf(t, &keys).URL}
+	state := func(ns, name string) (string, string) {
+		t.Helper()
+		key := types.NamespacedName{Namespace: ns, Name: name}
+		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+		var live registryv1.Registry
+		if err := cluster.Get(t.Context(), key, &live); err != nil {
+			t.Fatal(err)
+		}
+		ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
+		if ready == nil {
+			t.Fatalf("%s/%s has no Ready condition", ns, name)
+		}
+		return ready.Reason, live.Status.Path
+	}
+	for _, tt := range []struct{ ns, name, reason, path string }{
+		{"acme", "images", reasonPathNotEmpty, ""},
+		// A name that is the start of another name owns nothing of it.
+		{"acme", "imag", reasonReady, "acme/imag"},
+		{"seed", "images", reasonNamespaceReserved, ""},
+		{"mirrors", "images", reasonNamespaceReserved, ""},
+	} {
+		if reason, path := state(tt.ns, tt.name); reason != tt.reason || path != tt.path {
+			t.Errorf("%s/%s: reason %q, path %q", tt.ns, tt.name, reason, path)
+		}
+	}
+	keys = nil
+	if reason, path := state("acme", "images"); reason != reasonReady || path != "acme/images" {
+		t.Fatalf("after a purge: reason %q, path %q", reason, path)
+	}
+	// Its own images do not take the path away again.
+	keys = []string{left}
+	if reason, path := state("acme", "images"); reason != reasonReady || path != "acme/images" {
+		t.Fatalf("with its own images: reason %q, path %q", reason, path)
+	}
+
+	// A pass on an old copy, from before the path was set, must not remove it.
+	var current registryv1.Registry
+	name := types.NamespacedName{Namespace: "acme", Name: "images"}
+	if err := cluster.Get(t.Context(), name, &current); err != nil {
+		t.Fatal(err)
+	}
+	old := current.DeepCopy()
+	old.Status, old.ResourceVersion = registryv1.RegistryStatus{}, "1"
+	reconciler.Client = interceptor.NewClient(cluster.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if registry, ok := obj.(*registryv1.Registry); ok {
+				old.DeepCopyInto(registry)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: name}); !apierrors.IsConflict(err) {
+		t.Fatalf("a pass on an old copy: %v", err)
+	}
+	if err := cluster.Get(t.Context(), name, &current); err != nil || current.Status.Path != "acme/images" {
+		t.Fatalf("status %+v: %v", current.Status, err)
+	}
+}
+
+func TestRegistryTakesNoPathThatLeavesNoRoomForARepository(t *testing.T) {
+	fits, long := strings.Repeat("a", maxPathLength-len("acme/")), strings.Repeat("b", maxPathLength-len("acme/")+1)
+	object := func(name string) *registryv1.Registry {
+		return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: name, Generation: 1}}
+	}
+	cluster := fakeCluster(t, nil, object(fits), object(long), storeSecret(), addon(true), setting(hostSetting, "registry.example.com"))
+	if live := reconcileRegistry(t, cluster, "acme", fits); live.Status.Path != "acme/"+fits {
+		t.Fatalf("status %+v", live.Status)
+	}
+	live := reconcileRegistry(t, cluster, "acme", long)
+	ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reasonPathTooLong || live.Status.Path != "" {
+		t.Fatalf("status %+v", live.Status)
+	}
+}
+
+func TestRegistryWaitsForTheStore(t *testing.T) {
+	plain := func() *registryv1.Registry {
+		return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-a", Generation: 1}}
+	}
+	for name, objects := range map[string][]client.Object{
+		"no store user": nil,
+		"no bucket":     {storeSecret(), setting(bucketSetting, "other-bucket")},
+	} {
+		cluster := fakeCluster(t, nil, append(objects, plain(), addon(true), setting(hostSetting, "registry.example.com"))...)
+		live := reconcileRegistry(t, cluster, "acme", "images")
+		ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
+		if ready == nil || ready.Reason != reasonStorePending || live.Status.Path != "" {
+			t.Errorf("%s: status %+v", name, live.Status)
+		}
 	}
 }
 
@@ -282,7 +421,7 @@ func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "ci", UID: "cred-a", Generation: 1},
 		Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: "pushPull"},
 	}
-	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a"), credential, addon(true),
+	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a"), credential, addon(true),
 		setting(hostSetting, "registry.example.com"), setting(cacheHostSetting, "mirror.example.com"), setting("registry.cache-upstream", "https://registry-1.docker.io"))
 	random := counting()
 	login := func() corev1.Secret {
@@ -386,6 +525,33 @@ func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 	}
 }
 
+func TestCredentialIsNotReadyWhileItsRegistryHasNoPath(t *testing.T) {
+	unclaimed := registry("acme", "images", "reg-a")
+	unclaimed.Status = registryv1.RegistryStatus{}
+	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), unclaimed, storeSecret(), addon(true), setting(hostSetting, "registry.example.com"),
+		&registryv1.RegistryCredential{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "ci", UID: "cred-a", Generation: 1},
+			Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: "pull"},
+		})
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "acme", Name: "ci"}}
+	result, err := (&CredentialReconciler{Client: cluster}).Reconcile(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live registryv1.RegistryCredential
+	if err := cluster.Get(t.Context(), request.NamespacedName, &live); err != nil {
+		t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reasonRegistryPending || result.RequeueAfter != pendingRequeue {
+		t.Fatalf("status %+v, requeue %v", live.Status, result.RequeueAfter)
+	}
+	reconcileRegistry(t, cluster, "acme", "images")
+	if live = reconcileCredential(t, cluster, counting(), "acme", "ci"); !commonv1.IsConditionTrue(live.Status.Conditions, commonv1.ConditionReady) || live.Status.SecretName == "" {
+		t.Fatalf("status after the path: %+v", live.Status)
+	}
+}
+
 func TestCredentialWaitsAndNeverTakesAForeignSecret(t *testing.T) {
 	ctx := t.Context()
 	credential := func(name, target string) *registryv1.RegistryCredential {
@@ -395,7 +561,7 @@ func TestCredentialWaitsAndNeverTakesAForeignSecret(t *testing.T) {
 		}
 	}
 	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "taken-docker"}, Data: map[string][]byte{"password": []byte("mine")}}
-	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a"), foreign,
+	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a"), foreign,
 		credential("taken", "images"), credential("lost", "missing"), addon(true), setting(hostSetting, "registry.example.com"))
 	for name, reason := range map[string]string{"taken": reasonSecretNameTaken, "lost": reasonRegistryMissing} {
 		live := reconcileCredential(t, cluster, counting(), "acme", name)
@@ -412,7 +578,7 @@ func TestCredentialWaitsAndNeverTakesAForeignSecret(t *testing.T) {
 		t.Fatalf("the foreign Secret changed: %v", err)
 	}
 
-	off := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a"), credential("ci", "images"), addon(false))
+	off := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a"), credential("ci", "images"), addon(false))
 	live := reconcileCredential(t, off, counting(), "acme", "ci")
 	if ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady); ready == nil || ready.Reason != reasonNotAvailable {
 		t.Fatalf("status with the addon off: %+v", live.Status)

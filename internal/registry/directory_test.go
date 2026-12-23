@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -22,7 +21,6 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
-	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
 )
 
@@ -34,7 +32,7 @@ type reviews struct {
 	fail    error
 }
 
-func (r *reviews) create(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+func (r *reviews) create(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 	if r.fail != nil {
 		return r.fail
 	}
@@ -48,7 +46,7 @@ func (r *reviews) create(_ context.Context, _ client.WithWatch, obj client.Objec
 		r.asked = append(r.asked, review.Spec.User+": "+ask)
 		review.Status.Allowed = bedrockapi.Serves(attributes.Group) && slices.Contains(r.allowed[review.Spec.User], ask)
 	default:
-		return errors.New("unexpected create")
+		return c.Create(ctx, obj, opts...)
 	}
 	return nil
 }
@@ -81,11 +79,12 @@ func namespace(name, uid string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)}}
 }
 
-func registry(ns, name, uid, nsUID string) *registryv1.Registry {
-	prefix := token.Binding{ProjectUID: nsUID, RegistryUID: uid}.RepositoryNamespace()
-	return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{
-		Namespace: ns, Name: name, UID: types.UID(uid), Labels: map[string]string{LabelRepositoryNamespace: prefix},
-	}}
+// registry is a Registry whose path the controller has set.
+func registry(ns, name, uid string) *registryv1.Registry {
+	return &registryv1.Registry{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID(uid)},
+		Status:     registryv1.RegistryStatus{Path: ns + "/" + name},
+	}
 }
 
 func robot(ns, name, uid, registryName, permission, password string) []client.Object {
@@ -115,15 +114,15 @@ func permissions(t *testing.T, identity tokenserver.Identity, namespaces ...stri
 }
 
 func TestRobotLoginIsBoundToItsRegistry(t *testing.T) {
-	acme := registry("acme", "images", "reg-a", "ns-a")
-	other := registry("globex", "images", "reg-b", "ns-b")
+	acme := registry("acme", "images", "reg-a")
+	other := registry("globex", "images", "reg-b")
 	objects := []client.Object{namespace("acme", "ns-a"), namespace("globex", "ns-b"), acme, other}
 	objects = append(objects, robot("acme", "ci", "cred-a", "images", "pushPull", "s3cret-a")...)
 	objects = append(objects, robot("acme", "reader", "cred-r", "images", "pull", "s3cret-r")...)
 	objects = append(objects, robot("acme", "orphan", "cred-o", "gone", "pushPull", "s3cret-o")...)
 	cluster := fakeCluster(t, &reviews{fail: errors.New("a robot login must not reach the API server reviews")}, objects...)
 	directory := &Directory{Reader: cluster, Reviews: cluster}
-	mine, theirs := acme.Labels[LabelRepositoryNamespace], other.Labels[LabelRepositoryNamespace]
+	mine, theirs := "acme/images", "globex/images"
 
 	identity, err := directory.Authenticate(t.Context(), "robot+acme+ci", "s3cret-a")
 	if err != nil || identity.Subject != "robot+acme+ci" {
@@ -158,7 +157,7 @@ func TestRobotLoginIsBoundToItsRegistry(t *testing.T) {
 }
 
 func TestRobotLoginStopsWithItsDigestOrItsObject(t *testing.T) {
-	objects := []client.Object{namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a")}
+	objects := []client.Object{namespace("acme", "ns-a"), registry("acme", "images", "reg-a")}
 	objects = append(objects, robot("acme", "ci", "cred-a", "images", "pushPull", "s3cret-a")...)
 	cluster := fakeCluster(t, nil, objects...)
 	directory := &Directory{Reader: cluster, Reviews: cluster}
@@ -187,35 +186,29 @@ func TestRobotLoginStopsWithItsDigestOrItsObject(t *testing.T) {
 }
 
 func TestUserLoginFollowsTheAPIServer(t *testing.T) {
-	acme := registry("acme", "images", "reg-a", "ns-a")
-	forged := registry("globex", "trap", "reg-f", "ns-b")
-	mine := acme.Labels[LabelRepositoryNamespace]
-	// A member of another Project labels its own Registry with our namespace.
-	forged.Labels[LabelRepositoryNamespace] = mine
+	acme := registry("acme", "images", "reg-a")
+	mine := "acme/images"
 	access := &reviews{
 		tokens: map[string]authenticationv1.UserInfo{
 			"token-editor": {Username: "erin", Groups: []string{"bedrock:acme-editors"}},
 			"token-viewer": {Username: "vic"},
 			"token-owner":  {Username: "olga"},
 			"token-admin":  {Username: "root"},
-			"token-forger": {Username: "mallory"},
 		},
 		allowed: map[string][]string{
-			"erin":    {"get registries acme/images", "update registries acme/images"},
-			"vic":     {"get registries acme/images"},
-			"olga":    {"get registries acme/images", "update registries acme/images", "delete registries acme/images"},
-			"root":    {"update addons /" + addons.Registry},
-			"mallory": {"get registries globex/trap", "update registries globex/trap", "delete registries globex/trap"},
+			"erin": {"get registries acme/images", "update registries acme/images"},
+			"vic":  {"get registries acme/images"},
+			"olga": {"get registries acme/images", "update registries acme/images", "delete registries acme/images"},
+			"root": {"update addons /" + addons.Registry},
 		},
 	}
-	cluster := fakeCluster(t, access, namespace("acme", "ns-a"), namespace("globex", "ns-b"), acme, forged)
+	cluster := fakeCluster(t, access, namespace("acme", "ns-a"), acme)
 	directory := &Directory{Reader: cluster, Reviews: cluster}
 	for bearer, want := range map[string][]string{
 		"token-editor": {"pushPull", "pull", ""},
 		"token-viewer": {"pull", "pull", ""},
 		"token-owner":  {"manage", "pull", ""},
 		"token-admin":  {"", "manage", ""},
-		"token-forger": {"", "pull", ""},
 	} {
 		// The username of a token login is a hint only.
 		identity, err := directory.Authenticate(t.Context(), "anything", bearer)
@@ -225,14 +218,8 @@ func TestUserLoginFollowsTheAPIServer(t *testing.T) {
 		if identity.Subject != access.tokens[bearer].Username {
 			t.Errorf("%s: subject %q", bearer, identity.Subject)
 		}
-		if got := permissions(t, identity, mine, SeedNamespace, "br-0000000000000000000000000000000000000000"); !slices.Equal(got, want) {
+		if got := permissions(t, identity, mine, SeedNamespace, "acme/missing"); !slices.Equal(got, want) {
 			t.Errorf("%s holds %q, want %q", bearer, got, want)
-		}
-	}
-	// The forged Registry must never stand in for the namespace owner.
-	for _, ask := range access.asked {
-		if strings.Contains(ask, "globex/trap") {
-			t.Errorf("the forged label reached an access review: %s", ask)
 		}
 	}
 	if _, err := directory.Authenticate(t.Context(), "erin", "token-unknown"); !errors.Is(err, tokenserver.ErrUnauthenticated) {
@@ -241,5 +228,33 @@ func TestUserLoginFollowsTheAPIServer(t *testing.T) {
 	access.fail = errors.New("the API server is down")
 	if _, err := directory.Authenticate(t.Context(), "erin", "token-editor"); err == nil || errors.Is(err, tokenserver.ErrUnauthenticated) {
 		t.Fatalf("a failed review must not look like a wrong password: %v", err)
+	}
+}
+
+func TestNoLoginReachesARegistryBeforeItsPathIsSet(t *testing.T) {
+	unset := registry("acme", "images", "reg-a")
+	unset.Status.Path = ""
+	foreign := registry("acme", "tools", "reg-t")
+	foreign.Status.Path = "globex/images"
+	now := metav1.Now()
+	deleted := registry("acme", "old", "reg-o")
+	deleted.DeletionTimestamp, deleted.Finalizers = &now, []string{"test/held"}
+	access := &reviews{
+		tokens:  map[string]authenticationv1.UserInfo{"token-owner": {Username: "olga"}},
+		allowed: map[string][]string{"olga": {"delete registries acme/images", "delete registries acme/tools", "delete registries acme/old"}},
+	}
+	objects := []client.Object{namespace("acme", "ns-a"), unset, foreign, deleted}
+	objects = append(objects, robot("acme", "ci", "cred-a", "images", "manage", "s3cret")...)
+	objects = append(objects, robot("acme", "t", "cred-t", "tools", "manage", "s3cret")...)
+	cluster := fakeCluster(t, access, objects...)
+	directory := &Directory{Reader: cluster, Reviews: cluster}
+	for login, password := range map[string]string{"robot+acme+ci": "s3cret", "robot+acme+t": "s3cret", "olga": "token-owner"} {
+		identity, err := directory.Authenticate(t.Context(), login, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := permissions(t, identity, "acme/images", "acme/tools", "acme/old", "globex/images"); !slices.Equal(got, []string{"", "", "", ""}) {
+			t.Errorf("%s holds %q", login, got)
+		}
 	}
 }
