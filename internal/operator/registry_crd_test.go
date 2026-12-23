@@ -151,7 +151,8 @@ func TestRegistryManifestOfTheEndToEndSuiteIsValid(t *testing.T) {
 	if manifest == nil {
 		t.Fatal("registry.sh has no REGISTRY document")
 	}
-	for _, document := range strings.Split(string(manifest[1]), "\n---\n") {
+	// The script names the Registry per run.
+	for _, document := range strings.Split(strings.ReplaceAll(string(manifest[1]), "$name", "images"), "\n---\n") {
 		object := &unstructured.Unstructured{}
 		if err := yaml.Unmarshal([]byte(document), &object.Object); err != nil {
 			t.Fatal(err)
