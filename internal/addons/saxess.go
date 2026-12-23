@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/cloudyfolks-io/bedrock/internal/dnsname"
 )
 
 const (
@@ -46,6 +48,10 @@ func SAxessCheck(facts Facts) Verdict {
 		return Verdict{State: VerdictUnknown, Reason: "HostNotSet", Message: "set the Setting platform.host"}
 	case !facts.CertManagerReady:
 		return Verdict{State: VerdictUnknown, Reason: "CertManagerNotReady", Message: "wait for cert-manager to be ready"}
+	// The route matches a host without regard to case or a trailing dot, so
+	// only the plain form can be compared with the names of Bedrock.
+	case !dnsname.Valid(host):
+		return Verdict{State: VerdictUnknown, Reason: "HostNotAllowed", Message: fmt.Sprintf("set the Setting %s to a DNS name in lower case: %q is not one", saxessHost, host)}
 	case usedByBedrock(host, facts.Settings):
 		return Verdict{State: VerdictUnknown, Reason: "HostNotAllowed", Message: "set the Setting " + saxessHost + " to a DNS name of its own: Bedrock already serves " + host}
 	case len("https://"+host) > maxSAxessURL:

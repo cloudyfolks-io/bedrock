@@ -209,7 +209,7 @@ read.
 | `EvictionStrategyNotLiveMigrate` | `False` | The `descheduler` addon needs the Setting `virt.eviction-strategy` set to `LiveMigrate`. |
 | `HostNotSet` | `Unknown` | The `registry` addon waits for `registry.host`, the `saxess` addon for `platform.host`. |
 | `CertManagerNotReady` | `Unknown` | The `registry` and `saxess` addons wait for cert-manager. |
-| `HostNotAllowed` | `Unknown` | The address of the `saxess` addon is taken or too long. See [sAxess](#saxess). |
+| `HostNotAllowed` | `Unknown` | The address of the `saxess` addon is not a DNS name, is taken or is too long. See [sAxess](#saxess). |
 
 ## Kata
 
@@ -321,10 +321,12 @@ the namespace `saxess`. The addon is off by default. The Setting
 `saxess.enabled` sets the first state.
 
 The app reaches the addon at `saxess.<platform.host>`. The Setting
-`saxess.host` gives it another DNS name. Bedrock refuses a name that it serves
-itself, such as `sso.<platform.host>`, a name of the registry or of the object
-store, and a name whose URL is longer than 128 characters. The preflight then
-shows `HostNotAllowed`, and the addon goes on as before.
+`saxess.host` gives it another DNS name. Bedrock refuses a value that is not a
+DNS name in lower case without a trailing dot, scheme, path or port. It also
+refuses a name that it serves itself, such as `sso.<platform.host>` or a name
+of the registry or of the object store, and a name whose URL is longer than 128
+characters. The preflight then shows `HostNotAllowed`, and the addon goes on as
+before.
 
 Turn it on:
 

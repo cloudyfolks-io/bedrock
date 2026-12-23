@@ -50,6 +50,11 @@ func TestSAxessCheck(t *testing.T) {
 		"a bucket name of the store":    {map[string]string{"objectstorage.public-aliases": "a.example.com, s3.example.com", "saxess.host": "x.s3.example.com"}, "HostNotAllowed"},
 		"the default below the store":   {map[string]string{"objectstorage.public-host": "saxess.cloud.example.com"}, "HostNotAllowed"},
 		"too long for the account page": {map[string]string{"saxess.host": long}, "HostNotAllowed"},
+		"upper case":                    {map[string]string{"saxess.host": "SSO.cloud.example.com"}, "HostNotAllowed"},
+		"trailing dot":                  {map[string]string{"saxess.host": "sso.cloud.example.com."}, "HostNotAllowed"},
+		"a URL":                         {map[string]string{"saxess.host": "https://phone.example.com"}, "HostNotAllowed"},
+		"a path":                        {map[string]string{"saxess.host": "phone.example.com/app"}, "HostNotAllowed"},
+		"a port":                        {map[string]string{"saxess.host": "phone.example.com:8444"}, "HostNotAllowed"},
 	} {
 		verdict := SAxessCheck(saxessFacts(test.settings))
 		if verdict.Reason != test.reason || verdict.Message == "" {
