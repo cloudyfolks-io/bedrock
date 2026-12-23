@@ -268,7 +268,7 @@ func testAdminPasswordAndTOTP(t *testing.T, e env) adminLogin {
 	verifier := randomToken(32)
 	ch := c.startAuthorize(t, clientE2EOIDC, verifier, loginScopes)
 	requireChallenge(t, "admin: start", ch, "username")
-	requireCrossSiteRefused(t, c, ch)
+	requireOtherOriginRefused(t, c, ch)
 	ch = c.username(t, ch, iamv1.UserAdmin)
 	requireChallenge(t, "admin: after username", ch, "password")
 	ch = c.password(t, ch, e.adminPassword)
@@ -305,13 +305,15 @@ func requireThirdPartyToken(t *testing.T, e env, token string) {
 	}
 }
 
-func requireCrossSiteRefused(t *testing.T, c *loginClient, ch challenge) {
+func requireOtherOriginRefused(t *testing.T, c *loginClient, ch challenge) {
 	t.Helper()
-	req := jsonRequest(t, http.MethodPost, c.base+"/api/v1/login/answer", ch.CSRF, loginAnswer{Type: "username", Username: iamv1.UserAdmin})
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	status, body := c.roundTrip(t, req)
-	if status != http.StatusForbidden || !strings.Contains(string(body), `"csrf"`) {
-		t.Fatalf("cross-site answer: status %d: %s, want 403 csrf", status, body)
+	for _, site := range []string{"cross-site", "same-site"} {
+		req := jsonRequest(t, http.MethodPost, c.base+"/api/v1/login/answer", ch.CSRF, loginAnswer{Type: "username", Username: iamv1.UserAdmin})
+		req.Header.Set("Sec-Fetch-Site", site)
+		status, body := c.roundTrip(t, req)
+		if status != http.StatusForbidden || !strings.Contains(string(body), `"csrf"`) {
+			t.Fatalf("%s answer: status %d: %s, want 403 csrf", site, status, body)
+		}
 	}
 }
 
