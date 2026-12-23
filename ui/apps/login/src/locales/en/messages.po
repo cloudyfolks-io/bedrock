@@ -34,6 +34,33 @@ msgstr "Check approval"
 msgid "login.saxess.restart"
 msgstr "If the request expired or was denied, return to the app where you started sign-in and try again."
 
+msgid "login.factor.start"
+msgstr "Sign in with {displayName}"
+
+msgid "login.factor.starting"
+msgstr "Starting sign-in…"
+
+msgid "login.factor.title"
+msgstr "Approve sign-in with {displayName}"
+
+msgid "login.factor.instructions"
+msgstr "Approve this sign-in on your device. Then return here and select Check approval."
+
+msgid "login.factor.code"
+msgstr "Approve only if your device shows this code:"
+
+msgid "login.factor.check"
+msgstr "Check approval"
+
+msgid "login.factor.other"
+msgstr "Use another way to sign in"
+
+msgid "login.factor.pending"
+msgstr "No approval found. You can check again after approving the request."
+
+msgid "login.factor.restart"
+msgstr "If the request expired or was denied, return to the app where you started sign-in and try again."
+
 msgid "login.password.title"
 msgstr "Enter your password"
 
@@ -138,6 +165,18 @@ msgstr "The identity provider could not complete sign-in."
 
 msgid "login.error.disabled"
 msgstr "This account is disabled."
+
+msgid "login.error.denied"
+msgstr "The sign-in was denied. Start it again from the application."
+
+msgid "login.error.expired"
+msgstr "The sign-in expired. Start it again from the application."
+
+msgid "login.error.method_revoked"
+msgstr "This sign-in method can no longer be used for this sign-in. Start it again from the application."
+
+msgid "login.error.factor_unavailable"
+msgstr "This sign-in method is not available now. Use another way to sign in or try again later."
 
 msgid "login.error.unknown"
 msgstr "Something went wrong. Try again."

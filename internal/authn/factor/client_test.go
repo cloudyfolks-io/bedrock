@@ -383,6 +383,10 @@ func TestAnswersThatAreNotUnavailable(t *testing.T) {
 		_, err := c.Enrol(ctx, subjectUID, EnrolmentRequest{Username: "alice"})
 		return err
 	}
+	startChallenge := func(c *Client) error {
+		_, err := c.StartChallenge(ctx, challengeID, ChallengeRequest{Subject: subjectUID, Code: matchCode})
+		return err
+	}
 	cases := []struct {
 		name    string
 		handler http.HandlerFunc
@@ -391,6 +395,7 @@ func TestAnswersThatAreNotUnavailable(t *testing.T) {
 	}{
 		{"unknown challenge", answer(http.StatusNotFound, ""), func(c *Client) error { _, err := poll(c); return err }, ErrNotFound},
 		{"unknown subject", answer(http.StatusNotFound, ""), func(c *Client) error { _, err := c.Subject(ctx, subjectUID); return err }, ErrNotFound},
+		{"busy", answer(http.StatusTooManyRequests, ""), startChallenge, ErrBusy},
 		{"email required", answer(http.StatusUnprocessableEntity, `{"error":"email_required"}`), enrol, ErrEmailRequired},
 		{"email taken", answer(http.StatusUnprocessableEntity, `{"error":"email_taken"}`), enrol, ErrEmailTaken},
 	}
@@ -428,7 +433,6 @@ func TestBadAnswersOfTheOtherOperationsAreUnavailable(t *testing.T) {
 	}{
 		{"same id with another body", answer(http.StatusConflict, ""), startChallenge},
 		{"unknown subject at start", answer(http.StatusNotFound, `{"error":"unknown_subject"}`), startChallenge},
-		{"busy", answer(http.StatusTooManyRequests, ""), startChallenge},
 		{"start not pending", answer(http.StatusOK, `{"state":"approved","expiresAt":"2026-12-23T10:02:00Z"}`), startChallenge},
 		{"start without expiry", answer(http.StatusOK, `{"state":"pending"}`), startChallenge},
 		{"enrolment without expiry", answer(http.StatusOK, `{"display":{}}`), enrol},

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -28,6 +29,7 @@ import (
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/account"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/factor"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
@@ -57,6 +59,7 @@ const (
 	pathLogin                = "/api/v1/login/"
 	pathLoginChallenge       = pathLogin + "challenge"
 	pathLoginAnswer          = pathLogin + "answer"
+	pathLoginFactor          = pathLogin + "factor"
 	pathAccount              = "/api/v1/account"
 	pathAccountPassword      = pathAccount + "/password"
 	pathAccountTOTPVerify    = pathAccount + "/totp/verify"
@@ -70,9 +73,12 @@ const (
 	startsPerMinute   = 600
 	lookupsPerMinute  = 600
 	upstreamTimeout   = 15 * time.Second
-	platformCAConfig  = "bedrock-platform-ca"
-	crossSite         = "cross-site"
-	sameSite          = "same-site"
+	factorStartWindow = 10 * time.Minute
+	// Sign-in starts of one username with an outside method, from any address.
+	factorStartsPerUsername = 10
+	platformCAConfig        = "bedrock-platform-ca"
+	crossSite               = "cross-site"
+	sameSite                = "same-site"
 )
 
 type Config struct {
@@ -82,6 +88,11 @@ type Config struct {
 	UI             fs.FS
 	WebhookBearers func(context.Context) ([]string, error)
 	SAxess         *saxess.Backend
+	// FactorCertDir holds the client certificate for the add-ons of factor
+	// providers. Empty means the mount of the Deployment.
+	FactorCertDir string
+	// FactorDial replaces how add-ons are reached, for tests.
+	FactorDial factor.Dialer
 }
 
 type keyCache struct {
@@ -163,6 +174,10 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 		Callback: op.AuthCallbackURL(provider),
 		LDAPDial: methods.DialLDAP,
 		SAxess:   saxessLogin,
+
+		FactorStarts:  methods.NewRateLimiter(factorStartsPerUsername, factorStartWindow),
+		FactorCertDir: cmp.Or(cfg.FactorCertDir, factor.CertDir),
+		FactorDial:    cfg.FactorDial,
 	}))))
 	accountHandler := refuseOtherOrigins(withIssuer(credentials.middleware(isAccountCredentialCheck, account.Handler(account.Deps{
 		Store:    st,

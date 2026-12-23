@@ -10,13 +10,19 @@ type CredentialSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="userRef is immutable"
 	UserRef string `json:"userRef"`
-	// password, totp or recovery.
-	// +kubebuilder:validation:Enum=password;totp;recovery
+	// password, totp, recovery or the name of a FactorProvider.
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9]{1,20}$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="method is immutable"
 	Method string `json:"method"`
 	// The Secret with the credential data.
 	// +optional
 	SecretRef string `json:"secretRef,omitempty"`
+	// Whether the method of a FactorProvider is also a second factor of the
+	// user. It is set when the object is created.
+	// +optional
+	// +kubebuilder:default=false
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="secondFactor is immutable"
+	SecondFactor bool `json:"secondFactor,omitempty"`
 }
 
 // The state of a credential.
@@ -40,7 +46,7 @@ type CredentialStatus struct {
 	LastStep int64 `json:"lastStep,omitempty"`
 }
 
-// A password, TOTP or recovery codes of a user.
+// A password, TOTP, recovery codes or outside method of a user.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:subresource:status
