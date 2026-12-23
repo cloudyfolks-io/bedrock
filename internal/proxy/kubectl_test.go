@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -172,6 +173,13 @@ func configMapManifest(name string, size int) string {
 	return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: " + name + "\ndata:\n" + data.String()
 }
 
+func shortWatches(t *testing.T, limit time.Duration) {
+	t.Helper()
+	previous := watchLimit
+	watchLimit = limit
+	t.Cleanup(func() { watchLimit = previous })
+}
+
 // The SPDY cases are what kubectl before 1.30 and many client-go tools do.
 var streamProtocols = map[string][]string{
 	"websocket": {"KUBECTL_REMOTE_COMMAND_WEBSOCKETS=true", "KUBECTL_PORT_FORWARD_WEBSOCKETS=true"},
@@ -207,24 +215,46 @@ func TestKubectlThroughTheProxy(t *testing.T) {
 		mustContain(t, "wait", k.run(t, "wait", "configmap/applied", "--for=jsonpath={.data.ready}=yes", "--timeout=30s"), "met")
 	})
 
-	t.Run("delete waits for the finalizer", func(t *testing.T) {
+	// The proxy ends each watch after a time. These commands open the next one.
+	t.Run("delete, wait and rollout status outlast a watch", func(t *testing.T) {
+		shortWatches(t, time.Second)
 		held := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "held", Namespace: "default", Finalizers: []string{"example.com/hold"}}}
-		createIfMissing(t, held)
-		lines, done := k.start(t, nil, "delete", "configmap", "held", "--wait", "--timeout=30s")
-		lineWith(t, lines, "deleted")
+		rollout := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "rollout", Namespace: "default"},
+			Spec: appsv1.DeploymentSpec{
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "rollout"}},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "rollout"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "main"}}},
+				},
+			},
+		}
+		createIfMissing(t, held, rollout)
+		deleted, deleteDone := k.start(t, nil, "delete", "configmap", "held", "--wait", "--timeout=30s")
+		lineWith(t, deleted, "deleted")
+		_, waitDone := k.start(t, nil, "wait", "deployment/rollout", "--for=condition=Available", "--timeout=30s")
+		_, statusDone := k.start(t, nil, "rollout", "status", "deployment/rollout", "--timeout=30s")
+		time.Sleep(3 * time.Second)
 		patch := client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`))
 		if err := testClient.Patch(context.Background(), held, patch); err != nil {
 			t.Fatal(err)
 		}
-		if err := <-done; err != nil {
+		rollout.Status = appsv1.DeploymentStatus{
+			ObservedGeneration: rollout.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1,
+			Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}},
+		}
+		if err := testClient.Status().Update(context.Background(), rollout); err != nil {
 			t.Fatal(err)
+		}
+		for what, done := range map[string]<-chan error{"delete --wait": deleteDone, "wait": waitDone, "rollout status": statusDone} {
+			if err := <-done; err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
 		}
 	})
 
 	t.Run("get -w ends when the proxy ends the watch", func(t *testing.T) {
-		previous := watchLimit
-		watchLimit = 3 * time.Second
-		t.Cleanup(func() { watchLimit = previous })
+		shortWatches(t, 3*time.Second)
 		createIfMissing(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "watched", Namespace: "default"}})
 		started := time.Now()
 		lines, done := k.start(t, nil, "get", "configmap", "watched", "-w")
@@ -381,9 +411,7 @@ func TestManyWatchesThroughTheProxy(t *testing.T) {
 	}
 
 	// An informer goes on when the proxy ends its watches.
-	previous := watchLimit
-	watchLimit = time.Second
-	t.Cleanup(func() { watchLimit = previous })
+	shortWatches(t, time.Second)
 	factory := informers.NewSharedInformerFactoryWithOptions(clients, 0, informers.WithNamespace("default"))
 	added := make(chan string, 1000)
 	if _, err := factory.Core().V1().ConfigMaps().Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
