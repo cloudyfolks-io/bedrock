@@ -13,6 +13,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -132,6 +134,18 @@ func TestAPIServerRunsTheRegistryWorkloadsWhileTheAddonIsOn(t *testing.T) {
 	if err := api.Status().Update(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
+	// A route that cannot be applied leaves no registry open to the pods.
+	reconciler.Client = interceptor.NewClient(api, interceptor.Funcs{Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+		if object, ok := obj.(interface{ GetKind() string }); ok && object.GetKind() == "IngressRoute" {
+			return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "traefik.io", Kind: "IngressRoute"}}
+		}
+		return c.Apply(ctx, obj, opts...)
+	}})
+	reconcile()
+	if err := api.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: "registry"}, &networkingv1.NetworkPolicy{}); err != nil {
+		t.Fatalf("policy after a route that failed to apply: %v", err)
+	}
+	reconciler.Client = api
 	reconcile()
 	found := deployments()
 	if len(found) != 2 || found["registry"].Spec.Template.Spec.Containers[0].Image != "registry:test" ||
@@ -157,7 +171,7 @@ func TestAPIServerRunsTheRegistryWorkloadsWhileTheAddonIsOn(t *testing.T) {
 	}
 	found = deployments()
 
-	// A change by hand is applied over.
+	// A changed field that Bedrock sets is applied over.
 	edited := found["registry"]
 	edited.Spec.Template.Spec.Containers[0].Image = "someone/else:1"
 	if err := api.Update(ctx, &edited); err != nil {

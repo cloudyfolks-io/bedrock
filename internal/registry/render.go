@@ -132,7 +132,8 @@ func renderWorkloads(in workloadInput) (desired, unwanted []*unstructured.Unstru
 	if err != nil {
 		return nil, nil, err
 	}
-	rendered, err := addons.Render(addons.Registry, append(objects, policy), vars)
+	// The policy goes first: an apply that fails later leaves no registry open.
+	rendered, err := addons.Render(addons.Registry, append([]*unstructured.Unstructured{policy}, objects...), vars)
 	if err != nil {
 		return nil, nil, err
 	}
