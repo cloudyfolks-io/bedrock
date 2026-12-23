@@ -649,6 +649,33 @@ func TestAFactorProviderNamedSaxessWorksBesideTheBuiltIn(t *testing.T) {
 	if done.Type != methods.ChallengeDone || login.PrimaryCredential != string(l.credential.UID) || login.Provider != "" {
 		t.Fatalf("done %+v, login %+v", done, login)
 	}
+
+	create(t, l.client, &iamv1.Group{
+		ObjectMeta: metav1.ObjectMeta{Name: iamv1.GroupAdmins, Namespace: release.SystemNamespace},
+		Spec:       iamv1.GroupSpec{Members: []string{"alice"}},
+	})
+	browser, id, first = l.console(t)
+	pending := answerWith(t, l.harness, browser, first.CSRF, methods.Answer{Type: AnswerSAxessStart, Username: "alice"})
+	builtIn.Backend.(*fakeSAxess).approve(t, string(l.user.UID))
+	done = answerWith(t, l.harness, browser, pending.CSRF, methods.Answer{Type: ChallengeSAxess})
+	login = storedRequest(t, l.client, id).Status.Login
+	if done.Type != methods.ChallengeDone || login.PrimaryCredential != "" || login.Provider != string(l.user.UID) || len(l.addon.Challenges()) != 1 {
+		t.Fatalf("the built-in: %+v, login %+v", done, login)
+	}
+}
+
+func TestASecondFactorProviderIsNotOnTheSignInPage(t *testing.T) {
+	l := newOutsideLogin(t)
+	second := factortest.Provider("duo")
+	second.Spec.Uses = []string{iamv1.FactorUseSecondFactor}
+	create(t, l.client, second)
+	browser, _, first := l.console(t)
+	if len(first.SignInMethods) != 1 || first.SignInMethods[0].Name != "sax" {
+		t.Fatalf("offered %+v", first.SignInMethods)
+	}
+	if code := errorOf(t, l.factorResponse(t, browser, first.CSRF, factorStart("duo", "alice")), http.StatusBadRequest); code != "unexpected_answer" {
+		t.Fatalf("start: %q", code)
+	}
 }
 
 // enrollTOTPFor confirms the enrollment with the code of the step before, so the
