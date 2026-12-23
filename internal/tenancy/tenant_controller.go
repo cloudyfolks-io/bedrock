@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -99,6 +100,17 @@ func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []re
 	return requests
 }
 
+func (r *TenantReconciler) tenantsOfRole(ctx context.Context, obj client.Object) []reconcile.Request {
+	role, ok := obj.(*iamv1.Role)
+	if !ok {
+		return nil
+	}
+	if role.Spec.TenantRef == "" {
+		return r.allTenants(ctx, obj)
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: role.Spec.TenantRef}}}
+}
+
 func isProviderNetworksSetting(obj client.Object) bool {
 	return obj.GetName() == network.SettingProviderNetworks
 }
@@ -123,7 +135,13 @@ func (r *TenantReconciler) applyNetwork(ctx context.Context, tenant iamv1.Tenant
 func (r *TenantReconciler) applyOwners(ctx context.Context, tenant iamv1.Tenant, projects []iamv1.Project, networks []networkv1.Network) error {
 	projectNames := objectNames(projects, func(project iamv1.Project) string { return project.Name })
 	networkNames := objectNames(networks, func(network networkv1.Network) string { return network.Name })
-	role, binding := OwnerRole(tenant, projectNames, networkNames), OwnerBinding(tenant)
+	var roles iamv1.RoleList
+	if err := r.Client.List(ctx, &roles); err != nil {
+		return err
+	}
+	usable := slices.DeleteFunc(roles.Items, func(role iamv1.Role) bool { return !roleOfTenant(role, tenant.Name) })
+	roleNames := objectNames(usable, func(role iamv1.Role) string { return role.Name })
+	role, binding := OwnerRole(tenant, projectNames, networkNames, roleNames), OwnerBinding(tenant)
 	return errors.Join(
 		ssa.Apply(ctx, r.Client, WithOwner(&role, &tenant, tenantGVK), iamv1.TenancyFieldManager),
 		ssa.Apply(ctx, r.Client, WithOwner(&binding, &tenant, tenantGVK), iamv1.TenancyFieldManager),
@@ -155,6 +173,7 @@ func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&iamv1.Tenant{}).
 		Watches(&networkv1.Network{}, handler.EnqueueRequestsFromMapFunc(tenantOfNetwork)).
 		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(tenantOfProject)).
+		Watches(&iamv1.Role{}, handler.EnqueueRequestsFromMapFunc(r.tenantsOfRole)).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(predicate.NewPredicateFuncs(isProviderNetworksSetting))).
 		Owns(&rbacv1.ClusterRole{}).
 		Owns(&rbacv1.ClusterRoleBinding{}).
@@ -215,6 +234,9 @@ func (r *TenantReconciler) teardown(ctx context.Context, tenant iamv1.Tenant) (c
 	if networks > 0 {
 		return r.waiting(ctx, tenant, ReasonWaitingForNetwork, fmt.Sprintf("%d networks remain", networks))
 	}
+	if err := r.removeRoles(ctx, tenant); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.removeOwnerAccess(ctx, tenant); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -258,8 +280,24 @@ func (r *TenantReconciler) removeNetworks(ctx context.Context, tenant iamv1.Tena
 	return len(owned), errors.Join(deleteErrs...)
 }
 
+// removeRoles deletes the roles of the tenant, so that a later tenant of the
+// same name does not get them.
+func (r *TenantReconciler) removeRoles(ctx context.Context, tenant iamv1.Tenant) error {
+	var roles iamv1.RoleList
+	if err := r.Reader.List(ctx, &roles); err != nil {
+		return err
+	}
+	deleteErrs := []error{}
+	for _, role := range roles.Items {
+		if role.Spec.TenantRef == tenant.Name {
+			deleteErrs = append(deleteErrs, client.IgnoreNotFound(r.Client.Delete(ctx, &role)))
+		}
+	}
+	return errors.Join(deleteErrs...)
+}
+
 func (r *TenantReconciler) removeOwnerAccess(ctx context.Context, tenant iamv1.Tenant) error {
-	role, binding := OwnerRole(tenant, nil, nil), OwnerBinding(tenant)
+	role, binding := OwnerRole(tenant, nil, nil, nil), OwnerBinding(tenant)
 	return errors.Join(
 		client.IgnoreNotFound(r.Client.Delete(ctx, &role)),
 		client.IgnoreNotFound(r.Client.Delete(ctx, &binding)),

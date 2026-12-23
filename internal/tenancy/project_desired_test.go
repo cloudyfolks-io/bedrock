@@ -2,7 +2,9 @@ package tenancy
 
 import (
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"net/netip"
 
@@ -83,6 +85,34 @@ func subject(kind, name string) rbacv1.Subject {
 	return rbacv1.Subject{APIGroup: rbacv1.GroupName, Kind: kind, Name: name}
 }
 
+func readyRole(name, tenant string) iamv1.Role {
+	role := iamv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: iamv1.RoleSpec{TenantRef: tenant}}
+	role.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: ReasonApplied}}
+	return role
+}
+
+func requireBindings(t *testing.T, got []rbacv1.RoleBinding, want map[string][]rbacv1.Subject) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("bindings = %+v", got)
+	}
+	for _, binding := range got {
+		if binding.Namespace != "acme-shop" || binding.Kind != "RoleBinding" || !reflect.DeepEqual(binding.Subjects, want[binding.Name]) {
+			t.Fatalf("binding %s = %+v, want %+v", binding.Name, binding.Subjects, want[binding.Name])
+		}
+		if binding.RoleRef != (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: binding.Name}) {
+			t.Fatalf("roleRef of %s = %+v", binding.Name, binding.RoleRef)
+		}
+		if !reflect.DeepEqual(binding.Labels, commonv1.TenantLabels("Project", "shop", "acme", "shop")) {
+			t.Fatalf("labels of %s = %v", binding.Name, binding.Labels)
+		}
+	}
+}
+
+func scope(role string) rbacv1.Subject {
+	return subject("Group", "bedrock:scope:acme-shop:"+role)
+}
+
 func TestDesiredRoleBindings(t *testing.T) {
 	project := shopProject(
 		member("User", "bob", "editor"),
@@ -90,46 +120,46 @@ func TestDesiredRoleBindings(t *testing.T) {
 		member("User", "carol", "viewer"),
 		member("Group", "system:masters", "editor"),
 	)
-	got := DesiredRoleBindings(project, []iamv1.SubjectRef{{Kind: "User", Name: "alice"}})
-	wantSubjects := [][]rbacv1.Subject{
-		{subject("Group", "bedrock:ops"), subject("User", "bedrock:alice")},
-		{subject("Group", "bedrock:system:masters"), subject("User", "bedrock:bob")},
-		{subject("User", "bedrock:carol")},
-	}
-	wantNames := []string{"bedrock-project-owner", "bedrock-project-editor", "bedrock-project-viewer"}
-	if len(got) != 3 {
-		t.Fatalf("bindings = %+v", got)
-	}
-	for i, binding := range got {
-		if binding.Name != wantNames[i] || binding.Namespace != "acme-shop" || binding.Kind != "RoleBinding" || !reflect.DeepEqual(binding.Subjects, wantSubjects[i]) {
-			t.Fatalf("binding %d = %+v", i, binding)
-		}
-		if binding.RoleRef != (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: wantNames[i]}) {
-			t.Fatalf("roleRef %d = %+v", i, binding.RoleRef)
-		}
-		if !reflect.DeepEqual(binding.Labels, commonv1.TenantLabels("Project", "shop", "acme", "shop")) {
-			t.Fatalf("labels %d = %v", i, binding.Labels)
-		}
-	}
+	got := DesiredRoleBindings(project, []iamv1.SubjectRef{{Kind: "User", Name: "alice"}}, nil)
+	requireBindings(t, got, map[string][]rbacv1.Subject{
+		"bedrock-project-owner":  {subject("Group", "bedrock:ops"), scope("owner"), subject("User", "bedrock:alice")},
+		"bedrock-project-editor": {scope("editor"), subject("Group", "bedrock:system:masters"), subject("User", "bedrock:bob")},
+		"bedrock-project-viewer": {scope("viewer"), subject("User", "bedrock:carol")},
+		"bedrock-project-member": {
+			subject("Group", "bedrock:ops"), scope("editor"), scope("owner"), scope("viewer"), subject("Group", "bedrock:system:masters"),
+			subject("User", "bedrock:alice"), subject("User", "bedrock:bob"), subject("User", "bedrock:carol"),
+		},
+	})
 }
 
-func TestDesiredRoleBindingsOmitsEmptyRoles(t *testing.T) {
-	got := DesiredRoleBindings(shopProject(member("User", "carol", "viewer")), nil)
-	if len(got) != 1 || got[0].Name != "bedrock-project-viewer" {
-		t.Fatalf("bindings = %+v", got)
-	}
-}
-
-func TestDesiredRoleBindingsKeepsTenantOwners(t *testing.T) {
-	got := DesiredRoleBindings(shopProject(), []iamv1.SubjectRef{{Kind: "User", Name: "alice"}})
-	if len(got) != 1 || got[0].Name != "bedrock-project-owner" {
-		t.Fatalf("bindings = %+v", got)
-	}
-}
-
-func TestDesiredRoleBindingsDropsUnknownRoles(t *testing.T) {
-	if got := DesiredRoleBindings(shopProject(member("User", "bob", "admin")), nil); len(got) != 0 {
-		t.Fatalf("bindings = %+v", got)
+func TestDesiredRoleBindingsBindOnlyReadyRolesOfTheTenant(t *testing.T) {
+	pending := readyRole("pending", "")
+	pending.Status.Conditions[0].Status = metav1.ConditionFalse
+	leaving := readyRole("leaving", "")
+	leaving.DeletionTimestamp = &metav1.Time{}
+	leaving.DeletionTimestamp.Time = time.Unix(1, 0)
+	roles := []iamv1.Role{readyRole("auditor", ""), readyRole("acme-dev", "acme"), readyRole("other-dev", "other"), pending, leaving}
+	project := shopProject(
+		member("User", "dora", "acme-dev"),
+		member("User", "eve", "other-dev"),
+		member("User", "fred", "pending"),
+		member("User", "gina", "leaving"),
+		member("User", "hank", "nothing"),
+		member("User", "ivan", "nothing"),
+	)
+	got := DesiredRoleBindings(project, nil, roles)
+	requireBindings(t, got, map[string][]rbacv1.Subject{
+		"bedrock-project-owner":  {scope("owner")},
+		"bedrock-project-editor": {scope("editor")},
+		"bedrock-project-viewer": {scope("viewer")},
+		"bedrock:role:acme-dev":  {scope("acme-dev"), subject("User", "bedrock:dora")},
+		"bedrock:role:auditor":   {scope("auditor")},
+		"bedrock-project-member": {
+			scope("acme-dev"), scope("auditor"), scope("editor"), scope("owner"), scope("viewer"), subject("User", "bedrock:dora"),
+		},
+	})
+	if missing := missingRoles(project, roles); !slices.Equal(missing, []string{"leaving", "nothing", "other-dev", "pending"}) {
+		t.Fatalf("missing = %v", missing)
 	}
 }
 

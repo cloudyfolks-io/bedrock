@@ -271,6 +271,33 @@ func TestOwnerRoleListsProjectsAndNetworksByName(t *testing.T) {
 	})
 }
 
+func TestOwnerRoleListsItsRolesByName(t *testing.T) {
+	c, _ := tenantWorld(t)
+	mustCreate(t, c, acmeWithOwners(defaultOwners()...), roleOf("auditor", "", startRule()), roleOf("other-dev", "other", startRule()))
+	role := &rbacv1.ClusterRole{}
+	listed := func(names ...string) func() bool {
+		return func() bool {
+			return getInto(t, c, "tenant:acme:owner", role) && reflect.DeepEqual(projectNamesRule(role, "roles"), names)
+		}
+	}
+	waitFor(t, listed("auditor"))
+	mustCreate(t, c, roleOf("acme-dev", "acme", startRule()))
+	waitFor(t, listed("acme-dev", "auditor"))
+}
+
+func TestTenantDeletionDeletesItsRoles(t *testing.T) {
+	c, _ := tenantWorld(t)
+	mustCreate(t, c, acmeWithOwners(defaultOwners()...), roleOf("auditor", "", startRule()), roleOf("acme-dev", "acme", startRule()))
+	waitFor(t, func() bool { return getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{}) })
+	if err := c.Delete(context.Background(), acmeWithOwners()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return !getInto(t, c, "acme", &iamv1.Tenant{}) })
+	if getInto(t, c, "acme-dev", &iamv1.Role{}) || !getInto(t, c, "auditor", &iamv1.Role{}) {
+		t.Fatal("the deletion of a tenant deletes its roles and no others")
+	}
+}
+
 func setProjectUsage(t *testing.T, c client.Client, name string, usage iamv1.ProjectQuota) {
 	t.Helper()
 	waitFor(t, func() bool {

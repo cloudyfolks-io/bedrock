@@ -36,7 +36,7 @@ func projectRoleEnv(t *testing.T, otherNamespaces ...string) client.Client {
 		mustCreate(t, c, namespaceNamed(name, nil))
 	}
 	project := shopProject(member("User", "vera", "viewer"), member("User", "eddie", "editor"), member("User", "olga", "owner"))
-	for _, binding := range DesiredRoleBindings(project, nil) {
+	for _, binding := range DesiredRoleBindings(project, nil, nil) {
 		mustCreate(t, c, &binding)
 	}
 	// Persisted bindings can lag in the authorizer's cache. Require a grant for each role before testing denials.
