@@ -154,7 +154,7 @@ Bedrock labels its own classes when it creates them.
 | Class | Open | Reason |
 |---|---|---|
 | `block` | yes | The default class. |
-| `filesystem` | yes | A claim or a Volume of the project can use shared CephFS storage. |
+| `filesystem` | no | A project uses shared CephFS storage as a [FileShare](storage.md#file-shares). |
 | `vm-state` | no | KubeVirt keeps the state of a VM with a persistent TPM or EFI in it. |
 | `block-retain` | no | The image stays in Ceph after the claim is deleted, so it leaves the quota. |
 | `bucket` | no | It is not a class for claims. |
