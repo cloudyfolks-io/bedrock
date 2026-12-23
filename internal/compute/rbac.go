@@ -17,7 +17,7 @@ func OperatorRules() []rbacv1.PolicyRule {
 		rule("instancetype.kubevirt.io", []string{"virtualmachineclusterinstancetypes", "virtualmachineclusterpreferences"}, "get"),
 		rule("subresources.kubevirt.io", []string{"virtualmachineinstances/guestosinfo"}, "get"),
 		rule("cdi.kubevirt.io", []string{"datavolumes"}, "create", "get", "list", "watch"),
-		rule("", []string{"persistentvolumeclaims"}, "list", "patch", "watch"),
+		rule("", []string{"persistentvolumeclaims"}, "create", "get", "list", "patch", "watch"),
 		rule("", []string{"secrets"}, "create", "get", "patch"),
 		rule("", []string{"pods"}, "list", "patch", "watch"),
 		rule("", []string{"nodes"}, "list", "watch"),
@@ -28,7 +28,7 @@ func OperatorRules() []rbacv1.PolicyRule {
 		rule("fabric.cloudyfolks.io", []string{"security-groups"}, "get"),
 		rule("fabric.cloudyfolks.io", []string{"ips"}, "get", "list", "watch"),
 		rule("compute.cloudyfolks.io", []string{"virtualmachines/finalizers"}, "update"),
-		rule("storage.cloudyfolks.io", []string{"volumes/finalizers", "volumesnapshots/finalizers"}, "update"),
+		rule("storage.cloudyfolks.io", []string{"fileshares/finalizers", "volumes/finalizers", "volumesnapshots/finalizers"}, "update"),
 	}
 }
 

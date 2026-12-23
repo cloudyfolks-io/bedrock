@@ -15,6 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -143,7 +144,7 @@ func replicasOf(spec computev1.ContainerSpec) *int32 {
 }
 
 func strategyOf(spec computev1.ContainerSpec) appsv1.DeploymentStrategy {
-	if IsPinned(spec) || len(spec.Volumes) > 0 || spec.Strategy == computev1.ContainerStrategyRecreate {
+	if IsPinned(spec) || spec.Strategy == computev1.ContainerStrategyRecreate {
 		return appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
 	}
 	quarter := intstr.FromString("25%")
@@ -176,7 +177,7 @@ func podSpecOf(in RenderInput) corev1.PodSpec {
 		AutomountServiceAccountToken: ptr.To(false),
 		EnableServiceLinks:           ptr.To(false),
 		Containers:                   []corev1.Container{appContainerOf(spec)},
-		Volumes:                      volumesOf(spec.Volumes),
+		Volumes:                      volumesOf(spec.Shares),
 		ImagePullSecrets:             pullSecretsOf(spec.ImagePullSecrets),
 	}
 	if in.RuntimeClass != "" {
@@ -186,10 +187,23 @@ func podSpecOf(in RenderInput) corev1.PodSpec {
 		pod.DNSPolicy = corev1.DNSNone
 		pod.DNSConfig = &corev1.PodDNSConfig{Nameservers: append([]string(nil), in.DNSServers...)}
 	}
-	if spec.FSGroup != nil {
-		pod.SecurityContext = &corev1.PodSecurityContext{FSGroup: ptr.To(*spec.FSGroup), FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch)}
+	if group := groupOf(spec); group != nil {
+		pod.SecurityContext = &corev1.PodSecurityContext{FSGroup: group, FSGroupChangePolicy: ptr.To(corev1.FSGroupChangeOnRootMismatch)}
 	}
 	return pod
+}
+
+// groupOf is the fsGroup of the pod. The first mount of a share gives its empty
+// root to the group of the shares, and later mounts change nothing while the
+// root keeps that group and its mode.
+func groupOf(spec computev1.ContainerSpec) *int64 {
+	if len(spec.Shares) > 0 {
+		return ptr.To(storagev1.FileShareGroup)
+	}
+	if spec.FSGroup == nil {
+		return nil
+	}
+	return ptr.To(*spec.FSGroup)
 }
 
 func appContainerOf(spec computev1.ContainerSpec) corev1.Container {
@@ -203,7 +217,7 @@ func appContainerOf(spec computev1.ContainerSpec) corev1.Container {
 		Env:             envOf(spec.Env),
 		Ports:           portsOf(spec.Ports),
 		Resources:       resourcesOf(spec.Resources),
-		VolumeMounts:    mountsOf(spec.Volumes),
+		VolumeMounts:    mountsOf(spec.Shares),
 	}
 }
 
@@ -256,21 +270,21 @@ func volumeName(index int) string {
 	return fmt.Sprintf("volume-%d", index)
 }
 
-func volumesOf(volumes []computev1.ContainerVolume) []corev1.Volume {
-	out := make([]corev1.Volume, 0, len(volumes))
-	for index, volume := range volumes {
+func volumesOf(shares []computev1.ContainerShare) []corev1.Volume {
+	out := make([]corev1.Volume, 0, len(shares))
+	for index, share := range shares {
 		out = append(out, corev1.Volume{
 			Name:         volumeName(index),
-			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: volume.VolumeRef}},
+			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: storagev1.FileShareClaimName(share.ShareRef)}},
 		})
 	}
 	return out
 }
 
-func mountsOf(volumes []computev1.ContainerVolume) []corev1.VolumeMount {
-	out := make([]corev1.VolumeMount, 0, len(volumes))
-	for index, volume := range volumes {
-		out = append(out, corev1.VolumeMount{Name: volumeName(index), MountPath: volume.MountPath})
+func mountsOf(shares []computev1.ContainerShare) []corev1.VolumeMount {
+	out := make([]corev1.VolumeMount, 0, len(shares))
+	for index, share := range shares {
+		out = append(out, corev1.VolumeMount{Name: volumeName(index), MountPath: share.MountPath})
 	}
 	return out
 }

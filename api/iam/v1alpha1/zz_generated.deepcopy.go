@@ -1093,6 +1093,11 @@ func (in *ProjectQuota) DeepCopyInto(out *ProjectQuota) {
 		x := (*in).DeepCopy()
 		*out = &x
 	}
+	if in.FileStorage != nil {
+		in, out := &in.FileStorage, &out.FileStorage
+		x := (*in).DeepCopy()
+		*out = &x
+	}
 	if in.VMs != nil {
 		in, out := &in.VMs, &out.VMs
 		*out = new(int32)
@@ -1599,6 +1604,11 @@ func (in *TenantQuota) DeepCopyInto(out *TenantQuota) {
 	}
 	if in.Storage != nil {
 		in, out := &in.Storage, &out.Storage
+		x := (*in).DeepCopy()
+		*out = &x
+	}
+	if in.FileStorage != nil {
+		in, out := &in.FileStorage, &out.FileStorage
 		x := (*in).DeepCopy()
 		*out = &x
 	}

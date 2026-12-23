@@ -306,7 +306,7 @@ steps=(
   container_network_proof
   container_runtime_gate
   container_lifecycle
-  container_volume
+  container_share
   container_load_balancer
   container_scale_to_zero
   container_quota_refusal

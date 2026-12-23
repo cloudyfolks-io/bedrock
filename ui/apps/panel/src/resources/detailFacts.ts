@@ -251,9 +251,7 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
       return [fact(L.keyType, key.split(/\s+/)[0]), fact(L.publicKey, key, copy)];
     }
     case "volumes": {
-      const holder = text(obj, "status.attachedTo");
-      const isContainer = holder.startsWith("Container/");
-      const attached = fact(L.attachedTo, isContainer ? holder.slice("Container/".length) : holder, { link: isContainer ? "containers" : "vms" });
+      const attached = fact(L.attachedTo, text(obj, "status.attachedTo"), { link: "vms" });
       return [attached, gi(L.size, typeof valueAt(obj, "status.actualSizeGi") === "number" ? "status.actualSizeGi" : "spec.sizeGi"), field(L.storageClass, "spec.storageClass"),
         ref(L.source, "spec.source.snapshotRef", "snapshots"), ref(L.source, "spec.source.volumeRef", "volumes"), field(L.image, "spec.source.image.name", copy)];
     }

@@ -13,7 +13,7 @@ import (
 func TestValidateContainerAcceptsAGoodSpec(t *testing.T) {
 	c := baseInput().Container
 	c.Spec.Ports = []computev1.ContainerPort{{Name: "http", Port: 80}, {Name: "metrics", Port: 9090}}
-	c.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
+	c.Spec.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
 	c.Spec.Probes = &computev1.ContainerProbes{Liveness: &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{"true"}}}}
 	if issues := ValidateContainer(c); len(issues) != 0 {
 		t.Fatalf("issues %+v", issues)
@@ -41,14 +41,14 @@ func TestValidateContainerFindsWhatCELCannotCheck(t *testing.T) {
 			s.Probes = &computev1.ContainerProbes{Readiness: &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{""}}}}
 		}, "spec.probes.readiness.exec.command", "must not be empty"},
 		{"mount-dotdot", func(s *computev1.ContainerSpec) {
-			s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data/../etc"}}
-		}, "spec.volumes[0].mountPath", "clean absolute path"},
+			s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data/../etc"}}
+		}, "spec.shares[0].mountPath", "clean absolute path"},
 		{"mount-proc", func(s *computev1.ContainerSpec) {
-			s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/proc/x"}}
-		}, "spec.volumes[0].mountPath", "inside /proc"},
+			s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/proc/x"}}
+		}, "spec.shares[0].mountPath", "inside /proc"},
 		{"mount-dev", func(s *computev1.ContainerSpec) {
-			s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/dev"}}
-		}, "spec.volumes[0].mountPath", "inside /proc"},
+			s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/dev"}}
+		}, "spec.shares[0].mountPath", "inside /proc"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

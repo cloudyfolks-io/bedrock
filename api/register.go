@@ -49,6 +49,7 @@ var resources = map[string]schema.GroupVersion{
 	"devicerequests":         iamv1.GroupVersion,
 	"dnszones":               networkv1.GroupVersion,
 	"elasticips":             networkv1.GroupVersion,
+	"fileshares":             storagev1.GroupVersion,
 	"groups":                 iamv1.GroupVersion,
 	"hosts":                  platformv1.GroupVersion,
 	"identityproviders":      iamv1.GroupVersion,

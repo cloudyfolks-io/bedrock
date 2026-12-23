@@ -74,7 +74,7 @@ func kubeVirt(emulation bool, tuning kubeVirtTuning, migration migrationTuning, 
 		"imagePullPolicy": "IfNotPresent",
 		"configuration": withSMBIOS(map[string]any{
 			"commonInstancetypesDeployment": map[string]any{"enabled": true},
-			"vmStateStorageClass":           "filesystem",
+			"vmStateStorageClass":           "vm-state",
 			"evictionStrategy":              eviction,
 			"supportContainerResources":     supportContainerResources(),
 			"migrations":                    migrationSettings(migration, tuning.ParallelMigrations),

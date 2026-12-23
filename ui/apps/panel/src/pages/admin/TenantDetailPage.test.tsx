@@ -51,6 +51,15 @@ describe("TenantDetailPage", () => {
     expect(screen.getByRole("progressbar", { name: /۴۸.*۲۵۶/ })).toBeTruthy();
   });
 
+  it.each([
+    ["en", "File storage: 256 GiB / 1 TiB"],
+    ["fa", /^فضای فایل: ۲۵۶/],
+    ["ar", /^تخزين الملفات: /],
+  ] as const)("shows the file storage ceiling in bytes (%s)", async (locale, name) => {
+    render({ ...acme, spec: { ...acme.spec, quota: { fileStorage: "1Ti" } }, status: { usage: { fileStorage: "256Gi" } } }, locale);
+    expect(await screen.findByRole("progressbar", { name })).toBeTruthy();
+  });
+
   it("shows an explicit empty state when the tenant has no projects", async () => {
     render(beta);
     expect(await screen.findByText("No projects in this tenant.")).toBeTruthy();

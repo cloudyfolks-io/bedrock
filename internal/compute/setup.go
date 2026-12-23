@@ -39,6 +39,7 @@ func setupControllers(mgr ctrl.Manager) error {
 		(&VolumeReconciler{Client: mgr.GetClient()}).SetupWithManager,
 		(&VolumeSnapshotReconciler{Client: mgr.GetClient(), Now: time.Now}).SetupWithManager,
 		(&SSHKeyReconciler{Client: mgr.GetClient()}).SetupWithManager,
+		(&FileShareReconciler{Client: mgr.GetClient()}).SetupWithManager,
 	} {
 		if err := setup(mgr); err != nil {
 			return err

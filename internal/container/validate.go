@@ -23,7 +23,7 @@ func ValidateContainer(c computev1.Container) []Issue {
 	issues = append(issues, portNameIssues(spec.Ports)...)
 	issues = append(issues, resourceIssues(spec.Resources)...)
 	issues = append(issues, probeIssues(spec.Probes)...)
-	issues = append(issues, mountIssues(spec.Volumes)...)
+	issues = append(issues, mountIssues(spec.Shares)...)
 	return issues
 }
 
@@ -82,13 +82,13 @@ func probeIssues(probes *computev1.ContainerProbes) []Issue {
 	return issues
 }
 
-func mountIssues(volumes []computev1.ContainerVolume) []Issue {
+func mountIssues(shares []computev1.ContainerShare) []Issue {
 	var issues []Issue
-	for index, volume := range volumes {
-		field := fmt.Sprintf("spec.volumes[%d].mountPath", index)
-		clean := path.Clean(volume.MountPath)
+	for index, share := range shares {
+		field := fmt.Sprintf("spec.shares[%d].mountPath", index)
+		clean := path.Clean(share.MountPath)
 		switch {
-		case clean != volume.MountPath && clean+"/" != volume.MountPath:
+		case clean != share.MountPath && clean+"/" != share.MountPath:
 			issues = append(issues, Issue{Field: field, Message: "the mount path must be a clean absolute path"})
 		case reservedMount(clean):
 			issues = append(issues, Issue{Field: field, Message: "the mount path must not be inside /proc, /sys or /dev"})

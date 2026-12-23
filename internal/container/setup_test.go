@@ -100,6 +100,25 @@ func TestSetupReconcilesContainersAndFollowsTheirDependencies(t *testing.T) {
 	})
 }
 
+func TestSetupFollowsTheSharesOfAContainer(t *testing.T) {
+	c, cfg := startFreshEnv(t)
+	startManager(t, cfg)
+	ns := uniqueNamespace(t, c)
+	seedPlatformIn(t, c, ns)
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
+		s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
+	})
+	eventually(t, "the share gate", func() bool {
+		_, reason := containerReady(t, c, ns, "web")
+		return reason == ReasonShareNotFound
+	})
+	createShare(t, c, ns, "data", metav1.ConditionTrue)
+	eventually(t, "the deployment", func() bool {
+		_, reason := containerReady(t, c, ns, "web")
+		return reason == ReasonDeploying
+	})
+}
+
 func TestSetupFollowsThePodsOfAContainer(t *testing.T) {
 	c, cfg := startFreshEnv(t)
 	startManager(t, cfg)

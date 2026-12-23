@@ -216,13 +216,13 @@ type ContainerAutoscale struct {
 	MemoryPercent *int32 `json:"memoryPercent,omitempty"`
 }
 
-// A Volume that the container mounts.
-type ContainerVolume struct {
-	// The name of the Volume.
+// A FileShare that the container mounts.
+type ContainerShare struct {
+	// The name of the FileShare.
 	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
-	VolumeRef string `json:"volumeRef"`
+	// +kubebuilder:validation:MaxLength=36
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	ShareRef string `json:"shareRef"`
 	// Where it is mounted.
 	// +kubebuilder:validation:MaxLength=4096
 	// +kubebuilder:validation:Pattern=`^/[^:]+$`
@@ -267,8 +267,8 @@ type ContainerNetwork struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.replicas) || !has(self.autoscale)",message="replicas and autoscale exclude each other"
 // +kubebuilder:validation:XValidation:rule="!has(self.network.address) || (!has(self.autoscale) && (!has(self.replicas) || self.replicas <= 1))",message="address needs replicas of at most 1 and no autoscale"
 // +kubebuilder:validation:XValidation:rule="!has(self.network.addresses) || (!has(self.autoscale) && (has(self.replicas) ? self.replicas : 1) <= self.network.addresses.size())",message="addresses need replicas of at most the number of addresses and no autoscale"
-// +kubebuilder:validation:XValidation:rule="!has(self.volumes) || self.volumes.size() == 0 || (!has(self.autoscale) && (!has(self.replicas) || self.replicas <= 1))",message="volumes need replicas of at most 1 and no autoscale"
-// +kubebuilder:validation:XValidation:rule="!has(self.strategy) || self.strategy == 'Recreate' || (!has(self.network.address) && !has(self.network.addresses) && (!has(self.volumes) || self.volumes.size() == 0))",message="address, addresses and volumes need the strategy Recreate"
+// +kubebuilder:validation:XValidation:rule="!has(self.shares) || self.shares.size() == 0 || !has(self.fsGroup)",message="fsGroup cannot be set together with shares"
+// +kubebuilder:validation:XValidation:rule="!has(self.strategy) || self.strategy == 'Recreate' || (!has(self.network.address) && !has(self.network.addresses))",message="address and addresses need the strategy Recreate"
 type ContainerSpec struct {
 	// The container image.
 	// +kubebuilder:validation:MinLength=1
@@ -309,7 +309,7 @@ type ContainerSpec struct {
 	// +kubebuilder:validation:Enum=Recreate;RollingUpdate
 	// +optional
 	Strategy string `json:"strategy,omitempty"`
-	// The group ID that owns the mounted volumes.
+	// An additional group of the processes of the container. A container with shares always uses the group 107 instead.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	FSGroup *int64 `json:"fsGroup,omitempty"`
@@ -319,13 +319,13 @@ type ContainerSpec struct {
 	// Automatic scaling, instead of replicas.
 	// +optional
 	Autoscale *ContainerAutoscale `json:"autoscale,omitempty"`
-	// Volumes to mount.
+	// FileShares to mount.
 	// +kubebuilder:validation:MaxItems=8
-	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.volumeRef == a.volumeRef))",message="a volume can be listed once"
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.shareRef == a.shareRef))",message="a file share can be listed once"
 	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.mountPath == a.mountPath))",message="a mount path can be used once"
 	// +optional
 	// +listType=atomic
-	Volumes []ContainerVolume `json:"volumes,omitempty"`
+	Shares []ContainerShare `json:"shares,omitempty"`
 	// Secrets with registry credentials.
 	// +kubebuilder:validation:MaxItems=8
 	// +kubebuilder:validation:items:MaxLength=253

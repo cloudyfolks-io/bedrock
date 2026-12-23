@@ -9,13 +9,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -197,71 +197,51 @@ func TestResolveWaitsForTheDefaultGroup(t *testing.T) {
 	}
 }
 
-func TestResolveVolumeNotFound(t *testing.T) {
+func TestResolveShareNotFound(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
-		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "missing", MountPath: "/data"}}
+		s.Shares = []computev1.ContainerShare{{ShareRef: "missing", MountPath: "/data"}}
 	})
 	_, gate := resolveContainer(t, c, container)
-	requireGate(t, gate, ReasonVolumeNotFound)
+	requireGate(t, gate, ReasonShareNotFound)
+	if !strings.Contains(gate.Message, "missing") {
+		t.Fatalf("message %q", gate.Message)
+	}
 }
 
-func TestResolveVolumeClassUnsupported(t *testing.T) {
+func TestResolveShareNotReady(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVolume(t, c, ns, "block", "block")
-	createVolume(t, c, ns, "classless", "")
-	for _, name := range []string{"block", "classless"} {
+	createShare(t, c, ns, "new", "")
+	createShare(t, c, ns, "failed", metav1.ConditionFalse)
+	createShare(t, c, ns, "going", metav1.ConditionTrue)
+	going := &storagev1.FileShare{}
+	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "going"}, going))
+	going.Finalizers = []string{"test/keep"}
+	must(t, c.Update(context.Background(), going))
+	must(t, c.Delete(context.Background(), going))
+	for _, name := range []string{"new", "failed", "going"} {
 		container := createContainer(t, c, ns, "web-"+name, func(s *computev1.ContainerSpec) {
-			s.Volumes = []computev1.ContainerVolume{{VolumeRef: name, MountPath: "/data"}}
+			s.Shares = []computev1.ContainerShare{{ShareRef: name, MountPath: "/data"}}
 		})
 		_, gate := resolveContainer(t, c, container)
-		requireGate(t, gate, ReasonVolumeClassUnsupported)
+		requireGate(t, gate, ReasonShareNotReady)
 	}
 }
 
-func TestResolveVolumeInUse(t *testing.T) {
+func TestResolveManyContainersUseOneShare(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVolume(t, c, ns, "shared", "filesystem")
+	createShare(t, c, ns, "data", metav1.ConditionTrue)
 	mount := func(s *computev1.ContainerSpec) {
-		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "shared", MountPath: "/data"}}
+		s.Replicas = ptr.To(int32(3))
+		s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
 	}
-	first := createContainer(t, c, ns, "first", mount)
-	time.Sleep(1100 * time.Millisecond)
-	second := createContainer(t, c, ns, "second", mount)
-	in, gate := resolveContainer(t, c, first)
-	if gate != nil || len(in.Container.Spec.Volumes) != 1 {
-		t.Fatalf("the first container holds the volume: %+v", gate)
-	}
-	_, gate = resolveContainer(t, c, second)
-	requireGate(t, gate, ReasonVolumeInUse)
-	if !strings.Contains(gate.Message, "Container/first") {
-		t.Fatalf("message %q", gate.Message)
-	}
-}
-
-func TestResolveVolumeUsedByAVirtualMachine(t *testing.T) {
-	c, _ := startEnv(t)
-	ns := seedPlatform(t, c)
-	createVolume(t, c, ns, "disk", "filesystem")
-	vm := &computev1.VirtualMachine{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "vm1"},
-		Spec: computev1.VirtualMachineSpec{
-			InstanceType: "u1.nano", RootDisk: computev1.VMRootDisk{SizeGi: 1},
-			Disks: []computev1.VMDisk{{VolumeRef: "disk"}}, Running: true,
-		},
-	}
-	createObject(t, c, vm)
-	time.Sleep(1100 * time.Millisecond)
-	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
-		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "disk", MountPath: "/data"}}
-	})
-	_, gate := resolveContainer(t, c, container)
-	requireGate(t, gate, ReasonVolumeInUse)
-	if !strings.Contains(gate.Message, "VirtualMachine/vm1") {
-		t.Fatalf("message %q", gate.Message)
+	for _, name := range []string{"first", "second"} {
+		if _, gate := resolveContainer(t, c, createContainer(t, c, ns, name, mount)); gate != nil {
+			t.Fatalf("%s: gate %+v", name, gate)
+		}
 	}
 }
 
@@ -342,50 +322,6 @@ func TestHasDockerConfigNeedsTheKeyOfTheType(t *testing.T) {
 		if got := hasDockerConfig(tc.secret); got != tc.want {
 			t.Errorf("case %d: got %v", i, got)
 		}
-	}
-}
-
-func TestVolumeHolderPrefersTheOldestConsumer(t *testing.T) {
-	at := func(seconds int) metav1.Time {
-		return metav1.NewTime(time.Date(2026, 10, 19, 10, 0, seconds, 0, time.UTC))
-	}
-	vm := computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "vm", CreationTimestamp: at(5)}, Spec: computev1.VirtualMachineSpec{Disks: []computev1.VMDisk{{VolumeRef: "data"}}}}
-	older := computev1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "older", CreationTimestamp: at(1)}, Spec: computev1.ContainerSpec{Volumes: []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/d"}}}}
-	newer := computev1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "newer", CreationTimestamp: at(9)}, Spec: computev1.ContainerSpec{Volumes: []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/d"}}}}
-	other := computev1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "n", Name: "other", CreationTimestamp: at(0)}, Spec: computev1.ContainerSpec{Volumes: []computev1.ContainerVolume{{VolumeRef: "else", MountPath: "/d"}}}}
-	holder, held := VolumeHolder("data", []computev1.VirtualMachine{vm}, []computev1.Container{newer, older, other})
-	if !held || holder != (Holder{Kind: "Container", Name: "older"}) || holder.String() != "Container/older" {
-		t.Fatalf("holder %+v %v", holder, held)
-	}
-	holder, held = VolumeHolder("data", []computev1.VirtualMachine{vm}, []computev1.Container{newer})
-	if !held || holder != (Holder{Kind: "VirtualMachine", Name: "vm"}) {
-		t.Fatalf("holder %+v %v", holder, held)
-	}
-	if _, held := VolumeHolder("free", []computev1.VirtualMachine{vm}, []computev1.Container{newer, older}); held {
-		t.Fatal("a free volume has no holder")
-	}
-}
-
-func TestResolveVolumeMountedByAnInstance(t *testing.T) {
-	c, _ := startEnv(t)
-	ns := seedPlatform(t, c)
-	createVolume(t, c, ns, "hot", "filesystem")
-	instance := &unstructured.Unstructured{}
-	instance.SetGroupVersionKind(schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstance"})
-	instance.SetNamespace(ns)
-	instance.SetName("vm1")
-	instance.Object["spec"] = map[string]any{
-		"domain":  map[string]any{"devices": map[string]any{}},
-		"volumes": []any{map[string]any{"name": "hot", "persistentVolumeClaim": map[string]any{"claimName": "hot"}}},
-	}
-	createObject(t, c, instance)
-	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
-		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "hot", MountPath: "/data"}}
-	})
-	_, gate := resolveContainer(t, c, container)
-	requireGate(t, gate, ReasonVolumeInUse)
-	if !strings.Contains(gate.Message, "instance vm1") {
-		t.Fatalf("message %q", gate.Message)
 	}
 }
 

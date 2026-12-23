@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,7 +28,6 @@ const (
 	RuntimeSetting      = "container.runtime-class"
 	DefaultRuntimeClass = "kata"
 	RuntimeNone         = "none"
-	filesystemClass     = "filesystem"
 )
 
 var fabricGroupGVK = schema.GroupVersionKind{Group: "fabric.cloudyfolks.io", Version: "v1", Kind: "SecurityGroup"}
@@ -64,7 +64,7 @@ func notFound(err error) bool {
 
 func (r Resolver) Resolve(ctx context.Context, c computev1.Container, labels map[string]string) (RenderInput, *Gate, error) {
 	in := resolved{RenderInput: RenderInput{Container: c, Labels: labels}}
-	steps := []resolveStep{r.stepSubnet, r.stepAddress, r.stepSecurityGroups, r.stepDefaultGroup, r.stepVolumes, r.stepRuntime, r.stepPullSecrets}
+	steps := []resolveStep{r.stepSubnet, r.stepAddress, r.stepSecurityGroups, r.stepDefaultGroup, r.stepShares, r.stepRuntime, r.stepPullSecrets}
 	for _, step := range steps {
 		next, gate, err := step(ctx, c, in)
 		if err != nil || gate != nil {
@@ -230,42 +230,40 @@ func (r Resolver) defaultGroupGate(ctx context.Context, namespace string) (*Gate
 	return nil, err
 }
 
-func (r Resolver) stepVolumes(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error) {
-	if len(c.Spec.Volumes) == 0 {
-		return in, nil, nil
-	}
-	var vms computev1.VirtualMachineList
-	if err := r.Client.List(ctx, &vms, client.InNamespace(c.Namespace)); err != nil {
-		return in, nil, err
-	}
-	var containers computev1.ContainerList
-	if err := r.Client.List(ctx, &containers, client.InNamespace(c.Namespace)); err != nil {
-		return in, nil, err
-	}
-	for _, mount := range c.Spec.Volumes {
-		var volume storagev1.Volume
-		err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: mount.VolumeRef}, &volume)
+func (r Resolver) stepShares(ctx context.Context, c computev1.Container, in resolved) (resolved, *Gate, error) {
+	for _, mount := range c.Spec.Shares {
+		var share storagev1.FileShare
+		err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: mount.ShareRef}, &share)
 		if notFound(err) {
-			return in, gateOf(ReasonVolumeNotFound, "the volume %q does not exist", mount.VolumeRef), nil
+			return in, gateOf(ReasonShareNotFound, "the file share %q does not exist", mount.ShareRef), nil
 		}
 		if err != nil {
 			return in, nil, err
 		}
-		if volume.Spec.StorageClass != filesystemClass {
-			return in, gateOf(ReasonVolumeClassUnsupported, "the volume %q must have the storage class %q to be shared with a container", mount.VolumeRef, filesystemClass), nil
+		if share.DeletionTimestamp.IsZero() && meta.IsStatusConditionTrue(share.Status.Conditions, commonv1.ConditionReady) {
+			continue
 		}
-		if holder, held := VolumeHolder(mount.VolumeRef, vms.Items, containers.Items); held && holder != (Holder{Kind: Kind, Name: c.Name}) {
-			return in, gateOf(ReasonVolumeInUse, "the volume %q is used by %s", mount.VolumeRef, holder), nil
-		}
-		instance, err := MountingInstance(ctx, r.Client, c.Namespace, mount.VolumeRef)
+		// A share that the pods already mount holds back no change: the container
+		// must still stop and change while the delete of its share waits for it.
+		mounted, err := r.mounts(ctx, c, storagev1.FileShareClaimName(mount.ShareRef))
 		if err != nil {
 			return in, nil, err
 		}
-		if instance != "" {
-			return in, gateOf(ReasonVolumeInUse, "the volume %q is mounted by the instance %s", mount.VolumeRef, instance), nil
+		if !mounted {
+			return in, gateOf(ReasonShareNotReady, "the file share %q is not ready", mount.ShareRef), nil
 		}
 	}
 	return in, nil, nil
+}
+
+func (r Resolver) mounts(ctx context.Context, c computev1.Container, claim string) (bool, error) {
+	var deployment appsv1.Deployment
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name}, &deployment); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return slices.ContainsFunc(deployment.Spec.Template.Spec.Volumes, func(volume corev1.Volume) bool {
+		return volume.PersistentVolumeClaim != nil && volume.PersistentVolumeClaim.ClaimName == claim
+	}), nil
 }
 
 func (r Resolver) RuntimeClassName(ctx context.Context) (string, error) {

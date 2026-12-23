@@ -23,6 +23,9 @@ type TenantQuota struct {
 	// Storage capacity.
 	// +optional
 	Storage *resource.Quantity `json:"storage,omitempty"`
+	// Capacity of file shares. It counts in storage too.
+	// +optional
+	FileStorage *resource.Quantity `json:"fileStorage,omitempty"`
 	// Public addresses.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
@@ -117,6 +120,9 @@ type ProjectQuota struct {
 	// Storage capacity.
 	// +optional
 	Storage *resource.Quantity `json:"storage,omitempty"`
+	// Capacity of file shares. It counts in storage too.
+	// +optional
+	FileStorage *resource.Quantity `json:"fileStorage,omitempty"`
 	// Virtual machines.
 	// +optional
 	// +kubebuilder:validation:Minimum=0

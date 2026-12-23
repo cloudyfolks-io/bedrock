@@ -2041,6 +2041,9 @@ msgstr "این مستأجر پروژه‌ای ندارد."
 msgid "tenantDetail.quota.bytes"
 msgstr "{number} {unit, select, KiB {KiB} MiB {MiB} GiB {GiB} TiB {TiB} PiB {PiB} other {B}}"
 
+msgid "tenantDetail.quota.fileStorage"
+msgstr "فضای فایل"
+
 msgid "tenantDetail.quota.noUsage"
 msgstr "{resource}: سقف {limit} (مصرف گزارش نشده است)"
 

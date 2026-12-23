@@ -178,9 +178,9 @@ func TestRenderDeploymentStrategy(t *testing.T) {
 		{"plain", baseInput(), appsv1.RollingUpdateDeploymentStrategyType},
 		{"address list", withSpec(func(s *computev1.ContainerSpec) { s.Network.Addresses = []string{"10.0.0.9", "10.0.0.10"} }), appsv1.RecreateDeploymentStrategyType},
 		{"pinned", withSpec(func(s *computev1.ContainerSpec) { s.Network.Address = "10.0.0.9" }), appsv1.RecreateDeploymentStrategyType},
-		{"volumes", withSpec(func(s *computev1.ContainerSpec) {
-			s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
-		}), appsv1.RecreateDeploymentStrategyType},
+		{"shares", withSpec(func(s *computev1.ContainerSpec) {
+			s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
+		}), appsv1.RollingUpdateDeploymentStrategyType},
 		{"chosen", withSpec(func(s *computev1.ContainerSpec) { s.Strategy = computev1.ContainerStrategyRecreate }), appsv1.RecreateDeploymentStrategyType},
 		{"chosen-rolling", withSpec(func(s *computev1.ContainerSpec) { s.Strategy = computev1.ContainerStrategyRollingUpdate }), appsv1.RollingUpdateDeploymentStrategyType},
 	}
@@ -294,6 +294,16 @@ func TestRenderDeploymentFSGroup(t *testing.T) {
 	}
 }
 
+func TestRenderDeploymentShareGroup(t *testing.T) {
+	deployment, _ := mustDeployment(t, withSpec(func(s *computev1.ContainerSpec) {
+		s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
+	}))
+	context := deployment.Spec.Template.Spec.SecurityContext
+	if context == nil || context.FSGroup == nil || *context.FSGroup != 107 || context.FSGroupChangePolicy == nil || *context.FSGroupChangePolicy != corev1.FSGroupChangeOnRootMismatch {
+		t.Fatalf("security context %+v", context)
+	}
+}
+
 func TestRenderDeploymentEnvironment(t *testing.T) {
 	in := withSpec(func(s *computev1.ContainerSpec) {
 		s.Env = []computev1.ContainerEnvVar{
@@ -350,10 +360,10 @@ func TestRenderDeploymentExecProbesWriteKubernetesDefaultsInFull(t *testing.T) {
 	}
 }
 
-func TestRenderDeploymentPullSecretsAndVolumes(t *testing.T) {
+func TestRenderDeploymentPullSecretsAndShares(t *testing.T) {
 	in := withSpec(func(s *computev1.ContainerSpec) {
 		s.ImagePullSecrets = []string{"registry-credentials"}
-		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}, {VolumeRef: "cache.v2", MountPath: "/cache"}}
+		s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}, {ShareRef: "cache", MountPath: "/cache"}}
 	})
 	deployment, _ := mustDeployment(t, in)
 	spec := deployment.Spec.Template.Spec
@@ -363,7 +373,7 @@ func TestRenderDeploymentPullSecretsAndVolumes(t *testing.T) {
 	if policy := appContainer(t, deployment).ImagePullPolicy; policy != corev1.PullAlways {
 		t.Fatalf("pull policy %q", policy)
 	}
-	if len(spec.Volumes) != 2 || spec.Volumes[0].PersistentVolumeClaim == nil || spec.Volumes[0].PersistentVolumeClaim.ClaimName != "data" || spec.Volumes[1].PersistentVolumeClaim.ClaimName != "cache.v2" {
+	if len(spec.Volumes) != 2 || spec.Volumes[0].PersistentVolumeClaim == nil || spec.Volumes[0].PersistentVolumeClaim.ClaimName != "share-data" || spec.Volumes[1].PersistentVolumeClaim.ClaimName != "share-cache" {
 		t.Fatalf("volumes %+v", spec.Volumes)
 	}
 	mounts := appContainer(t, deployment).VolumeMounts
@@ -397,9 +407,8 @@ func fullInput() RenderInput {
 		s.Args = []string{"a"}
 		s.Env = []computev1.ContainerEnvVar{{Name: "A", Value: ptr.To("1")}}
 		s.Ports = []computev1.ContainerPort{{Port: 80}}
-		s.FSGroup = ptr.To(int64(10))
 		s.Probes = &computev1.ContainerProbes{Liveness: &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{"x"}}}}
-		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
+		s.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
 		s.ImagePullSecrets = []string{"pull"}
 		s.Network.Address = "10.0.0.9"
 	})

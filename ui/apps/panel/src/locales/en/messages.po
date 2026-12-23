@@ -2041,6 +2041,9 @@ msgstr "No projects in this tenant."
 msgid "tenantDetail.quota.bytes"
 msgstr "{number} {unit, select, KiB {KiB} MiB {MiB} GiB {GiB} TiB {TiB} PiB {PiB} other {B}}"
 
+msgid "tenantDetail.quota.fileStorage"
+msgstr "File storage"
+
 msgid "tenantDetail.quota.noUsage"
 msgstr "{resource}: {limit} limit (usage not reported)"
 
