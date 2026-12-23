@@ -203,7 +203,7 @@ func TestOriginMustMatchConsoleHost(t *testing.T) {
 	if got := status(http.MethodPost, with("https://console.lab.example", nil)); got != http.StatusNoContent {
 		t.Errorf("good origin POST: %d", got)
 	}
-	bad := []string{"https://console.lab.example.evil.test", "http://console.lab.example", "https://console.lab.example:8443", "null", "https://lab.example"}
+	bad := []string{"https://console.lab.example.evil.test", "http://console.lab.example", "https://console.lab.example:8443", "null", "https://lab.example", "https://sso.lab.example", "https://saxess.lab.example"}
 	for _, origin := range bad {
 		if got := status(http.MethodGet, with(origin, upgrade)); got != http.StatusForbidden {
 			t.Errorf("origin %q upgrade: %d", origin, got)
@@ -228,5 +228,15 @@ func TestWebSocketUpgradeIsDetected(t *testing.T) {
 	no := authRequest(http.MethodGet, "/", map[string]string{"Connection": "keep-alive", "Upgrade": "websocket"}, "")
 	if isWebSocketUpgrade(no) {
 		t.Error("request without the upgrade token counts as an upgrade")
+	}
+}
+
+func TestASignInTokenWithManyGroupsIsABearer(t *testing.T) {
+	groups := strings.Repeat("YmVkcm9jazp0ZWFt", 2000)
+	if !ValidBearer("header." + groups + ".signature") {
+		t.Fatalf("a token of %d bytes is refused", len(groups))
+	}
+	if ValidBearer("header." + strings.Repeat("a", 64<<10) + ".signature") {
+		t.Fatal("a token of more than 64 KiB is accepted")
 	}
 }

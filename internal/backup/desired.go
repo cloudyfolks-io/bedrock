@@ -65,3 +65,23 @@ func OneShotFor(vmb storagev1.VirtualMachineBackup, scope Scope) (*unstructured.
 	}
 	return withOwner(Backup(scope, vmb.Name, vmb.Spec.VMRef, OneShotTTL), vmb, scope), nil
 }
+
+// WithoutClaimCheck marks the backups of a VM that mounts file shares. The
+// backup leaves the claim of a share out, and the KubeVirt plugin of Velero
+// refuses a VM with such a claim unless the backup is one for metadata. The
+// label changes nothing else: the claims of the disks are still backed up.
+func WithoutClaimCheck(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	marked := obj.DeepCopy()
+	path := []string{"metadata", "labels"}
+	if marked.GetKind() == "Schedule" {
+		path = []string{"spec", "template", "metadata", "labels"}
+	}
+	labels, _, _ := unstructured.NestedMap(marked.Object, path...)
+	if labels == nil {
+		labels = map[string]any{}
+	}
+	labels[MetadataBackupLabel] = "true"
+	// The path holds maps in every object that this package builds.
+	_ = unstructured.SetNestedMap(marked.Object, labels, path...)
+	return marked
+}

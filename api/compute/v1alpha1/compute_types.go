@@ -82,6 +82,15 @@ type VMDisk struct {
 	Serial string `json:"serial,omitempty"`
 }
 
+// A file share that a VM mounts over virtiofs.
+type VMShare struct {
+	// The name of the FileShare. It is also the virtiofs tag in the guest.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=36
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	ShareRef string `json:"shareRef"`
+}
+
 // A CD drive of a VM.
 type VMCDROM struct {
 	// The name of the ISO image in the drive.
@@ -235,6 +244,13 @@ type VirtualMachineSpec struct {
 	// +optional
 	// +listType=atomic
 	Disks []VMDisk `json:"disks,omitempty"`
+	// The file shares that the guest mounts over virtiofs. A change applies at
+	// the next start of the VM.
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.shareRef == a.shareRef))",message="a file share can be listed once"
+	// +optional
+	// +listType=atomic
+	Shares []VMShare `json:"shares,omitempty"`
 	// The CD drives.
 	// +kubebuilder:validation:MaxItems=4
 	// +optional

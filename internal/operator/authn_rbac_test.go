@@ -19,8 +19,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
+	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
 func applyManifest(t *testing.T, ctx context.Context, c client.Client, path string) {
@@ -214,5 +216,50 @@ func TestAgentUpdatesOnlyItsOwnHostStatus(t *testing.T) {
 	}
 	if err := update("x"); err != nil {
 		t.Fatalf("a node must update the status of its own Host: %v", err)
+	}
+}
+
+func TestAuthnReadsWhatAServiceAccountTokenNeeds(t *testing.T) {
+	admin, cfg := StartTestEnv(t)
+	ctx := context.Background()
+	account := &iamv1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "ci", Namespace: "acme-web"}, Spec: iamv1.ServiceAccountSpec{Role: "viewer"}}
+	for _, obj := range []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-system"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme-web"}},
+		&iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "web"}, Spec: iamv1.ProjectSpec{TenantRef: "acme"}},
+		customRole("acme-operator", "acme"),
+		account,
+	} {
+		createValid(t, admin, obj)
+	}
+	applyManifest(t, ctx, admin, filepath.Join("..", "..", "manifests", "85-authn", "10-rbac.yaml"))
+	authn := impersonateAs(t, cfg, "system:serviceaccount:bedrock-system:bedrock-authn", []string{"system:authenticated"})
+
+	deadline := time.Now().Add(20 * time.Second)
+	var got iamv1.ServiceAccount
+	for err := authn.Get(ctx, client.ObjectKeyFromObject(account), &got); err != nil; err = authn.Get(ctx, client.ObjectKeyFromObject(account), &got) {
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := authn.Get(ctx, client.ObjectKey{Name: "web"}, &iamv1.Project{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := authn.Get(ctx, client.ObjectKey{Name: "acme-operator"}, &iamv1.Role{}); err != nil {
+		t.Fatal(err)
+	}
+	used := metav1.Now()
+	status := &iamv1.ServiceAccount{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "ServiceAccount"},
+		ObjectMeta: metav1.ObjectMeta{Name: account.Name, Namespace: account.Namespace},
+		Status:     iamv1.ServiceAccountStatus{LastUsed: &used},
+	}
+	if err := ssa.ApplyStatus(ctx, authn, status, iamv1.AuthnFieldManager); err != nil {
+		t.Fatal(err)
+	}
+	got.Spec.Role = "owner"
+	if err := authn.Update(ctx, &got); !apierrors.IsForbidden(err) {
+		t.Fatalf("authn may write accounts: %v", err)
 	}
 }

@@ -42,9 +42,9 @@ func (f *fixture) Authenticate(_ context.Context, username, password string) (Id
 	}
 	return Identity{Subject: "alice", Authorize: func(namespace string) (string, error) {
 		switch namespace {
-		case "mine":
+		case "mine/images":
 			return token.PermissionPushPull, nil
-		case "broken":
+		case "broken/images":
 			return "", errors.New("lookup of another project failed")
 		}
 		return "", nil
@@ -109,10 +109,10 @@ func (f *fixture) grants(t *testing.T, recorder *httptest.ResponseRecorder, audi
 
 func TestTokenEndpointGrantsOnlyWhatTheIdentityHolds(t *testing.T) {
 	f := newFixture(t)
-	query := url.Values{"service": {"hosted"}, "scope": {"repository:mine/app:pull,push", "repository:theirs/app:pull registry:catalog:*"}, "account": {"mallory"}}
+	query := url.Values{"service": {"hosted"}, "scope": {"repository:mine/images/app:pull,push", "repository:theirs/images/app:pull registry:catalog:*"}, "account": {"mallory"}}
 	recorder := f.get(t, "alice", "correct", query)
 	got := f.grants(t, recorder, "hosted")
-	if len(got) != 1 || got[0].Name != "mine/app" || strings.Join(got[0].Actions, ",") != "pull,push" {
+	if len(got) != 1 || got[0].Name != "mine/images/app" || strings.Join(got[0].Actions, ",") != "pull,push" {
 		t.Fatalf("access %+v", got)
 	}
 	if recorder.Header().Get("Cache-Control") != "no-store" {
@@ -136,7 +136,7 @@ func TestCacheServiceGrantsPullOnlyToEveryIdentity(t *testing.T) {
 }
 
 func TestTokenEndpointRefusals(t *testing.T) {
-	hosted := url.Values{"service": {"hosted"}, "scope": {"repository:mine/app:pull"}}
+	hosted := url.Values{"service": {"hosted"}, "scope": {"repository:mine/images/app:pull"}}
 	for name, tt := range map[string]struct {
 		user, password string
 		query          url.Values
@@ -155,7 +155,7 @@ func TestTokenEndpointRefusals(t *testing.T) {
 		"malformed scope":      {user: "alice", password: "correct", query: url.Values{"service": {"hosted"}, "scope": {"repository:mine/../app:pull"}}, status: http.StatusBadRequest, authenticated: true},
 		"oversized query":      {user: "alice", password: "correct", query: url.Values{"service": {"hosted"}, "scope": {strings.Repeat("a", maxRequestBytes)}}, status: http.StatusBadRequest},
 		"directory down":       {user: "alice", password: "correct", query: hosted, fail: errors.New("apiserver timeout for project secret-project"), status: http.StatusServiceUnavailable, authenticated: true},
-		"authorization lookup": {user: "alice", password: "correct", query: url.Values{"service": {"hosted"}, "scope": {"repository:broken/app:pull"}}, status: http.StatusServiceUnavailable, authenticated: true},
+		"authorization lookup": {user: "alice", password: "correct", query: url.Values{"service": {"hosted"}, "scope": {"repository:broken/images/app:pull"}}, status: http.StatusServiceUnavailable, authenticated: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -187,8 +187,8 @@ func TestTokenEndpointOAuthForm(t *testing.T) {
 		f.handler.ServeHTTP(recorder, request)
 		return recorder
 	}
-	form := url.Values{"grant_type": {"password"}, "service": {"hosted"}, "scope": {"repository:mine/app:pull"}, "username": {"alice"}, "password": {"correct"}}
-	if got := f.grants(t, post(form), "hosted"); len(got) != 1 || got[0].Name != "mine/app" {
+	form := url.Values{"grant_type": {"password"}, "service": {"hosted"}, "scope": {"repository:mine/images/app:pull"}, "username": {"alice"}, "password": {"correct"}}
+	if got := f.grants(t, post(form), "hosted"); len(got) != 1 || got[0].Name != "mine/images/app" {
 		t.Fatalf("access %+v", got)
 	}
 	form.Set("grant_type", "refresh_token")

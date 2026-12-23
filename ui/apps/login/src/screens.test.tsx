@@ -10,6 +10,7 @@ import { Providers } from "./screens/Providers";
 import { DeviceConfirm } from "./screens/DeviceConfirm";
 import { Done } from "./screens/Done";
 import { ErrorScreen } from "./screens/ErrorScreen";
+import { Factor } from "./screens/Factor";
 import type { Challenge } from "./types";
 
 const expected: Record<string, unknown> = {
@@ -20,6 +21,7 @@ const expected: Record<string, unknown> = {
   "totp-enroll": TotpEnroll,
   providers: Providers,
   redirect: Done,
+  factor: Factor,
   "device-confirm": DeviceConfirm,
   done: Done,
   error: ErrorScreen,

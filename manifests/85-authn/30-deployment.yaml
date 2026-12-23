@@ -77,7 +77,15 @@ spec:
             - name: tls
               mountPath: /tls
               readOnly: true
+            - name: factor-client
+              mountPath: /factor-client
+              readOnly: true
       volumes:
         - name: tls
           secret:
             secretName: bedrock-authn-tls
+        # Only factor providers need it, so authn starts without it.
+        - name: factor-client
+          secret:
+            secretName: bedrock-authn-factor-client
+            optional: true

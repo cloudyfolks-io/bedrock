@@ -31,7 +31,7 @@ func TestRegistryValidation(t *testing.T) {
 	full.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.example.test/x", AuthHeaderSecretRef: &registryv1.RegistrySecretKeyRef{Name: "hook", Key: "token"}}
 	createValid(t, c, full)
 	full.Status.Host = "registry.example.test"
-	full.Status.Path = "br-acme"
+	full.Status.Path = "acme/images"
 	full.Status.UsedBytes = 10
 	full.Status.HardBytes = 100
 	full.Status.RepositoryCount = 2
@@ -151,7 +151,8 @@ func TestRegistryManifestOfTheEndToEndSuiteIsValid(t *testing.T) {
 	if manifest == nil {
 		t.Fatal("registry.sh has no REGISTRY document")
 	}
-	for _, document := range strings.Split(string(manifest[1]), "\n---\n") {
+	// The script names the Registry per run.
+	for _, document := range strings.Split(strings.ReplaceAll(string(manifest[1]), "$name", "images"), "\n---\n") {
 		object := &unstructured.Unstructured{}
 		if err := yaml.Unmarshal([]byte(document), &object.Object); err != nil {
 			t.Fatal(err)

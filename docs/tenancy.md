@@ -76,6 +76,7 @@ A project has three built-in roles. A member can also have a [custom role](#cust
 No project role can migrate a VM.
 Only a cluster administrator can migrate a VM.
 
+Owners also write the [service accounts](#service-accounts) of the project; editors and viewers read them.
 Every member also reads the resource quotas of the project, through the ClusterRole `bedrock-project-member`. A member with a custom role sees the project this way.
 
 The owners of a tenant are owners of every project of the tenant.
@@ -142,6 +143,18 @@ bedrock:scope:<namespace>:<role>
 ```
 
 The role is `owner`, `editor`, `viewer` or the name of a custom role. An identity in this group has that role in that project and no other. Its token names the group without the prefix `bedrock:`, for example `scope:acme-web:viewer`.
+
+Only a [service account](#service-accounts) is in such a group. Bedrock drops a group of a user or of an identity provider when its name starts with `scope:`.
+
+## Service accounts
+
+A [service account](authn.md#service-accounts) is an identity for automation. In a project it has one role, `owner`, `editor`, `viewer` or a custom role, and it is in the scope group of that role. It is not a member of the project, so it is not in `spec.members`.
+
+```sh
+kubectl -n acme-web get bsa
+```
+
+Deleting the project deletes its namespace and the accounts in it.
 
 ## Storage classes
 

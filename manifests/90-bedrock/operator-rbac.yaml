@@ -38,6 +38,8 @@ rules:
 - apiGroups:
   - admissionregistration.k8s.io
   resources:
+  - mutatingadmissionpolicies
+  - mutatingadmissionpolicybindings
   - mutatingwebhookconfigurations
   - validatingadmissionpolicies
   - validatingadmissionpolicybindings
@@ -548,6 +550,7 @@ rules:
   - credentials/status
   - devicerequests
   - devicerequests/status
+  - factorproviders
   - groups
   - groups/status
   - identityproviders
@@ -560,6 +563,8 @@ rules:
   - refreshtokens/status
   - roles
   - roles/status
+  - serviceaccounts
+  - serviceaccounts/status
   - sessions
   - sessions/status
   - signingkeys

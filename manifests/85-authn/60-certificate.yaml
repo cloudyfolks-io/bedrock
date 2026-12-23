@@ -19,3 +19,27 @@ spec:
     group: cert-manager.io
     kind: ClusterIssuer
     name: bedrock-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: bedrock-authn-factor-client
+  namespace: bedrock-system
+  labels:
+    bedrock.cloudyfolks.io/component: authn
+spec:
+  secretName: bedrock-authn-factor-client
+  commonName: factor-client.bedrock-authn.bedrock-system.svc
+  dnsNames:
+    - factor-client.bedrock-authn.bedrock-system.svc
+  usages:
+    - digital signature
+    - client auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: bedrock-ca

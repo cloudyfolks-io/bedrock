@@ -21,8 +21,6 @@ data:
         disable: true
       delete:
         enabled: true
-      cache:
-        blobdescriptor: inmemory
     auth:
       token:
         realm: https://${BEDROCK_REGISTRY_HOST}/token

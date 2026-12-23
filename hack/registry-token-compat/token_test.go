@@ -31,11 +31,11 @@ func TestDistributionAuthorization(t *testing.T) {
 	retiredSeed[0] = 1
 	retired := ed25519.NewKeyFromSeed(retiredSeed).Public().(ed25519.PublicKey)
 
-	binding := token.Binding{ProjectUID: "project-a", RegistryUID: "registry-a"}
+	const owned = "acme/images"
 	const subject = "credential-uid"
-	destination := binding.RepositoryNamespace() + "/app"
-	localSource := binding.RepositoryNamespace() + "/base"
-	foreignSource := token.Binding{ProjectUID: "project-b", RegistryUID: "registry-b"}.RepositoryNamespace() + "/base"
+	destination := owned + "/app"
+	localSource := owned + "/base"
+	foreignSource := "globex/images/base"
 	destinationAccess := auth.Resource{Type: "repository", Name: destination}
 	destinationPush := []auth.Access{
 		{Resource: destinationAccess, Action: "pull"},
@@ -80,7 +80,7 @@ func TestDistributionAuthorization(t *testing.T) {
 			response, err := issuer.Issue(subject, service, []string{
 				"repository:" + destination + ":pull,push",
 				"repository:" + tt.source + ":pull",
-			}, token.Only(binding, token.PermissionPushPull))
+			}, token.Only(owned, token.PermissionPushPull))
 			if err != nil {
 				t.Fatal(err)
 			}

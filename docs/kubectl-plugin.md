@@ -57,10 +57,10 @@ when you lose the role, your user is disabled or your API token is revoked.
 The command then prints `access ended`.
 
 The consoles go through the Bedrock proxy at `https://api.<platform.host>`
-on port 443. `kubectl` itself uses port 6443. Your kubeconfig must name
+on port 443, as `kubectl` itself does. Your kubeconfig must name
 `api.<platform.host>` and sign in with a token: a client certificate does
-not pass the proxy. The plugin trusts the system CAs and the CA of
-`login --ca-file`.
+not pass the proxy. The plugin trusts the system CAs, the CA of your
+kubeconfig and the CA of `login --ca-file`.
 
 ## SSH
 
