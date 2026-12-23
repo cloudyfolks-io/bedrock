@@ -125,7 +125,7 @@ For a role within the limit, the operator creates the ClusterRole `bedrock:role:
 For any other role there is no ClusterRole, and the condition `Ready` is False with the reason `RuleNotAllowed`. The message names rights that the editor role does not have.
 The operator checks every role again when the editor role changes.
 
-Kubernetes RBAC has a kind `Role` too. `kubectl get roles` lists those. List custom roles with `kubectl get prole`. See [Names in kubectl](proxy.md#names-in-kubectl).
+Kubernetes RBAC has a kind `Role` too, and the name `roles` in `kubectl` means that kind. List custom roles with `kubectl get prole`. See [Names in kubectl](proxy.md#names-in-kubectl).
 
 A role can give more than it names. A member who can create Pods or Deployments, or another object that starts a pod, can mount every Secret of the project in that pod, with or without the right to read Secrets.
 

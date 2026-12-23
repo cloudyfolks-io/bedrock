@@ -114,9 +114,9 @@ the name. The proxy puts the groups of Bedrock first in that list, so
 `subnets` means the Subnets of Bedrock. The names of the built-in kinds of
 Kubernetes do not change.
 
-Bedrock and Kubernetes RBAC both have a kind `Role`. `kubectl get roles` lists
-the Roles of RBAC, through the proxy and at the API server. A member of a
-project has no right to list them. The custom roles of the projects are
+Bedrock and Kubernetes RBAC both have a kind `Role`. In `kubectl`, the name
+`roles` means the Roles of RBAC, through the proxy and at the API server. A
+member of a project has no right to list them. The custom roles of the projects are
 `prole`, or `roles.iam.cloudyfolks.io`:
 
 ```sh
