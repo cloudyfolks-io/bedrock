@@ -442,7 +442,24 @@ Bedrock does not check this.
      -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,MIGRATABLE:.status.conditions[?(@.type=="LiveMigratable")].status,REASON:.status.conditions[?(@.type=="LiveMigratable")].message'
    ```
 
-3. For a VM that can migrate, wait for the migration. When it keeps failing, read `status.migration.message` of the VM (see [Live migration status](#live-migration-status)) and remove the cause, or restart the VM.
+3. For a VM that can migrate, wait for the migration.
+   When it stays on the list, look at its migrations in its namespace:
+
+   ```sh
+   kubectl -n <namespace> get virtualmachineinstancemigrations.kubevirt.io \
+     -o custom-columns='NAME:.metadata.name,VM:.spec.vmiName,PHASE:.status.phase,REASON:.status.migrationState.failureReason'
+   ```
+
+   `status.migration` of the VM shows only the newest one.
+   After a failure this is often the next attempt, which stays `Pending` and has no message.
+   So read a `Failed` migration of the VM, and the events of the migration and of the VM instance. `REASON` can be empty, and then only the events show the cause.
+
+   ```sh
+   kubectl -n <namespace> describe virtualmachineinstancemigrations.kubevirt.io <migration>
+   kubectl -n <namespace> describe virtualmachineinstances.kubevirt.io <vm>
+   ```
+
+   Remove the cause, or restart the VM.
 4. For a VM that cannot migrate, agree on a time with its owner and restart it with the `restart` action (see [Actions, consoles and ports](#actions-consoles-and-ports)). A reboot from inside the guest keeps the old launcher.
 5. Install the release when the list is empty.
 
