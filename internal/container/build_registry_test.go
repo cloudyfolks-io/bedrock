@@ -82,7 +82,7 @@ func TestBuildpacksBuildTrustsTheHostedRegistry(t *testing.T) {
 	pod := job.Spec.Template.Spec
 	for _, container := range append(pod.InitContainers[1:], pod.Containers...) {
 		registry := mountOf(container, dockerConfigDir) != nil
-		trusts := mountOf(container, "/etc/bedrock-registry-ca") != nil && buildEnv(container, "SSL_CERT_DIR") == "/etc/ssl/certs:/etc/bedrock-registry-ca"
+		trusts := mountOf(container, "/etc/registry-ca") != nil && buildEnv(container, "SSL_CERT_DIR") == "/etc/ssl/certs:/etc/registry-ca"
 		if registry != trusts {
 			t.Fatalf("%s reads the registry %t, trusts it %t", container.Name, registry, trusts)
 		}

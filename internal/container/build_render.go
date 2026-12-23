@@ -48,7 +48,7 @@ const (
 
 	registryCAKey  = "registry-ca.crt"
 	buildkitCAPath = "/etc/buildkit/" + registryCAKey
-	cnbCADir       = "/etc/bedrock-registry-ca"
+	cnbCADir       = "/etc/registry-ca"
 
 	terminationLog    = "/dev/termination-log"
 	buildMetadataFile = "/tmp/build-metadata.json"
