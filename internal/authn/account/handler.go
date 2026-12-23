@@ -294,11 +294,29 @@ func removeTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		internal(w, r, err)
 		return
 	}
-	if policy.SecondFactorRequired(settings, who.user, groups, iamv1.OAuthClient{}) {
-		httpjson.WriteError(w, http.StatusConflict, "second_factor_required")
+	outside, err := secondMethods(r.Context(), deps.Client, who.user.Name)
+	if err != nil {
+		internal(w, r, err)
 		return
 	}
-	for _, method := range []string{iamv1.MethodTOTP, iamv1.MethodRecovery} {
+	// An outside factor keeps a second factor required without any policy.
+	if len(outside) > 0 || policy.SecondFactorRequired(settings, who.user, groups, iamv1.OAuthClient{}) {
+		usable, err := store.UsableSecondFactors(r.Context(), deps.Client, who.user, policy.EffectiveGroups(who.user, groups), outside)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		if len(usable) == 0 {
+			httpjson.WriteError(w, http.StatusConflict, "second_factor_required")
+			return
+		}
+	}
+	removed := []string{iamv1.MethodTOTP}
+	// Recovery codes belong to any second factor.
+	if len(outside) == 0 {
+		removed = append(removed, iamv1.MethodRecovery)
+	}
+	for _, method := range removed {
 		if err := deleteCredential(r.Context(), deps.Client, who.user.Name, method); err != nil {
 			internal(w, r, err)
 			return
@@ -313,11 +331,25 @@ func newRecoveryCodes(w http.ResponseWriter, r *http.Request, deps Deps, who cal
 		internal(w, r, err)
 		return
 	}
-	if !enrolled {
+	outside, err := secondMethods(r.Context(), deps.Client, who.user.Name)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if !enrolled && len(outside) == 0 {
 		httpjson.WriteError(w, http.StatusConflict, "totp_not_enrolled")
 		return
 	}
 	answerRecoveryCodes(w, r, deps, who)
+}
+
+// secondMethods returns the outside methods that are a second factor of the user.
+func secondMethods(ctx context.Context, c client.Client, user string) ([]string, error) {
+	var credentials iamv1.CredentialList
+	if err := c.List(ctx, &credentials, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}); err != nil {
+		return nil, err
+	}
+	return store.SecondFactorMethods(credentials.Items), nil
 }
 
 func answerRecoveryCodes(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {

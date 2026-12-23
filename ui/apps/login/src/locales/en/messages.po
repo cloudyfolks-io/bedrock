@@ -82,6 +82,21 @@ msgstr "Verify"
 msgid "login.totp.useRecovery"
 msgstr "Use a recovery code instead"
 
+msgid "login.secondFactor.use"
+msgstr "Use {displayName}"
+
+msgid "login.secondFactor.title"
+msgstr "Confirm with a second factor"
+
+msgid "login.secondFactor.none"
+msgstr "No second factor is available now. Use a recovery code or ask your administrator."
+
+msgid "login.secondFactor.noneNoRecovery"
+msgstr "No second factor is available now. Ask your administrator."
+
+msgid "login.secondFactor.other"
+msgstr "Use another method"
+
 msgid "login.recovery.title"
 msgstr "Enter a recovery code"
 
@@ -221,7 +236,7 @@ msgid "account.totp.remove"
 msgstr "Remove"
 
 msgid "account.totp.removeBlocked"
-msgstr "A second factor is required by policy and cannot be removed."
+msgstr "You need a second factor, and no other one works now. You cannot remove this one."
 
 msgid "account.totp.codeLabel"
 msgstr "Enter the 6-digit code"

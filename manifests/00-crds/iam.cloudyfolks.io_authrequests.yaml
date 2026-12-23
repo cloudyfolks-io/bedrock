@@ -239,7 +239,7 @@ spec:
                     description: The identity provider of the sign-in.
                     type: string
                   required:
-                    description: The methods that are still needed.
+                    description: 'What is still needed: second-factor.'
                     items:
                       type: string
                     type: array

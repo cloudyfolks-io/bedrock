@@ -10,7 +10,7 @@ import { Totp } from "./Totp";
 
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
-  return { ...actual, answer: vi.fn() };
+  return { ...actual, answer: vi.fn(), factor: vi.fn() };
 });
 
 const challenge = fixtures.find((f) => f.name === "totp")!.challenge as Challenge;
@@ -59,6 +59,22 @@ describe("Totp", () => {
     fireEvent.click(screen.getByText(expectedMessage("en", "login.totp.submit")));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toBe(expectedMessage("en", "login.error.rate_limited"));
+  });
+
+  it("starts an outside factor and shows why it failed", async () => {
+    const withFactor: Challenge = { ...challenge, factors: [{ name: "sax", displayName: "sAxess Pro" }] };
+    const failed: Challenge = { ...withFactor, error: { code: "factor_unavailable" } };
+    const onChallenge = vi.fn();
+    vi.mocked(api.factor).mockResolvedValueOnce(failed);
+    renderWithLocale(<Totp challenge={withFactor} onChallenge={onChallenge} />, "en");
+    fireEvent.click(screen.getByRole("button", { name: expectedMessage("en", "login.secondFactor.use", { displayName: "sAxess Pro" }) }));
+    await waitFor(() => expect(onChallenge).toHaveBeenCalledWith(failed));
+    expect(api.factor).toHaveBeenCalledWith({ type: "factor-start", method: "sax" }, challenge.csrf);
+  });
+
+  it("shows the error of the step", () => {
+    renderWithLocale(<Totp challenge={{ ...challenge, error: { code: "factor_unavailable" } }} onChallenge={() => {}} />, "en");
+    expect(screen.getByRole("alert").textContent).toBe(expectedMessage("en", "login.error.factor_unavailable"));
   });
 
   it("relabels the challenge as recovery locally without calling the API", () => {

@@ -136,9 +136,17 @@ code shown but never confirmed enrolls nothing.
 
 A finished enrollment then shows ten recovery codes, once. A recovery
 code is a second-factor answer, not an enrollment step. Use a recovery
-code in place of a TOTP code at sign-in. A recovery code cannot enroll
-or re-enroll TOTP. Each recovery code works once. Enrolling TOTP again
-replaces all old recovery codes.
+code in place of a TOTP code or of an [outside second
+factor](#an-outside-method-as-second-factor) at sign-in. A recovery code
+cannot enroll or re-enroll TOTP. Each recovery code works once. Enrolling
+TOTP again replaces all old recovery codes.
+
+A second factor stays required after TOTP is gone when the policy asks
+for one, or when the user has an outside second factor. The account page
+then removes TOTP only if an outside second factor can confirm at that
+moment. The recovery codes stay when the user has an outside second
+factor. Otherwise they go with TOTP. The account page makes new recovery
+codes for a user with TOTP or with an outside second factor.
 
 Two more Settings control session and token lifetime. `authn.session-ttl`
 sets the login session cookie lifetime. The default is `12h`.
@@ -175,9 +183,13 @@ Bedrock requires a second sign-in factor in three cases. The Setting
 with `spec.requireSecondFactor: true`. Or the `OAuthClient` used to
 sign in has `spec.requireSecondFactor: true`.
 
-A user may need a second factor but have none enrolled. In this case,
-sign-in shows the enrollment screen at once. The user does not get a
-separate step later.
+A user with TOTP, or with an [outside second
+factor](#an-outside-method-as-second-factor), is asked for it at every
+sign-in, also without one of these cases.
+
+A user may need a second factor but have neither. In this case, sign-in
+shows the TOTP enrollment screen at once. The user does not get a separate
+step later.
 
 An upstream OIDC provider can also satisfy this requirement: Bedrock
 accepts an upstream `amr` claim of `mfa`, `otp` or `hwk`. A user who
@@ -385,10 +397,11 @@ the match code. The device shows a code too. The user approves only when
 both codes are the same, returns to the page and selects Check approval.
 The wait ends after two minutes at most. While it waits, the user can
 select Use another way to sign in and return to the username. A second
-factor is asked afterwards as after any sign-in: TOTP when the user has
-it or the [policy](#second-factor-policy) requires it.
+factor is asked afterwards as after any sign-in, as the
+[policy](#second-factor-policy) says. The method of the sign-in is not its
+own second factor.
 
-A user can use the method when all of these are true:
+A user can sign in with the method when all of these are true:
 
 - The `FactorProvider` exists and has the use `sign-in`.
 - The user is in one of its `groups` and is not disabled.
@@ -407,11 +420,11 @@ which a careful observer can measure.
 Bedrock checks these conditions when the wait starts, when the add-on
 approves, at the authorize callback and at the code exchange.
 
-The method is only for the console at `console.<platform.host>`. The device
-flow, `kubectl bedrock login` and other OAuth clients do not offer it.
-Each replica allows 10 starts per ten minutes for one username, from any
-address. For one username from one address, it also allows 10 starts and
-10 checks per minute.
+Sign-in with the method is only for the console at
+`console.<platform.host>`. The device flow, `kubectl bedrock login` and
+other OAuth clients do not offer it. Each replica allows 10 sign-in starts
+per ten minutes for one username, from any address. For one username from
+one address, it also allows 10 starts and 10 checks per minute.
 
 The add-on serves the factor API under `/v1` over mutual TLS, at
 `<name>.<namespace>.svc` with the port of `spec.service`. Its certificate
@@ -429,9 +442,42 @@ To stop every use of an add-on, delete its `FactorProvider`. Sessions and
 tokens that a sign-in already made stay. To remove the method from one user,
 run `kubectl -n bedrock-system delete credential <user>-<provider>`.
 
-The use `second-factor` and `spec.secondFactor` of a `Credential` have no
-effect yet: no sign-in asks for an outside second factor. The account page
-cannot add an outside method to a user, and Bedrock ships no add-on.
+The account page cannot add an outside method to a user, and Bedrock ships
+no add-on.
+
+### An outside method as second factor
+
+A `Credential` with `spec.secondFactor: true` and `status.enrolledAt` makes
+its method a second factor of the user. From then on, every sign-in of the
+user asks for a second factor, in every flow: also the device flow,
+`kubectl bedrock login` and other OAuth clients. There are two exceptions.
+An upstream OIDC sign-in with a second factor of its own is enough. A
+sign-in with this method as the first one does not ask for it again.
+
+The user can confirm with the method when all of these are true:
+
+- The `FactorProvider` exists and has the use `second-factor`.
+- The user is in one of its `groups`, when it names any, and is not
+  disabled.
+- The `Credential` has `spec.secondFactor: true`, `status.enrolledAt` and
+  an owner reference to the `User` with the UID of the user.
+
+A user with TOTP starts on the TOTP screen, which has a button for each
+such method. A user without TOTP gets these buttons alone. The sign-in page
+then shows the match code and waits as for a sign-in. The user can switch
+between the methods, TOTP and a recovery code.
+
+**Deleting the `FactorProvider`, removing the use `second-factor` or
+narrowing its `groups` never drops a user to the password alone.** The
+`Credential` alone decides that a second factor is needed. Such a user signs
+in with TOTP or a recovery code, or not at all. Sign-in never offers these
+users to enroll TOTP with the password alone. To let such a user in again,
+run `kubectl -n bedrock-system delete credential <user>-<provider>`.
+
+When the add-on does not answer, the page says that the method is not
+available, and TOTP and recovery codes still work. Each replica allows 10
+starts and 10 checks per minute for one username from one address. These
+limits are apart from those of sign-in with the method.
 
 ## Experimental sAxess Pro sign-in
 

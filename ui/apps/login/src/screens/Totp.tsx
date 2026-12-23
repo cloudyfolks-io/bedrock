@@ -5,11 +5,14 @@ import * as api from "../api";
 import { errorDescriptor } from "../errorMessages";
 import { useAnswer, useFocusFirstField, useFocusOnError } from "../useAnswer";
 import type { ScreenProps } from "../screens";
+import { asRecovery, SecondFactorButtons } from "./SecondFactorButtons";
 
 export function Totp({ challenge, onChallenge }: ScreenProps) {
   const { t } = useLingui();
   const [code, setCode] = useState("");
-  const { error, submit } = useAnswer(onChallenge);
+  const [starting, setStarting] = useState(false);
+  const { error: answerError, submit } = useAnswer(onChallenge);
+  const error = answerError ?? challenge.error?.code ?? null;
   const fieldRef = useFocusFirstField();
   const errorRef = useFocusOnError(error !== null);
 
@@ -38,7 +41,15 @@ export function Totp({ challenge, onChallenge }: ScreenProps) {
           {t({ id: "login.totp.submit", message: "Verify" })}
         </Button>
       </form>
-      <Button variant="secondary" onClick={() => onChallenge({ ...challenge, type: "recovery" })}>
+      <SecondFactorButtons
+        factors={challenge.factors}
+        disabled={starting}
+        onStart={(method) => {
+          setStarting(true);
+          void submit(api.factor({ type: "factor-start", method }, challenge.csrf ?? "")).finally(() => setStarting(false));
+        }}
+      />
+      <Button variant="secondary" onClick={() => onChallenge(asRecovery(challenge))}>
         {t({ id: "login.totp.useRecovery", message: "Use a recovery code instead" })}
       </Button>
     </Card>

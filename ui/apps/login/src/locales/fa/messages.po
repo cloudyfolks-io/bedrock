@@ -82,6 +82,21 @@ msgstr "تأیید"
 msgid "login.totp.useRecovery"
 msgstr "در عوض از کد بازیابی استفاده کنید"
 
+msgid "login.secondFactor.use"
+msgstr "استفاده از {displayName}"
+
+msgid "login.secondFactor.title"
+msgstr "تأیید با عامل دوم"
+
+msgid "login.secondFactor.none"
+msgstr "اکنون هیچ عامل دومی در دسترس نیست. از کد بازیابی استفاده کنید یا از مدیر سیستم کمک بگیرید."
+
+msgid "login.secondFactor.noneNoRecovery"
+msgstr "اکنون هیچ عامل دومی در دسترس نیست. از مدیر سیستم کمک بگیرید."
+
+msgid "login.secondFactor.other"
+msgstr "استفاده از روشی دیگر"
+
 msgid "login.recovery.title"
 msgstr "یک کد بازیابی وارد کنید"
 
@@ -221,7 +236,7 @@ msgid "account.totp.remove"
 msgstr "حذف"
 
 msgid "account.totp.removeBlocked"
-msgstr "طبق سیاست، عامل دوم الزامی است و قابل حذف نیست."
+msgstr "به عامل دوم نیاز دارید و اکنون عامل دوم دیگری کار نمی‌کند. نمی‌توانید این یکی را حذف کنید."
 
 msgid "account.totp.codeLabel"
 msgstr "کد ۶ رقمی را وارد کنید"

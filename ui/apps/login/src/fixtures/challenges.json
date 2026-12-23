@@ -5,6 +5,7 @@
   { "name": "recovery", "challenge": { "type": "recovery", "csrf": "csrf-d4e5f6", "username": "alice" } },
   { "name": "totp-enroll", "challenge": { "type": "totp-enroll", "csrf": "csrf-e5f6a7", "username": "alice", "enroll": { "otpauthURL": "otpauth://totp/sso.bedrock.test:alice?secret=JBSWY3DPEHPK3PXP&issuer=sso.bedrock.test", "secret": "JBSWY3DPEHPK3PXP" } } },
   { "name": "factor", "challenge": { "type": "factor", "csrf": "csrf-b8c9d0", "username": "alice", "factor": { "name": "sax", "displayName": "sAxess Pro", "code": "4271", "expiresAt": "2026-12-23T10:02:00Z" } } },
+  { "name": "second-factor", "challenge": { "type": "factor", "csrf": "csrf-c9d0e1", "username": "alice", "methods": ["recovery"], "factors": [{ "name": "sax", "displayName": "sAxess Pro" }] } },
   { "name": "providers", "challenge": { "type": "providers", "csrf": "csrf-f6a7b8", "providers": [{ "name": "corp-ldap", "displayName": "Corporate LDAP", "type": "ldap" }, { "name": "dex", "displayName": "Dadehat SSO", "type": "oidc" }] } },
   { "name": "redirect", "challenge": { "type": "redirect", "redirect": "/api/v1/login/providers/dex/callback?state=st-a1" } },
   { "name": "device-confirm", "challenge": { "type": "device-confirm", "csrf": "csrf-a7b8c9", "device": { "userCode": "ABCD-EFGH", "clientID": "bedrock-cli", "scopes": ["openid", "offline_access"] } } },

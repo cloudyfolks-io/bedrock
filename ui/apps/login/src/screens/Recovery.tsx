@@ -9,7 +9,8 @@ import type { ScreenProps } from "../screens";
 export function Recovery({ challenge, onChallenge }: ScreenProps) {
   const { t } = useLingui();
   const [code, setCode] = useState("");
-  const { error, submit } = useAnswer(onChallenge);
+  const { error: answerError, submit } = useAnswer(onChallenge);
+  const error = answerError ?? challenge.error?.code ?? null;
   const fieldRef = useFocusFirstField();
   const errorRef = useFocusOnError(error !== null);
 
@@ -39,6 +40,11 @@ export function Recovery({ challenge, onChallenge }: ScreenProps) {
           {t({ id: "login.recovery.submit", message: "Verify" })}
         </Button>
       </form>
+      {challenge.factors?.length ? (
+        <Button variant="secondary" onClick={() => submit(api.factor({ type: "factor-cancel" }, challenge.csrf ?? ""))}>
+          {t({ id: "login.secondFactor.other", message: "Use another method" })}
+        </Button>
+      ) : null}
     </Card>
   );
 }

@@ -307,7 +307,8 @@ func dispatch(r *http.Request, deps Deps, request iamv1.AuthRequest, given metho
 	case state.Step == methods.ChallengePassword && given.Type == methods.ChallengePassword:
 		return runMethod(ctx, deps, request, flow, state.Primary, given)
 	case state.Step == methods.ChallengeTOTP && wantsRecovery(given) && given.Code == "":
-		return toRecovery(state), request, nil
+		facts, err := subjectFacts(ctx, deps, request)
+		return toRecovery(state, facts), request, err
 	case state.Step == methods.ChallengeTOTP && wantsRecovery(given):
 		return runMethod(ctx, deps, request, flow, iamv1.MethodRecovery, given)
 	case state.Step == methods.ChallengeTOTP && given.Type == methods.ChallengeTOTP:
@@ -315,7 +316,9 @@ func dispatch(r *http.Request, deps Deps, request iamv1.AuthRequest, given metho
 	case state.Step == methods.ChallengeRecovery && given.Type == methods.ChallengeRecovery:
 		return runMethod(ctx, deps, request, flow, iamv1.MethodRecovery, given)
 	case state.Step == methods.ChallengeTOTPEnroll && given.Type == methods.ChallengeTOTPEnroll:
-		return runMethod(ctx, deps, request, flow, iamv1.MethodTOTP, given)
+		return enrollAnswer(ctx, deps, request, flow, given)
+	case len(state.Required) > 0 && (state.Step == methods.ChallengeFactor || state.Step == methods.ChallengeRecovery):
+		return secondFactorAnswer(ctx, deps, request, flow, given)
 	case state.Step == stepRecoveryCodes && given.Type == methods.ChallengeTOTPEnroll:
 		facts, err := subjectFacts(ctx, deps, request)
 		return afterRecoveryCodes(state, facts), request, err
@@ -325,6 +328,50 @@ func dispatch(r *http.Request, deps Deps, request iamv1.AuthRequest, given metho
 		return AfterDeviceDeny(state), request, deps.Store.DenyDevice(ctx, request.Spec.DeviceRequest)
 	}
 	return Step{}, request, errUnexpectedAnswer
+}
+
+// enrollAnswer does not enroll TOTP with the first method alone once the user
+// has another second factor.
+func enrollAnswer(ctx context.Context, deps Deps, request iamv1.AuthRequest, flow methods.Flow, given methods.Answer) (Step, iamv1.AuthRequest, error) {
+	facts, err := subjectFacts(ctx, deps, request)
+	if err != nil {
+		return Step{}, request, err
+	}
+	if hasSecondMethod(facts, request.Status.Login) {
+		return next(request.Status.Login, facts), request, nil
+	}
+	return runMethod(ctx, deps, request, flow, iamv1.MethodTOTP, given)
+}
+
+// secondFactorAnswer takes a code on the factor step and switches between the
+// code screens. An empty code only switches.
+func secondFactorAnswer(ctx context.Context, deps Deps, request iamv1.AuthRequest, flow methods.Flow, given methods.Answer) (Step, iamv1.AuthRequest, error) {
+	facts, err := subjectFacts(ctx, deps, request)
+	if err != nil {
+		return Step{}, request, err
+	}
+	state := request.Status.Login
+	switch {
+	case wantsRecovery(given) && given.Code == "":
+		return toRecovery(state, facts), request, nil
+	case wantsRecovery(given) && state.Step == methods.ChallengeFactor:
+		return runMethod(ctx, deps, onStep(request, methods.ChallengeRecovery), flow, iamv1.MethodRecovery, given)
+	// A pending TOTP must not be confirmed here.
+	case given.Type != methods.ChallengeTOTP || !slices.Contains(facts.Enrolled, iamv1.MethodTOTP):
+		return Step{}, request, errUnexpectedAnswer
+	case given.Code == "":
+		return ask(at(state, methods.ChallengeTOTP), facts), request, nil
+	case state.Step == methods.ChallengeFactor:
+		return runMethod(ctx, deps, onStep(request, methods.ChallengeTOTP), flow, iamv1.MethodTOTP, given)
+	}
+	return Step{}, request, errUnexpectedAnswer
+}
+
+// onStep leaves the wait for a code screen, so that a wrong code counts there.
+func onStep(request iamv1.AuthRequest, step string) iamv1.AuthRequest {
+	next := request.DeepCopy()
+	next.Status.Login = at(request.Status.Login, step)
+	return *next
 }
 
 func runMethod(ctx context.Context, deps Deps, request iamv1.AuthRequest, flow methods.Flow, name string, given methods.Answer) (Step, iamv1.AuthRequest, error) {
@@ -611,9 +658,15 @@ func loadFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest, user *
 	if err != nil {
 		return Facts{}, err
 	}
-	enrolled, err := enrolledMethods(ctx, deps.Client, user)
+	enrolled, secondMethods, err := enrolledMethods(ctx, deps.Client, user)
 	if err != nil {
 		return Facts{}, err
+	}
+	var secondFactors []iamv1.FactorProvider
+	if len(secondMethods) > 0 {
+		if secondFactors, err = store.UsableSecondFactors(ctx, deps.Client, *user, policy.EffectiveGroups(*user, groups), secondMethods); err != nil {
+			return Facts{}, err
+		}
 	}
 	device, err := deviceRequest(ctx, deps.Client, request.Spec.DeviceRequest)
 	if err != nil {
@@ -626,7 +679,7 @@ func loadFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest, user *
 			return Facts{}, err
 		}
 	}
-	return Facts{User: user, Groups: groups, Client: oauth, Settings: settings, Enrolled: enrolled, Providers: providers, Device: device, SAxess: saxess, Factors: factors}, nil
+	return Facts{User: user, Groups: groups, Client: oauth, Settings: settings, Enrolled: enrolled, Providers: providers, Device: device, SAxess: saxess, Factors: factors, SecondMethods: secondMethods, SecondFactors: secondFactors}, nil
 }
 
 func subjectFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest) (Facts, error) {
@@ -722,13 +775,15 @@ func enabledProviders(ctx context.Context, c client.Client) ([]iamv1.IdentityPro
 	return slices.DeleteFunc(list.Items, func(provider iamv1.IdentityProvider) bool { return provider.Spec.Disabled }), nil
 }
 
-func enrolledMethods(ctx context.Context, c client.Client, user *iamv1.User) ([]string, error) {
+// enrolledMethods also returns those of the methods that are an outside second
+// factor.
+func enrolledMethods(ctx context.Context, c client.Client, user *iamv1.User) ([]string, []string, error) {
 	if user == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var list iamv1.CredentialList
 	if err := c.List(ctx, &list, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user.Name}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var enrolled []string
 	for _, credential := range list.Items {
@@ -737,7 +792,7 @@ func enrolledMethods(ctx context.Context, c client.Client, user *iamv1.User) ([]
 		}
 	}
 	slices.Sort(enrolled)
-	return enrolled, nil
+	return enrolled, store.SecondFactorMethods(list.Items), nil
 }
 
 func deviceRequest(ctx context.Context, c client.Client, name string) (*iamv1.DeviceRequest, error) {
