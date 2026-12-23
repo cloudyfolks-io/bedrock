@@ -40,13 +40,16 @@ It forwards a write without a token too, and the registry answers with its chall
 It refuses:
 
 - a token that it cannot verify,
+- a write with a token to a path that no `Registry` owns. A deleted Registry owns none. The path `seed` needs none,
 - a path that it does not know,
 - the delete of a blob. Delete the manifest instead.
 
 The NetworkPolicy admits only the gate, Traefik and the hosts to port 5000 of the hosted registry, so no pod writes around the gate.
 It does not guard the cache, which takes no write.
 
-The gate has no time limit for an upload. When a gate Pod stops, an upload that runs has ten minutes to end.
+After a write that stored or deleted something, the gate notes the time for the Registry in the ConfigMap `registry-state`. The operator then reads that Registry again. The gate writes no object of a project.
+
+The gate has no time limit for an upload. It ends a running upload when the Registry of its path is deleted, within seconds. When a gate Pod stops, an upload that runs has ten minutes to end.
 While no gate Pod runs, nobody can log in, push or start a new pull.
 
 ## Turn it on
@@ -159,12 +162,56 @@ Until then `status.path` is empty, and no login can pull from the path or push t
 | `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
 | `PathTooLong` | The namespace and the name together hold more than 199 characters. Make a Registry with a shorter name. |
 
-The registry does not enforce `quotaGB`, `retention`, `webhook` or `forceDestroy`.
+The registry does not enforce `quotaGB`, `retention` or `webhook`.
 A Registry that sets one of them gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
-Deleting a Registry does not delete its images.
-A new Registry with the same name in the same namespace gets `PathNotEmpty`, so it never shows the old images.
-A token names a path and works for up to two minutes. So a token of a deleted Registry can still reach a new one of the same name, when that one is made within two minutes and the old one was empty or purged.
-See [Delete the images of a deleted Registry](#delete-the-images-of-a-deleted-registry).
+
+## What a Registry holds
+
+The status shows what the bucket holds under the path of the Registry.
+
+| Field | Meaning |
+|---|---|
+| `usedBytes` | The real size of the stored blobs and manifests. Each counts once. A blob that two Registries hold counts in both. |
+| `repositoryCount` | Repositories with at least one image. |
+| `tagCount` | Tags. |
+| `untaggedCount` | Manifests that no tag names, directly or through an image index. |
+| `repositories` | The first 50 repositories by name. Each has its `tagCount` and its 10 newest tags, with `name`, `digest`, `pushedAt` and `sizeBytes`. |
+| `truncated` | There are more than 50 repositories. |
+| `lastScanTime` | When the numbers were read. |
+
+```sh
+kubectl -n acme-prod get registry images -o jsonpath='{range .status.repositories[*]}{.name}{"\t"}{.tagCount}{"\n"}{end}'
+```
+
+The operator reads a Registry a few seconds after a write, and every five minutes.
+When it cannot read, the numbers stay and `Ready` is `False` with the reason `ScanFailed`. Logins keep working.
+
+`usedBytes` includes the layers that no manifest names any more, and the blobs of an upload that never got a manifest, until garbage collection removes them. It does not include an upload that still runs.
+
+## Delete a Registry
+
+Deleting a Registry deletes its repositories.
+A Registry without an image goes at once after the wait below.
+A Registry with images stays until `spec.forceDestroy` is `true`, or until its namespace is deleted.
+
+```sh
+kubectl -n acme-prod delete registry images --wait=false
+kubectl -n acme-prod patch registry images --type merge -p '{"spec":{"forceDestroy":true}}'
+```
+
+From the moment of the delete, no login can pull from the path or push to it.
+Bedrock waits two and a half minutes, so every token of the Registry has expired, and then removes the repositories.
+The name stays taken until then, so a new Registry of this name never sees the old images or an old token.
+This works while the addon is off.
+The blobs stay in the bucket until garbage collection, because other repositories can share them.
+
+A [suspended project](#suspended-projects) keeps its images. Only a deletion removes them.
+
+| Reason of `Ready` | Meaning |
+|---|---|
+| `NotEmpty` | The Registry holds images. Set `forceDestroy`. |
+| `Deleting` | Bedrock waits until the tokens have expired. |
+| `StorePending` | The object store does not answer. Bedrock tries again, and the Registry stays. |
 
 A `RegistryCredential` is a robot login for one Registry.
 
@@ -248,9 +295,11 @@ A project seeds its own images into its own Registry with a `pushPull` credentia
 
 The command does not move tags. Pull a seeded image by digest.
 
-## Delete the images of a deleted Registry
+## Free a path by hand
 
-An administrator frees a path by hand. Delete the Registry first.
+A new Registry gets `PathNotEmpty` when the bucket still holds images under its path.
+This happens when somebody removed the finalizer of the old Registry by hand, or when `registry.bucket` changed between the old Registry and its deletion.
+An administrator then frees the path by hand. Delete the Registry first.
 This example frees `acme-prod/images`. It needs the AWS CLI.
 
 ```sh
@@ -337,7 +386,7 @@ The gate reads the new key without a restart.
 ## Limits
 
 - No quota, retention or webhook. See `SpecSupported`.
-- A `Registry` reports no storage use and no repository count. The panel shows these columns empty.
+- A project with very many tags or blobs makes each read of its Registry slow: the operator lists the whole path each time.
 - No garbage collection. A deleted manifest frees no space. To free it, turn the add-on off and run `registry garbage-collect` by hand against the bucket. Bedrock starts a registry again that is stopped in another way.
 - No limit on failed logins in the gate. Limit them at the edge.
 - The NetworkPolicy guards only the hosted registry. The cache and the gate accept connections from every pod.
@@ -347,7 +396,7 @@ The gate reads the new key without a restart.
 
 ## Test against a real registry
 
-The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It needs Docker.
+The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It needs Docker.
 CI runs it on every change to the code.
 
 ```sh
