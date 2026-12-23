@@ -40,7 +40,7 @@ export function Factor({ challenge, onChallenge }: ScreenProps) {
       <p>{t({ id: "login.factor.instructions", message: "Approve this sign-in on your device. Then return here and select Check approval." })}</p>
       <p>{t({ id: "login.factor.code", message: "Approve only if your device shows this code:" })}</p>
       <p>
-        <code dir="ltr">{challenge.factor?.code}</code>
+        <code className="match-code" dir="ltr">{challenge.factor?.code}</code>
       </p>
       <p role="status">
         {notApproved ? t({ id: "login.factor.pending", message: "No approval found. You can check again after approving the request." }) : null}
