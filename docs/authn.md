@@ -383,9 +383,10 @@ The sign-in page then has a button with the `displayName`. A user enters
 the username and presses the button. The page shows a code of four digits,
 the match code. The device shows a code too. The user approves only when
 both codes are the same, returns to the page and selects Check approval.
-The wait ends after two minutes at most. A second factor is asked
-afterwards as after any sign-in: TOTP when the user has it or the
-[policy](#second-factor-policy) requires it.
+The wait ends after two minutes at most. While it waits, the user can
+select Use another way to sign in and return to the username. A second
+factor is asked afterwards as after any sign-in: TOTP when the user has
+it or the [policy](#second-factor-policy) requires it.
 
 A user can use the method when all of these are true:
 
@@ -395,10 +396,13 @@ A user can use the method when all of these are true:
   and `spec.method`, has `status.enrolledAt` and has an owner reference to
   the `User` with the UID of the user.
 
-The page shows the same wait to every other name, so it does not tell who
-can use the method. Bedrock checks these conditions when the wait starts,
-when the add-on approves, at the authorize callback and at the code
-exchange.
+The page shows the same wait to every other name, because Bedrock calls
+the add-on only for a name that can use the method. This hides who can use
+it only while the add-on accepts requests. When the add-on is down or
+refuses a request, for example because it is busy, such a name gets "not
+available" and every other name gets the wait. Bedrock checks these
+conditions when the wait starts, when the add-on approves, at the
+authorize callback and at the code exchange.
 
 The method is only for the console at `console.<platform.host>`. The device
 flow, `kubectl bedrock login` and other OAuth clients do not offer it.
@@ -410,7 +414,10 @@ The add-on serves the factor API under `/v1` over mutual TLS, at
 `<name>.<namespace>.svc` with the port of `spec.service`. Its certificate
 comes from the `ClusterIssuer` `bedrock-ca` and has that name. It must
 require the client certificate of `bedrock-authn`, which has the DNS name
-`factor-client.bedrock-authn.bedrock-system.svc`.
+`factor-client.bedrock-authn.bedrock-system.svc`. It must keep a
+challenge until the `expiresAt` of the request. When it drops one earlier,
+the sign-in ends as expired, and that also tells that the name can use the
+method.
 
 When the add-on does not answer, the page says that the method is not
 available. Password, LDAP, OIDC and TOTP sign-in never call an add-on.
