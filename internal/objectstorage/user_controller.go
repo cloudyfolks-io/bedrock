@@ -116,7 +116,13 @@ func (r *UserReconciler) ensureFinalizer(ctx context.Context, user *storagev1.Bu
 
 func (r *UserReconciler) finalize(ctx context.Context, user *storagev1.BucketUser) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(user, userFinalizer) {
-		return ctrl.Result{}, nil
+		// A finalizer of a user keeps the object. Without the one of Bedrock
+		// before the deletion, the RGW user and its keys are still there.
+		suspended, err := r.projectSuspended(ctx, user.Namespace)
+		if err != nil || !suspended {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		return ctrl.Result{}, r.block(ctx, user)
 	}
 	if err := r.release(ctx, user); err != nil {
 		return ctrl.Result{}, err

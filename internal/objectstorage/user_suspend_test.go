@@ -72,3 +72,32 @@ func TestSuspendedProjectBlocksTheKeysBehindAGate(t *testing.T) {
 
 	requireKeysBlocked(t, "acme-prod.app", true)
 }
+
+// Without the finalizer of Bedrock the deletion releases nothing.
+func TestSuspendedProjectBlocksTheKeysOfAUserThatWaitsForItsDeletion(t *testing.T) {
+	fresh(t)
+	_, url := newFakeIAM(t)
+	r := userReconcilerAt(url)
+	readyUser(t, r, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
+	t.Cleanup(func() { suspendProjectNamespace(t, "acme-prod", "null") })
+	user := readUser(t, "acme-prod", "app")
+	user.Finalizers = []string{"example.com/keep"}
+	if err := testClient.Update(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	if err := testClient.Delete(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		user := readUser(t, "acme-prod", "app")
+		user.Finalizers = nil
+		if err := testClient.Update(context.Background(), user); err != nil {
+			t.Error(err)
+		}
+	})
+
+	suspendProjectNamespace(t, "acme-prod", `"true"`)
+	reconcileUserWith(t, r, "acme-prod", "app")
+
+	requireKeysBlocked(t, "acme-prod.app", true)
+}
