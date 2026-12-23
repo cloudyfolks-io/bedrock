@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -42,23 +42,34 @@ type Reconciler struct {
 	Bundle        release.Bundle
 	Interval      time.Duration
 	ReadyInterval time.Duration
+	// Definitions are the addons that the reconciler knows. Nil is Known.
+	Definitions []Definition
+}
+
+func (r *Reconciler) definitions() []Definition {
+	if r.Definitions != nil {
+		return r.Definitions
+	}
+	return Known()
 }
 
 type outcome struct {
 	ready   metav1.Condition
 	waiting bool
-	// installed is the version whose workloads are all ready.
-	installed string
+	// done says that the version is applied and all its workloads are ready.
+	done    bool
+	version string
 	// pruned says that the objects are gone.
 	pruned bool
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var addon platformv1.Addon
-	if err := r.Client.Get(ctx, req.NamespacedName, &addon); err != nil {
+	// The cache can lack the roll that the last reconcile recorded.
+	if err := r.Reader.Get(ctx, req.NamespacedName, &addon); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	def, known := Lookup(addon.Name)
+	def, known := findDefinition(r.definitions(), addon.Name)
 	if !addon.DeletionTimestamp.IsZero() {
 		return r.finalize(ctx, addon)
 	}
@@ -73,42 +84,68 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	decision := Decide(input.decision)
 	listed := r.Bundle.AddonVersions(addon.Name)
-	choice := chooseVersion(listed, addon.Spec.Version, addon.Status.Version)
-	result := r.act(ctx, addon, def, input, decision, choice)
-	r.writeStatus(ctx, addon.Name, func(status *platformv1.AddonStatus) {
+	choice := chooseVersion(listed, addon.Spec.Version, currentVersion(addon.Status), rolling(addon.Status))
+	var plan rollPlan
+	if decision.Action == ActionApply {
+		if plan, err = r.planRoll(ctx, def, addon.Status, choice); err != nil {
+			return ctrl.Result{}, err
+		}
+		if plan.start {
+			if err := r.startRoll(ctx, addon.Name, plan.version); err != nil {
+				return ctrl.Result{}, fmt.Errorf("record the roll of addon %s: %w", addon.Name, err)
+			}
+		}
+	}
+	result := r.act(ctx, addon, def, input, decision, choice, plan)
+	err = r.writeStatus(ctx, addon.Name, func(status *platformv1.AddonStatus) {
 		status.ObservedGeneration = addon.Generation
 		setCondition(status, result.ready, addon.Generation)
 		if preflight, ok := preflightCondition(def, input, addon.Generation); ok {
 			setCondition(status, preflight, addon.Generation)
 		}
-		if result.installed != "" {
-			status.Version = result.installed
+		if result.done {
+			status.Version = result.version
+			status.TargetVersion = ""
+			status.RollStartedAt = nil
 		}
 		if result.pruned && !addon.Spec.Enabled {
-			status.Version = ""
+			status.Version, status.TargetVersion, status.ReleaseVersion = "", "", ""
+			status.RollStartedAt = nil
 		}
 		if !known {
 			return
 		}
-		status.AvailableVersions = availableVersions(listed, status.Version)
+		current := currentVersion(*status)
+		status.AvailableVersions = availableVersions(listed, current, rolling(*status))
 		// A prune can have ended what was wrong with the installed version.
-		left := chooseVersion(listed, addon.Spec.Version, status.Version)
+		left := chooseVersion(listed, addon.Spec.Version, current, rolling(*status))
 		switch {
+		case plan.reason != "":
+			setCondition(status, versionCurrent(metav1.ConditionFalse, plan.reason, plan.message), addon.Generation)
+		case len(listed) > 0 && !result.pruned && stalled(*status, time.Now()):
+			setCondition(status, versionCurrent(metav1.ConditionFalse, reasonStalled, fmt.Sprintf("version %s is not ready after %s", current, StallAfter)), addon.Generation)
 		case left.reason != "":
 			setCondition(status, versionCurrent(metav1.ConditionFalse, left.reason, left.message), addon.Generation)
 		case result.pruned || len(listed) == 0:
 			meta.RemoveStatusCondition(&status.Conditions, ConditionVersionCurrent)
 		case decision.Action != ActionApply:
 			// What was wrong with the version is not wrong any more.
-			if last := meta.FindStatusCondition(status.Conditions, ConditionVersionCurrent); last != nil && (last.Reason == reasonUnknownVersion || last.Reason == reasonVersionNotInRelease) {
+			if last := meta.FindStatusCondition(status.Conditions, ConditionVersionCurrent); last != nil && !slices.Contains([]string{"Current", reasonUpgrading, reasonStalled}, last.Reason) {
 				meta.RemoveStatusCondition(&status.Conditions, ConditionVersionCurrent)
 			}
-		case status.Version == choice.target:
-			setCondition(status, versionCurrent(metav1.ConditionTrue, "Current", "version "+choice.target+" is installed"), addon.Generation)
+		case !rolling(*status) && status.Version == left.target:
+			setCondition(status, versionCurrent(metav1.ConditionTrue, "Current", "version "+left.target+" is installed"), addon.Generation)
 		default:
-			setCondition(status, versionCurrent(metav1.ConditionFalse, "Progressing", "version "+choice.target+" is not ready yet"), addon.Generation)
+			setCondition(status, versionCurrent(metav1.ConditionFalse, reasonUpgrading, "version "+current+" is not ready yet"), addon.Generation)
 		}
 	})
+	if err != nil {
+		log.FromContext(ctx).Error(err, "write addon status", "addon", addon.Name)
+	}
+	if plan.reason != "" {
+		// A gate opens without an event that this controller watches.
+		return ctrl.Result{RequeueAfter: r.Interval}, nil
+	}
 	return ctrl.Result{RequeueAfter: r.requeueAfter(result)}, nil
 }
 
@@ -191,10 +228,19 @@ func (r *Reconciler) gather(ctx context.Context, addon platformv1.Addon, def Def
 	return input, nil
 }
 
-func (r *Reconciler) act(ctx context.Context, addon platformv1.Addon, def Definition, input gathered, decision Decision, choice versionChoice) outcome {
+func (r *Reconciler) act(ctx context.Context, addon platformv1.Addon, def Definition, input gathered, decision Decision, choice versionChoice, plan rollPlan) outcome {
 	switch decision.Action {
 	case ActionApply:
-		return r.apply(ctx, def, input, choice)
+		if choice.hold {
+			return outcome{ready: notReady(choice.reason, choice.message)}
+		}
+		if plan.hold {
+			if ready, ok := r.liveReady(ctx, addon.Name); ok {
+				return outcome{ready: ready}
+			}
+			return outcome{ready: notReady(plan.reason, plan.message)}
+		}
+		return r.apply(ctx, def, input, plan.version)
 	case ActionPrune:
 		return r.prune(ctx, addon.Name, decision)
 	}
@@ -205,11 +251,8 @@ func notReady(reason, message string) metav1.Condition {
 	return metav1.Condition{Type: conditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message}
 }
 
-func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, choice versionChoice) outcome {
-	if choice.hold {
-		return outcome{ready: notReady(choice.reason, choice.message)}
-	}
-	objects, ok := r.Bundle.Addons[def.Name][choice.target]
+func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, version string) outcome {
+	objects, ok := r.Bundle.Addons[def.Name][version]
 	if !ok {
 		return outcome{ready: notReady("RenderFailed", "the release has no manifests for addon "+def.Name)}
 	}
@@ -240,18 +283,64 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, 
 			return outcome{ready: notReady("ApplyFailed", "inventory: "+err.Error())}
 		}
 	}
-	for _, obj := range rendered {
-		if err := ssa.Apply(ctx, r.Client, obj, platformv1.AddonsFieldManager); err != nil {
-			return outcome{ready: notReady(applyReason(err), fmt.Sprintf("apply %s %s: %v", obj.GetKind(), obj.GetName(), err))}
-		}
+	crds, rest := splitCRDs(rendered)
+	if failed, ok := r.applyObjects(ctx, crds); !ok {
+		return outcome{ready: failed}
+	}
+	// The other objects can hold kinds of these CRDs.
+	if pending := r.pending(ctx, crds); len(pending) > 0 {
+		return outcome{ready: notReady("Progressing", "CustomResourceDefinitions are not established: "+strings.Join(pending, "; "))}
+	}
+	if failed, ok := r.applyObjects(ctx, rest); !ok {
+		return outcome{ready: failed}
 	}
 	if err := r.settle(ctx, def.Name, recorded, current); err != nil {
 		return outcome{ready: notReady("ApplyFailed", "inventory: "+err.Error())}
 	}
-	if pending := r.pendingWorkloads(ctx, rendered); len(pending) > 0 {
-		return outcome{ready: notReady("Progressing", strings.Join(pending, "; "))}
+	ready := r.readyOf(ctx, rendered)
+	if ready.Status == metav1.ConditionTrue && def.Done != nil {
+		done, message, err := def.Done(ctx, r.Reader, rendered)
+		if err != nil {
+			message = err.Error()
+		}
+		if !done || err != nil {
+			ready = notReady("Progressing", message)
+		}
 	}
-	return outcome{ready: metav1.Condition{Type: conditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: "all workloads are ready"}, installed: choice.target}
+	return outcome{ready: ready, done: ready.Status == metav1.ConditionTrue, version: version}
+}
+
+func (r *Reconciler) applyObjects(ctx context.Context, objects []*unstructured.Unstructured) (metav1.Condition, bool) {
+	for _, obj := range objects {
+		if err := ssa.Apply(ctx, r.Client, obj, platformv1.AddonsFieldManager); err != nil {
+			return notReady(applyReason(err), fmt.Sprintf("apply %s %s: %v", obj.GetKind(), obj.GetName(), err)), false
+		}
+	}
+	return metav1.Condition{}, true
+}
+
+func splitCRDs(objects []*unstructured.Unstructured) (crds, rest []*unstructured.Unstructured) {
+	for _, obj := range objects {
+		if obj.GetKind() == "CustomResourceDefinition" {
+			crds = append(crds, obj)
+		} else {
+			rest = append(rest, obj)
+		}
+	}
+	return crds, rest
+}
+
+func (r *Reconciler) readyOf(ctx context.Context, objects []*unstructured.Unstructured) metav1.Condition {
+	var workloads []*unstructured.Unstructured
+	for _, obj := range objects {
+		if workloadKinds[obj.GetKind()] {
+			workloads = append(workloads, obj)
+		}
+	}
+	if pending := r.pending(ctx, workloads); len(pending) > 0 {
+		return notReady("Progressing", strings.Join(pending, "; "))
+	}
+	return metav1.Condition{Type: conditionReady, Status: metav1.ConditionTrue, Reason: "Ready", Message: "all workloads are ready"}
 }
 
 func applyReason(err error) string {
@@ -278,12 +367,9 @@ func (r *Reconciler) settle(ctx context.Context, addon string, recorded, current
 	return writeInventory(ctx, r.Client, addon, current)
 }
 
-func (r *Reconciler) pendingWorkloads(ctx context.Context, rendered []*unstructured.Unstructured) []string {
+func (r *Reconciler) pending(ctx context.Context, objects []*unstructured.Unstructured) []string {
 	var pending []string
-	for _, obj := range rendered {
-		if !workloadKinds[obj.GetKind()] {
-			continue
-		}
+	for _, obj := range objects {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(obj.GroupVersionKind())
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
@@ -329,10 +415,12 @@ func (r *Reconciler) finalize(ctx context.Context, addon platformv1.Addon) (ctrl
 		return ctrl.Result{}, err
 	}
 	if !done {
-		r.writeStatus(ctx, addon.Name, func(status *platformv1.AddonStatus) {
+		if err := r.writeStatus(ctx, addon.Name, func(status *platformv1.AddonStatus) {
 			status.ObservedGeneration = addon.Generation
 			setCondition(status, notReady("Pruning", "waiting for pods: "+strings.Join(waiting, ", ")), addon.Generation)
-		})
+		}); err != nil {
+			log.FromContext(ctx).Error(err, "write addon status", "addon", addon.Name)
+		}
 		return ctrl.Result{RequeueAfter: pruneInterval}, nil
 	}
 	return ctrl.Result{}, r.removeFinalizer(ctx, addon.Name)
@@ -361,7 +449,7 @@ func (r *Reconciler) updateFinalizers(ctx context.Context, name string, change f
 
 // writeStatus changes the fields that this controller owns and keeps the rest,
 // such as the conditions of other writers.
-func (r *Reconciler) writeStatus(ctx context.Context, name string, change func(*platformv1.AddonStatus)) {
+func (r *Reconciler) writeStatus(ctx context.Context, name string, change func(*platformv1.AddonStatus)) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var current platformv1.Addon
 		if err := r.Reader.Get(ctx, client.ObjectKey{Name: name}, &current); err != nil {
@@ -370,9 +458,7 @@ func (r *Reconciler) writeStatus(ctx context.Context, name string, change func(*
 		change(&current.Status)
 		return r.Client.Status().Update(ctx, &current, client.FieldOwner(platformv1.AddonsFieldManager))
 	})
-	if err != nil && !apierrors.IsNotFound(err) {
-		log.FromContext(ctx).Error(err, "write addon status", "addon", name)
-	}
+	return client.IgnoreNotFound(err)
 }
 
 func preflightCondition(def Definition, input gathered, generation int64) (metav1.Condition, bool) {

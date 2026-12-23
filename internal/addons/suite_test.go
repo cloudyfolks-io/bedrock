@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -28,6 +29,9 @@ var (
 func TestMain(m *testing.M) {
 	testScheme = runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(testScheme); err != nil {
+		panic(err)
+	}
+	if err := apiextensionsv1.AddToScheme(testScheme); err != nil {
 		panic(err)
 	}
 	if err := bedrockapi.AddToScheme(testScheme); err != nil {

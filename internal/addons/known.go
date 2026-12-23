@@ -1,12 +1,14 @@
 package addons
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
@@ -31,6 +33,16 @@ type Definition struct {
 	Check          func(Facts) Verdict
 	Vars           func(values, settings map[string]string) (map[string]string, error)
 	Adjust         func(objects []*unstructured.Unstructured, settings map[string]string) ([]*unstructured.Unstructured, error)
+	// Required addons that also block maintenance roll one at a time.
+	Required bool
+	// BlocksMaintenance refuses host maintenance while a roll runs.
+	BlocksMaintenance bool
+	// Start is the health that a change of the version waits for. A patch
+	// roll does not ask it, so a new release can repair a broken addon.
+	Start func(ctx context.Context, c client.Reader) (ok bool, message string, err error)
+	// Done says, after the workloads are ready, whether the applied objects
+	// finished their own roll.
+	Done func(ctx context.Context, c client.Reader, objects []*unstructured.Unstructured) (bool, string, error)
 }
 
 func Known() []Definition {
@@ -38,7 +50,11 @@ func Known() []Definition {
 }
 
 func Lookup(name string) (Definition, bool) {
-	for _, def := range Known() {
+	return findDefinition(Known(), name)
+}
+
+func findDefinition(defs []Definition, name string) (Definition, bool) {
+	for _, def := range defs {
 		if def.Name == name {
 			return def, true
 		}

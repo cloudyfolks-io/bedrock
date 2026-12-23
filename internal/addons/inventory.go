@@ -31,6 +31,20 @@ func inventoryOf(objects []*unstructured.Unstructured) release.Inventory {
 	return inventory
 }
 
+// objectsOf names the recorded objects, enough to read them.
+func objectsOf(inventory release.Inventory) []*unstructured.Unstructured {
+	var objects []*unstructured.Unstructured
+	for _, ref := range sortedRefs(inventory) {
+		obj := &unstructured.Unstructured{}
+		obj.SetAPIVersion(ref.APIVersion)
+		obj.SetKind(ref.Kind)
+		obj.SetNamespace(ref.Namespace)
+		obj.SetName(ref.Name)
+		objects = append(objects, obj)
+	}
+	return objects
+}
+
 func sortedRefs(inventory release.Inventory) []release.ObjectRef {
 	refs := make([]release.ObjectRef, 0, len(inventory))
 	for ref := range inventory {
