@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -19,11 +20,13 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory/inventorytest"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
@@ -244,4 +247,119 @@ func create(t *testing.T, api client.Client, objects ...client.Object) {
 			t.Cleanup(func() { _ = api.Delete(context.Background(), object) })
 		}
 	}
+}
+
+// The controller runs in a manager here: the API server sets the deletion
+// time and the generation, and the gate only writes its ConfigMap.
+func TestAPIServerShowsWhatARegistryHoldsAndRemovesItWithIt(t *testing.T) {
+	ctx := t.Context()
+	config := testenv.Start(t, testenv.Options{CRDPaths: testenv.CRDPaths()})
+	api, err := client.New(config, client.Options{Scheme: testScheme(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := inventorytest.New(t)
+	const ns = "usage-acme"
+	object := func(name string) *registryv1.Registry {
+		return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	}
+	state := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StateConfigMap}}
+	create(t, api, namespace(ns, ""), namespace(Namespace, ""), storeSecret(), addon(true), setting(hostSetting, "registry.example.com"), state)
+
+	mgr, err := ctrl.NewManager(config, ctrl.Options{Scheme: testScheme(t), Metrics: metricsserver.Options{BindAddress: "0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The wait for the tokens is over at once.
+	later := func() time.Time { return time.Now().Add(tokenDrain) }
+	reconciler := &RegistryReconciler{Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: bucket.URL, Now: later}
+	if err := reconciler.SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	run, stop := context.WithCancel(ctx)
+	stopped := make(chan error, 1)
+	go func() { stopped <- mgr.Start(run) }()
+	t.Cleanup(func() {
+		stop()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	})
+
+	until := func(what string, check func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); !check(); time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("still waiting until %s", what)
+			}
+		}
+	}
+	images, empty := object("images"), object("empty")
+	create(t, api, images, empty)
+	read := func(name string) (registryv1.Registry, error) {
+		var live registryv1.Registry
+		err := api.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &live)
+		return live, err
+	}
+	until("the registry is ready", func() bool {
+		live, err := read("images")
+		return err == nil && live.Status.LastScanTime != nil && live.Status.Path == ns+"/images"
+	})
+
+	imageIn(bucket, ns+"/images/app", "v1")
+	live, err := read("images")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := patchState(ctx, api, live.UID, "written"); err != nil {
+		t.Fatal(err)
+	}
+	until("a written registry is read again", func() bool {
+		live, err := read("images")
+		return err == nil && value(live.Status.TagCount) == 1 && len(live.Status.Repositories) == 1
+	})
+
+	for _, name := range []string{"images", "empty"} {
+		if err := api.Delete(ctx, object(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := func(name string) bool {
+		_, err := read(name)
+		return apierrors.IsNotFound(err)
+	}
+	until("the empty registry is gone", func() bool { return gone("empty") })
+	until("the other one says why it stays", func() bool {
+		live, err := read("images")
+		return err == nil && readyReason(live.Status) == reasonNotEmpty && live.Status.Path == ns+"/images" && value(live.Status.TagCount) == 1
+	})
+	force := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"forceDestroy":true}}`))
+	if err := api.Patch(ctx, object("images"), force); err != nil {
+		t.Fatal(err)
+	}
+	until("the images and the registry are gone", func() bool { return gone("images") })
+	if left := bucket.Keys(treeKey(ns + "/images")); len(left) != 0 {
+		t.Fatalf("left %q", left)
+	}
+	if err := api.Get(ctx, client.ObjectKeyFromObject(state), state); err != nil || len(state.Data) != 0 {
+		t.Fatalf("marks of registries that are gone: %v, %v", state.Data, err)
+	}
+
+	// A namespace that is deleted takes the images along.
+	const leaving = "usage-leaving"
+	create(t, api, namespace(leaving, ""), &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: leaving, Name: "images"}})
+	key := client.ObjectKey{Namespace: leaving, Name: "images"}
+	var other registryv1.Registry
+	until("the second registry has its path", func() bool { return api.Get(ctx, key, &other) == nil && other.Status.Path != "" })
+	imageIn(bucket, leaving+"/images/app", "v1")
+	if err := api.Delete(ctx, namespace(leaving, "")); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing runs the namespace controller of Kubernetes here.
+	if err := api.Delete(ctx, &other); err != nil {
+		t.Fatal(err)
+	}
+	until("its images are gone", func() bool {
+		return apierrors.IsNotFound(api.Get(ctx, key, &other)) && len(bucket.Keys(treeKey(leaving+"/images"))) == 0
+	})
 }

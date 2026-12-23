@@ -1,14 +1,18 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,11 +21,15 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -31,6 +39,8 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -50,19 +60,58 @@ const (
 	reasonPathNotEmpty      = "PathNotEmpty"
 	reasonStorePending      = "StorePending"
 	reasonPathTooLong       = "PathTooLong"
+	reasonScanFailed        = "ScanFailed"
+	reasonNotEmpty          = "NotEmpty"
+	reasonDeleting          = "Deleting"
 	credentialRequeue       = 10 * time.Minute
+	// A scan or a deletion that waits for something is tried again.
+	retryRequeue = time.Minute
+
+	// The status lists this many repositories, and this many tags of each.
+	listedRepositories = 50
+	listedTags         = 10
+
+	// A token of a deleted Registry writes until it has expired. The margin
+	// covers a gate that has not seen the deletion yet and clocks that differ.
+	tokenDrain = token.Expiry + 30*time.Second
 
 	// A repository name holds at most 255 characters, the path included.
 	maxPathLength = 200
 )
 
 // RegistryReconciler gives a Registry its repository namespace,
-// <namespace>/<name>. It writes nothing to Distribution: the namespace exists
-// as soon as a token names it.
+// <namespace>/<name>, shows what it holds, and removes that with the
+// Registry. It writes nothing to Distribution: the namespace exists as soon as
+// a token names it.
 type RegistryReconciler struct {
 	Client   client.Client
 	S3       *s3.Client
 	Endpoint string
+	Now      func() time.Time
+
+	scanner inventory.Scanner
+}
+
+func (r *RegistryReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// store is the bucket of the registry. It is not found while the keys do not
+// exist.
+func (r *RegistryReconciler) store(ctx context.Context) (inventory.Bucket, bool, error) {
+	values, err := settings.Effective(ctx, r.Client)
+	if err != nil {
+		return inventory.Bucket{}, false, err
+	}
+	var identity corev1.Secret
+	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity); err != nil {
+		return inventory.Bucket{}, false, client.IgnoreNotFound(err)
+	}
+	keys := s3.Credentials{AccessKey: string(identity.Data[StoreAccessKey]), SecretKey: string(identity.Data[StoreSecretKey])}
+	return inventory.Bucket{S3: r.S3, Endpoint: r.Endpoint, Region: objectstorage.Region, Name: values[bucketSetting], Credentials: keys}, true, nil
 }
 
 func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -71,15 +120,23 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if !registry.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return r.finalize(ctx, &registry)
+	}
+	// The finalizer comes before the path, so no path goes without a purge.
+	if controllerutil.AddFinalizer(&registry, finalizer) {
+		if err := r.Client.Update(ctx, &registry); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	host, _, ok, err := available(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	// A path that is set stays: what the bucket holds under it is its own.
-	path := registry.Status.Path
-	requeue := credentialRequeue
+	// What was read before stays until it can be read again.
+	status := registry.Status.DeepCopy()
+	path := status.Path
+	requeue := steadyRequeue
 	ready := metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: reasonReady, ObservedGeneration: registry.Generation}
 	switch {
 	case registry.Namespace == SeedNamespace || registry.Namespace == mirrorsNamespace:
@@ -102,54 +159,196 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			requeue = pendingRequeue
 		}
 	}
+	status.Path, status.Host = path, ""
+	if ok {
+		status.Host = host
+	}
 	if ready.Status == metav1.ConditionTrue {
 		ready.Message = "push to " + host + "/" + path + "/<repository>"
+		if err := r.scan(ctx, &registry, status); err != nil {
+			logf.FromContext(ctx).Error(err, "read the images of the registry")
+			ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonScanFailed, "the images cannot be read now; the numbers are those of the last scan"
+			requeue = retryRequeue
+		}
 	}
 	supported := metav1.Condition{Type: ConditionSpecSupported, Status: metav1.ConditionTrue, Reason: reasonSupported, Message: "every field of the spec applies", ObservedGeneration: registry.Generation}
 	if ignored := ignoredFields(registry.Spec); len(ignored) > 0 {
 		supported.Status, supported.Reason = metav1.ConditionFalse, reasonUnsupported
 		supported.Message = "the registry does not enforce: " + strings.Join(ignored, ", ")
 	}
-	conditions := []metav1.Condition{}
-	commonv1.SetCondition(&conditions, ready)
-	commonv1.SetCondition(&conditions, supported)
-	status := &registryv1.Registry{
+	commonv1.SetCondition(&status.Conditions, ready)
+	commonv1.SetCondition(&status.Conditions, supported)
+	status.ObservedGeneration = registry.Generation
+	if err := r.apply(ctx, &registry, *status); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// apply writes the whole status: a field that is left out is removed.
+func (r *RegistryReconciler) apply(ctx context.Context, registry *registryv1.Registry, status registryv1.RegistryStatus) error {
+	return ssa.ApplyStatus(ctx, r.Client, &registryv1.Registry{
 		TypeMeta: metav1.TypeMeta{APIVersion: registryv1.GroupVersion.String(), Kind: "Registry"},
 		// The version makes a pass on an old copy fail: it would remove a path
 		// that was set since, and the path could not be claimed again.
 		ObjectMeta: metav1.ObjectMeta{Namespace: registry.Namespace, Name: registry.Name, ResourceVersion: registry.ResourceVersion},
-		Status: registryv1.RegistryStatus{
-			CommonStatus: commonv1.CommonStatus{ObservedGeneration: registry.Generation, Conditions: conditions},
-			Path:         path,
-		},
+		Status:     status,
+	}, fieldManager)
+}
+
+// scan reads what the path of the Registry holds into the status.
+func (r *RegistryReconciler) scan(ctx context.Context, registry *registryv1.Registry, status *registryv1.RegistryStatus) error {
+	owned := registry.DeepCopy()
+	owned.Status.Path = status.Path
+	tree, ok := treeOf(owned)
+	if !ok {
+		return nil
 	}
-	if ok {
-		status.Status.Host = host
+	bucket, found, err := r.store(ctx)
+	if err != nil {
+		return err
 	}
-	if err := ssa.ApplyStatus(ctx, r.Client, status, fieldManager); err != nil {
+	if !found {
+		return errors.New("the object store identity is not ready")
+	}
+	held, err := r.scanner.Scan(ctx, bucket, tree)
+	if err != nil {
+		return err
+	}
+	var tags, untagged int64
+	var listed []registryv1.RegistryRepository
+	for _, repository := range held.Repositories {
+		tags += int64(len(repository.Tags))
+		untagged += int64(len(repository.Untagged))
+		if len(listed) < listedRepositories {
+			listed = append(listed, listRepository(repository))
+		}
+	}
+	used, repositories := held.UsedBytes(), int64(len(held.Repositories))
+	status.UsedBytes, status.RepositoryCount, status.TagCount, status.UntaggedCount = &used, &repositories, &tags, &untagged
+	status.Repositories, status.Truncated = listed, len(held.Repositories) > listedRepositories
+	status.LastScanTime = &metav1.Time{Time: r.now().Truncate(time.Second)}
+	return nil
+}
+
+func listRepository(repository inventory.Repository) registryv1.RegistryRepository {
+	newest := slices.Clone(repository.Tags)
+	slices.SortFunc(newest, func(a, b inventory.Tag) int {
+		return cmp.Or(b.PushedAt.Compare(a.PushedAt), cmp.Compare(a.Name, b.Name))
+	})
+	listed := registryv1.RegistryRepository{Name: repository.Name, TagCount: int64(len(newest))}
+	for _, tag := range newest[:min(len(newest), listedTags)] {
+		listed.Tags = append(listed.Tags, registryv1.RegistryTag{Name: tag.Name, Digest: tag.Digest, PushedAt: metav1.Time{Time: tag.PushedAt.Truncate(time.Second)}, SizeBytes: tag.SizeBytes})
+	}
+	return listed
+}
+
+// treeOf is the part of the bucket that belongs to the Registry and to nothing
+// else. Both names are one whole path component, so the prefix is never that of
+// all repositories or of a namespace, and no tree holds another. A Registry
+// without its path owns nothing: what is under its name is of an earlier one.
+func treeOf(registry *registryv1.Registry) (string, bool) {
+	namespace, name := registry.Namespace, registry.Name
+	if !component.MatchString(namespace) || !component.MatchString(name) || namespace == SeedNamespace || namespace == mirrorsNamespace ||
+		registry.Status.Path != namespace+"/"+name {
+		return "", false
+	}
+	return repositoriesPrefix + registry.Status.Path + "/", true
+}
+
+var component = regexp.MustCompile(`^` + token.PathComponent + `$`)
+
+// wait says why the images of a deleted Registry are still there.
+type wait struct {
+	reason, message string
+	after           time.Duration
+}
+
+// purge removes the repositories of a deleted Registry. Their blobs stay: a
+// blob can be of other repositories too, and garbage collection frees it.
+// Only the keys of the bucket are needed, so it works while the add-on is off.
+func (r *RegistryReconciler) purge(ctx context.Context, registry *registryv1.Registry) (wait, error) {
+	tree, ok := treeOf(registry)
+	if !ok {
+		return wait{}, nil
+	}
+	bucket, found, err := r.store(ctx)
+	if err != nil || !found {
+		return wait{}, err
+	}
+	unavailable := func(err error) (wait, error) {
+		if s3.IsCode(err, s3.NoSuchBucket) {
+			return wait{}, nil
+		}
+		logf.FromContext(ctx).Error(err, "delete the images of the registry")
+		return wait{reasonStorePending, "the object store does not delete the images yet", pendingRequeue}, nil
+	}
+	force := registry.Spec.ForceDestroy
+	if !force {
+		if force, err = r.namespaceLeaving(ctx, registry.Namespace); err != nil {
+			return wait{}, err
+		}
+	}
+	if !force {
+		holds, err := bucket.HoldsImages(ctx, tree)
+		if err != nil {
+			return unavailable(err)
+		}
+		if holds {
+			return wait{reasonNotEmpty, "the registry holds images; set forceDestroy to delete it with its images", retryRequeue}, nil
+		}
+	}
+	if left := registry.DeletionTimestamp.Add(tokenDrain).Sub(r.now()); left > 0 {
+		return wait{reasonDeleting, "the images are deleted when the tokens of the registry have expired", left}, nil
+	}
+	if err := r.S3.DeletePrefix(ctx, r.Endpoint, objectstorage.Region, bucket.Credentials, bucket.Name, tree); err != nil {
+		return unavailable(err)
+	}
+	return wait{}, nil
+}
+
+func (r *RegistryReconciler) namespaceLeaving(ctx context.Context, name string) (bool, error) {
+	var stored corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: name}, &stored); err != nil {
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return !stored.DeletionTimestamp.IsZero(), nil
+}
+
+func (r *RegistryReconciler) finalize(ctx context.Context, registry *registryv1.Registry) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(registry, finalizer) {
+		return ctrl.Result{}, nil
+	}
+	pending, err := r.purge(ctx, registry)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: requeue}, nil
+	if pending.reason != "" {
+		status := registry.Status.DeepCopy()
+		commonv1.SetCondition(&status.Conditions, metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: pending.reason, Message: pending.message, ObservedGeneration: registry.Generation})
+		status.ObservedGeneration = registry.Generation
+		return ctrl.Result{RequeueAfter: pending.after}, r.apply(ctx, registry, *status)
+	}
+	if err := forgetChange(ctx, r.Client, registry.UID); err != nil {
+		return ctrl.Result{}, err
+	}
+	controllerutil.RemoveFinalizer(registry, finalizer)
+	return ctrl.Result{}, client.IgnoreNotFound(r.Client.Update(ctx, registry))
 }
 
 // claim returns why a path is not free. It is free when the bucket holds
 // nothing under it: what is there was pushed to an earlier Registry of this
 // name, perhaps of another owner.
 func (r *RegistryReconciler) claim(ctx context.Context, path string) (string, string, error) {
-	values, err := settings.Effective(ctx, r.Client)
+	bucket, found, err := r.store(ctx)
 	if err != nil {
 		return "", "", err
 	}
-	var identity corev1.Secret
-	err = r.Client.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity)
-	if apierrors.IsNotFound(err) {
+	if !found {
 		return reasonStorePending, "the object store identity is not ready", nil
 	}
-	if err != nil {
-		return "", "", err
-	}
-	keys := s3.Credentials{AccessKey: string(identity.Data[StoreAccessKey]), SecretKey: string(identity.Data[StoreSecretKey])}
-	page, err := r.S3.ListObjectsV2(ctx, r.Endpoint, objectstorage.Region, keys, values[bucketSetting], repositoriesPrefix+path+"/", "")
+	page, err := r.S3.ListObjectsV2(ctx, r.Endpoint, objectstorage.Region, bucket.Credentials, bucket.Name, repositoriesPrefix+path+"/", "")
 	if s3.IsUnavailable(err) || s3.IsCode(err, "NoSuchBucket") {
 		return reasonStorePending, "the bucket of the registry does not answer yet", nil
 	}
@@ -172,9 +371,6 @@ func ignoredFields(spec registryv1.RegistryProjectSpec) []string {
 	}
 	if spec.Webhook != nil {
 		ignored = append(ignored, "webhook")
-	}
-	if spec.ForceDestroy {
-		ignored = append(ignored, "forceDestroy")
 	}
 	return ignored
 }
@@ -202,8 +398,40 @@ func watchPlatform(build *builder.Builder, c client.Client, list client.ObjectLi
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(every(c, list)), builder.WithPredicates(predicate.NewPredicateFuncs(watchedSetting)))
 }
 
+// The gate marks every write, so one push of many layers is many marks.
+const markSettle = 5 * time.Second
+
+// written queues the Registries whose mark the gate moved.
+func (r *RegistryReconciler) written() handler.Funcs {
+	return handler.Funcs{UpdateFunc: func(ctx context.Context, e event.UpdateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+		before, okBefore := e.ObjectOld.(*corev1.ConfigMap)
+		after, okAfter := e.ObjectNew.(*corev1.ConfigMap)
+		if !okBefore || !okAfter {
+			return
+		}
+		var registries registryv1.RegistryList
+		if err := r.Client.List(ctx, &registries); err != nil {
+			logf.FromContext(ctx).Error(err, "list the registries that were written")
+			return
+		}
+		for _, registry := range registries.Items {
+			if uid := string(registry.UID); after.Data[uid] != before.Data[uid] {
+				queue.AddAfter(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&registry)}, markSettle)
+			}
+		}
+	}}
+}
+
 func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	build := ctrl.NewControllerManagedBy(mgr).Named("registry").For(&registryv1.Registry{})
+	state := predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return obj.GetNamespace() == Namespace && obj.GetName() == StateConfigMap
+	})
+	build := ctrl.NewControllerManagedBy(mgr).Named("registry").
+		// Each scan writes the status, which must not start the next one.
+		For(&registryv1.Registry{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&corev1.ConfigMap{}, r.written(), builder.WithPredicates(state)).
+		// A slow scan or deletion must not hold up the others.
+		WithOptions(controller.Options{MaxConcurrentReconciles: 4})
 	return watchPlatform(build, r.Client, &registryv1.RegistryList{}).Complete(r)
 }
 

@@ -162,6 +162,14 @@ func (r *PlatformReconciler) converge(ctx context.Context, addon platformv1.Addo
 	if err := r.ensureHTTPSecret(ctx); err != nil {
 		return "", err
 	}
+	// The gate may only patch it. An apply without data keeps the marks.
+	state := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StateConfigMap},
+	}
+	if err := ssa.Apply(ctx, r.Client, state, fieldManager); err != nil {
+		return "", err
+	}
 	jwks, waits := r.ensureKeys(ctx, addon.Annotations[AnnotationRotate])
 	if waits != nil && !errors.Is(waits, errRotationWaits) {
 		return "", waits

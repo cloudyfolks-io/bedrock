@@ -5,6 +5,7 @@ package registry
 import (
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 )
 
@@ -19,8 +20,8 @@ const (
 	mirrorsNamespace = "mirrors"
 
 	// repositoriesPrefix is where the hosted Distribution keeps repositories in
-	// the bucket, under the root directory of its configuration.
-	repositoriesPrefix = "hosted/docker/registry/v2/repositories/"
+	// the bucket.
+	repositoriesPrefix = inventory.Repositories
 
 	// RobotPrefix starts the login of a RegistryCredential:
 	// robot+<namespace>+<name>. Neither name can hold a plus sign.
@@ -30,13 +31,16 @@ const (
 	Service      = "bedrock-registry"
 	CacheService = "bedrock-registry-cache"
 
-	KeysSecret       = "registry-token-keys"
-	KeyCurrent       = "current"
-	KeyNext          = "next"
-	KeyPrevious      = "previous"
-	JWKSConfigMap    = "registry-token-jwks"
-	JWKSFile         = "jwks.json"
-	HTTPSecret       = "registry-http"
+	KeysSecret    = "registry-token-keys"
+	KeyCurrent    = "current"
+	KeyNext       = "next"
+	KeyPrevious   = "previous"
+	JWKSConfigMap = "registry-token-jwks"
+	JWKSFile      = "jwks.json"
+	HTTPSecret    = "registry-http"
+	// StateConfigMap has one key for each Registry that was written, its UID,
+	// with the time of the last write.
+	StateConfigMap   = "registry-state"
 	HTTPSecretKey    = "REGISTRY_HTTP_SECRET"
 	StoreIdentity    = "bedrock-registry"
 	StoreAccessKey   = "REGISTRY_STORAGE_S3_ACCESSKEY"
