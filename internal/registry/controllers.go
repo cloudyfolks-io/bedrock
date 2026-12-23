@@ -28,6 +28,9 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -40,13 +43,20 @@ const (
 	reasonSecretNameTaken = "SecretNameTaken"
 	reasonUnsupported     = "NotEnforced"
 	reasonSupported       = "Supported"
-	credentialRequeue     = 10 * time.Minute
+
+	reasonNamespaceReserved = "NamespaceReserved"
+	reasonPathNotEmpty      = "PathNotEmpty"
+	reasonStorePending      = "StorePending"
+	credentialRequeue       = 10 * time.Minute
 )
 
-// RegistryReconciler gives a Registry its repository namespace. It keeps no
-// state in Distribution: the namespace exists as soon as a token names it.
+// RegistryReconciler gives a Registry its repository namespace,
+// <namespace>/<name>. It writes nothing to Distribution: the namespace exists
+// as soon as a token names it.
 type RegistryReconciler struct {
-	Client client.Client
+	Client   client.Client
+	S3       *s3.Client
+	Endpoint string
 }
 
 func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -57,28 +67,34 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if !registry.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
-	binding, err := bindingOf(ctx, r.Client, &registry)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	prefix := binding.RepositoryNamespace()
-	if registry.Labels[LabelRepositoryNamespace] != prefix {
-		before := registry.DeepCopy()
-		if registry.Labels == nil {
-			registry.Labels = map[string]string{}
-		}
-		registry.Labels[LabelRepositoryNamespace] = prefix
-		if err := r.Client.Patch(ctx, &registry, client.MergeFrom(before), client.FieldOwner(fieldManager)); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
 	host, _, ok, err := available(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	ready := metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: reasonReady, Message: "push to " + host + "/" + prefix + "/<repository>", ObservedGeneration: registry.Generation}
-	if !ok {
+	// A path that is set stays: what the bucket holds under it is its own.
+	path := registry.Status.Path
+	requeue := credentialRequeue
+	ready := metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: reasonReady, ObservedGeneration: registry.Generation}
+	switch {
+	case registry.Namespace == SeedNamespace || registry.Namespace == mirrorsNamespace:
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonNamespaceReserved, "the registry paths under "+registry.Namespace+"/ are reserved"
+	case !ok:
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonNotAvailable, "the addon registry is off or the Setting "+hostSetting+" is empty"
+	case path == "":
+		want := registry.Namespace + "/" + registry.Name
+		reason, message, err := r.claim(ctx, want)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if reason == "" {
+			path = want
+		} else {
+			ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reason, message
+			requeue = pendingRequeue
+		}
+	}
+	if ready.Status == metav1.ConditionTrue {
+		ready.Message = "push to " + host + "/" + path + "/<repository>"
 	}
 	supported := metav1.Condition{Type: ConditionSpecSupported, Status: metav1.ConditionTrue, Reason: reasonSupported, Message: "every field of the spec applies", ObservedGeneration: registry.Generation}
 	if ignored := ignoredFields(registry.Spec); len(ignored) > 0 {
@@ -89,11 +105,13 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	commonv1.SetCondition(&conditions, ready)
 	commonv1.SetCondition(&conditions, supported)
 	status := &registryv1.Registry{
-		TypeMeta:   metav1.TypeMeta{APIVersion: registryv1.GroupVersion.String(), Kind: "Registry"},
-		ObjectMeta: metav1.ObjectMeta{Namespace: registry.Namespace, Name: registry.Name},
+		TypeMeta: metav1.TypeMeta{APIVersion: registryv1.GroupVersion.String(), Kind: "Registry"},
+		// The version makes a pass on an old copy fail: it would remove a path
+		// that was set since, and the path could not be claimed again.
+		ObjectMeta: metav1.ObjectMeta{Namespace: registry.Namespace, Name: registry.Name, ResourceVersion: registry.ResourceVersion},
 		Status: registryv1.RegistryStatus{
 			CommonStatus: commonv1.CommonStatus{ObservedGeneration: registry.Generation, Conditions: conditions},
-			Path:         prefix,
+			Path:         path,
 		},
 	}
 	if ok {
@@ -102,7 +120,37 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err := ssa.ApplyStatus(ctx, r.Client, status, fieldManager); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{RequeueAfter: credentialRequeue}, nil
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// claim returns why a path is not free. It is free when the bucket holds
+// nothing under it: what is there was pushed to an earlier Registry of this
+// name, perhaps of another owner.
+func (r *RegistryReconciler) claim(ctx context.Context, path string) (string, string, error) {
+	values, err := settings.Effective(ctx, r.Client)
+	if err != nil {
+		return "", "", err
+	}
+	var identity corev1.Secret
+	err = r.Client.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity)
+	if apierrors.IsNotFound(err) {
+		return reasonStorePending, "the object store identity is not ready", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	keys := s3.Credentials{AccessKey: string(identity.Data[StoreAccessKey]), SecretKey: string(identity.Data[StoreSecretKey])}
+	page, err := r.S3.ListObjectsV2(ctx, r.Endpoint, objectstorage.Region, keys, values[bucketSetting], repositoriesPrefix+path+"/", "")
+	if s3.IsUnavailable(err) || s3.IsCode(err, "NoSuchBucket") {
+		return reasonStorePending, "the bucket of the registry does not answer yet", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if len(page.Objects) > 0 {
+		return reasonPathNotEmpty, "the bucket holds images of an earlier Registry under " + path + "; an administrator must delete them", nil
+	}
+	return "", "", nil
 }
 
 func ignoredFields(spec registryv1.RegistryProjectSpec) []string {

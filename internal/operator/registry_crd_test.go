@@ -31,7 +31,7 @@ func TestRegistryValidation(t *testing.T) {
 	full.Spec.Webhook = &registryv1.RegistryWebhook{URL: "https://hooks.example.test/x", AuthHeaderSecretRef: &registryv1.RegistrySecretKeyRef{Name: "hook", Key: "token"}}
 	createValid(t, c, full)
 	full.Status.Host = "registry.example.test"
-	full.Status.Path = "br-acme"
+	full.Status.Path = "acme/images"
 	full.Status.UsedBytes = 10
 	full.Status.HardBytes = 100
 	full.Status.RepositoryCount = 2
