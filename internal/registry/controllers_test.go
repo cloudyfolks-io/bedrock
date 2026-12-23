@@ -159,15 +159,10 @@ func TestPlatformMakesKeysAndRotatesOnlyAfterTheRollout(t *testing.T) {
 	if held, _ := keys(); !bytes.Equal(held.Data[KeyCurrent], first.Data[KeyCurrent]) {
 		t.Fatal("the signing key changed while a registry still ran with an older JWKS")
 	}
-	if err := reconciler.restartOnTrustChange(ctx, jwks); err != nil {
+	// The render gives the Pods the hash of the published trust.
+	stale.Spec.Template.Annotations[AnnotationJWKS] = hash
+	if err := cluster.Update(ctx, stale); err != nil {
 		t.Fatal(err)
-	}
-	var stamped appsv1.Deployment
-	if err := cluster.Get(ctx, client.ObjectKeyFromObject(stale), &stamped); err != nil {
-		t.Fatal(err)
-	}
-	if got := stamped.Spec.Template.Annotations; got[AnnotationJWKS] != hash || got["kept"] != "yes" {
-		t.Fatalf("pod annotations %v", got)
 	}
 	rotatedJWKS, waits := reconciler.ensureKeys(ctx, "rotate-1")
 	if waits != nil {

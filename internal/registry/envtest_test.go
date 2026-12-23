@@ -2,9 +2,14 @@ package registry
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,8 +19,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -32,11 +39,7 @@ func TestAPIServerGivesAPathOnlyWhenNothingIsUnderIt(t *testing.T) {
 	setup := []client.Object{namespace(name.Namespace, ""), namespace(Namespace, "")}
 	setup = append(setup, storeSecret(), addon(true), setting(hostSetting, "registry.example.com"),
 		&registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: name.Namespace, Name: name.Name}})
-	for _, object := range setup {
-		if err := api.Create(ctx, object); err != nil {
-			t.Fatal(err)
-		}
-	}
+	create(t, api, setup...)
 	var before registryv1.Registry
 	if err := api.Get(ctx, name, &before); err != nil {
 		t.Fatal(err)
@@ -86,5 +89,135 @@ func TestAPIServerGivesAPathOnlyWhenNothingIsUnderIt(t *testing.T) {
 	keys = []string{repositoriesPrefix + "paths-acme/images/app/_layers/link"}
 	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: name}); !apierrors.IsConflict(err) {
 		t.Fatalf("a pass on an old copy: %v", err)
+	}
+}
+
+func TestAPIServerRunsTheRegistryWorkloadsWhileTheAddonIsOn(t *testing.T) {
+	ctx := t.Context()
+	paths := append(testenv.CRDPaths(), filepath.Join("..", "..", "charts", "traefik", "crds", "traefik.io_ingressroutes.yaml"))
+	config := testenv.Start(t, testenv.Options{CRDPaths: paths})
+	api, err := client.NewWithWatch(config, client.Options{Scheme: testScheme(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10"}}}
+	object := addon(true)
+	create(t, api, namespace("rook-ceph", ""), object, setting(hostSetting, "registry.example.com"), cluster)
+	reconciler := &PlatformReconciler{Client: api, S3: &s3.Client{}, Release: "v1.0.0", Image: "registry:test", GateImage: "bedrock:test"}
+	reconcile := func() {
+		t.Helper()
+		if _, err := reconciler.Reconcile(ctx, ctrl.Request{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deployments := func() map[string]appsv1.Deployment {
+		t.Helper()
+		var list appsv1.DeploymentList
+		if err := api.List(ctx, &list, client.InNamespace(Namespace)); err != nil {
+			t.Fatal(err)
+		}
+		found := map[string]appsv1.Deployment{}
+		for _, item := range list.Items {
+			found[item.Name] = item
+		}
+		return found
+	}
+
+	// The workloads do not change while the cluster runs another release.
+	reconcile()
+	if found := deployments(); len(found) != 0 {
+		t.Fatalf("workloads before the cluster settled: %v", found)
+	}
+	cluster.Status.Version = "v1.0.0"
+	if err := api.Status().Update(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	found := deployments()
+	if len(found) != 2 || found["registry"].Spec.Template.Spec.Containers[0].Image != "registry:test" ||
+		found["registry-gate"].Spec.Template.Spec.Containers[0].Image != "bedrock:test" {
+		t.Fatalf("deployments %v", found)
+	}
+	for _, key := range []struct {
+		object client.Object
+		name   string
+	}{{&corev1.Service{}, "registry-gate"}, {&corev1.ConfigMap{}, "registry"}, {&networkingv1.NetworkPolicy{}, "registry"}, {&policyv1.PodDisruptionBudget{}, "registry"}} {
+		if err := api.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: key.name}, key.object); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A change by hand is applied over.
+	edited := found["registry"]
+	edited.Spec.Template.Spec.Containers[0].Image = "someone/else:1"
+	if err := api.Update(ctx, &edited); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	if image := deployments()["registry"].Spec.Template.Spec.Containers[0].Image; image != "registry:test" {
+		t.Fatalf("image after a hand edit %q", image)
+	}
+
+	// The roll is pending until every Deployment reports its replicas.
+	pending := func() []string {
+		t.Helper()
+		values, err := settings.Effective(ctx, api)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waits, _, err := reconciler.ensureWorkloads(ctx, values, "hash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	}
+	if waits := pending(); len(waits) != 2 {
+		t.Fatalf("pending %v", waits)
+	}
+	for _, item := range deployments() {
+		replicas := *item.Spec.Replicas
+		item.Status = appsv1.DeploymentStatus{ObservedGeneration: item.Generation, Replicas: replicas, UpdatedReplicas: replicas, ReadyReplicas: replicas, AvailableReplicas: replicas}
+		if err := api.Status().Update(ctx, &item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if waits := pending(); len(waits) != 0 {
+		t.Fatalf("pending after the roll %v", waits)
+	}
+
+	if err := api.Get(ctx, client.ObjectKeyFromObject(object), object); err != nil {
+		t.Fatal(err)
+	}
+	object.Spec.Enabled = false
+	if err := api.Update(ctx, object); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	if found := deployments(); len(found) != 0 {
+		t.Fatalf("deployments of a disabled add-on: %v", found)
+	}
+	if err := api.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: "registry"}, &networkingv1.NetworkPolicy{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("policy of a disabled add-on: %v", err)
+	}
+	if err := api.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: KeysSecret}, &corev1.Secret{}); err != nil {
+		t.Fatalf("the keys must stay: %v", err)
+	}
+}
+
+// create makes objects that other tests of the package make too, and removes
+// them again: all tests share one control plane.
+func create(t *testing.T, api client.Client, objects ...client.Object) {
+	t.Helper()
+	for _, object := range objects {
+		err := api.Create(t.Context(), object)
+		if apierrors.IsAlreadyExists(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, isNamespace := object.(*corev1.Namespace); !isNamespace {
+			t.Cleanup(func() { _ = api.Delete(context.Background(), object) })
+		}
 	}
 }
