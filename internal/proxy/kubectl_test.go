@@ -194,6 +194,12 @@ func TestKubectlThroughTheProxy(t *testing.T) {
 
 	t.Run("discovery and access", func(t *testing.T) {
 		mustContain(t, "version", k.run(t, "version"), "Server Version")
+		// docs/proxy.md names the paths that the proxy does not serve.
+		for _, path := range []string{"/livez", "/metrics", "/openid/v1/jwks"} {
+			if out, err := k.try(t, nil, "", "get", "--raw", path); err == nil || !strings.Contains(out, "NotFound") {
+				t.Errorf("get --raw %s: %v: %.200s", path, err, out)
+			}
+		}
 		mustContain(t, "api-resources", k.run(t, "api-resources"), "virtualmachines")
 		mustContain(t, "explain", k.run(t, "explain", "pods.spec.containers"), "image")
 		mustContain(t, "explain a Bedrock kind", k.run(t, "explain", "virtualmachines.compute.cloudyfolks.io.spec"), "FIELD")

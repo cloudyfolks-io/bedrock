@@ -471,7 +471,9 @@ so they spend each refresh token once.
 A call needs a new sign-in only when there is no refresh token or
 `bedrock-authn` refuses it. On a terminal it then shows the device code.
 Without a terminal, as in a script or a CI job, it fails at once and says
-to run `kubectl bedrock login`. When a renewal fails for another reason,
+to run `kubectl bedrock login`. With a private
+CA, the command that it names carries `--ca-file` with the CA of the
+kubeconfig. When a renewal fails for another reason,
 the call fails and the next call tries again. `kubectl bedrock login`
 without `--exec-credential` starts a new sign-in after any failed renewal.
 

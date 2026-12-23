@@ -33,7 +33,8 @@ Replace `<host>` with the Setting `platform.host`.
 
 Any other host name gets `421`.
 When `platform.host` is empty, the proxy answers `503` with the code `platform_host_not_set`.
-The paths `/healthz` and `/readyz` answer on every host.
+The proxy answers the paths `/healthz` and `/readyz` for every host name.
+Traefik does not route them.
 
 Public DNS must point the three names to the cluster address.
 In a lab, add the names to `/etc/hosts`.
@@ -124,7 +125,15 @@ Without it, `kubectl` trusts only the CAs of the system.
 
 A kubeconfig keeps the CA that it got.
 After a change of the mode or of a custom CA, `kubectl` fails with `x509: certificate signed by unknown authority`.
-Then download the kubeconfig again, or run `kubectl bedrock login --write-kubeconfig` again.
+Then download the kubeconfig again, or write it again:
+
+```sh
+kubectl bedrock login --server https://sso.<host> --write-kubeconfig
+```
+
+With a private CA, add `--ca-file <file>` with the new CA.
+A change of `platform.host` changes the server and the sign-in address.
+It needs a new kubeconfig too.
 
 `kubectl` gives this CA to `kubectl bedrock`, which trusts it for `sso.<host>` too.
 The first sign-in of `kubectl bedrock login` has no kubeconfig.
@@ -139,6 +148,7 @@ Helm and clients with many watches work too.
 
 These things differ from a connection to the API server:
 
+- Only the paths below `/api`, `/apis`, `/openapi` and `/version` reach the API server. `kubectl get --raw` of another path, such as `/livez`, `/readyz`, `/metrics` or `/openid/v1/jwks`, fails. Those paths need a direct connection.
 - A watch ends after 5 minutes at most. `kubectl get -w` then ends with the exit code 0. Run it again. `kubectl wait`, `delete --wait`, `rollout status`, Helm and informers start the next watch themselves.
 - `exec`, `attach`, `logs -f` and `port-forward` end when the user loses the right (see [Open connections](#open-connections)).
 - A restart of the proxy or of Traefik, as in an upgrade of the platform, ends open streams.
