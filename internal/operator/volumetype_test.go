@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"maps"
+	"path/filepath"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -11,6 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -142,8 +145,18 @@ func TestVolumeTypeStaysWhileItIsUsed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, user := range []client.Object{claim, volume, snapshot, setting} {
-		requireTypeReason(t, reconcileVolumeType(t, c, "used"), "InUse")
+	// In the order of the search. Every signed-in user reads the status, so it
+	// names no object of a project.
+	for _, held := range []struct {
+		user client.Object
+		by   string
+	}{{setting, "the setting storage.default-volume-type"}, {volume, "a persistent volume"}, {claim, "a claim"}, {snapshot, "a snapshot"}} {
+		user := held.user
+		status := reconcileVolumeType(t, c, "used")
+		requireTypeReason(t, status, "InUse")
+		if message := meta.FindStatusCondition(status.Status.Conditions, commonv1.ConditionReady).Message; message != held.by+" uses the volume type" {
+			t.Fatalf("message %q, want %s", message, held.by)
+		}
 		if err := c.Delete(ctx, user); err != nil {
 			t.Fatal(err)
 		}
@@ -163,6 +176,39 @@ func TestVolumeTypeStaysWhileItIsUsed(t *testing.T) {
 	}
 }
 
+func TestVolumeTypeStaysWhileADataVolumeWaitsForItsClaim(t *testing.T) {
+	c, _ := startTestEnvWithCRDs(t, filepath.Join("..", "..", "test", "crds", "cdi"))
+	ctx := context.Background()
+	volumeType := &bedrockstoragev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: "awaited"}}
+	createObjects(t, c, addOnBlockClass(), volumeType)
+	reconcileVolumeType(t, c, "awaited")
+	var waiting []client.Object
+	for _, field := range []string{"storage", "pvc"} {
+		dataVolume := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
+			"source": map[string]any{"blank": map[string]any{}},
+			field:    map[string]any{"storageClassName": "vt-awaited"},
+		}}}
+		dataVolume.SetGroupVersionKind(schema.GroupVersionKind{Group: "cdi.kubevirt.io", Version: "v1beta1", Kind: "DataVolume"})
+		dataVolume.SetNamespace("default")
+		dataVolume.SetName("awaited-" + field)
+		waiting = append(waiting, dataVolume)
+	}
+	createObjects(t, c, waiting...)
+	if err := c.Delete(ctx, volumeType); err != nil {
+		t.Fatal(err)
+	}
+	for _, dataVolume := range waiting {
+		requireTypeReason(t, reconcileVolumeType(t, c, "awaited"), "InUse")
+		if err := c.Delete(ctx, dataVolume); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reconcileVolumeType(t, c, "awaited")
+	if err := c.Get(ctx, client.ObjectKey{Name: "awaited"}, volumeType); !apierrors.IsNotFound(err) {
+		t.Fatalf("the type is still there: %v", err)
+	}
+}
+
 func TestOperatorRoleCoversVolumeTypes(t *testing.T) {
 	role, err := OperatorRole(rbacBundle(t))
 	if err != nil {
@@ -173,6 +219,7 @@ func TestOperatorRoleCoversVolumeTypes(t *testing.T) {
 		{"storage.cloudyfolks.io", "volumetypes/status"}: {"update"},
 		{"storage.k8s.io", "storageclasses"}:             {"create", "delete", "get", "list", "patch", "watch"},
 		{"", "persistentvolumes"}:                        {"list", "watch"},
+		{"cdi.kubevirt.io", "datavolumes"}:               {"list"},
 	} {
 		for _, verb := range verbs {
 			if !allows(role, resource[0], resource[1], verb) {

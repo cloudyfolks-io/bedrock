@@ -282,7 +282,7 @@ A snapshot restores only into its own type.
 | --- | --- | --- |
 | `Ready` | VolumeType | New disks can use the type. |
 | `StorageNotReady` | VolumeType | The storage add-on has no class `block` yet. |
-| `InUse` | VolumeType | The type is being deleted and a PersistentVolume, a claim, a snapshot or the Setting uses it. The message names one. |
+| `InUse` | VolumeType | The type is being deleted and a PersistentVolume, a claim, a DataVolume, a snapshot or the Setting uses it. The message says which kind. The operator log names the object. |
 | `VolumeTypeNotFound` | Volume, VirtualMachine | The type does not exist. |
 | `VolumeTypeNotReady` | Volume, VirtualMachine | The type is not ready or is being deleted. |
 | `TypeMismatch` | Volume | `spec.type` differs from the type of the source snapshot. |

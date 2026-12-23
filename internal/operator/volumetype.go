@@ -13,11 +13,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -33,6 +35,8 @@ const (
 	finalizerVolumeTypeInUse = "bedrock.cloudyfolks.io/volume-type-in-use"
 	volumeTypeRetry          = 30 * time.Second
 )
+
+var dataVolumeListGVK = schema.GroupVersionKind{Group: "cdi.kubevirt.io", Version: "v1beta1", Kind: "DataVolumeList"}
 
 // VolumeTypeReconciler keeps the type block and gives every other VolumeType
 // its StorageClass. The class of block belongs to the storage add-on.
@@ -111,12 +115,14 @@ func (r *VolumeTypeReconciler) release(ctx context.Context, volumeType bedrockst
 	if !controllerutil.ContainsFinalizer(&volumeType, finalizerVolumeTypeInUse) {
 		return reconcile.Result{}, nil
 	}
-	user, err := r.userOf(ctx, volumeType.Name)
+	kind, user, err := r.userOf(ctx, volumeType.Name)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	if user != "" {
-		return reconcile.Result{RequeueAfter: volumeTypeRetry}, r.writeStatus(ctx, volumeType, metav1.ConditionFalse, "InUse", user+" uses the volume type")
+	if kind != "" {
+		// Every signed-in user reads the status, so it names no object of a project.
+		logf.FromContext(ctx).Info("the volume type is in use", "volumeType", volumeType.Name, "by", kind, "name", user)
+		return reconcile.Result{RequeueAfter: volumeTypeRetry}, r.writeStatus(ctx, volumeType, metav1.ConditionFalse, "InUse", kind+" uses the volume type")
 	}
 	class := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: bedrockstoragev1.ClassOfType(volumeType.Name)}}
 	if err := r.Client.Delete(ctx, class); client.IgnoreNotFound(err) != nil {
@@ -126,41 +132,55 @@ func (r *VolumeTypeReconciler) release(ctx context.Context, volumeType bedrockst
 	return reconcile.Result{}, client.IgnoreNotFound(r.Client.Update(ctx, &volumeType))
 }
 
-// userOf names one object that uses the type, or nothing.
-func (r *VolumeTypeReconciler) userOf(ctx context.Context, name string) (string, error) {
+// userOf is the kind and the name of one object that uses the type, or nothing.
+func (r *VolumeTypeReconciler) userOf(ctx context.Context, name string) (string, string, error) {
 	class := bedrockstoragev1.ClassOfType(name)
 	var setting platformv1.Setting
 	err := r.Client.Get(ctx, client.ObjectKey{Name: settings.StorageDefaultVolumeType}, &setting)
 	if client.IgnoreNotFound(err) != nil {
-		return "", err
+		return "", "", err
 	}
 	if setting.Spec.Value == name {
-		return "the setting " + settings.StorageDefaultVolumeType, nil
+		return "the setting " + settings.StorageDefaultVolumeType, settings.StorageDefaultVolumeType, nil
 	}
 	var volumes corev1.PersistentVolumeList
 	if err := r.Client.List(ctx, &volumes); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if i := slices.IndexFunc(volumes.Items, func(v corev1.PersistentVolume) bool { return v.Spec.StorageClassName == class }); i >= 0 {
-		return "the persistent volume " + volumes.Items[i].Name, nil
+		return "a persistent volume", volumes.Items[i].Name, nil
 	}
 	var claims corev1.PersistentVolumeClaimList
 	if err := r.Client.List(ctx, &claims); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if i := slices.IndexFunc(claims.Items, func(c corev1.PersistentVolumeClaim) bool {
 		return c.Spec.StorageClassName != nil && *c.Spec.StorageClassName == class
 	}); i >= 0 {
-		return "the claim " + claims.Items[i].Namespace + "/" + claims.Items[i].Name, nil
+		return "a claim", client.ObjectKeyFromObject(&claims.Items[i]).String(), nil
 	}
 	var snapshots bedrockstoragev1.VolumeSnapshotList
 	if err := r.Client.List(ctx, &snapshots); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if i := slices.IndexFunc(snapshots.Items, func(s bedrockstoragev1.VolumeSnapshot) bool { return s.Status.VolumeType == name }); i >= 0 {
-		return "the snapshot " + snapshots.Items[i].Namespace + "/" + snapshots.Items[i].Name, nil
+		return "a snapshot", client.ObjectKeyFromObject(&snapshots.Items[i]).String(), nil
 	}
-	return "", nil
+	// CDI makes the claim of a DataVolume later, for example when the quota
+	// has room, and needs the class then.
+	dataVolumes := &unstructured.UnstructuredList{}
+	dataVolumes.SetGroupVersionKind(dataVolumeListGVK)
+	if err := r.Client.List(ctx, dataVolumes); err != nil && !meta.IsNoMatchError(err) {
+		return "", "", err
+	}
+	if i := slices.IndexFunc(dataVolumes.Items, func(d unstructured.Unstructured) bool {
+		storage, _, _ := unstructured.NestedString(d.Object, "spec", "storage", "storageClassName")
+		pvc, _, _ := unstructured.NestedString(d.Object, "spec", "pvc", "storageClassName")
+		return storage == class || pvc == class
+	}); i >= 0 {
+		return "a data volume", client.ObjectKeyFromObject(&dataVolumes.Items[i]).String(), nil
+	}
+	return "", "", nil
 }
 
 func (r *VolumeTypeReconciler) writeStatus(ctx context.Context, volumeType bedrockstoragev1.VolumeType, status metav1.ConditionStatus, reason, message string) error {
