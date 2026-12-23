@@ -90,11 +90,12 @@ func TestSuspensionStopsAContainerThatNoLongerRenders(t *testing.T) {
 	requireReady(t, getContainer(t, c, ns, "web"), metav1.ConditionFalse, ReasonShareNotFound)
 }
 
-// A resume after a stop behind a gate: no apply wrote the zero.
-func TestAResumeStartsAContainerThatWasStoppedBehindAGate(t *testing.T) {
+func TestAResumeStartsAContainerBehindAGate(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createContainer(t, c, ns, "web", func(*computev1.ContainerSpec) {})
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
+		s.Autoscale = &computev1.ContainerAutoscale{Min: 2, Max: 5, CPUPercent: ptr.To(int32(60))}
+	})
 	reconcileContainer(t, newReconciler(c), ns, "web")
 	container := getContainer(t, c, ns, "web")
 	container.Spec.Shares = []computev1.ContainerShare{{ShareRef: "gone", MountPath: "/data"}}
@@ -103,12 +104,72 @@ func TestAResumeStartsAContainerThatWasStoppedBehindAGate(t *testing.T) {
 	reconcileContainer(t, newReconciler(c), ns, "web")
 
 	setSuspended(t, c, ns, false)
-	container = getContainer(t, c, ns, "web")
-	container.Spec.Shares = nil
-	must(t, c.Update(context.Background(), &container))
+	reconcileContainer(t, newReconciler(c), ns, "web")
+
+	requireReplicas(t, c, ns, "web", 2)
+	var hpa autoscalingv2.HorizontalPodAutoscaler
+	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "web"}, &hpa))
+	if _, marked := getDeployment(t, c, ns, "web").Annotations[commonv1.AnnotationStoppedBySuspension]; marked {
+		t.Fatal("the mark of the suspension stays")
+	}
+	requireReady(t, getContainer(t, c, ns, "web"), metav1.ConditionFalse, ReasonShareNotFound)
+}
+
+func TestAContainerThatAUserScaledToZeroStaysThere(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
+		s.Autoscale = &computev1.ContainerAutoscale{Min: 2, Max: 5, CPUPercent: ptr.To(int32(60))}
+	})
+	reconcileContainer(t, newReconciler(c), ns, "web")
+	deployment := getDeployment(t, c, ns, "web")
+	must(t, c.Patch(context.Background(), &deployment, client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"replicas":0}}`))))
+
+	reconcileContainer(t, newReconciler(c), ns, "web")
+	requireReplicas(t, c, ns, "web", 0)
+
+	setSuspended(t, c, ns, true)
+	reconcileContainer(t, newReconciler(c), ns, "web")
+	setSuspended(t, c, ns, false)
+	reconcileContainer(t, newReconciler(c), ns, "web")
+	requireReplicas(t, c, ns, "web", 0)
+}
+
+func TestAContainerMadeDuringASuspensionStartsOnTheResume(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	setSuspended(t, c, ns, true)
+	createContainer(t, c, ns, "web", func(*computev1.ContainerSpec) {})
+	reconcileContainer(t, newReconciler(c), ns, "web")
+	requireReplicas(t, c, ns, "web", 0)
+
+	setSuspended(t, c, ns, false)
 	reconcileContainer(t, newReconciler(c), ns, "web")
 
 	requireReplicas(t, c, ns, "web", 1)
+}
+
+func TestSuspensionStopsAContainerAndABuildThatWaitForTheirDeletion(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedBuildPlatform(t, c)
+	createContainer(t, c, ns, "web", func(*computev1.ContainerSpec) {})
+	reconcileContainer(t, newReconciler(c), ns, "web")
+	createBuild(t, c, ns, "running", noBuildMutation)
+	reconcileBuild(t, newBuildReconciler(c), ns, "running")
+	getJob(t, c, ns, "running")
+	container, build := getContainer(t, c, ns, "web"), getBuild(t, c, ns, "running")
+	for _, obj := range []client.Object{&container, &build} {
+		obj.SetFinalizers([]string{"example.com/keep"})
+		must(t, c.Update(context.Background(), obj))
+		must(t, c.Delete(context.Background(), obj))
+	}
+
+	setSuspended(t, c, ns, true)
+	reconcileContainer(t, newReconciler(c), ns, "web")
+	reconcileBuild(t, newBuildReconciler(c), ns, "running")
+
+	requireReplicas(t, c, ns, "web", 0)
+	requireNoJob(t, c, ns, "running")
 }
 
 func TestSuspensionFailsARunningBuildAndStartsNoNewOne(t *testing.T) {

@@ -53,8 +53,26 @@ func (r *BuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Client.Get(ctx, req.NamespacedName, &b); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !b.DeletionTimestamp.IsZero() || IsTerminalBuildPhase(b.Status.Phase) {
+	if IsTerminalBuildPhase(b.Status.Phase) {
 		return ctrl.Result{}, nil
+	}
+	var ns corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: b.Namespace}, &ns); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	if !b.DeletionTimestamp.IsZero() {
+		// A finalizer of a user keeps the object, and the Job runs on.
+		if !commonv1.Suspended(&ns) {
+			return ctrl.Result{}, nil
+		}
+		job, err := r.jobOf(ctx, b)
+		if errors.As(err, new(nameConflict)) {
+			return ctrl.Result{}, nil
+		}
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.stopJob(ctx, job)
 	}
 	job, err := r.jobOf(ctx, b)
 	var conflict nameConflict
@@ -62,10 +80,6 @@ func (r *BuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return r.report(ctx, b, gateOf(ReasonNameConflict, "%s", conflict.Error()), BuildDecision{}, "", false, buildGateRetry, nil)
 	}
 	if err != nil {
-		return ctrl.Result{}, err
-	}
-	var ns corev1.Namespace
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: b.Namespace}, &ns); err != nil {
 		return ctrl.Result{}, err
 	}
 	if commonv1.Suspended(&ns) && (job == nil || !jobFinished(*job)) {

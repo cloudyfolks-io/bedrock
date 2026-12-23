@@ -55,14 +55,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Client.Get(ctx, req.NamespacedName, &c); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if !c.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
-	}
 	var ns corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: c.Namespace}, &ns); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	suspended := commonv1.Suspended(&ns)
+	if !c.DeletionTimestamp.IsZero() {
+		// A finalizer of a user keeps the object, and the pods run on.
+		if !suspended {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, r.halt(ctx, c)
+	}
 	c = effective(c, suspended)
 	done, err := r.converge(ctx, c, ns, suspended)
 	if err != nil {
@@ -113,6 +117,10 @@ func (r *Reconciler) converge(ctx context.Context, c computev1.Container, ns cor
 			logf.FromContext(ctx).Error(err, "cannot stop the container", "container", client.ObjectKeyFromObject(&c))
 			return outcome{Gate: gateOf(ReasonApplyFailed, "the container of the suspended project cannot be stopped"), RequeueAfter: applyFailureRetry}, nil
 		}
+	} else if err := r.resume(ctx, c, labels); err != nil {
+		// A gate keeps converge from the apply, so the start cannot wait for it.
+		logf.FromContext(ctx).Error(err, "cannot start the container", "container", client.ObjectKeyFromObject(&c))
+		return outcome{Gate: gateOf(ReasonApplyFailed, "the container of the resumed project cannot be started"), RequeueAfter: applyFailureRetry}, nil
 	}
 	if issues := ValidateContainer(c); len(issues) > 0 {
 		return outcome{Gate: gateOf(ReasonInvalidSpec, "%s", IssueMessage(issues))}, nil
@@ -135,7 +143,8 @@ func retryFor(gate *Gate) time.Duration {
 	return 0
 }
 
-// halt removes the autoscaler and scales the Deployment of c to zero.
+// halt removes the autoscaler, scales the Deployment of c to zero and marks it
+// for the resume.
 func (r *Reconciler) halt(ctx context.Context, c computev1.Container) error {
 	if err := r.deleteAutoscaler(ctx, c); err != nil {
 		return err
@@ -144,19 +153,37 @@ func (r *Reconciler) halt(ctx context.Context, c computev1.Container) error {
 	if err != nil || deployment == nil || ptr.Deref(deployment.Spec.Replicas, 1) == 0 {
 		return err
 	}
-	return r.scale(ctx, deployment, 0)
+	base := deployment.DeepCopy()
+	metav1.SetMetaDataAnnotation(&deployment.ObjectMeta, commonv1.AnnotationStoppedBySuspension, "true")
+	deployment.Spec.Replicas = ptr.To(int32(0))
+	return r.patchDeployment(ctx, base, deployment)
 }
 
-// start gives the Deployment its replicas back after a halt. The apply does not
-// write replicas that the spec leaves to the default or to the autoscaler, and
-// an autoscaler leaves a Deployment with no replicas alone.
-func (r *Reconciler) start(ctx context.Context, c computev1.Container) error {
-	wanted := desiredOf(c, nil)
+// resume gives the Deployment that halt stopped its autoscaler and its replicas
+// back.
+func (r *Reconciler) resume(ctx context.Context, c computev1.Container, labels map[string]string) error {
 	deployment, err := r.deploymentOf(ctx, c)
-	if err != nil || deployment == nil || wanted == 0 || ptr.Deref(deployment.Spec.Replicas, 1) != 0 {
+	if err != nil || deployment == nil {
 		return err
 	}
-	return r.scale(ctx, deployment, wanted)
+	if _, stopped := deployment.Annotations[commonv1.AnnotationStoppedBySuspension]; !stopped {
+		return nil
+	}
+	autoscaler, err := RenderAutoscaler(RenderInput{Container: c, Labels: labels})
+	if err != nil {
+		return err
+	}
+	if autoscaler != nil {
+		if err := r.applyOwned(ctx, autoscaler); err != nil {
+			return fmt.Errorf("apply the autoscaler: %w", err)
+		}
+	}
+	base := deployment.DeepCopy()
+	delete(deployment.Annotations, commonv1.AnnotationStoppedBySuspension)
+	if ptr.Deref(deployment.Spec.Replicas, 1) == 0 {
+		deployment.Spec.Replicas = ptr.To(desiredOf(c, nil))
+	}
+	return r.patchDeployment(ctx, base, deployment)
 }
 
 func (r *Reconciler) deploymentOf(ctx context.Context, c computev1.Container) (*appsv1.Deployment, error) {
@@ -168,9 +195,7 @@ func (r *Reconciler) deploymentOf(ctx context.Context, c computev1.Container) (*
 	return &deployment, nil
 }
 
-func (r *Reconciler) scale(ctx context.Context, deployment *appsv1.Deployment, replicas int32) error {
-	base := deployment.DeepCopy()
-	deployment.Spec.Replicas = ptr.To(replicas)
+func (r *Reconciler) patchDeployment(ctx context.Context, base, deployment *appsv1.Deployment) error {
 	return r.Client.Patch(ctx, deployment, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), client.FieldOwner(computev1.ContainerFieldManager))
 }
 
@@ -204,9 +229,6 @@ func (r *Reconciler) applyRendered(ctx context.Context, in RenderInput) error {
 	}
 	if err := r.applyOwned(ctx, deployment); err != nil {
 		return fmt.Errorf("apply the deployment: %w", err)
-	}
-	if err := r.start(ctx, in.Container); err != nil {
-		return fmt.Errorf("start the deployment: %w", err)
 	}
 	if autoscaler == nil {
 		return r.deleteAutoscaler(ctx, in.Container)
