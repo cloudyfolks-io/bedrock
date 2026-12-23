@@ -332,14 +332,16 @@ A Linux guest needs a kernel with the `virtiofs` module (Linux 5.4 or later):
 
 ```sh
 mkdir -p /mnt/web-data
-mount -t virtiofs web-data /mnt/web-data
+mount -t virtiofs -o nosuid,nodev web-data /mnt/web-data
 ```
 
 For every boot, add this line to `/etc/fstab`:
 
 ```
-web-data /mnt/web-data virtiofs defaults,nofail 0 0
+web-data /mnt/web-data virtiofs nosuid,nodev,nofail 0 0
 ```
+
+Other workloads of the project write to the share, so `nosuid,nodev` keeps a setuid program or a device node that they put there from giving root in the guest.
 
 Bedrock puts nothing into the guest.
 With cloud-init, write the line with `runcmd`:
@@ -348,7 +350,7 @@ With cloud-init, write the line with `runcmd`:
 #cloud-config
 runcmd:
   - mkdir -p /mnt/web-data
-  - echo 'web-data /mnt/web-data virtiofs defaults,nofail 0 0' >>/etc/fstab
+  - echo 'web-data /mnt/web-data virtiofs nosuid,nodev,nofail 0 0' >>/etc/fstab
   - mount /mnt/web-data
 ```
 
