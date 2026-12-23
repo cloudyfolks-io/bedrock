@@ -382,6 +382,22 @@ invites, and approvals before accepting traffic.
 Do not enable this feature for real administrators until enrollment and
 approval pass end-to-end with the intended mobile release and a real card.
 
+## Sign-in cookies
+
+The sign-in pages on `sso.<platform.host>` use three cookies.
+`__Host-bedrock_login` binds an open sign-in to one browser.
+`__Host-bedrock_upstream` lives during a sign-in at an OIDC provider.
+`__Host-bedrock_session` holds the login session.
+Each cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, and has no `Domain`.
+
+Other hostnames next to `sso.<platform.host>` can run applications.
+Because of the `__Host-` prefix, a browser does not accept one of these
+cookies from another hostname. A browser names such a request
+`Sec-Fetch-Site: same-site`. `bedrock-authn` refuses a login or account
+request that changes state when this header is `same-site` or
+`cross-site`. A link or a redirect from another hostname to a sign-in
+page or to the callback of an OIDC provider still works.
+
 ## Network exposure
 
 The `bedrock-authn` pods carry a `NetworkPolicy`. This policy allows
