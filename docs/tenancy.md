@@ -158,7 +158,7 @@ Deleting the project deletes its namespace and the accounts in it.
 
 ## Suspend a tenant or a project
 
-A suspended project takes no new request of its users. Nothing is deleted.
+A suspended project takes no new request of its users, and its workloads stop. No data is deleted.
 
 ```sh
 kubectl patch project.iam.cloudyfolks.io web --type=merge -p '{"spec":{"suspended":true}}'
@@ -183,7 +183,34 @@ The owners of a suspended tenant keep only the right to read it, its Projects, i
 
 Identities whose name does not start with `bedrock:` are not refused. So the controllers of Bedrock, the garbage collector and namespace deletion work as before. A service account of Kubernetes in the namespace, such as one that a workload uses, is not refused either.
 
-Suspension does not stop running VMs or containers. Addresses and S3 keys keep working.
+### What stops
+
+The controllers read the label of the namespace. They do not write the spec of an object, so a resume brings back what ran before. A change that an administrator makes to a spec during the suspension stays, and takes effect on the resume.
+
+| In the project | While suspended |
+|---|---|
+| VirtualMachine | The guest is shut down, and forced off after its grace period. `spec.running` stays. The stop also covers a VM with a condition such as `InvalidSpec`, and a VM that a restore holds. |
+| Container | The Deployment has no replica and the autoscaler is gone. Exec and restart have no pod to reach. |
+| KubernetesCluster | The worker VMs stop. The control plane runs. |
+| Build | A running Build fails and its Job is deleted. A new Build fails. A BuildConfig starts no Build by itself. |
+| BucketUser | The keys are blocked. |
+| Deployment without an owner | No replica. The annotation `bedrock.cloudyfolks.io/suspended-replicas` keeps the count. |
+| ReplicaSet or KubeVirt VirtualMachine without an owner | The same. A delete with the orphan policy leaves such objects. |
+| Pod without an owner | Deleted. It does not come back. |
+
+The `Ready` condition of a VirtualMachine, a Container, a KubernetesCluster, a Build and a BucketUser gives the reason `ProjectSuspended`. A stop that fails is tried again and shown on the object. For a bare workload it is the message of the condition `Suspended` of the Project.
+
+A user may not set or change the owner references of a pod or a deployment in a project, so a bare one cannot be hidden from the stop.
+
+A start, restart or migration of a VM does not run while the VM is stopped. A start of an administrator sets `spec.running`, and takes effect on the resume.
+
+### What keeps running
+
+- Elastic IPs keep their addresses. Load balancers, gateways, DNS zones and networks stay.
+- Volumes, file shares, snapshots, images, buckets and backups stay. A file share has no access of its own: VMs and containers mount it, and they are stopped.
+- Backup schedules and [image refresh schedules](images.md) keep running.
+- A bucket whose policy allows everyone still serves requests without a key.
+- [Databases](database.md) do not stop. Set `spec.suspended` on each `Database`.
 
 A workload that pulls from the hosted registry with a [robot secret](registry.md#suspended-projects) of a suspended project cannot pull. A Container pulls at each start of a pod. So a new pod of it, for example after a crash, a node drain or a reboot, does not start until the project is resumed.
 
