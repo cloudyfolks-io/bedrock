@@ -165,7 +165,7 @@ A pod with a share has the `fsGroup` 107 and the `fsGroupChangePolicy` `OnRootMi
 The first mount gives the empty root of the share to the group 107 and sets the setgid bit.
 So every container can create files there, and new files and directories get the group 107.
 Later mounts change nothing while the root of the share keeps the group 107, the setgid bit, and read, write and execute for its owner and the group.
-A container can remove one of these with `chown` or `chmod` on its mount path, for example in the entrypoint of an image.
+A container can remove one of these with `chown` or `chmod` on its mount path, for example in the entrypoint of an image. So can root in a VirtualMachine that mounts the share.
 Then the next pod that starts with the share gives every file of the share the group 107 again and adds read and write for the owner and the group.
 This changes the files for all Containers that use the share.
 A file has the user and the mode that its writer gave it. With the common mode 0644 a container of another user can read the file but cannot change it.

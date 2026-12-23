@@ -414,19 +414,42 @@ Windows guests are not tested.
 
 ### Owners and modes
 
-The host serves a share to a VM as user 107 and group 107, with no capabilities.
+Every user of the guest creates files where its permissions in the guest allow it.
+The share keeps the user, the group and the mode that the guest gives a file, and the guest checks them like on a local disk.
+Containers see the same numbers.
 
-- In the guest, only a process with user 0 or 107 and group 0 or 107 can create a file, a directory or a symbolic link on a share.
-  Every other process gets `Operation not permitted`, also in a directory with mode 0777 and as a member of group 107.
-  Run a program that creates files on a share as root.
-- Files that the VM creates belong to 107:107.
-- `chown` fails in the guest, and extended attributes do not work.
-- The guest can change only what user or group 107 may change on the share.
-  Files that a container wrote with mode 0644 are read-only for a VM.
-  A file with mode 0600 of another user cannot be read.
-- A container reads what a VM wrote with mode 0644 and can change it only when it runs as user 107.
+The root of a share belongs to user 0 and group 107, with mode 2775.
+So in the guest only root and the members of group 107 can create a file there.
+For a program that runs as its own user, such as a web server, create a directory as root and give it to that user:
 
-Set a mode such as 0664 (`umask 002`) on files that both sides change.
+```sh
+mkdir /mnt/web-data/www
+chown www-data /mnt/web-data/www
+```
+
+`chown` with only a user keeps the group 107 and the setgid bit of the directory, so new files in it get the group 107.
+
+Root in the guest has on the share what root in a container has: it reads, changes and gives away every file.
+It cannot create device nodes, and extended attributes and ACLs do not work.
+
+A container can change a file of another user only when the mode allows it.
+Every container with the share is in group 107, so set a mode such as 0664 (`umask 002`) on files of group 107 that both sides change.
+
+Do not change the group or the mode of the root of a share with `chown` or `chmod` on the mount.
+The next pod that starts with the share then gives every file the group 107 again and adds read and write for the owner and the group. See [Containers](containers.md#file-shares).
+
+A VM can do all this because its launcher pod runs `virtiofsd`, the program that serves a share to the guest, as root.
+KubeVirt runs it as user 107, and Bedrock changes that with the `MutatingAdmissionPolicy` `bedrock-file-share-virtiofsd` when the pod is created.
+It runs with the capabilities `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `FSETID`, `SETGID` and `SETUID`, and drops the `SETPCAP` that the pod also adds once it has started.
+The policy changes only the container that KubeVirt 1.9 renders.
+If a later KubeVirt renders another one, a VM that starts with it lets only users 0 and 107 of the guest create files.
+
+A running VM must not move from `virtiofsd` as root to `virtiofsd` as user 107.
+The guest then gets I/O errors on open files and loses access to the files of its users, although the migration reports success.
+The `ValidatingAdmissionPolicy` `bedrock-file-share-migration-targets` refuses a migration target of a VM with a share unless `virtiofsd` runs as root in it.
+The migration stays `Pending`, the VM keeps running on its node, and its `VirtualMachineInstance` has a `FailedCreate` event.
+This also holds after a KubeVirt upgrade that renders another container: [host maintenance](maintenance.md#host-maintenance) cannot move such a VM until a version of Bedrock changes that container too.
+Before you remove these policies, stop the VMs with a share, or restart each one after the removal and before it migrates.
 
 A start of the VM does not change the files of the share: the launcher pod has the `fsGroupChangePolicy` `OnRootMismatch`, like a pod of a Container.
 

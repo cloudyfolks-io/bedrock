@@ -498,6 +498,9 @@ spec:
       mount -t virtiofs cdata /mnt/cdata
       echo "SHARE-READ \$(cat /mnt/cdata/state)" >/dev/console
       echo from-vm >/mnt/cdata/vm-state
+      mkdir /mnt/cdata/web
+      chown cirros /mnt/cdata/web
+      su -s /bin/sh cirros -c 'echo from-user >/mnt/cdata/web/page && echo again >>/mnt/cdata/web/page'
       sync
       echo "SHARE-WRITTEN yes" >/dev/console
   running: true
@@ -524,7 +527,9 @@ container_share_vm() {
   }
   container_share_vm_said "READ from-writer"
   expect_equal from-vm "$(container_share_exec share-reader "cat /data/vm-state")" "a container reads the file of the VM"
-  expect_equal "107 107" "$(container_share_exec share-reader "stat -c '%u %g' /data/vm-state")" "owner of the file of the VM"
+  expect_equal "0 107" "$(container_share_exec share-reader "stat -c '%u %g' /data/vm-state")" "owner of the file of the VM"
+  expect_equal $'from-user\nagain' "$(container_share_exec share-reader "cat /data/web/page")" "a user of the VM other than root writes a file"
+  expect_equal "1000 107" "$(container_share_exec share-reader "stat -c '%u %g' /data/web/page")" "owner of the file of that user"
   expect_equal True "$(condition_status virtualmachine share-vm LiveMigratable -n "$NS")" "a VM with a share can live-migrate"
   kubectl -n "$NS" patch virtualmachine share-vm --type merge -p '{"spec":{"running":false}}'
   wait_jsonpath 180 Stopped -n "$NS" get virtualmachine share-vm -o jsonpath='{.status.phase}'
