@@ -21,6 +21,9 @@ spec:
     - jsonPath: .status.namespace
       name: Namespace
       type: string
+    - jsonPath: .spec.suspended
+      name: Suspended
+      type: boolean
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
@@ -146,6 +149,11 @@ spec:
                     minimum: 0
                     type: integer
                 type: object
+              suspended:
+                default: false
+                description: Refuse new requests of users in the project. Nothing
+                  is deleted.
+                type: boolean
               tenantRef:
                 description: The Tenant of the project.
                 maxLength: 30

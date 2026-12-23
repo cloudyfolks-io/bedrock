@@ -24,4 +24,10 @@ const (
 	SubjectServiceAccount = "sa:"
 	// ClaimServiceAccountSecret names the secret that a token was issued for.
 	ClaimServiceAccountSecret = "bedrock_secret"
+	// VerbSuspend on projects is the right to suspend and resume them, and to
+	// write in a suspended project.
+	VerbSuspend = "suspend"
+	// ExtraOnBehalfOf names the customer that a request is made for. Such a
+	// request has no right to write in a suspended project.
+	ExtraOnBehalfOf = "iam.cloudyfolks.io/on-behalf-of"
 )
