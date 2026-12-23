@@ -12,6 +12,10 @@ rules:
   - apiGroups: [registry.cloudyfolks.io]
     resources: [registries, registrycredentials]
     verbs: [get, list, watch]
+  # A suspended project has no login and takes no push.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch]
   - apiGroups: [authentication.k8s.io]
     resources: [tokenreviews]
     verbs: [create]

@@ -68,6 +68,10 @@ type TenantSpec struct {
 	Quota TenantQuota `json:"quota,omitempty"`
 	// The private network of the tenant.
 	Network TenantNetworkSpec `json:"network"`
+	// Refuse new requests of users in every project of the tenant. Nothing is deleted.
+	// +optional
+	// +kubebuilder:default=false
+	Suspended bool `json:"suspended,omitempty"`
 }
 
 // The observed state of the tenant.
@@ -91,6 +95,7 @@ type TenantStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Display Name",type=string,JSONPath=`.spec.displayName`
 // +kubebuilder:printcolumn:name="VPC",type=string,JSONPath=`.status.vpc`
+// +kubebuilder:printcolumn:name="Suspended",type=boolean,JSONPath=`.spec.suspended`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 30",message="the name must have at most 30 characters"
@@ -173,6 +178,10 @@ type ProjectSpec struct {
 	// The limits of the project.
 	// +optional
 	Quota ProjectQuota `json:"quota,omitempty"`
+	// Refuse new requests of users in the project. Nothing is deleted.
+	// +optional
+	// +kubebuilder:default=false
+	Suspended bool `json:"suspended,omitempty"`
 }
 
 // The observed state of the project.
@@ -195,6 +204,7 @@ type ProjectStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Tenant",type=string,JSONPath=`.spec.tenantRef`
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=`.status.namespace`
+// +kubebuilder:printcolumn:name="Suspended",type=boolean,JSONPath=`.spec.suspended`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 30",message="the name must have at most 30 characters"

@@ -156,6 +156,39 @@ kubectl -n acme-web get bsa
 
 Deleting the project deletes its namespace and the accounts in it.
 
+## Suspend a tenant or a project
+
+A suspended project takes no new request of its users. Nothing is deleted.
+
+```sh
+kubectl patch project.iam.cloudyfolks.io web --type=merge -p '{"spec":{"suspended":true}}'
+kubectl patch tenant.iam.cloudyfolks.io acme --type=merge -p '{"spec":{"suspended":true}}'
+```
+
+A project is suspended when its own field or the field of its tenant is true. The operator sets the label `bedrock.cloudyfolks.io/suspended: "true"` on the namespace of the project. Set the field to false to resume. The operator removes the label, and every user has the same rights as before.
+
+Setting or lifting the suspension of a Tenant or a Project needs the verb `suspend` on `projects.iam.cloudyfolks.io`. So does a change or a delete of a suspended Tenant or Project, also of a Project that only its tenant suspends. A cluster administrator has this verb. A tenant owner does not. Only a cluster administrator writes Tenants.
+
+In a suspended project:
+
+- Users read objects and logs, and list VM snapshots.
+- The API server refuses every other request in the namespace: create, update, delete, `exec`, `attach`, `port-forward` and `proxy`. This holds for members, tenant owners, custom roles, service accounts and API tokens. The role bindings do not change.
+- The proxy refuses the other [subresources](proxy.md#subresources), and ends open consoles, port forwards and `exec` sessions.
+- The [registry](registry.md#suspended-projects) takes no robot login and no push.
+- A service account still gets a token. It can only read.
+
+A user who has the verb `suspend` is not refused. A request on behalf of a customer, with the impersonation extra `iam.cloudyfolks.io/on-behalf-of`, is refused even when the user has the verb.
+
+The owners of a suspended tenant keep only the right to read it, its Projects, its Networks and its custom roles.
+
+Identities whose name does not start with `bedrock:` are not refused. So the controllers of Bedrock, the garbage collector and namespace deletion work as before. A service account of Kubernetes in the namespace, such as one that a workload uses, is not refused either.
+
+Suspension does not stop running VMs or containers. Addresses and S3 keys keep working.
+
+A workload that pulls from the hosted registry with a [robot secret](registry.md#suspended-projects) of a suspended project cannot pull. A Container pulls at each start of a pod. So a new pod of it, for example after a crash, a node drain or a reboot, does not start until the project is resumed.
+
+The operator applies the label. While it does not run, a new suspension waits and an applied one stays.
+
 ## Storage classes
 
 A project uses only the StorageClasses that are open to projects.
@@ -432,6 +465,8 @@ The Tenant has these conditions.
 | WithinQuota | ProjectsOverQuota | Raise `quota.projects` or delete projects. |
 | WithinQuota | AllocationOverQuota | Raise the ceiling or lower a project quota. |
 | Ready | Ready | None. |
+| Suspended | TenantSuspended | The tenant is [suspended](#suspend-a-tenant-or-a-project). |
+| Suspended | NotSuspended | None. |
 
 The Project has these conditions.
 
@@ -452,6 +487,9 @@ The Project has these conditions.
 | AccessReady | ApplyFailed | Read the message and fix the cause. |
 | AccessReady | RoleNotFound | A member names a role that does not exist, is not Ready or belongs to another tenant. That member gets no access from it. Fix the role or the member. |
 | Ready | Ready | None. |
+| Suspended | ProjectSuspended | The project is [suspended](#suspend-a-tenant-or-a-project). |
+| Suspended | TenantSuspended | Its tenant is suspended. |
+| Suspended | NotSuspended | None. |
 
 A Role has these conditions.
 

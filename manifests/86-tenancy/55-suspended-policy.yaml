@@ -1,0 +1,76 @@
+# A suspended project takes no write and no connection from a user, whatever
+# roles they hold. Controllers are not bedrock: identities and keep working.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-suspended-projects
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicy
+    bedrock.cloudyfolks.io/name: bedrock-suspended-projects
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE, CONNECT]
+        resources: ["*/*"]
+        scope: Namespaced
+  matchConditions:
+    - name: bedrock-identity
+      expression: "request.userInfo.username.startsWith('bedrock:')"
+  validations:
+    - expression: "authorizer.group('iam.cloudyfolks.io').resource('projects').check('suspend').allowed() && !(has(request.userInfo.extra) && 'iam.cloudyfolks.io/on-behalf-of' in request.userInfo.extra)"
+      message: "the project is suspended"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-suspended-projects
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicyBinding
+    bedrock.cloudyfolks.io/name: bedrock-suspended-projects
+spec:
+  policyName: bedrock-suspended-projects
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        bedrock.cloudyfolks.io/suspended: "true"
+---
+# Only who may suspend sets or lifts the suspension of a Tenant, or touches a
+# suspended Tenant.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-suspended-tenants
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicy
+    bedrock.cloudyfolks.io/name: bedrock-suspended-tenants
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [iam.cloudyfolks.io]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [tenants]
+  matchConditions:
+    - name: bedrock-identity
+      expression: "request.userInfo.username.startsWith('bedrock:')"
+  validations:
+    - expression: "!((request.operation != 'DELETE' && has(object.spec.suspended) && object.spec.suspended) || (request.operation != 'CREATE' && has(oldObject.spec.suspended) && oldObject.spec.suspended)) || (authorizer.group('iam.cloudyfolks.io').resource('projects').check('suspend').allowed() && !(has(request.userInfo.extra) && 'iam.cloudyfolks.io/on-behalf-of' in request.userInfo.extra))"
+      message: "the user may not suspend or resume a tenant, or change a suspended one"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-suspended-tenants
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicyBinding
+    bedrock.cloudyfolks.io/name: bedrock-suspended-tenants
+spec:
+  policyName: bedrock-suspended-tenants
+  validationActions: [Deny]

@@ -110,6 +110,16 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged, checks clien
 			return
 		}
 		noteUser(r.Context(), user.Name)
+		// Not from checks: an answer that open connections share may be older than the suspension.
+		open, err := suspensionAllows(r.Context(), privileged, user.Name, user.Groups, requestActsOnBehalf(r.Header), []authorizationv1.ResourceAttributes{subresourceAttributes(target, r.Method)})
+		if err != nil {
+			upstreamFailure(w, r, "review the suspension", err)
+			return
+		}
+		if !open {
+			httpjson.WriteError(w, http.StatusForbidden, "project_suspended")
+			return
+		}
 		attributes := []any{"user", user.Name, "path", r.URL.Path}
 		if target.subresource == portForwardSubresource {
 			attributes = forwardAttributes(user, target, r)

@@ -7,4 +7,6 @@ const (
 	LabelProject      = "bedrock.cloudyfolks.io/project"
 	ProxyFieldManager = "bedrock-proxy"
 	LabelAuthn        = "bedrock.cloudyfolks.io/authn"
+	// LabelSuspended is "true" on the namespace of a suspended project.
+	LabelSuspended = "bedrock.cloudyfolks.io/suspended"
 )
