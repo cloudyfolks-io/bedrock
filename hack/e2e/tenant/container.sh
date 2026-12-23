@@ -449,6 +449,84 @@ container_share_quota_refusal() {
   )
 }
 
+container_share_held_by_vm() {
+  [[ $(kubectl -n "$NS" get fileshare cdata -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}') == 'these workloads use the file share: virtual machine "share-vm"' ]]
+}
+
+# The CirrOS of the run has a 5.3 kernel. virtiofs needs 5.4, so the VM of the
+# share boots CirrOS 0.6.3.
+container_share_image() {
+  cat <<IMAGE
+apiVersion: compute.cloudyfolks.io/v1alpha1
+kind: ClusterImage
+metadata:
+  name: cirros-virtiofs
+spec:
+  sizeGi: 1
+  source:
+    http:
+      url: https://download.cirros-cloud.net/0.6.3/cirros-0.6.3-x86_64-disk.img
+      checksum: sha256:7d6355852aeb6dbcd191bcda7cd74f1536cfe5cbf8a10495a7283a8396e4b75b
+IMAGE
+}
+
+container_share_vm_manifest() {
+  cat <<VM
+apiVersion: compute.cloudyfolks.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: share-vm
+spec:
+  compute:
+    cores: 1
+    memoryMiB: 256
+  preference: cirros
+  image:
+    name: cirros-virtiofs
+    scope: cluster
+  rootDisk:
+    sizeGi: 2
+  networks:
+    - subnetRef: default
+  shares:
+    - shareRef: cdata
+  cloudInit:
+    userData: |
+      #!/bin/sh
+      modprobe virtiofs
+      mkdir -p /mnt/cdata
+      mount -t virtiofs cdata /mnt/cdata
+      echo "SHARE-READ \$(cat /mnt/cdata/state)" >/dev/console
+      echo from-vm >/mnt/cdata/vm-state
+      sync
+      echo "SHARE-WRITTEN yes" >/dev/console
+  running: true
+VM
+}
+
+container_share_vm_said() {
+  guest_console_log share-vm | tr -d '\r' | grep -q "SHARE-$1"
+}
+
+# container_share_vm mounts the share of the containers in a VM. It leaves the VM
+# stopped, which frees its memory and keeps its hold on the share.
+container_share_vm() {
+  container_share_image | kubectl apply -f -
+  wait_jsonpath 900 Ready get clusterimage cirros-virtiofs -o jsonpath='{.status.phase}'
+  container_share_vm_manifest | kubectl -n "$NS" apply -f -
+  wait_jsonpath 600 Running -n "$NS" get virtualmachine share-vm -o jsonpath='{.status.phase}'
+  retry_until 600 container_share_vm_said "WRITTEN yes" || {
+    guest_console_log share-vm | tail -80 >&2
+    return 1
+  }
+  container_share_vm_said "READ from-writer"
+  expect_equal from-vm "$(container_share_exec share-reader "cat /data/vm-state")" "a container reads the file of the VM"
+  expect_equal "107 107" "$(container_share_exec share-reader "stat -c '%u %g' /data/vm-state")" "owner of the file of the VM"
+  expect_equal True "$(condition_status virtualmachine share-vm LiveMigratable -n "$NS")" "a VM with a share can live-migrate"
+  kubectl -n "$NS" patch virtualmachine share-vm --type merge -p '{"spec":{"running":false}}'
+  wait_jsonpath 180 Stopped -n "$NS" get virtualmachine share-vm -o jsonpath='{.status.phase}'
+}
+
 container_share() {
   if ! kubectl get storageclass filesystem >/dev/null 2>&1; then
     echo "no filesystem storage class: skipping the file share checks"
@@ -473,6 +551,7 @@ SHARE
   container_share_exec share-writer "echo from-writer >/data/state"
   expect_equal from-writer "$(container_share_exec share-reader "cat /data/state")" "a container in another subnet reads the share"
   expect_equal 107 "$(container_share_exec share-reader "stat -c %g /data /data/state" | sort -u)" "group of the share and of a new file"
+  container_share_vm
   if container_share_write; then
     echo "a write past the size of the share did not fail" >&2
     return 1
@@ -485,6 +564,10 @@ SHARE
   kubectl -n "$NS" delete fileshare cdata --wait=false
   wait_reason 120 fileshare cdata Ready InUse -n "$NS"
   kubectl -n "$NS" delete container share-writer share-reader
+  retry_until 120 container_share_held_by_vm
+  kubectl -n "$NS" delete virtualmachine share-vm
+  wait_gone 180 virtualmachine share-vm -n "$NS"
+  kubectl delete clusterimage cirros-virtiofs
   wait_gone 180 fileshare cdata -n "$NS"
   wait_gone 180 pvc share-cdata -n "$NS"
   wait_empty 120 -n "$NS" get pods -l bedrock.cloudyfolks.io/name=share-reader

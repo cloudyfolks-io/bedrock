@@ -24,6 +24,7 @@ The condition `Ready` shows the reason `NotInProject`.
 | `image` | Name and scope (`cluster` or `project`) of the root disk image. |
 | `rootDisk` | `sizeGi` and an optional `storageClass`, or a `volumeRef` to boot from a Volume. An optional `bus` (see [Disk bus](#disk-bus)). |
 | `disks` | List of Volumes with an optional bus and an optional `serial`. |
+| `shares` | List of FileShares that the guest mounts through virtiofs, see [File shares in virtual machines](storage.md#file-shares-in-virtual-machines). |
 | `cdroms` | List of ISO image names. |
 | `networks` | List of Subnets with security groups, an optional MAC address and an optional fixed `address`. |
 | `cloudInit` | `userData`, `networkData` or a `secretRef`. Without it, the VM gets an empty `#cloud-config` document. |
@@ -427,6 +428,8 @@ Maintenance mode live-migrates each VM that can migrate.
 If a VM cannot migrate, the operator refuses maintenance unless its KubeVirt VirtualMachine has the annotation `bedrock.cloudyfolks.io/allow-shutdown=true`, regardless of its eviction strategy:
 `kubectl -n <namespace> annotate virtualmachines.kubevirt.io <vm> bedrock.cloudyfolks.io/allow-shutdown=true`.
 With that annotation the operator can stop the VM, and KubeVirt starts it on another host that can take it.
+
+A VM with [file shares](storage.md#file-shares-in-virtual-machines) can migrate too.
 
 ## KubeVirt upgrades
 
