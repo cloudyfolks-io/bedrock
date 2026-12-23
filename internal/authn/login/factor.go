@@ -27,9 +27,11 @@ import (
 
 const (
 	AnswerFactorStart      = "factor-start"
+	AnswerFactorCancel     = "factor-cancel"
 	ConsoleClientID        = "bedrock-console"
 	errorDenied            = "denied"
 	errorFactorUnavailable = "factor_unavailable"
+	errorMethodRevoked     = "method_revoked"
 	factorTTL              = 2 * time.Minute
 	matchCodeLength        = 4
 	challengeIDBytes       = 32
@@ -90,7 +92,7 @@ func checkPrimaryLogin(ctx context.Context, deps Deps, request iamv1.AuthRequest
 }
 
 func isFactorAnswer(given methods.Answer) bool {
-	return given.Type == AnswerFactorStart || given.Type == methods.ChallengeFactor
+	return given.Type == AnswerFactorStart || given.Type == AnswerFactorCancel || given.Type == methods.ChallengeFactor
 }
 
 func factorEnded(state iamv1.LoginState, now time.Time) bool {
@@ -120,6 +122,8 @@ func answerFactor(w http.ResponseWriter, r *http.Request, deps Deps) {
 		err = startFactor(w, r, deps, request, given)
 	case fresh && given.Type == methods.ChallengeFactor && state.Step == methods.ChallengeFactor && state.Factor != nil:
 		err = checkFactor(w, r, deps, request)
+	case fresh && given.Type == AnswerFactorCancel && state.Step == methods.ChallengeFactor:
+		err = cancelFactor(w, r, deps, request)
 	default:
 		err = errUnexpectedAnswer
 	}
@@ -129,6 +133,17 @@ func answerFactor(w http.ResponseWriter, r *http.Request, deps Deps) {
 	case err != nil:
 		writeCommitError(w, r, err)
 	}
+}
+
+// cancelFactor leaves a wait for the username step, so that a user whose add-on
+// fails can sign in another way. It calls no add-on.
+func cancelFactor(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.AuthRequest) error {
+	facts, err := loadFacts(r.Context(), deps, request, nil)
+	if err != nil {
+		return err
+	}
+	respond(w, r, deps, request, Start(facts))
+	return nil
 }
 
 // startFactor shows the same wait for a name that cannot use the method, so the
@@ -175,7 +190,9 @@ func startFactor(w http.ResponseWriter, r *http.Request, deps Deps, request iamv
 			return err
 		}
 		wait.Challenge, wait.Subject = hex.EncodeToString(id), string(credential.UID)
-		expiresAt, err := factorClient(deps, provider).StartChallenge(ctx, wait.Challenge, factor.ChallengeRequest{
+		// The expiry of the add-on is not taken into the wait: the page shows it,
+		// and only a name that can use the method would have another one.
+		_, err := factorClient(deps, provider).StartChallenge(ctx, wait.Challenge, factor.ChallengeRequest{
 			Subject: wait.Subject, Use: iamv1.FactorUseSignIn, Code: code, ExpiresAt: wait.ExpiresAt,
 		})
 		if err != nil {
@@ -183,9 +200,6 @@ func startFactor(w http.ResponseWriter, r *http.Request, deps Deps, request iamv
 			step.Challenge.Error = challengeError(errorFactorUnavailable)
 			respond(w, r, deps, request, step)
 			return nil
-		}
-		if expiresAt.Before(&wait.ExpiresAt) {
-			wait.ExpiresAt = expiresAt
 		}
 	}
 	respond(w, r, deps, request, AfterFactorStart(username, wait, facts))
@@ -247,7 +261,7 @@ func checkFactor(w http.ResponseWriter, r *http.Request, deps Deps, request iamv
 		return err
 	}
 	if !usable || string(credential.UID) != wait.Subject {
-		respond(w, r, deps, request, failed(state, methods.FailureInvalidCredentials))
+		respond(w, r, deps, request, failed(state, errorMethodRevoked))
 		return nil
 	}
 	request.Status.Login.Primary, request.Status.Login.PrimaryCredential = wait.Method, wait.Subject

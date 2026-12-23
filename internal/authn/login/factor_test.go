@@ -102,7 +102,10 @@ func factorStart(method, username string) methods.Answer {
 	return methods.Answer{Type: AnswerFactorStart, Method: method, Username: username}
 }
 
-var factorCheck = methods.Answer{Type: methods.ChallengeFactor}
+var (
+	factorCheck  = methods.Answer{Type: methods.ChallengeFactor}
+	factorCancel = methods.Answer{Type: AnswerFactorCancel}
+)
 
 // wait starts the wait for alice and returns its browser, request and challenge.
 func (l outsideLogin) wait(t *testing.T) (*http.Client, string, methods.Challenge) {
@@ -319,17 +322,69 @@ func TestOutsideSignInEndsAtItsDeadline(t *testing.T) {
 			t.Fatalf("got %+v", got)
 		}
 	})
-	t.Run("of the add-on", func(t *testing.T) {
+}
+
+// An add-on that drops a challenge early must not show it: only a name that can
+// use the method reaches the add-on.
+func TestTheAddOnExpiryDoesNotTellWhoCanUseTheMethod(t *testing.T) {
+	l := newOutsideLogin(t)
+	l.addon.ExpireAt(time.Now().Add(30 * time.Second))
+	for _, name := range []string{"alice", "nobody"} {
+		browser, _, first := l.console(t)
+		waiting := l.factor(t, browser, first.CSRF, factorStart("sax", name))
+		if waiting.Factor == nil || time.Until(waiting.Factor.ExpiresAt) <= 2*time.Minute-10*time.Second {
+			t.Fatalf("%s: %+v", name, waiting.Factor)
+		}
+	}
+}
+
+func TestAWaitCanBeLeftForAnotherMethod(t *testing.T) {
+	for name, broken := range map[string]func(*testing.T, outsideLogin){
+		"pending": func(*testing.T, outsideLogin) {},
+		"add-on fails": func(_ *testing.T, l outsideLogin) {
+			l.addon.Answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+		},
+		"provider deleted": func(t *testing.T, l outsideLogin) {
+			if err := l.client.Delete(context.Background(), factortest.Provider("sax")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newOutsideLogin(t)
+			browser, id, waiting := l.wait(t)
+			broken(t, l)
+			calls := l.addon.Calls()
+			left := l.factor(t, browser, waiting.CSRF, factorCancel)
+			if left.Type != methods.ChallengeUsername || left.Error != nil || left.CSRF == waiting.CSRF || l.addon.Calls() != calls {
+				t.Fatalf("left %+v", left)
+			}
+			if login := storedRequest(t, l.client, id).Status.Login; login.Step != methods.ChallengeUsername || login.Factor != nil || login.Username != "" {
+				t.Fatalf("login %+v", login)
+			}
+			password := answerWith(t, l.harness, browser, left.CSRF, methods.Answer{Type: methods.ChallengeUsername, Username: "alice"})
+			done := answerWith(t, l.harness, browser, password.CSRF, methods.Answer{Type: methods.ChallengePassword, Password: testPassword})
+			if done.Type != methods.ChallengeDone {
+				t.Fatalf("password sign-in: %+v", done)
+			}
+		})
+	}
+	t.Run("only while waiting", func(t *testing.T) {
 		l := newOutsideLogin(t)
-		l.addon.ExpireAt(time.Now().Add(30 * time.Second))
-		browser, _, waiting := l.wait(t)
-		if left := time.Until(waiting.Factor.ExpiresAt); left > 30*time.Second {
-			t.Fatalf("expires in %s", left)
+		enrollTOTPFor(t, l.client, *l.user)
+		browser, _, first := l.console(t)
+		if code := errorOf(t, l.factorResponse(t, browser, first.CSRF, factorCancel), http.StatusBadRequest); code != "unexpected_answer" {
+			t.Fatalf("before a start: %q", code)
+		}
+		waiting := l.factor(t, browser, first.CSRF, factorStart("sax", "alice"))
+		resp := send(t, browser, http.MethodPost, l.server.URL+"/api/v1/login/answer", waiting.CSRF, factorCancel, nil)
+		if code := errorOf(t, resp, http.StatusBadRequest); code != "unexpected_answer" {
+			t.Fatalf("on /answer: %q", code)
 		}
 		l.addon.Decide(factor.StateApproved)
-		l.offset.Store(int64(time.Minute))
-		if got := challengeOf(t, get(t, browser, l.server.URL+"/api/v1/login/challenge")); errorCode(got) != errorExpired {
-			t.Fatalf("got %+v", got)
+		totp := l.factor(t, browser, waiting.CSRF, factorCheck)
+		if code := errorOf(t, l.factorResponse(t, browser, totp.CSRF, factorCancel), http.StatusBadRequest); code != "unexpected_answer" {
+			t.Fatalf("after the approval: %q", code)
 		}
 	})
 }
@@ -370,7 +425,7 @@ func TestOutsideSignInChecksAgainAfterTheApproval(t *testing.T) {
 			l.addon.Decide(factor.StateApproved)
 			tc.change(t, l)
 			got := l.factor(t, browser, waiting.CSRF, factorCheck)
-			if got.Type != methods.ChallengeErrorType || errorCode(got) != methods.FailureInvalidCredentials {
+			if got.Type != methods.ChallengeErrorType || errorCode(got) != errorMethodRevoked {
 				t.Fatalf("got %+v", got)
 			}
 			if storedRequest(t, l.client, id).Status.Done || l.sessions(t) != 0 {
@@ -412,7 +467,7 @@ func TestOutsideSignInChecksAgainAfterTheApproval(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := answerWith(t, l.harness, browser, totp.CSRF, methods.Answer{Type: methods.ChallengeTOTP, Code: methods.TOTPCode(seed, methods.TOTPStep(time.Now()))})
-		if errorCode(got) != methods.FailureInvalidCredentials || l.sessions(t) != 0 {
+		if errorCode(got) != errorMethodRevoked || l.sessions(t) != 0 {
 			t.Fatalf("got %+v", got)
 		}
 	})

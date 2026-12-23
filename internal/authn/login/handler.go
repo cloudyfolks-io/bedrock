@@ -989,8 +989,10 @@ func writeCommitError(w http.ResponseWriter, r *http.Request, err error) {
 		httpjson.Write(w, http.StatusOK, expired())
 	case errors.Is(err, errLoginChanged):
 		httpjson.WriteError(w, http.StatusForbidden, "csrf")
-	case errors.Is(err, errSAxessUser), errors.Is(err, store.ErrOutsideRevoked):
+	case errors.Is(err, errSAxessUser):
 		httpjson.Write(w, http.StatusOK, failed(iamv1.LoginState{}, methods.FailureInvalidCredentials).Challenge)
+	case errors.Is(err, store.ErrOutsideRevoked):
+		httpjson.Write(w, http.StatusOK, failed(iamv1.LoginState{}, errorMethodRevoked).Challenge)
 	default:
 		internal(w, r, err)
 	}
