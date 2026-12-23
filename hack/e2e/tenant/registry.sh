@@ -1,4 +1,3 @@
-registry_project=acme-web
 registry_repository=probe
 
 registry_host() {
