@@ -24,6 +24,17 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+// What the DaemonSet and the command agree on.
+const (
+	URLEnv      = "BEDROCK_AUDIT_EXPORT_URL"
+	CAEnv       = "BEDROCK_AUDIT_EXPORT_CA"
+	SecretName  = "bedrock-audit-export"
+	TokenKey    = "token"
+	TokenDir    = "/var/run/secrets/bedrock-audit-export"
+	StateFile   = "position.json"
+	MetricsPort = 8080
+)
+
 type Config struct {
 	// Dir holds the audit log of the API server.
 	Dir string

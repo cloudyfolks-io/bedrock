@@ -52,6 +52,7 @@ const (
 // State and logs of Bedrock.
 const (
 	StateDir           = "/var/lib/bedrock"
+	AuditForwardDir    = StateDir + "/audit-forward"
 	AuthnBootstrapDir  = StateDir + "/authn"
 	BackupsDir         = StateDir + "/backups"
 	BundleUnpackDir    = StateDir + "/bundle"
