@@ -147,7 +147,7 @@ function Factor({ factor, csrf, proof, onChanged, onSessionExpired }: Omit<Facto
               onChange={setPassword}
             />
           )}
-          <Button variant="primary" type="submit">
+          <Button variant="primary" type="submit" disabled={proof === "totp" && code.length < 6}>
             {t({ id: "account.factor.continue", message: "Continue" })}
           </Button>
           <Button variant="secondary" onClick={() => setAsking(null)}>

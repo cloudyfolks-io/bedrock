@@ -84,6 +84,9 @@ describe("FactorsSection", () => {
     show("en", { ...phone, pending: true }, "totp");
     click("en", "account.factor.remove");
     expect(screen.getByText(expectedMessage("en", "account.factor.code"))).not.toBeNull();
+    const submit = () => screen.getByText(expectedMessage("en", "account.factor.continue")).closest("button")!;
+    expect(submit().disabled).toBe(true);
+    fireEvent.click(submit());
     expect(api.removeFactor).not.toHaveBeenCalled();
   });
 });
