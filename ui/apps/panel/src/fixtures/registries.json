@@ -16,7 +16,6 @@
         "namespace": "acme-web"
       },
       "spec": {
-        "name": "acme-images",
         "quotaGB": 10,
         "retention": {
           "keepLastN": 10,
@@ -25,8 +24,7 @@
       },
       "status": {
         "host": "registry.lab.example.test",
-        "projectName": "acme-images",
-        "projectID": 7,
+        "path": "br-b8e5b42ee393073aff29fda188144267b7c84e60",
         "usedBytes": 2147483648,
         "hardBytes": 10737418240,
         "repositoryCount": 3,
@@ -59,8 +57,8 @@
           {
             "type": "Ready",
             "status": "False",
-            "reason": "NameTaken",
-            "message": "the Harbor project taken belongs to someone else",
+            "reason": "RegistryNotAvailable",
+            "message": "the addon registry is off or the Setting registry.host is empty",
             "lastTransitionTime": "2026-10-02T10:00:00Z"
           }
         ]

@@ -134,16 +134,14 @@ describe("database image column", () => {
 });
 
 describe("registry quota column", () => {
-  it("distinguishes unlimited, inherited, and finite quotas", () => {
+  it("shows a registry without a quota as unlimited", () => {
     const column = columnsByPlural.registries?.find((def) => def.id === "quota");
     const registry = { kind: "Registry", metadata: { name: "test" } };
     renderPanel(createElement("div", undefined,
-      createElement("span", undefined, column?.render({ ...registry, spec: { quotaGB: 0 } }, context)),
       createElement("span", undefined, column?.render(registry, context)),
       createElement("span", undefined, column?.render({ ...registry, spec: { quotaGB: 10 } }, context)),
     ));
     expect(screen.getByText("Unlimited")).toBeTruthy();
-    expect(screen.getByText("Platform default")).toBeTruthy();
     expect(screen.getByText("10 GiB")).toBeTruthy();
   });
 });
