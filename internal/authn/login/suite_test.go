@@ -23,6 +23,7 @@ import (
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/factor/factortest"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
@@ -45,6 +46,8 @@ type harness struct {
 	reader    *hookClient
 	handler   *hookClient
 	ldapDials *atomic.Int64
+	addon     *factortest.Addon
+	offset    *atomic.Int64
 }
 
 var errNoDirectory = errors.New("no directory in tests")
@@ -176,6 +179,8 @@ func newHarnessWithSAxess(t *testing.T, limiter, lookups *methods.RateLimiter, s
 	c := startTestEnv(t)
 	dials := &atomic.Int64{}
 	settings := func(context.Context) (policy.Settings, error) { return testSettings(), nil }
+	addon := factortest.Start(t)
+	offset := &atomic.Int64{}
 	reader := &hookClient{Client: c}
 	handlerClient := &hookClient{Client: c}
 	st := store.New(store.Config{
@@ -199,10 +204,15 @@ func newHarnessWithSAxess(t *testing.T, limiter, lookups *methods.RateLimiter, s
 		Methods:  registry,
 		Settings: settings,
 		Random:   rand.Reader,
-		Clock:    time.Now,
+		Clock:    func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
 		Limiter:  limiter,
 		Lookups:  lookups,
 		SAxess:   saxess,
+
+		FactorStarts:  methods.NewRateLimiter(10, 10*time.Minute),
+		FactorCertDir: addon.CertDir,
+		FactorDial:    addon.Dial,
+
 		Callback: func(_ context.Context, id string) string { return "/oauth/v2/authorize/callback?id=" + id },
 		LDAPDial: func(context.Context, iamv1.IdentityProvider, []byte) (methods.LDAPConn, error) {
 			dials.Add(1)
@@ -220,7 +230,7 @@ func newHarnessWithSAxess(t *testing.T, limiter, lookups *methods.RateLimiter, s
 			GrantTypes:   []string{iamv1.GrantAuthorizationCode, iamv1.GrantRefreshToken, iamv1.GrantDeviceCode},
 		},
 	})
-	return harness{client: c, store: st, server: server, deps: deps, upstream: upstream, reader: reader, handler: handlerClient, ldapDials: dials}
+	return harness{client: c, store: st, server: server, deps: deps, upstream: upstream, reader: reader, handler: handlerClient, ldapDials: dials, addon: addon, offset: offset}
 }
 
 func create(t *testing.T, c client.Client, objects ...client.Object) {

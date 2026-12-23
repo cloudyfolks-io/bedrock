@@ -49,7 +49,21 @@ type Client struct {
 	address  string
 	certDir  string
 	timeout  time.Duration
-	dial     func(ctx context.Context, network, address string) (net.Conn, error)
+	dial     Dialer
+}
+
+// Dialer connects to the Service of an add-on.
+type Dialer func(ctx context.Context, network, address string) (net.Conn, error)
+
+// DialingWith returns a client that connects with dial, such as to a fake
+// add-on. Nil keeps the client as it is.
+func (c *Client) DialingWith(dial Dialer) *Client {
+	if dial == nil {
+		return c
+	}
+	next := *c
+	next.dial = dial
+	return &next
 }
 
 // New returns the client of a provider with the tls.crt, tls.key and ca.crt of
