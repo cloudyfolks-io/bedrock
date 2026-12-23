@@ -32,9 +32,24 @@ owned_objects_gone() {
   list_empty get "$joined" -A -l "bedrock.cloudyfolks.io/project=$PROJECT"
 }
 
+project_is_suspended() {
+  test "$(kubectl get namespace "$NS" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/suspended}')" = true
+}
+
+# The deletion below then also shows that the controllers, the garbage
+# collector and the end of the namespace pass the policy of a suspended project.
+suspend_project() {
+  bucket_manifest suspended | as_user alice -n "$NS" create --dry-run=server -f -
+  kubectl patch project.iam.cloudyfolks.io "$PROJECT" --type merge -p '{"spec":{"suspended":true}}'
+  retry_until 60 project_is_suspended
+  bucket_manifest suspended | expect_refused "the project is suspended" as_user alice -n "$NS" create --dry-run=server -f -
+  as_user alice -n "$NS" get buckets.storage.cloudyfolks.io
+}
+
 cascade_project() {
   kubectl delete project data
   wait_gone 300 namespace acme-data
+  suspend_project
   kubectl delete project "$PROJECT"
   wait_gone 600 namespace "$NS"
   retry_until 300 owned_objects_gone || {
