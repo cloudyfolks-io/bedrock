@@ -548,6 +548,7 @@ rules:
   - credentials/status
   - devicerequests
   - devicerequests/status
+  - factorproviders
   - groups
   - groups/status
   - identityproviders
