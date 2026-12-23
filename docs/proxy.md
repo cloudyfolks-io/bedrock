@@ -186,7 +186,8 @@ The answer lists one result for each check in the same order.
 
 `GET /proxy/v1/projects` returns the projects that the user can see.
 A user sees a project when the user can list projects in the cluster.
-A user also sees a project when the user can list virtual machines in the namespace of the project.
+A user also sees a project when the user can list resource quotas in the namespace of the project.
+Every member of a project has this right, also a member with a [custom role](tenancy.md#custom-roles).
 The proxy reads the projects in pages of 500 and checks every project.
 It keeps each access answer for 30 seconds.
 

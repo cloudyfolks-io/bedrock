@@ -15,7 +15,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
@@ -183,8 +182,9 @@ func listProjectsAttributes() authorizationv1.ResourceAttributes {
 	return authorizationv1.ResourceAttributes{Verb: "list", Group: iamv1.GroupVersion.Group, Resource: "projects"}
 }
 
+// projectProbe asks for the right that every member has, also one with a custom role.
 func projectProbe(namespace string) authorizationv1.ResourceAttributes {
-	return authorizationv1.ResourceAttributes{Verb: "list", Group: computev1.GroupVersion.Group, Resource: "virtualmachines", Namespace: namespace}
+	return authorizationv1.ResourceAttributes{Verb: "list", Resource: "resourcequotas", Namespace: namespace}
 }
 
 func validChecks(checks []accessCheck) bool {
