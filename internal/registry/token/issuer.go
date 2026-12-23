@@ -68,7 +68,9 @@ func Only(owned, permission string) Authorizer {
 	}
 }
 
-func namespaceOf(repository string) string {
+// NamespaceOf is the repository namespace that a repository belongs to, empty
+// when no Registry can own it.
+func NamespaceOf(repository string) string {
 	parts := strings.SplitN(repository, "/", 3)
 	switch {
 	case parts[0] == SeedNamespace:
@@ -214,7 +216,7 @@ func (i *Issuer) Issue(subject, service string, scopes []string, authorize Autho
 			if kind != "repository" || !localName.MatchString(name) {
 				continue
 			}
-			namespace := namespaceOf(name)
+			namespace := NamespaceOf(name)
 			permission, known := permissions[namespace]
 			if !known {
 				if len(permissions) == maxNamespaces {

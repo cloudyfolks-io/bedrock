@@ -127,6 +127,7 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 	mux.Handle("/", registry.NewGate(registry.GateConfig{
 		Upstream: target, JWKSFile: *jwksFile, Realm: *realm,
 		Tokens: &tokenserver.Handler{Auth: directory, Services: keys},
+		Owner:  directory.Owner, Written: registry.MarkWritten(objects.GetClient()),
 	}))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {

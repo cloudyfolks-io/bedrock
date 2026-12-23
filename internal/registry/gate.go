@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
@@ -20,7 +22,12 @@ import (
 )
 
 // A login is small. An upload has no deadline.
-const tokenDeadline = 30 * time.Second
+const (
+	tokenDeadline = 30 * time.Second
+	// How often a running write is checked against the Registry of its path.
+	ownerRecheck = 5 * time.Second
+	markDeadline = 2 * time.Second
+)
 
 type GateConfig struct {
 	// Upstream is the hosted registry.
@@ -31,7 +38,16 @@ type GateConfig struct {
 	JWKSFile string
 	// Realm is the public address of the token endpoint.
 	Realm string
+	// Owner is the UID of the Registry that owns a repository namespace, empty
+	// when none does.
+	Owner func(ctx context.Context, namespace string) (types.UID, error)
+	// Written records that a Registry holds something else now.
+	Written func(ctx context.Context, registry types.UID) error
+	// Recheck is how often a running write is checked; zero means five seconds.
+	Recheck time.Duration
 }
+
+type ownerKey struct{}
 
 // gate stands in front of every write to the hosted registry, so that one
 // Bedrock process sees it. Reads go to the registry without it.
@@ -51,6 +67,22 @@ func NewGate(config GateConfig) http.Handler {
 			r.Out.Host = r.In.Host
 			r.Out.Header["X-Forwarded-For"] = r.In.Header["X-Forwarded-For"]
 			r.SetXForwarded()
+		},
+		ModifyResponse: func(response *http.Response) error {
+			ctx := response.Request.Context()
+			owner, owned := ctx.Value(ownerKey{}).(types.UID)
+			// A stored blob or manifest gives 201, a deleted manifest 202.
+			stored := response.StatusCode == http.StatusCreated ||
+				(response.StatusCode == http.StatusAccepted && response.Request.Method == http.MethodDelete)
+			if owned && stored {
+				mark, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDeadline)
+				defer cancel()
+				// The write is done. A lost mark only makes the status late.
+				if err := config.Written(mark, owner); err != nil {
+					logf.FromContext(ctx).WithName("registry-gate").Error(err, "mark a write")
+				}
+			}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			logf.FromContext(r.Context()).WithName("registry-gate").Error(err, "forward a write", "method", r.Method, "path", r.URL.Path)
@@ -148,6 +180,43 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuse(w, http.StatusUnauthorized, "UNAUTHORIZED", "authentication required")
 			return
 		}
+		namespace := token.NamespaceOf(target.repository)
+		if namespace != "" && namespace != SeedNamespace {
+			// A token names a path, and it outlives the Registry that had it.
+			owner, err := g.config.Owner(r.Context(), namespace)
+			if err != nil {
+				logf.FromContext(r.Context()).WithName("registry-gate").Error(err, "read the Registry of a write")
+				refuse(w, http.StatusServiceUnavailable, "UNAVAILABLE", "the registry cannot check the write now")
+				return
+			}
+			if owner == "" {
+				refuse(w, http.StatusForbidden, "DENIED", "no Registry owns this path")
+				return
+			}
+			ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ownerKey{}, owner))
+			defer cancel()
+			go g.cutWhenGone(ctx, cancel, namespace, owner)
+			r = r.WithContext(ctx)
+		}
 	}
 	g.proxy.ServeHTTP(w, r)
+}
+
+// cutWhenGone ends a write whose Registry is deleted while it runs. An upload
+// has no deadline, and what it writes after the images of the Registry are
+// removed would be there for the next one of this name.
+func (g *gate) cutWhenGone(ctx context.Context, cut context.CancelFunc, namespace string, owner types.UID) {
+	ticker := time.NewTicker(cmp.Or(g.config.Recheck, ownerRecheck))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if now, err := g.config.Owner(ctx, namespace); err == nil && now != owner {
+				cut()
+				return
+			}
+		}
+	}
 }

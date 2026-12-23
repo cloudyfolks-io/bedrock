@@ -23,6 +23,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -206,6 +207,16 @@ func (d *Directory) suspended(ctx context.Context, namespace string) (bool, erro
 		return false, client.IgnoreNotFound(err)
 	}
 	return stored.Labels[commonv1.LabelSuspended] == "true", nil
+}
+
+// Owner is the UID of the Registry that owns a repository namespace, empty
+// when none does.
+func (d *Directory) Owner(ctx context.Context, repositoryNamespace string) (types.UID, error) {
+	registry, err := d.registryOf(ctx, repositoryNamespace)
+	if err != nil || registry == nil {
+		return "", err
+	}
+	return registry.UID, nil
 }
 
 // registryOf finds the Registry that owns a repository namespace.

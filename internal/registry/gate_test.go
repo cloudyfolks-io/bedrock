@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"crypto/ed25519"
 	"io"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 )
@@ -53,7 +56,9 @@ func TestGateForwardsOnlyWritesThatItUnderstands(t *testing.T) {
 	}
 	gate := NewGate(GateConfig{
 		Upstream: target, JWKSFile: writeFileIn(t, t.TempDir(), JWKSFile, string(jwks)), Realm: "https://registry.example.com/token",
-		Tokens: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }),
+		Tokens:  http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }),
+		Owner:   func(context.Context, string) (types.UID, error) { return "reg-a", nil },
+		Written: func(context.Context, types.UID) error { return nil },
 	})
 	server := httptest.NewServer(gate)
 	t.Cleanup(server.Close)
