@@ -112,7 +112,7 @@ func TestVolumeKindsValidation(t *testing.T) {
 
 	volume := &storagev1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "default"},
-		Spec:       storagev1.VolumeSpec{SizeGi: 20, StorageClass: "ceph-block", Source: &storagev1.VolumeDataSource{Image: &commonv1.ImageRef{Name: "ubuntu-24.04"}}},
+		Spec:       storagev1.VolumeSpec{SizeGi: 20, Type: "fast", Source: &storagev1.VolumeDataSource{Image: &commonv1.ImageRef{Name: "ubuntu-24.04"}}},
 	}
 	createValid(t, c, volume)
 	if volume.Spec.Bus != computev1.DiskBusVirtio {
@@ -137,8 +137,8 @@ func TestVolumeKindsValidation(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(volume), &fresh); err != nil {
 		t.Fatal(err)
 	}
-	fresh.Spec.StorageClass = "ceph-fs"
-	updateInvalid(t, c, &fresh, "storageClass is immutable")
+	fresh.Spec.Type = "slow"
+	updateInvalid(t, c, &fresh, "type cannot be added, changed or removed")
 
 	twoSources := &storagev1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Name: "two-sources", Namespace: "default"},
