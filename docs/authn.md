@@ -423,8 +423,8 @@ signature and expiry. It never reads the `User` object to check
 
 kube-apiserver checks a token only when a request starts. A watch, a
 `kubectl exec`, a port forward or a log stream that is already open
-goes on until it ends. The [proxy](proxy.md) closes the streams of a
-panel session.
+goes on until it ends. The [proxy](proxy.md#open-connections) does close
+such connections that go through it.
 
 A password change on the account page revokes all of the user's API
 tokens, their other sessions and those sessions' refresh tokens. The browser

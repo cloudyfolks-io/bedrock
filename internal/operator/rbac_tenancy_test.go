@@ -37,6 +37,10 @@ func TestTenancyRulesAreInTheOperatorRole(t *testing.T) {
 		{"", "namespaces", "watch"},
 		{"networking.k8s.io", "networkpolicies", "patch"},
 		{"rbac.authorization.k8s.io", "clusterroles", "create"},
+		{"rbac.authorization.k8s.io", "clusterroles", "delete"},
+		{"iam.cloudyfolks.io", "roles", "watch"},
+		{"iam.cloudyfolks.io", "roles", "delete"},
+		{"iam.cloudyfolks.io", "roles/status", "patch"},
 		{"rbac.authorization.k8s.io", "clusterrolebindings", "create"},
 		{"rbac.authorization.k8s.io", "rolebindings", "delete"},
 		{"aaq.kubevirt.io", "applicationawareresourcequotas", "create"},
@@ -111,7 +115,13 @@ func TestOperatorRoleDrivesTenancy(t *testing.T) {
 			Members:   []iamv1.ProjectMember{{Ref: iamv1.SubjectRef{Kind: iamv1.SubjectKindUser, Name: "bob"}, Role: iamv1.MemberRoleEditor}},
 		},
 	}
-	for _, obj := range []client.Object{tenant, project} {
+	// The editor role is the ceiling of a custom role.
+	editor := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: iamv1.RoleProjectEditor},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}},
+	}
+	custom := &iamv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "reader"}, Spec: iamv1.RoleSpec{Rules: editor.Rules}}
+	for _, obj := range []client.Object{editor, tenant, project, custom} {
 		if err := admin.Create(ctx, obj); err != nil {
 			t.Fatal(err)
 		}
@@ -126,7 +136,9 @@ func TestOperatorRoleDrivesTenancy(t *testing.T) {
 			exists(&rbacv1.RoleBinding{}, client.ObjectKey{Namespace: "acme-shop", Name: iamv1.RoleProjectOwner}) &&
 			exists(&rbacv1.RoleBinding{}, client.ObjectKey{Namespace: "acme-shop", Name: iamv1.RoleProjectEditor}) &&
 			exists(&rbacv1.ClusterRole{}, client.ObjectKey{Name: iamv1.TenantOwnerClusterRole("acme")}) &&
-			exists(&rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: iamv1.TenantOwnerClusterRole("acme")})
+			exists(&rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: iamv1.TenantOwnerClusterRole("acme")}) &&
+			exists(&rbacv1.ClusterRole{}, client.ObjectKey{Name: iamv1.CustomClusterRole("reader")}) &&
+			exists(&rbacv1.RoleBinding{}, client.ObjectKey{Namespace: "acme-shop", Name: iamv1.CustomClusterRole("reader")})
 		if !ready || admin.Get(ctx, client.ObjectKeyFromObject(tenant), tenant) != nil || admin.Get(ctx, client.ObjectKeyFromObject(project), project) != nil {
 			return false, nil
 		}

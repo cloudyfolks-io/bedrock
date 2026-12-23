@@ -1741,8 +1741,8 @@ msgstr "Objects"
 msgid "detail.field.port"
 msgstr "Port"
 
-msgid "detail.field.projectName"
-msgstr "Project name"
+msgid "detail.field.path"
+msgstr "Path"
 
 msgid "detail.field.proxyAddress"
 msgstr "Proxy address"
@@ -2151,9 +2151,6 @@ msgstr "Loading project volumes…"
 
 msgid "metrics.stale"
 msgstr "Could not refresh metrics. Showing previous samples."
-
-msgid "registry.quota.default"
-msgstr "Platform default"
 
 msgid "registry.quota.gib"
 msgstr "{size} GiB"

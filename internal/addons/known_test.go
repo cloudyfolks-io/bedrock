@@ -7,7 +7,7 @@ import (
 
 func TestKnownAddonsAreKataLokiClustersCNPGRegistryPerconaAndDescheduler(t *testing.T) {
 	known := Known()
-	if len(known) != 8 || known[0].Name != "kata" || known[1].Name != "loki" || known[2].Name != "clusters" || known[3].Name != "cnpg" || known[4].Name != "registry" || known[5].Name != "percona-ps" || known[6].Name != "descheduler" || known[7].Name != "registry-native" {
+	if len(known) != 7 || known[0].Name != "kata" || known[1].Name != "loki" || known[2].Name != "clusters" || known[3].Name != "cnpg" || known[4].Name != "registry" || known[5].Name != "percona-ps" || known[6].Name != "descheduler" {
 		t.Fatalf("known %+v", known)
 	}
 	if known[0].EnabledSetting != "kata.enabled" || len(known[0].Values) != 0 || known[0].Preflight == nil || known[0].Vars != nil {
@@ -36,9 +36,9 @@ func TestKnownAddonsAreKataLokiClustersCNPGRegistryPerconaAndDescheduler(t *test
 	if descheduler.EnabledSetting != "descheduler.enabled" || len(descheduler.Values) != 0 || descheduler.Vars != nil || descheduler.Preflight != nil {
 		t.Errorf("descheduler %+v", descheduler)
 	}
-	native := known[7]
-	if native.EnabledSetting != "registry-native.enabled" || len(native.Values) != 0 || native.Check == nil || native.Vars == nil || native.Adjust == nil || native.Preflight != nil {
-		t.Errorf("registry-native %+v", native)
+	registry := known[4]
+	if registry.EnabledSetting != "registry.enabled" || len(registry.Values) != 0 || registry.Check == nil || registry.Vars == nil || registry.Adjust == nil || registry.Preflight != nil {
+		t.Errorf("registry %+v", registry)
 	}
 	if _, ok := Lookup("descheduler"); !ok {
 		t.Error("Lookup(descheduler)")

@@ -44,3 +44,43 @@ metadata:
 spec:
   policyName: bedrock-tenant-ownership
   validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-role-ownership
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicy
+    bedrock.cloudyfolks.io/name: bedrock-role-ownership
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [iam.cloudyfolks.io]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [roles]
+  matchConditions:
+    - name: bedrock-identity
+      expression: "request.userInfo.username.startsWith('bedrock:')"
+  variables:
+    - name: global
+      expression: "authorizer.group('rbac.authorization.k8s.io').resource('clusterroles').check('escalate').allowed()"
+  validations:
+    - expression: "request.operation == 'DELETE' || (has(object.spec.tenantRef) ? authorizer.group('iam.cloudyfolks.io').resource('tenants').name(object.spec.tenantRef).check('manage').allowed() : variables.global)"
+      message: "the user may not write this role"
+      reason: Forbidden
+    - expression: "request.operation == 'CREATE' || (has(oldObject.spec.tenantRef) ? authorizer.group('iam.cloudyfolks.io').resource('tenants').name(oldObject.spec.tenantRef).check('manage').allowed() : variables.global)"
+      message: "the user may not change or delete this role"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-role-ownership
+  labels:
+    bedrock.cloudyfolks.io/kind: ValidatingAdmissionPolicyBinding
+    bedrock.cloudyfolks.io/name: bedrock-role-ownership
+spec:
+  policyName: bedrock-role-ownership
+  validationActions: [Deny]

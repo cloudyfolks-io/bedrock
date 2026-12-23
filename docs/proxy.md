@@ -84,7 +84,7 @@ The proxy checks the authn `Session` and the `User` of each record every 15 seco
 A deleted session or a disabled user ends the proxy session at once.
 An open console, terminal or log stream of the panel closes when its session ends.
 The proxy checks that every 30 seconds.
-A stream of a script on `api.<host>` stays open until it ends.
+[Open connections](#open-connections) end with the right of the user too.
 The proxy keeps the access token in the record.
 It runs the refresh grant only when less than 60 seconds remain.
 One replica holds a claim on the record while it refreshes.
@@ -113,6 +113,25 @@ Other components have kinds with the same names as Bedrock, for example
 the name. The proxy puts the groups of Bedrock first in that list, so
 `subnets` means the Subnets of Bedrock. The names of the built-in kinds of
 Kubernetes do not change.
+
+Bedrock and Kubernetes RBAC both have a kind `Role`. In `kubectl`, the name
+`roles` means the Roles of RBAC, through the proxy and at the API server. A
+member of a project has no right to list them. The custom roles of the projects are
+`prole`, or `roles.iam.cloudyfolks.io`. Only a cluster administrator lists
+them:
+
+```sh
+kubectl get prole
+```
+
+A tenant owner reads one custom role by its name:
+
+```sh
+kubectl get prole <name>
+```
+
+A manifest with `apiVersion: iam.cloudyfolks.io/v1alpha1` needs no group in
+the command.
 
 A kubeconfig that goes to the API server directly, such as `admin.conf` or
 `k0s kubectl`, gets the list as it is, sorted by name. Write the group
@@ -159,11 +178,48 @@ These pairs are different:
 - `restart` with `POST` on `containers` uses `update`.
 
 The roles of the projects must grant these verbs.
-The proxy checks an open `portforward` again every 30 seconds and ends it when the right is gone (`docs/compute.md`).
+An open subresource ends with the right of the user (see [Open connections](#open-connections)).
 The handler gets the client of the proxy service account.
 The handler does no access check of its own.
 A handler that needs more rights ships a ClusterRole with the label `bedrock.cloudyfolks.io/aggregate-to-proxy: "true"`.
 The proxy role collects every ClusterRole with this label.
+
+## Open connections
+
+The API server checks a caller only when a request starts.
+So the proxy checks an open connection again, every 30 seconds.
+This holds for the panel and for scripts.
+
+The proxy checks these connections:
+
+- Each subresource of a Bedrock kind, such as the consoles and port forwards of a VM, `exec` and `logs` of a container and `logs` of a build.
+- `exec`, `attach`, `port-forward`, `log` and `proxy` requests that go to the API server.
+- Each other request to the API server that upgrades the connection, such as a console of KubeVirt.
+
+A connection ends when the user loses the right, is disabled or is cut off by its identity provider, or when the API token is revoked.
+The proxy sends a `SubjectAccessReview` for the user and the current groups.
+It does not use the token, because a sign-in token expires while the right stays.
+For an API token, it also reads the `APIToken`, so a revoked or expired token ends the connection.
+An outage of authn ends no connection.
+For a request with `Impersonate-User`, it checks that the caller may still impersonate and that the other user still has the right.
+A review that fails ends nothing.
+Connections that ask the same question share the answer for 15 seconds.
+So a connection ends within 45 seconds.
+These checks have their own client, with a limit of 200 requests for each second and resource.
+
+A WebSocket closes with the code `4403` and the reason `access ended`.
+Other connections end without a reason: the protocol has no place for one.
+The log of the proxy names the user and the path.
+
+The proxy does not review a watch, because thousands of watches can be open.
+Instead it sets `timeoutSeconds` of each watch to 300 at most.
+The watch then ends in the normal way, and the API server authorizes the next one.
+A client that lost the right gets `401` or `403` there.
+So `kubectl get -w` through the proxy ends after 5 minutes.
+
+A connection to the API server on port 6443 does not pass the proxy.
+The API server does not check it again.
+The kubeconfig of the platform uses that port, so this holds for `kubectl exec`, `kubectl logs -f` and `kubectl get -w` with it.
 
 ## Access checks and visible projects
 
@@ -174,7 +230,8 @@ The answer lists one result for each check in the same order.
 
 `GET /proxy/v1/projects` returns the projects that the user can see.
 A user sees a project when the user can list projects in the cluster.
-A user also sees a project when the user can list virtual machines in the namespace of the project.
+A user also sees a project when the user can list resource quotas in the namespace of the project.
+Every member of a project has this right, also a member with a [custom role](tenancy.md#custom-roles).
 The proxy reads the projects in pages of 500 and checks every project.
 It keeps each access answer for 30 seconds.
 
@@ -213,7 +270,7 @@ It never shares a watch between users.
 When the API server ends a watch, the proxy opens it again from the last version.
 It asks for watches of 5 minutes, so a change of groups or roles reaches an open stream.
 
-The server closes the socket with these codes:
+The server closes the socket of the stream with these codes:
 
 | Code | Meaning |
 |---|---|

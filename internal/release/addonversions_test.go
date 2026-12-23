@@ -210,17 +210,6 @@ func TestLoadBuildConfigRefusesABadAddonCatalog(t *testing.T) {
 	}
 }
 
-func TestOptionalAddonsHaveNoVersions(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "optional.yaml")
-	content := "components:\n  - name: demo\n    addon: true\n    versions:\n      - version: \"1.0\"\n        parts:\n          - {name: demo, dirs: [a], crdsToGroup: crds}\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := WithOptional(BuildConfig{}, path); err == nil {
-		t.Fatal("an optional file added a versioned add-on")
-	}
-}
-
 func TestLoadSpecIgnoresFieldsOfANewerRelease(t *testing.T) {
 	tree := addonTree()
 	tree["release.yaml"].Data = []byte("version: v0.0.2\nsomethingNew: true\n")

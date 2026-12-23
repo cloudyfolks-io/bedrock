@@ -157,6 +157,10 @@ func TestProxyActions(t *testing.T) {
 			t.Fatalf("snapshot list %s lacks %s", printable(body), e.snapshotsOfVM()[0])
 		}
 	})
+
+	t.Run("a custom role starts the VM and cannot delete it", func(t *testing.T) {
+		requireCustomRole(t, e, who.stranger)
+	})
 }
 
 func serialPathFallback(e env) string {

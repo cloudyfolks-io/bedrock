@@ -189,8 +189,8 @@ func (r *BucketReconciler) bucketsOfSetting(ctx context.Context, _ client.Object
 }
 
 func bedrockHosts(values map[string]string) []string {
-	hosts := splitList(values["registry.aliases"])
-	for _, key := range []string{"registry.host", "registry.admin-host", "platform.host"} {
+	var hosts []string
+	for _, key := range []string{"registry.host", "registry.cache-host", "platform.host"} {
 		if values[key] != "" {
 			hosts = append(hosts, values[key])
 		}

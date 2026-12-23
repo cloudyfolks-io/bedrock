@@ -7,11 +7,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # kubectl takes the first API group by name for a kind that several groups
 # have. For these kinds that is the group of another component: Fabric,
-# k0smotron, k0s, KubeVirt or the CSI snapshotter.
+# k0smotron, k0s, KubeVirt or the CSI snapshotter. A role is one of Kubernetes
+# RBAC, not a custom role of a project.
 SHADOWED = {
     "cluster": "platform",
     "clusterconfig": "platform",
     "loadbalancer": "network",
+    "role": "iam",
     "subnet": "network",
     "virtualmachinerestore": "storage",
     "volumesnapshot": "storage",
@@ -37,6 +39,7 @@ class KubectlNamesTest(unittest.TestCase):
             "kubectl get cluster cluster -o yaml",
             'kubectl -n "$NS" delete subnet peer --ignore-not-found',
             "kubectl get networks,subnets -A",
+            "kubectl get roles",
             "wait_condition 300 cluster cluster UploadReady True",
             'wait_jsonpath 60 "" -n "$NS" get loadbalancer clb',
             "kubectl wait --for=condition=Available cluster/cluster",
@@ -48,6 +51,8 @@ class KubectlNamesTest(unittest.TestCase):
             "kubectl get kubernetescluster kc",
             "wait_condition 300 addon clusters Ready True",
             "kubectl get subnets.fabric.cloudyfolks.io",
+            "kubectl get rolebinding bedrock-project-owner",
+            "kubectl get roles.rbac.authorization.k8s.io",
         ):
             self.assertIsNone(shadowed(line), line)
 

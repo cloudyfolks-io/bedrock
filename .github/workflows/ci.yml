@@ -341,7 +341,7 @@ jobs:
       - run: CGO_ENABLED=0 go build -o dist/e2e-kubectl-bedrock ./cmd/kubectl-bedrock
       - run: make crane && CRANE=$(go env GOPATH)/bin/crane hack/e2e-tenant-images.sh
       - run: sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_OVN_TLS=true E2E_OSD_DEVICE=loop E2E_PROVIDER_NETWORK=public E2E_HOSTED_TENANT=1 E2E_HOSTED_CPU=1 hack/e2e-init.sh
-      - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-tenant-amd64.test hack/e2e-tenant.sh
+      - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 CRANE="$(go env GOPATH)/bin/crane" E2E_TEST=dist/e2e-tenant-amd64.test hack/e2e-tenant.sh
         env:
           E2E_HOSTED_TENANT: "1"
   registry-integration:
@@ -356,6 +356,6 @@ jobs:
         with:
           cache: test
       # The test starts the registry image that the addon ships, on this S3 store.
-      - run: go test -tags registryintegration -run Integration -count=1 -v ./internal/registry/native
+      - run: go test -tags registryintegration -run Integration -count=1 -v ./internal/registry
         env:
           REGTEST_S3_IMAGE: docker.io/chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d

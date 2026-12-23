@@ -1,28 +1,66 @@
 # Registry
 
-This guide applies to legacy releases. The core release does not ship Harbor.
-
 ## What you get
 
-Bedrock can run one shared Harbor for the whole cluster.
-Harbor is an image registry. It speaks the OCI registry protocol and has its own API.
-The `registry` addon installs it. The addon is off by default.
-See `docs/addons.md` for the addon, its Settings and its conditions.
+The addon `registry` runs an OCI image registry.
+It is off by default. Every release ships it, with its images in the offline bundle.
+It has no versions.
 
-A project uses two kinds:
+The registry is CNCF Distribution 3.1.5.
+The image blobs are in one bucket of the Bedrock object store.
+Bedrock issues the tokens that the registry accepts. No anonymous request passes.
 
-- `Registry` is one Harbor project. It has a name, a storage quota, a retention policy and a webhook.
-- `RegistryCredential` is one Harbor robot account. Bedrock puts its login in a Secret.
+The addon serves the kinds `Registry` and `RegistryCredential`.
 
-Bedrock does not wrap the content of a registry.
-It has no kind for repositories, artifacts, tags or retention runs.
-Use the OCI protocol and the Harbor API with a robot account for them.
-
-Harbor runs in the namespace `bedrock-registry`.
+The addon runs in the namespace `bedrock-registry`.
 A project member cannot read this namespace.
-The member cannot read the Harbor admin password, the registry htpasswd, the S3 key or the robot secret of another project.
 
-## Create a registry
+| Part | What it does |
+|---|---|
+| `registry` | The hosted registry. It holds the images of projects and the seeded images. It never drops an image by itself. |
+| `registry-token` | The token service. It checks a login and signs a token for the repositories that the login may use. |
+| `registry-cache` | The pull-through cache of one upstream registry. Only with the Setting `registry.cache-upstream`. |
+
+## Turn it on
+
+```sh
+kubectl patch setting registry.host --type merge -p '{"spec":{"value":"registry.example.com"}}'
+kubectl patch addon registry --type merge -p '{"spec":{"enabled":true}}'
+```
+
+The preflight of the addon waits for these:
+
+| Reason | Meaning |
+|---|---|
+| `HostNotSet` | The Setting `registry.host` is empty. |
+| `CertManagerNotReady` | cert-manager is not ready. |
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `registry.enabled` | `false` | First state of the addon. Change the Addon object after install. |
+| `registry.host` | empty | DNS name of the registry. |
+| `registry.replicas` | `2` | Replicas of the registry, the token service and the cache. From 1 to 5. |
+| `registry.bucket` | `bedrock-registry` | Bucket of the image blobs. |
+| `registry.cache-upstream` | empty | `https` URL of the one upstream registry of the cache. Empty means no cache. |
+| `registry.cache-host` | empty | DNS name of the cache. Empty keeps the cache inside the cluster. |
+| `registry.cache-ttl` | `168h` | Time after which the cache drops a cached image. At least `1h`. |
+
+Bedrock makes the namespace, the object store user `bedrock-registry`, the bucket, the token keys and the HTTP secret of the registry.
+The condition `RuntimeReady` of the Addon shows this work:
+
+| Reason | Meaning |
+|---|---|
+| `Ready` | The keys, the bucket and its user exist. |
+| `StorePending` | The object store user or the bucket is not ready yet. |
+| `BucketNotOwned` | The bucket exists and another identity owns it. Bedrock never changes the owner. |
+| `MissingCRD` | Rook is not installed. |
+| `InvalidSettings` | A Setting of the addon has a wrong value. |
+| `RotationPending` | A key rotation waits for the registries to load the new keys. |
+
+The registry reaches the object store at its address inside the cluster, over plain HTTP.
+The S3 key is in a Secret of the namespace `bedrock-registry` and reaches the registry as environment variables.
+
+## Create a registry and a login
 
 ```yaml
 apiVersion: registry.cloudyfolks.io/v1alpha1
@@ -30,122 +68,8 @@ kind: Registry
 metadata:
   name: images
   namespace: acme-prod
-spec:
-  name: acme-images
-  quotaGB: 10
-  retention:
-    keepLastN: 10
-    retainDays: 30
-    tagPattern: "v*"
-    retainUntagged: false
-    schedule: daily
-  webhook:
-    url: https://hooks.example.com/registry
-    authHeaderSecretRef:
-      name: registry-hook
-      key: token
-```
-
-| Field | Meaning |
-|---|---|
-| `name` | The name of the Harbor project. Optional. The default is `metadata.name`. It has 3 to 30 letters (lowercase), digits and dashes. It starts and ends with a letter or a digit. You cannot change it. |
-| `quotaGB` | The storage quota in GB, from `1` to the Setting `registry.max-quota-gb`, which is `100`. A larger value gives the reason `QuotaInvalid`. The default is the Setting `registry.default-quota-gb`, which is `5`. `0` in that Setting means no limit. |
-| `retention.keepLastN` | Keep the newest N tags. From 1 to 1000. |
-| `retention.retainDays` | Keep the tags that were pushed in the last N days. From 1 to 3650. |
-| `retention.tagPattern` | The tags that the rules apply to. The default is every tag. |
-| `retention.retainUntagged` | Apply the rules to untagged artifacts. |
-| `retention.schedule` | `off`, `hourly` or `daily`. |
-| `webhook.url` | An `https` URL. Harbor sends the events `PUSH_ARTIFACT` and `DELETE_ARTIFACT` to this URL. The policy is named `platform-events`. |
-| `webhook.authHeaderSecretRef` | A Secret and a key in the same namespace. The value is the `Authorization` header of the call. |
-| `forceDestroy` | Delete the images with the object. The default is `false`. |
-
-The retention policy keeps the tags that one of the rules selects.
-If the spec has no `keepLastN` and no `retainDays`, Bedrock clears the policy of the project.
-This holds only for a policy that Bedrock applied before.
-`status.retentionApplied` shows that Bedrock holds a policy.
-If the spec has no `retention` at all and Bedrock never applied a policy, Bedrock leaves the Harbor policy of the project alone.
-So an adopted project keeps its retention policy.
-A `retention` in the spec always wins over the policy in Harbor.
-If you remove `webhook`, Bedrock deletes the policy `platform-events`.
-
-The webhook cannot target a service in the cluster.
-The cluster DNS search domains complete a short name inside Harbor, so Bedrock refuses these hosts:
-
-- A host with no dot, such as `harbor-core`.
-- A host with two labels whose second label is a Namespace in the cluster, such as `kubernetes.default`.
-- A host whose last label is `localhost`, `local`, `internal`, `svc` or `pod`.
-- A host whose last label does not start with a letter, such as `127.1` or `0x7f000001`. A resolver reads such a host as an IPv4 address.
-- A host with an empty label, such as `hooks.example.com..`.
-- A private, shared (`100.64.0.0/10`), loopback, link-local or unspecified address. This includes such an IPv4 address inside an IPv6 address of the form `::a.b.c.d`, `::ffff:a.b.c.d` or `64:ff9b::a.b.c.d`.
-
-Such a URL gives the reason `WebhookURLInvalid`.
-If Bedrock made the project, it deletes the policy `platform-events` and changes nothing else in Harbor.
-Bedrock checks the URL before `quotaGB`.
-Harbor sends the call from the jobservice pods in `bedrock-registry`.
-A NetworkPolicy named `harbor-jobservice-egress` limits their egress.
-They can reach DNS, the Harbor pods in the namespace and addresses outside the blocked ranges.
-The Setting `registry.webhook-blocked-cidrs` lists the blocked ranges.
-The default has the private ranges, the shared range `100.64.0.0/10`, the link-local range and the loopback range.
-Bedrock also blocks the pod, service and join networks of the cluster (`spec.podCIDR`, `spec.serviceCIDR` and `spec.joinCIDR` of the `Cluster`), also when they are outside these ranges.
-Bedrock also blocks the address of every node.
-Use a public URL for the webhook.
-
-`status` shows these fields:
-
-| Field | Meaning |
-|---|---|
-| `host` | The registry host. Use it in image names: `<host>/<name>/<repository>:<tag>`. |
-| `projectName` | The Harbor project that the object owns. |
-| `projectID` | The Harbor id of the project. |
-| `usedBytes`, `hardBytes` | The storage used, and the limit. `-1` means no limit. |
-| `repositoryCount` | The number of repositories. |
-
-Bedrock reads the usage from Harbor every 5 minutes.
-If the read fails, the old values stay.
-
-### Names
-
-Harbor project names are unique in the whole cluster.
-If the name is in use, the condition `Ready` shows the reason `NameTaken`.
-Bedrock never takes a project that it did not make.
-
-These names are reserved: the Setting `registry.reserved-names` (default `library`, `admin`, `registry`, `api`, `docs`, `system`, `internal`, `platform` and `builders`).
-The prefixes in `registry.reserved-prefixes` (default `mirror-`) are reserved too.
-Only the group `bedrock:bedrock-admins` can use them.
-A project owner who tries gets an admission error.
-An administrator needs the annotation `bedrock.cloudyfolks.io/reserved-name-approved: "true"` on the object.
-Without it the controller shows the reason `NameReserved`.
-
-A name that was in use is free again after the delete.
-Bedrock does not keep a deleted name for ever.
-
-### Adopt an existing project
-
-An administrator can adopt a Harbor project that exists already.
-For example, a Bedrock install can run next to an older Harbor.
-Set the annotation `bedrock.cloudyfolks.io/adopt: "true"` on the `Registry`.
-The object then takes the project with the same name.
-Only `bedrock:bedrock-admins` can set this annotation, because an unclaimed project holds the images of someone else.
-Without the annotation, an existing name gives `NameTaken`.
-
-### Delete
-
-A registry with repositories and `forceDestroy: false` stays in `Terminating`.
-The condition `Ready` shows the reason `NotEmpty` and `status.repositoryCount` shows the number.
-Set `forceDestroy: true` to continue.
-Bedrock then deletes the robots of the project, then every repository, then the project.
-It deletes 100 repositories in each round, at most 100 rounds in one pass.
-If the project still has repositories after that, the reason is `PurgeIncomplete`, and the next pass continues.
-
-When the namespace of the object is deleting, Bedrock acts as if `forceDestroy` were `true`.
-A project delete is a delete of everything in it.
-
-If the addon is off, a delete of a `Registry` or a `RegistryCredential` that owns a Harbor object waits with the reason `RegistryNotAvailable`.
-A namespace delete waits too, until the addon is on again.
-
-## Create a credential
-
-```yaml
+spec: {}
+---
 apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: RegistryCredential
 metadata:
@@ -157,152 +81,180 @@ spec:
   permission: pushPull
 ```
 
-| Permission | Access |
-|---|---|
-| `pull` | Pull images. |
-| `pushPull` | Pull and push images. |
-| `manage` | Pull and push images, list and delete repositories, artifacts and tags, and manage the retention policy of the project. |
+Each `Registry` owns one repository namespace. Its name is `br-` and 40 hex characters.
+Bedrock derives it from the UID of the Namespace and the UID of the Registry. Nobody can choose it or take it over.
+`status.host` and `status.path` show the two parts of the address:
 
-The spec cannot change after the create. To change the permission, make a new credential.
-The robot has no expiry.
-The name `platform-` as a prefix is for administrators.
-This holds for the object name and for `spec.robotName`.
-
-`spec.robotName` is optional and immutable.
-It is the name of the Harbor robot, and the part of the login after `+`.
-Without it, the robot name is the name of the object.
-Use it to keep a docker login name that exists already, for example `key_acme+ci` with `robotName: ci`.
-The name has lowercase letters, digits, dot, underscore and dash, at most 100 characters.
-A new name follows the rules above.
-A robot with that name that exists already is adopted, as the next section shows.
-
-Bedrock writes the Secret `<name>-docker` in the same namespace.
-It has the type `kubernetes.io/dockerconfigjson`.
-`status.secretName` and `status.username` show the name of the Secret and the login.
-
-| Key | Content |
-|---|---|
-| `.dockerconfigjson` | The Docker client configuration for the registry host. |
-| `host` | The registry host. |
-| `username` | The login of the robot. It has the form `<prefix><project>+<name>`. The prefix is the Setting `registry.robot-prefix`. |
-| `password` | The robot secret. |
-
-Use the Secret as an image pull Secret:
-
-```yaml
-spec:
-  imagePullSecrets:
-    - name: ci-docker
+```sh
+kubectl -n acme-prod get registry images -o jsonpath='{.status.host}/{.status.path}{"\n"}'
+# registry.example.com/br-b8e5b42ee393073aff29fda188144267b7c84e60
 ```
 
-Harbor shows a robot secret only at the create.
-So the Secret in the namespace is the only copy.
-If the Secret is missing or broken, Bedrock sets a new secret on the robot and writes the Secret again.
-To get a new login on purpose, change the annotation `bedrock.cloudyfolks.io/reset-secret` to a new value.
+A repository is `<host>/<namespace>/<any path>`.
 
-Deleting the credential deletes the robot.
+The registry does not enforce `quotaGB`, `retention`, `webhook` or `forceDestroy`.
+A Registry that sets one of them gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
+Deleting a Registry does not delete its images.
 
-The registry must be ready.
-Until then the credential shows the reason `RegistryNotFound` or `RegistryNotReady`.
-A robot with the same name that exists already gives `NameTaken`.
-An administrator can adopt it with the annotation `bedrock.cloudyfolks.io/adopt: "true"`.
-Bedrock then takes the robot over and does not change its secret.
-The password that the customer has stays valid, and the login name stays the same.
-Bedrock never stored this password, so the Secret `<name>-docker` has the type `Opaque` and only the keys `host` and `username`.
-It has no `password` key and no `.dockerconfigjson` key.
-The condition `SecretKept` is `True` with the reason `PasswordKept`.
-A Container or a Build that uses this Secret as a pull or push Secret waits with the reason `SecretTypeInvalid` until the password is set.
-To set a new password, change the annotation `bedrock.cloudyfolks.io/reset-secret` to a new value.
-Bedrock then sets a new secret on the robot, replaces the Secret with the type `kubernetes.io/dockerconfigjson` and removes the condition `SecretKept`.
-The old password stops working then.
-A robot that Bedrock creates always gets a new secret and a full Secret.
-Bedrock finds the robot only inside the Harbor project of the Registry.
-A robot that another credential holds already gives the reason `RobotClaimed`, and Bedrock changes nothing.
+A `RegistryCredential` is a robot login for one Registry.
 
-## Conditions
+| Permission | Actions |
+|---|---|
+| `pull` | Pull. |
+| `pushPull` | Pull and push. |
+| `manage` | Pull, push and delete. |
 
-Both kinds report the condition `Ready`.
+Bedrock writes the Secret `<name>-docker` in the namespace of the credential.
+Its type is `kubernetes.io/dockerconfigjson`, so a Pod can use it as an `imagePullSecret`.
+It also has the keys `host`, `username` and `password`.
+The user name is `robot+<namespace>+<credential>`.
+Bedrock keeps only a SHA-256 digest of the password. The password itself is only in this Secret.
 
-| Reason | Kind | Meaning |
-|---|---|---|
-| `Ready` | both | The object is applied. This is the only reason with status `True`. |
-| `RegistryNotAvailable` | both | The addon is off, the Secret `harbor-admin` is missing, or Harbor does not answer. |
-| `InvalidSettings` | `Registry` | A Setting of the registry has a wrong value. |
-| `NameInvalid` | `Registry` | The project name does not follow the rules. |
-| `QuotaInvalid` | `Registry` | `quotaGB` is below `1` or above the Setting `registry.max-quota-gb`. |
-| `WebhookURLInvalid` | `Registry` | `webhook.url` is not `https` or names a host in the cluster or a private address. |
-| `NameReserved` | `Registry` | The name or its prefix is reserved and the object has no approval. |
-| `NameTaken` | both | The project or the robot exists and the object does not own it. |
-| `PasswordKept` | `RegistryCredential` | The reason of the condition `SecretKept`. The adopted robot keeps its password, and the Secret has no password. |
-| `RobotClaimed` | `RegistryCredential` | The adopt annotation is set, but another credential holds the robot. |
-| `WebhookSecretMissing` | `Registry` | The Secret or the key of `webhook.authHeaderSecretRef` does not exist. |
-| `NotEmpty` | `Registry` | The delete waits because the project has repositories and `forceDestroy` is `false`. |
-| `PurgeIncomplete` | `Registry` | The purge of a forced delete is not finished. The next pass continues. |
-| `HarborError` | both | Harbor refused a call. The message has the answer of Harbor. |
-| `RegistryNotFound` | `RegistryCredential` | The `Registry` of `registryRef` does not exist. |
-| `RegistryNotReady` | `RegistryCredential` | The `Registry` is not ready. |
-
-## Pull-through caches
-
-The Setting `registry.proxy-caches` lists caches for base images.
-Each entry has a `name` that starts with `mirror-`, a `type` and an `https` `url`.
-The `type` is a Harbor adapter, for example `docker-hub` or `docker-registry`.
-
-```json
-[{"name":"mirror-docker","type":"docker-hub","url":"https://hub.docker.com"}]
+```sh
+kubectl -n acme-prod get secret ci-docker -o jsonpath='{.data.password}' | base64 -d |
+  docker login registry.example.com -u 'robot+acme-prod+ci' --password-stdin
 ```
 
-A cache is a Harbor registry endpoint and a public project that uses it.
-Bedrock makes both and does not change them afterwards.
-To use another URL, use a new name.
-If an endpoint with the same name has another type, the condition `HarborConfigured` of the addon shows the reason `ProxyCacheTypeMismatch`.
-The prefix `mirror-` is reserved, so a tenant cannot make a project with such a name.
+To get a new password, change the annotation `bedrock.cloudyfolks.io/reset-secret` of the credential to a new value.
+Deleting the credential ends the login. A token that was issued before lives for at most one minute.
 
-## Project quota
+| Reason of `Ready` | Meaning |
+|---|---|
+| `RegistryNotAvailable` | The addon is off or `registry.host` is empty. |
+| `RegistryNotFound` | The Registry of `registryRef` does not exist. |
+| `SecretNameTaken` | A Secret `<name>-docker` exists and the credential does not own it. |
 
-A project can limit its registries: `spec.quota.registries` of the `Project` is the maximum count.
-The quota key is `count/registries.registry.cloudyfolks.io`.
+A user or a ServiceAccount can also log in. The user name is free. The password is a token that the Kubernetes API accepts.
+An access token from sign-in expires after 10 minutes. Use an [API token](authn.md#api-tokens) for `docker login`, a large push or a seed.
+The project role decides the access to each Registry of a project:
+
+| The identity may | Access |
+|---|---|
+| `get` the Registry | Pull. |
+| `update` the Registry | Pull and push. |
+| `delete` the Registry | Pull, push and delete. |
+
+One token covers at most 4 repository namespaces and 16 scopes.
+
+## Seed images without upstream access
+
+A cluster without upstream access gets its images from an OCI layout that an operator carries in.
+`bedrock registry seed` copies one image from the layout into the registry.
+The target names the image by digest. A tag is refused.
+
+```sh
+export BEDROCK_REGISTRY_PASSWORD=...
+bedrock registry seed \
+  --layout ./images \
+  --target registry.example.com/seed/library/nginx@sha256:<digest> \
+  --username admin
+```
+
+The command reads the whole graph in the layout first: an image index, each image, its config and its layers.
+It checks the size and the digest of each object before the first request.
+It refuses an object with a foreign URL, a `subject` or inline data.
+It uploads only what the registry does not have, and then reads each object back.
+A second run uploads nothing. Run the command again after an interruption.
+
+| Flag | Meaning |
+|---|---|
+| `--password-file` | File with the password. The default is the variable `BEDROCK_REGISTRY_PASSWORD`. There is no password argument. |
+| `--ca-file` | CA certificate of the registry. |
+| `--token-realm` | Address of the token service, when it is not on the registry host. By default the command sends the password only to the registry host. |
+| `--plain-http` | Allow a registry without TLS. For tests only. |
+| `--max-bytes` | Largest total size of the image. The default is 16 GiB. |
+
+The repository namespace `seed` is shared.
+Every login can pull from it.
+Only an identity that may `update` the Addon `registry` can push to it or delete from it.
+A project seeds its own images into its own namespace with a `pushPull` credential.
+
+The command does not move tags. Pull a seeded image by digest.
+
+## Pull-through cache
+
+Set the upstream to turn the cache on:
+
+```sh
+kubectl patch setting registry.cache-upstream --type merge -p '{"spec":{"value":"https://registry-1.docker.io"}}'
+kubectl patch setting registry.cache-host --type merge -p '{"spec":{"value":"mirror.example.com"}}'
+```
+
+The cache serves `mirror.example.com/<upstream repository>`.
+It fetches an image from the upstream on the first pull and drops it after `registry.cache-ttl`.
+Every login can pull from the cache. Nobody can push to it.
+The `<name>-docker` Secret also holds the login for the cache host.
+
+The cache checks the digest of a whole blob before it sends the first byte of it.
+So the first pull of a large layer starts late.
+The cache has one hour to fetch and store a blob (`cachewritetimeout: 1h`). It goes on when the client gives up, so a later pull finds a slow blob.
+
+An upstream download that stalls and keeps its connection open holds every later pull of that blob on the same cache replica.
+The hold stays when the upstream works again. It can last the whole hour. Then the held pulls fail, and the next pull fetches the blob again.
+To end the hold at once, restart the cache:
+
+```sh
+kubectl -n bedrock-registry rollout restart deployment registry-cache
+```
+
+The upstream must meet these rules of Distribution:
+
+- Its token service has the same host and port as the upstream. Docker Hub is the one exception, as `https://registry-1.docker.io`. An upstream with its token service on another host does not work, for example `registry.gitlab.com`.
+- When it redirects a download to another host, port or scheme, the DNS of the cluster gives the target host a public address. A DNS service that answers with a private or `100.64.0.0/10` address makes the pull fail. The log of the cache then says `refusing non-public upstream redirect destination`.
+
+One cache has one upstream. This is a limit of Distribution.
+For an upstream that needs a login, create the Secret `registry-cache-upstream` in `bedrock-registry` with the keys `username` and `password`.
+
+Leave `registry.cache-upstream` empty in a cluster without upstream access. Bedrock then makes no cache at all.
+
+## Why seeded images are never evicted
+
+The hosted registry and the cache are two Distribution processes.
+They share the bucket and use different roots: `hosted/` and `cache/`.
+
+Distribution evicts only in proxy mode, and only what its own scheduler recorded under its own root.
+The hosted registry does not run in proxy mode. It has no scheduler and no TTL.
+So an image that was pushed or seeded stays until someone with the `manage` permission deletes it.
+The cache cannot reach it, and no cache Setting can change this.
+
+Bedrock does not use one registry with a list of pinned images.
+Distribution has no such list. An eviction that depends on a list fails open when the list is wrong.
+Two roots fail closed: the cache has no path to hosted data.
+
+The two registries also have different token services, `bedrock-registry` and `bedrock-registry-cache`.
+A token for one is not valid for the other.
+
+## Rotate the token key
+
+The Secret `registry-token-keys` holds the keys `current`, `next` and `previous`.
+The registries trust all three, so a rotation rejects no valid token.
+
+```sh
+kubectl annotate addon registry bedrock.cloudyfolks.io/rotate-registry-token-key="$(date +%s)" --overwrite
+```
+
+Each new value of the annotation rotates once: `next` becomes `current`, and Bedrock makes a new `next`.
+Bedrock waits until every registry Pod runs with the published keys. Until then the reason is `RotationPending`.
+The token service reads the new key without a restart.
 
 ## Limits
 
-- Bedrock has no kind for the content of a registry. Use the OCI protocol and the Harbor API with a `manage` credential.
-- Harbor projects are not Kubernetes objects. A Harbor project that no `Registry` claims stays in Harbor. An administrator removes it.
-- A project name is global, and a deleted name is not reserved.
-- Bedrock does not scan images. The scanner of Harbor is off.
-- The pin tags of deployed images belong to the work on the Container kind.
+- No quota, retention or webhook. See `SpecSupported`.
+- A `Registry` reports no storage use and no repository count. The panel shows these columns empty.
+- No garbage collection. A deleted manifest frees no space. Run `registry garbage-collect` by hand, with the registry stopped or read-only.
+- No limit on failed logins in the token service. Limit them at the edge.
+- No NetworkPolicy for the namespace `bedrock-registry`.
+- One upstream per cache.
+- The host of the registry is not in the containerd or BuildKit configuration of the hosts. With the `bedrock-ca` issuer, give a client the CA of the platform.
 
-## The data of an older Harbor
+## Test against a real registry
 
-The image bucket of an older Harbor can survive a move to Bedrock.
-The addon waits with the reason `BucketNotOwned` while the bucket belongs to another store user.
-An administrator links the bucket to the user `bedrock-registry` with `radosgw-admin bucket link`.
-The addon never changes the owner.
+The integration test starts Distribution containers and an S3 server. It uses the manifests and the registry image of the addon. It needs Docker.
+CI runs it on every change to the code.
 
-Bedrock makes the Secret `harbor-admin` only if it does not exist.
-An administrator who moves an older Harbor database writes this Secret with the old admin password before the addon starts.
-Then Bedrock uses that password.
-The Secret `harbor-core-keys` in the same namespace holds the keys that encrypt fields of the Harbor database.
-Bedrock makes it only if it does not exist and never changes it.
-An administrator who moves an older Harbor database writes it before the addon starts, with the keys `secretKey`, `secret` and `CSRF_KEY`.
-`secretKey` must have 16 characters and must be the old Harbor `secretKey`.
-Without the old `secretKey`, Harbor cannot read the encrypted fields of the database.
-The addon makes no Secret and no database before `registry.host` is set.
+```sh
+REGTEST_S3_IMAGE=chrislusf/seaweedfs:4.48 \
+  go test -tags registryintegration -run Integration ./internal/registry -count=1
+```
 
-To move an older Harbor database, use this order.
-
-1. Write the Secrets `harbor-admin` and `harbor-core-keys` in the namespace `bedrock-registry` with the old values.
-2. Set the Setting `registry.hold` to `true`, then set `registry.host`.
-3. Wait until the Cluster `harbor-db` is ready. The condition `RuntimeReady` of the addon shows the reason `Held`.
-4. Restore the older database into `harbor-db` with `pg_restore`.
-5. Link the image bucket to the user `bedrock-registry` with `radosgw-admin bucket link`.
-6. Set `registry.hold` to `false`. Bedrock then starts `harbor-core`, `harbor-jobservice` and `harbor-exporter`.
-
-While `registry.hold` is `true`, Bedrock makes every object, but `harbor-core`, `harbor-jobservice` and `harbor-exporter` stay at zero replicas.
-Harbor runs its database migration in `harbor-core`, and the exporter reads the database too, so nothing touches the database before step 6.
-
-Harbor projects and robots come back with the database.
-Adopt them with the annotation `bedrock.cloudyfolks.io/adopt: "true"`.
-Adoption keeps the retention policy of a project when the Registry has no `retention`.
-A credential names an old robot with `spec.robotName`.
-The Setting `registry.gc-cron` sets the garbage collection schedule of Harbor.
-It has six fields, seconds first, and Bedrock refuses a value with a field out of range.
+`REGTEST_DOCKER` sets the Docker command, for example `sudo -n docker`. The test removes its containers and its network.

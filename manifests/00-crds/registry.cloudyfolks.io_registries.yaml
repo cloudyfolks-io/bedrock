@@ -18,8 +18,8 @@ spec:
     - jsonPath: .status.host
       name: Host
       type: string
-    - jsonPath: .status.projectName
-      name: Project
+    - jsonPath: .status.path
+      name: Path
       type: string
     - jsonPath: .status.usedBytes
       name: Used
@@ -61,11 +61,6 @@ spec:
               forceDestroy:
                 description: Delete the registry even if it holds images.
                 type: boolean
-              name:
-                description: The name of the registry project. Empty means a generated
-                  name.
-                pattern: ^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$
-                type: string
               quotaGB:
                 description: The storage limit in GB.
                 format: int64
@@ -131,10 +126,6 @@ spec:
                 - url
                 type: object
             type: object
-            x-kubernetes-validations:
-            - message: name is immutable
-              rule: has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name
-                == oldSelf.name)
           status:
             description: The observed state of the registry.
             properties:
@@ -209,24 +200,13 @@ spec:
                 description: The generation of the object that this status describes.
                 format: int64
                 type: integer
-              projectID:
-                description: The ID of the project in the registry server.
-                format: int64
-                type: integer
-              projectMarkedAt:
-                description: When the operator reserved the project name.
-                format: date-time
-                type: string
-              projectName:
-                description: The project path of the images on the host.
+              path:
+                description: The path of the images on the host.
                 type: string
               repositoryCount:
                 description: The number of repositories.
                 format: int64
                 type: integer
-              retentionApplied:
-                description: Whether the retention rules are in force.
-                type: boolean
               usedBytes:
                 description: The storage in use.
                 format: int64

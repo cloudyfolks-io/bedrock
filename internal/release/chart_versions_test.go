@@ -18,13 +18,6 @@ func TestVendoredChartsMatchTheirComponentVersions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	optional, err := filepath.Glob(filepath.Join(root, "release", "optional", "*.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg, err = WithOptional(cfg, optional...); err != nil {
-		t.Fatal(err)
-	}
 	charts := map[string]bool{}
 	for _, component := range unitsOf(cfg) {
 		if component.Chart == "" {
@@ -52,8 +45,8 @@ func TestEveryReleaseAddonIsVersionedByItsUpstreamMinorLine(t *testing.T) {
 	}
 	bundle, _ := buildRealConfig(t, cfg)
 	for _, component := range cfg.Components {
-		// build installs nothing.
-		if !component.Addon || component.Name == "build" {
+		// build installs nothing. registry is on or off, without a version choice.
+		if !component.Addon || component.Name == "build" || component.Name == "registry" {
 			continue
 		}
 		if len(component.Versions) == 0 {
