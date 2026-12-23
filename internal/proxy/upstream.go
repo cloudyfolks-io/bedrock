@@ -15,6 +15,8 @@ const proxyUserAgent = "bedrock-proxy"
 type Upstream struct {
 	target    *url.URL
 	transport http.RoundTripper
+	// upgrades speaks HTTP/1.1: HTTP/2 cannot upgrade a connection to SPDY.
+	upgrades http.RoundTripper
 }
 
 func NewUpstream(cfg *rest.Config) (*Upstream, error) {
@@ -41,8 +43,27 @@ func NewUpstream(cfg *rest.Config) (*Upstream, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build the API server transport: %w", err)
 	}
-	return &Upstream{target: target, transport: transport}, nil
+	bare.TLSClientConfig.NextProtos = []string{"http/1.1"}
+	upgrades, err := rest.TransportFor(bare)
+	if err != nil {
+		return nil, fmt.Errorf("build the API server transport for upgrades: %w", err)
+	}
+	return &Upstream{target: target, transport: transport, upgrades: upgrades}, nil
 }
+
+// passing carries the requests of users: each goes on the transport that can.
+func (u *Upstream) passing() http.RoundTripper {
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Upgrade") != "" {
+			return u.upgrades.RoundTrip(r)
+		}
+		return u.transport.RoundTrip(r)
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func (u *Upstream) RESTConfig(token string) *rest.Config {
 	return &rest.Config{
