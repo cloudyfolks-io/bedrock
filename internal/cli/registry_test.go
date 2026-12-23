@@ -123,13 +123,21 @@ func TestRegistrySeedNamesARefusedCredential(t *testing.T) {
 	}
 }
 
-func TestRegistryTokenServerNeedsItsKeyAndDistinctServices(t *testing.T) {
+func TestRegistryGateNeedsItsKeyItsRegistryAndDistinctServices(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := RunRegistryTokenServer(t.Context(), []string{"--key-file", filepath.Join(t.TempDir(), "absent")}, RegistryDeps{}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "registry token key") {
-		t.Fatalf("code %d, stderr %q", code, errOut.String())
+	gate := []string{"--upstream", "http://registry:5000", "--realm", "https://registry.example.com/token"}
+	args := append([]string{"--key-file", filepath.Join(t.TempDir(), "absent")}, gate...)
+	if code := RunRegistryGate(t.Context(), args, RegistryDeps{}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "registry token key") {
+		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	errOut.Reset()
-	if code := RunRegistryTokenServer(t.Context(), []string{"--service", "a", "--cache-service", "a"}, RegistryDeps{}, &out, &errOut); code != 2 {
-		t.Fatalf("one name for two services: code %d", code)
+	for name, args := range map[string][]string{
+		"the same service twice": append([]string{"--service", "a", "--cache-service", "a"}, gate...),
+		"no registry":            {"--realm", "https://registry.example.com/token"},
+		"no realm":               {"--upstream", "http://registry:5000"},
+		"an address without URL": {"--upstream", "registry:5000", "--realm", "https://registry.example.com/token"},
+	} {
+		if code := RunRegistryGate(t.Context(), args, RegistryDeps{}, &out, &errOut); code != 2 {
+			t.Errorf("%s: exit %d", name, code)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -29,8 +30,7 @@ type GateConfig struct {
 	// JWKSFile is the trust file that the registry reads.
 	JWKSFile string
 	// Realm is the public address of the token endpoint.
-	Realm     string
-	Transport http.RoundTripper
+	Realm string
 }
 
 // gate stands in front of every write to the hosted registry, so that one
@@ -42,7 +42,8 @@ type gate struct {
 
 func NewGate(config GateConfig) http.Handler {
 	proxy := &httputil.ReverseProxy{
-		Transport: config.Transport,
+		// The registry is one Service inside the cluster: no proxy applies.
+		Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, MaxIdleConnsPerHost: 32, IdleConnTimeout: time.Minute, DisableCompression: true},
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(config.Upstream)
 			// The registry sees the path that the gate parsed.
@@ -57,6 +58,12 @@ func NewGate(config GateConfig) http.Handler {
 		},
 	}
 	return &gate{config: config, proxy: proxy}
+}
+
+// NewGateServer serves the gate. It has no read or write deadline: an upload
+// takes as long as it takes. The token endpoint sets its own.
+func NewGateServer(handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 32 << 10}
 }
 
 func refuse(w http.ResponseWriter, status int, code, message string) {
