@@ -21,6 +21,7 @@ import (
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
+	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -47,7 +48,7 @@ type buildStep func(ctx context.Context, b computev1.Build, in BuildInput) (Buil
 
 func (r BuildResolver) Resolve(ctx context.Context, b computev1.Build, labels map[string]string) (BuildInput, *Gate, error) {
 	in := BuildInput{Build: b, Labels: labels}
-	steps := []buildStep{r.stepEnabled, r.stepSettings, r.stepTimeout, r.stepSubnet, r.stepDefaultGroup, r.stepSecrets, r.stepKata}
+	steps := []buildStep{r.stepEnabled, r.stepSettings, r.stepTimeout, r.stepSubnet, r.stepDefaultGroup, r.stepSecrets, r.stepRegistry, r.stepKata}
 	for _, step := range steps {
 		next, gate, err := step(ctx, b, in)
 		if err != nil || gate != nil {
@@ -292,6 +293,15 @@ func (r BuildResolver) stepSecrets(ctx context.Context, b computev1.Build, in Bu
 		return in, gateOf(ReasonSecretTypeInvalid, "the key %s of the git secret %q must hold only PEM certificates", gitCAKey, git), nil
 	}
 	in.GitAuth, in.GitCA = hasToken, len(ca) != 0
+	return in, nil, nil
+}
+
+func (r BuildResolver) stepRegistry(ctx context.Context, _ computev1.Build, in BuildInput) (BuildInput, *Gate, error) {
+	registry, ca, err := hostruntime.HostedRegistry(ctx, r.secretReader())
+	if err != nil {
+		return in, nil, err
+	}
+	in.RegistryHost, in.RegistryCA = registry, ca
 	return in, nil, nil
 }
 

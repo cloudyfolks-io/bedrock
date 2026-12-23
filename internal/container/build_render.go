@@ -46,6 +46,10 @@ const (
 	gitCADir         = "/git-ca"
 	gitCAPath        = gitCADir + "/" + gitCAKey
 
+	registryCAKey  = "registry-ca.crt"
+	buildkitCAPath = "/etc/buildkit/" + registryCAKey
+	cnbCADir       = "/etc/bedrock-registry-ca"
+
 	terminationLog    = "/dev/termination-log"
 	buildMetadataFile = "/tmp/build-metadata.json"
 
@@ -103,6 +107,10 @@ type BuildInput struct {
 	JobTTL         time.Duration
 	Mirrors        []settings.RegistryMirror
 	MirrorProblems []string
+	// RegistryHost and RegistryCA name the hosted registry and the CA that
+	// signs its certificate. Both are empty for a public certificate.
+	RegistryHost string
+	RegistryCA   string
 }
 
 type Rendered struct {
@@ -152,7 +160,7 @@ func renderDockerfileBuild(in BuildInput) (Rendered, error) {
 	if err != nil {
 		return Rendered{}, err
 	}
-	configMap, err := renderMirrorConfig(in)
+	configMap, err := renderConfigMap(in, buildkitConfigData(in))
 	if err != nil {
 		return Rendered{}, err
 	}
@@ -327,7 +335,7 @@ func CacheImage(image string) string {
 
 func buildkitEnv(in BuildInput) []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: "DOCKER_CONFIG", Value: dockerConfigDir}}
-	if len(in.Mirrors) > 0 {
+	if configuresBuildkit(in) {
 		env = append(env, corev1.EnvVar{Name: "BUILDKITD_FLAGS", Value: "--config " + buildkitdPath})
 	}
 	return env
@@ -339,8 +347,11 @@ func buildkitMounts(in BuildInput) []corev1.VolumeMount {
 		{Name: pushSecretVolume, MountPath: dockerConfigDir, ReadOnly: true},
 		{Name: buildkitVolume, MountPath: buildkitStateDir},
 	}
-	if len(in.Mirrors) > 0 {
+	if configuresBuildkit(in) {
 		mounts = append(mounts, corev1.VolumeMount{Name: mirrorConfigVolume, MountPath: buildkitdPath, SubPath: buildkitdFile, ReadOnly: true})
+	}
+	if in.RegistryCA != "" {
+		mounts = append(mounts, corev1.VolumeMount{Name: mirrorConfigVolume, MountPath: buildkitCAPath, SubPath: registryCAKey, ReadOnly: true})
 	}
 	return mounts
 }
@@ -366,16 +377,39 @@ func dockerfileVolumes(in BuildInput) []corev1.Volume {
 		pushSecretVolumeOf(in),
 		scratchVolume(buildkitVolume, tier),
 	}
-	if len(in.Mirrors) > 0 {
-		volumes = append(volumes, corev1.Volume{Name: mirrorConfigVolume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: MirrorConfigName(in.Build.Name)},
-		}}})
+	if configuresBuildkit(in) {
+		volumes = append(volumes, buildConfigVolume(in))
 	}
 	return append(volumes, gitCAVolumes(in)...)
 }
 
-func renderMirrorConfig(in BuildInput) (*unstructured.Unstructured, error) {
-	if len(in.Mirrors) == 0 {
+func configuresBuildkit(in BuildInput) bool {
+	return len(in.Mirrors) > 0 || in.RegistryCA != ""
+}
+
+func buildConfigVolume(in BuildInput) corev1.Volume {
+	return corev1.Volume{Name: mirrorConfigVolume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		LocalObjectReference: corev1.LocalObjectReference{Name: MirrorConfigName(in.Build.Name)},
+	}}}
+}
+
+func buildkitConfigData(in BuildInput) map[string]string {
+	if !configuresBuildkit(in) {
+		return nil
+	}
+	trusted := ""
+	if in.RegistryCA != "" {
+		trusted = in.RegistryHost
+	}
+	data := map[string]string{buildkitdFile: BuildkitdConfig(in.Mirrors, trusted)}
+	if in.RegistryCA != "" {
+		data[registryCAKey] = in.RegistryCA
+	}
+	return data
+}
+
+func renderConfigMap(in BuildInput, data map[string]string) (*unstructured.Unstructured, error) {
+	if len(data) == 0 {
 		return nil, nil
 	}
 	configMap := corev1.ConfigMap{
@@ -386,31 +420,42 @@ func renderMirrorConfig(in BuildInput) (*unstructured.Unstructured, error) {
 			Labels:          maps.Clone(in.Labels),
 			OwnerReferences: []metav1.OwnerReference{BuildOwnerRef(in.Build)},
 		},
-		Data: map[string]string{buildkitdFile: BuildkitdConfig(in.Mirrors)},
+		Data: data,
 	}
 	body, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&configMap)
 	if err != nil {
-		return nil, fmt.Errorf("convert the mirror config: %w", err)
+		return nil, fmt.Errorf("convert the build config: %w", err)
 	}
 	obj := &unstructured.Unstructured{Object: body}
 	removeGenerated(obj)
 	return obj, nil
 }
 
-func BuildkitdConfig(mirrors []settings.RegistryMirror) string {
+// BuildkitdConfig names the mirrors, and the CA file for the hosted registry
+// when trusted names it.
+func BuildkitdConfig(mirrors []settings.RegistryMirror, trusted string) string {
 	byUpstream := map[string][]string{}
 	for _, mirror := range mirrors {
 		byUpstream[mirror.Upstream] = append(byUpstream[mirror.Upstream], mirror.Target)
 	}
+	if trusted != "" {
+		byUpstream[trusted] = byUpstream[trusted]
+	}
 	var out strings.Builder
 	for _, upstream := range slices.Sorted(maps.Keys(byUpstream)) {
+		fmt.Fprintf(&out, "[registry.%q]\n", upstream)
 		targets := slices.Clone(byUpstream[upstream])
 		slices.Sort(targets)
 		quoted := make([]string, len(targets))
 		for i, target := range targets {
 			quoted[i] = fmt.Sprintf("%q", target)
 		}
-		fmt.Fprintf(&out, "[registry.%q]\n  mirrors = [%s]\n", upstream, strings.Join(quoted, ", "))
+		if len(quoted) > 0 {
+			fmt.Fprintf(&out, "  mirrors = [%s]\n", strings.Join(quoted, ", "))
+		}
+		if upstream == trusted {
+			fmt.Fprintf(&out, "  ca = [%q]\n", buildkitCAPath)
+		}
 	}
 	return out.String()
 }
