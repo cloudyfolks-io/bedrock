@@ -179,9 +179,8 @@ func TestDesiredAttachment(t *testing.T) {
 	if config, _, _ := unstructured.NestedString(u.Object, "spec", "config"); config != AttachmentConfig("t1-prod", "default") {
 		t.Fatalf("config %q", config)
 	}
-	refs := u.GetOwnerReferences()
-	if len(refs) != 1 || refs[0].Kind != "Subnet" || refs[0].UID != "uid-1" || refs[0].Controller == nil || !*refs[0].Controller || refs[0].BlockOwnerDeletion == nil || !*refs[0].BlockOwnerDeletion {
-		t.Fatalf("owner references %+v", refs)
+	if _, uid, ok := OwnerOf(u); !ok || uid != "uid-1" || len(u.GetOwnerReferences()) != 0 {
+		t.Fatalf("metadata %v", u.Object["metadata"])
 	}
 	if u.GetLabels()[LabelManaged] != "true" {
 		t.Fatalf("labels %v", u.GetLabels())

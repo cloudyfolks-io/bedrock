@@ -25,7 +25,6 @@ func VolumeClaim(volume storagev1.Volume, labels map[string]string, source Claim
 		Name:         volume.Name,
 		Labels:       labels,
 		Annotations:  map[string]string{annotationClaimAdoption: "true"},
-		Owner:        controllerRef("Volume", &volume),
 		SizeGi:       volume.Spec.SizeGi,
 		StorageClass: volume.Spec.StorageClass,
 	}, spec), nil

@@ -421,7 +421,7 @@ func (r *VirtualMachineReconciler) usable(ctx context.Context, volume storagev1.
 	if err != nil {
 		return nil, err
 	}
-	if controllerUID(claim) != volume.UID {
+	if controllerUID(claim) != volume.UID && (controllerUID(claim) != "" || !labelledFor(claim, "Volume", volume.Name)) {
 		return unusable, nil
 	}
 	var pvc corev1.PersistentVolumeClaim
