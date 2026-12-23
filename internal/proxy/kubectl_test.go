@@ -18,6 +18,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/informers"
@@ -178,6 +179,7 @@ var streamProtocols = map[string][]string{
 }
 
 func TestKubectlThroughTheProxy(t *testing.T) {
+	checkAccessEvery(t, 500*time.Millisecond)
 	k := newKubectl(t)
 	kubelet := newFakeKubelet(t)
 	kubelet.runPod(t, "default", "shell")
@@ -297,6 +299,36 @@ func TestKubectlThroughTheProxy(t *testing.T) {
 			body, err := io.ReadAll(response.Body)
 			if err != nil || string(body) != "from the pod" {
 				t.Fatalf("port-forward: %q, %v", body, err)
+			}
+		})
+	}
+
+	for protocol, env := range streamProtocols {
+		t.Run("an open stream ends with the right over "+protocol, func(t *testing.T) {
+			role := &rbacv1.Role{
+				ObjectMeta: metav1.ObjectMeta{Name: "shell-" + protocol, Namespace: "default"},
+				Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods", "pods/log", "pods/exec"}, Verbs: []string{"get", "create"}}},
+			}
+			binding := &rbacv1.RoleBinding{
+				ObjectMeta: role.ObjectMeta,
+				RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: role.Name},
+				Subjects:   []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "User", Name: "leaving-" + protocol}},
+			}
+			createIfMissing(t, role, binding)
+			as := "--as=leaving-" + protocol
+			execLines, execDone := k.start(t, env, "exec", as, "shell", "--", "sh", "-c", "echo inside; sleep 45")
+			lineWith(t, execLines, "inside")
+			logLines, logDone := k.start(t, env, "logs", as, "-f", "shell")
+			lineWith(t, logLines, "the first line")
+			if err := testClient.Delete(context.Background(), binding); err != nil {
+				t.Fatal(err)
+			}
+			for what, done := range map[string]<-chan error{"exec": execDone, "logs -f": logDone} {
+				select {
+				case <-done:
+				case <-time.After(20 * time.Second):
+					t.Fatalf("%s stays open after the right is gone", what)
+				}
 			}
 		})
 	}
