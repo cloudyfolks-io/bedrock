@@ -31,7 +31,6 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
-	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -51,14 +50,10 @@ const (
 	reasonPathNotEmpty      = "PathNotEmpty"
 	reasonStorePending      = "StorePending"
 	reasonPathTooLong       = "PathTooLong"
-	reasonPathPending       = "PathPending"
 	credentialRequeue       = 10 * time.Minute
 
 	// A repository name holds at most 255 characters, the path included.
 	maxPathLength = 200
-	// A token names a path, not a Registry. A new Registry takes its path
-	// only when no token of an earlier one of its name is still accepted.
-	pathDelay = token.MaxAge + 10*time.Second
 )
 
 // RegistryReconciler gives a Registry its repository namespace,
@@ -68,7 +63,6 @@ type RegistryReconciler struct {
 	Client   client.Client
 	S3       *s3.Client
 	Endpoint string
-	Now      func() time.Time
 }
 
 func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -97,27 +91,15 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		ready.Message = fmt.Sprintf("the namespace and the name together hold more than %d characters; make a Registry with a shorter name", maxPathLength-1)
 	case path == "":
 		want := registry.Namespace + "/" + registry.Name
-		now := time.Now
-		if r.Now != nil {
-			now = r.Now
-		}
-		// Read the clock before the bucket: the listing must see what the
-		// last token of an earlier Registry wrote.
-		wait := registry.CreationTimestamp.Add(pathDelay).Sub(now())
 		reason, message, err := r.claim(ctx, want)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		switch {
-		case reason != "":
+		if reason == "" {
+			path = want
+		} else {
 			ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reason, message
 			requeue = pendingRequeue
-		case wait > 0:
-			ready.Status, ready.Reason = metav1.ConditionFalse, reasonPathPending
-			ready.Message = "a new Registry gets its path after " + pathDelay.String() + ", when the tokens of an earlier one have expired"
-			requeue = wait
-		default:
-			path = want
 		}
 	}
 	if ready.Status == metav1.ConditionTrue {
