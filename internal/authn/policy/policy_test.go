@@ -28,6 +28,16 @@ func TestEffectiveGroups(t *testing.T) {
 	}
 }
 
+// A scope group gives a role in one project. No user takes it by its name.
+func TestEffectiveGroupsDropScopeGroups(t *testing.T) {
+	user := iamv1.User{Spec: iamv1.UserSpec{Groups: []string{"scope:acme-web:owner", "editors", "scope:"}}}
+	user.Name = "alice"
+	groups := []iamv1.Group{group("scope:acme-web:viewer", []string{"alice"}, false), group("scoped", []string{"alice"}, false)}
+	if got, want := EffectiveGroups(user, groups), []string{"editors", "scoped"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("EffectiveGroups = %v, want %v", got, want)
+	}
+}
+
 func TestSecondFactorRequired(t *testing.T) {
 	user := iamv1.User{Spec: iamv1.UserSpec{Groups: []string{"staff"}}}
 	user.Name = "alice"

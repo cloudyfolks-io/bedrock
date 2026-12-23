@@ -143,6 +143,8 @@ bedrock:scope:<namespace>:<role>
 
 The role is `owner`, `editor`, `viewer` or the name of a custom role. An identity in this group has that role in that project and no other. Its token names the group without the prefix `bedrock:`, for example `scope:acme-web:viewer`.
 
+Only a [service account](#service-accounts) is in such a group. Bedrock drops a group of a user or of an identity provider when its name starts with `scope:`.
+
 ## Storage classes
 
 A project uses only the StorageClasses that are open to projects.
