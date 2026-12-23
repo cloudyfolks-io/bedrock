@@ -80,6 +80,10 @@ const L = {
   volumeType: msg({ id: "col.volumeType", message: "Volume type" }),
   subnet: msg({ id: "col.subnet", message: "Subnet" }),
   suspended: msg({ id: "col.suspended", message: "Suspended" }),
+  tags: msg({ id: "col.tags", message: "Tags" }),
+  untagged: msg({ id: "detail.field.untagged", message: "Untagged manifests" }),
+  newestTags: msg({ id: "detail.field.newestTags", message: "Newest tags" }),
+  lastScan: msg({ id: "detail.field.lastScan", message: "Last read" }),
   target: msg({ id: "col.target", message: "Target" }),
   targetName: msg({ id: "col.targetName", message: "Restored name" }),
   tenant: msg({ id: "col.tenant", message: "Tenant" }),
@@ -174,6 +178,11 @@ function listener(entry: unknown) {
     addressPort(text(target, "vmRef") || text(target, "containerRef"), text(target, "port")),
   ).filter(Boolean);
   return [front, targets.join(", ")].filter(Boolean).join(" · ");
+}
+
+function repositoryTags(entry: unknown): string {
+  const { name, tags = [] } = entry as { name: string; tags?: { name: string }[] };
+  return tags.length === 0 ? name : `${name}: ${tags.map((tag) => tag.name).join(", ")}`;
 }
 
 export function detailFacts(plural: string, obj: KubeObject, locale: Locale): DetailFact[] {
@@ -311,7 +320,8 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
     case "registries":
       return [field(L.host, "status.host", copy), field(L.path, "status.path", copy),
         bytes(L.usage, "status.usedBytes"), valueAt(obj, "spec.quotaGB") === undefined ? fact(L.quota, L.unlimited) : gi(L.quota, "spec.quotaGB"),
-        field(L.repositories, "status.repositoryCount")];
+        field(L.repositories, "status.repositoryCount"), field(L.tags, "status.tagCount"), field(L.untagged, "status.untaggedCount"),
+        list(L.newestTags, "status.repositories", repositoryTags), date(L.lastScan, "status.lastScanTime")];
     case "registrycredentials":
       return [ref(L.registry, "spec.registryRef.name", "registries"), field(L.username, "status.username", copy), field(L.permission, "spec.permission")];
     default:

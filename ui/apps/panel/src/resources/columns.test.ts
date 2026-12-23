@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { KubeObject } from "../api/types";
 import { renderPanel } from "../test/renderPanel";
 import { columnsByPlural, type ColumnContext } from "./columns";
+import { detailFacts } from "./detailFacts";
 
 const context: ColumnContext = { locale: "en", now: new Date(), detailPath: () => undefined };
 
@@ -143,5 +144,23 @@ describe("registry quota column", () => {
     ));
     expect(screen.getByText("Unlimited")).toBeTruthy();
     expect(screen.getByText("10 GiB")).toBeTruthy();
+  });
+});
+
+describe("registry contents", () => {
+  const registry = {
+    apiVersion: "registry.cloudyfolks.io/v1alpha1", kind: "Registry", metadata: { name: "images", namespace: "acme-web" },
+    status: { tagCount: 3, untaggedCount: 1, lastScanTime: "2026-10-01T10:00:00Z", repositories: [
+      { name: "app", tagCount: 2, tags: [{ name: "v2" }, { name: "v1" }] },
+      { name: "base", tagCount: 0 },
+    ] },
+  } as unknown as KubeObject;
+
+  it("names the repositories with their newest tags on the detail page", () => {
+    const facts = detailFacts("registries", registry, "en").map((fact) => [fact.label.id, fact.values.map((entry) => entry.value)]);
+    expect(facts).toContainEqual(["col.tags", [3]]);
+    expect(facts).toContainEqual(["detail.field.untagged", [1]]);
+    expect(facts).toContainEqual(["detail.field.newestTags", ["app: v2, v1", "base"]]);
+    expect(facts.find(([id]) => id === "detail.field.lastScan")?.[1]).toHaveLength(1);
   });
 });

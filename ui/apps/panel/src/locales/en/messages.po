@@ -362,6 +362,9 @@ msgstr "Subnet"
 msgid "col.suspended"
 msgstr "Suspended"
 
+msgid "col.tags"
+msgstr "Tags"
+
 msgid "col.target"
 msgstr "Target"
 
@@ -1735,6 +1738,9 @@ msgstr "Internal address"
 msgid "detail.field.lastBackup"
 msgstr "Last backup"
 
+msgid "detail.field.lastScan"
+msgstr "Last read"
+
 msgid "detail.field.objects"
 msgstr "Objects"
 
@@ -1743,6 +1749,12 @@ msgstr "Port"
 
 msgid "detail.field.path"
 msgstr "Path"
+
+msgid "detail.field.newestTags"
+msgstr "Newest tags"
+
+msgid "detail.field.untagged"
+msgstr "Untagged manifests"
 
 msgid "detail.field.proxyAddress"
 msgstr "Proxy address"
