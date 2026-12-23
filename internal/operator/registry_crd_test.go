@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,9 +33,12 @@ func TestRegistryValidation(t *testing.T) {
 	createValid(t, c, full)
 	full.Status.Host = "registry.example.test"
 	full.Status.Path = "acme/images"
-	full.Status.UsedBytes = 10
+	full.Status.UsedBytes = ptr.To(int64(10))
 	full.Status.HardBytes = 100
-	full.Status.RepositoryCount = 2
+	full.Status.RepositoryCount = ptr.To(int64(2))
+	full.Status.TagCount, full.Status.UntaggedCount = ptr.To(int64(3)), ptr.To(int64(1))
+	full.Status.Repositories = []registryv1.RegistryRepository{{Name: "app", TagCount: 3, Tags: []registryv1.RegistryTag{{Name: "v1", Digest: "sha256:00", PushedAt: metav1.Now(), SizeBytes: 1}}}}
+	full.Status.LastScanTime = &metav1.Time{Time: time.Now()}
 	if err := c.Status().Update(ctx, full); err != nil {
 		t.Fatalf("status must be writable through the status subresource: %v", err)
 	}

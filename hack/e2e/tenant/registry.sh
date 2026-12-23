@@ -59,7 +59,7 @@ registry_port_is_closed() {
 }
 
 registry_push_and_pull() {
-  # The images of a run stay in the bucket, so each run needs a name of its own.
+  # A run that fails leaves its images in the bucket, so each run needs a name of its own.
   local name path image
   name=images-$(date +%s)
   kubectl -n "$NS" apply -f - <<REGISTRY
@@ -96,8 +96,14 @@ REGISTRY
   wait_gone 300 secret ci-docker -n "$NS"
   retry_until 120 registry_login_refused "$image"
   expect_refused UNAUTHORIZED registry_crane digest "$image"
-  kubectl -n "$NS" delete registry "$name" --wait=true
-  # The images stay in the bucket, so the same name gets no path again.
+  wait_jsonpath 120 1 -n "$NS" get registry "$name" -o jsonpath='{.status.tagCount}'
+  expect_equal "$registry_repository" "$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.repositories[0].name}')" "repository in the status"
+  # A Registry with images stays until forceDestroy. The name stays taken
+  # until the images are gone.
+  kubectl -n "$NS" delete registry "$name" --wait=false
+  wait_reason 120 registry "$name" Ready NotEmpty -n "$NS"
+  kubectl -n "$NS" patch registry "$name" --type merge -p '{"spec":{"forceDestroy":true}}'
+  wait_gone 420 registry "$name" -n "$NS"
   kubectl -n "$NS" apply -f - <<REGISTRY
 apiVersion: registry.cloudyfolks.io/v1alpha1
 kind: Registry
@@ -105,9 +111,10 @@ metadata:
   name: $name
 spec: {}
 REGISTRY
-  wait_reason 120 registry "$name" Ready PathNotEmpty -n "$NS"
-  expect_equal "" "$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.path}')" "path over earlier images"
-  kubectl -n "$NS" delete registry "$name" --wait=true
+  wait_condition 300 registry "$name" Ready True -n "$NS"
+  wait_jsonpath 120 0 -n "$NS" get registry "$name" -o jsonpath='{.status.repositoryCount}'
+  kubectl -n "$NS" delete registry "$name" --wait=false
+  wait_gone 420 registry "$name" -n "$NS"
 }
 
 # The addon goes off again: the next steps need its memory.
