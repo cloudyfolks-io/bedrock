@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -63,6 +64,13 @@ func (r *BuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	var ns corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: b.Namespace}, &ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	if commonv1.Suspended(&ns) && (job == nil || !jobFinished(*job)) {
+		return r.halt(ctx, b, job)
+	}
 	if job == nil && b.Status.JobName == "" {
 		gate, created, problems, err := r.start(ctx, b)
 		if err != nil {
@@ -74,6 +82,21 @@ func (r *BuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return r.observe(ctx, b, created, created != nil, problems)
 	}
 	return r.observe(ctx, b, job, job != nil, nil)
+}
+
+// halt fails a Build of a suspended project. A Job cannot pause and start again
+// where it was.
+func (r *BuildReconciler) halt(ctx context.Context, b computev1.Build, job *batchv1.Job) (ctrl.Result, error) {
+	if err := r.stopJob(ctx, job); err != nil {
+		logf.FromContext(ctx).Error(err, "cannot stop the job of the build", "build", client.ObjectKeyFromObject(&b))
+		return r.report(ctx, b, gateOf(ReasonApplyFailed, "the job of the build of the suspended project cannot be stopped"), BuildDecision{}, "", job != nil, buildGateRetry, nil)
+	}
+	now := r.now()
+	decision := BuildDecision{Phase: computev1.BuildPhaseFailed, Reason: commonv1.ReasonProjectSuspended, Message: "the project is suspended", FinishedAt: &now}
+	if job != nil {
+		decision.StartedAt = timeOf(job.Status.StartTime)
+	}
+	return r.report(ctx, b, nil, decision, b.Status.JobName, job != nil, 0, nil)
 }
 
 func (r *BuildReconciler) jobOf(ctx context.Context, b computev1.Build) (*batchv1.Job, error) {

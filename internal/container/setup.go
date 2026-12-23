@@ -50,6 +50,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&storagev1.FileShare{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(UsesShare))).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(r.allContainers)).
 		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allContainers)).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.inNamespace), builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allContainers), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return obj.GetName() == RuntimeSetting || strings.HasPrefix(obj.GetName(), "network.")
 		}))).
@@ -91,6 +92,18 @@ func (r *Reconciler) containersOf(uses containerFilter) handler.MapFunc {
 		}
 		return requests
 	}
+}
+
+func (r *Reconciler) inNamespace(ctx context.Context, namespace client.Object) []reconcile.Request {
+	var list computev1.ContainerList
+	if err := r.Client.List(ctx, &list, client.InNamespace(namespace.GetName())); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for _, c := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&c)})
+	}
+	return requests
 }
 
 func (r *Reconciler) allContainers(ctx context.Context, _ client.Object) []reconcile.Request {

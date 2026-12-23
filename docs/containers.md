@@ -274,3 +274,4 @@ Run `kubectl describe container <name>` and read the condition `Ready`.
 | `Failed` | The Deployment did not make progress in time. | Read the message and the pod events. |
 | `ImagePullFailed` | A pod cannot pull the image. | Check the image name, the registry and the pull Secret. The message is the text of the kubelet. |
 | `ContainerConfigError` | A pod cannot be configured, for example a Secret of `env` is missing. | Read the message and create the missing object. |
+| `ProjectSuspended` | The project is [suspended](tenancy.md#suspend-a-tenant-or-a-project). The Deployment has no replica. | Ask an administrator. |

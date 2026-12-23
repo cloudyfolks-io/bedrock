@@ -16,10 +16,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
@@ -56,7 +58,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !c.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
-	done, err := r.converge(ctx, c)
+	var ns corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: c.Namespace}, &ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	suspended := commonv1.Suspended(&ns)
+	c = effective(c, suspended)
+	done, err := r.converge(ctx, c, ns, suspended)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -64,7 +72,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.writeStatus(ctx, c, done.Gate, decided); err != nil {
+	if err := r.writeStatus(ctx, c, done.Gate, decided, suspended); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the container status: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: requeueAfter(done, decided)}, nil
@@ -84,14 +92,27 @@ func (r *Reconciler) resolver() Resolver {
 	return Resolver{Client: r.Client, Secrets: r.Secrets, FabricIPs: r.FabricIPs}
 }
 
-func (r *Reconciler) converge(ctx context.Context, c computev1.Container) (outcome, error) {
-	var ns corev1.Namespace
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: c.Namespace}, &ns); err != nil {
-		return outcome{}, err
+// effective is the Container that the controller works with. A suspended project
+// runs nothing, and the spec stays as the user wrote it.
+func effective(c computev1.Container, suspended bool) computev1.Container {
+	if suspended {
+		c.Spec.Replicas, c.Spec.Autoscale = ptr.To(int32(0)), nil
 	}
+	return c
+}
+
+func (r *Reconciler) converge(ctx context.Context, c computev1.Container, ns corev1.Namespace, suspended bool) (outcome, error) {
 	labels, ok := OwnerLabels(c.Name, ns)
 	if !ok {
 		return outcome{Gate: gateOf(ReasonNotInProject, "the namespace is not a project namespace")}, nil
+	}
+	// The stop comes before every gate: a Container that no longer renders must
+	// not keep running.
+	if suspended {
+		if err := r.halt(ctx, c); err != nil {
+			logf.FromContext(ctx).Error(err, "cannot stop the container", "container", client.ObjectKeyFromObject(&c))
+			return outcome{Gate: gateOf(ReasonApplyFailed, "the container of the suspended project cannot be stopped"), RequeueAfter: applyFailureRetry}, nil
+		}
 	}
 	if issues := ValidateContainer(c); len(issues) > 0 {
 		return outcome{Gate: gateOf(ReasonInvalidSpec, "%s", IssueMessage(issues))}, nil
@@ -112,6 +133,45 @@ func retryFor(gate *Gate) time.Duration {
 		return applyFailureRetry
 	}
 	return 0
+}
+
+// halt removes the autoscaler and scales the Deployment of c to zero.
+func (r *Reconciler) halt(ctx context.Context, c computev1.Container) error {
+	if err := r.deleteAutoscaler(ctx, c); err != nil {
+		return err
+	}
+	deployment, err := r.deploymentOf(ctx, c)
+	if err != nil || deployment == nil || ptr.Deref(deployment.Spec.Replicas, 1) == 0 {
+		return err
+	}
+	return r.scale(ctx, deployment, 0)
+}
+
+// start gives the Deployment its replicas back after a halt. The apply does not
+// do it where the spec leaves replicas to the default or to the autoscaler, and
+// an autoscaler leaves a Deployment with no replicas alone.
+func (r *Reconciler) start(ctx context.Context, c computev1.Container) error {
+	wanted := desiredOf(c, nil)
+	deployment, err := r.deploymentOf(ctx, c)
+	if err != nil || deployment == nil || wanted == 0 || ptr.Deref(deployment.Spec.Replicas, 1) != 0 {
+		return err
+	}
+	return r.scale(ctx, deployment, wanted)
+}
+
+func (r *Reconciler) deploymentOf(ctx context.Context, c computev1.Container) (*appsv1.Deployment, error) {
+	var deployment appsv1.Deployment
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: c.Name}, &deployment)
+	if err != nil || !metav1.IsControlledBy(&deployment, &c) {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return &deployment, nil
+}
+
+func (r *Reconciler) scale(ctx context.Context, deployment *appsv1.Deployment, replicas int32) error {
+	base := deployment.DeepCopy()
+	deployment.Spec.Replicas = ptr.To(replicas)
+	return r.Client.Patch(ctx, deployment, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), client.FieldOwner(computev1.ContainerFieldManager))
 }
 
 type nameConflict struct{ Kind, Name string }
@@ -144,6 +204,9 @@ func (r *Reconciler) applyRendered(ctx context.Context, in RenderInput) error {
 	}
 	if err := r.applyOwned(ctx, deployment); err != nil {
 		return fmt.Errorf("apply the deployment: %w", err)
+	}
+	if err := r.start(ctx, in.Container); err != nil {
+		return fmt.Errorf("start the deployment: %w", err)
 	}
 	if autoscaler == nil {
 		return r.deleteAutoscaler(ctx, in.Container)
@@ -216,7 +279,7 @@ func (r *Reconciler) now() time.Time {
 	return time.Now()
 }
 
-func (r *Reconciler) writeStatus(ctx context.Context, c computev1.Container, gate *Gate, decided Status) error {
+func (r *Reconciler) writeStatus(ctx context.Context, c computev1.Container, gate *Gate, decided Status, suspended bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var current computev1.Container
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&c), &current); err != nil {
@@ -224,6 +287,10 @@ func (r *Reconciler) writeStatus(ctx context.Context, c computev1.Container, gat
 		}
 		desired := current.DeepCopy()
 		desired.Status = StatusOf(current, gate, decided, current.Name, r.now())
+		if suspended && gate == nil {
+			ready := &desired.Status.Conditions[0]
+			ready.Reason, ready.Message = commonv1.ReasonProjectSuspended, "the project is suspended"
+		}
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
