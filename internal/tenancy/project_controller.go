@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -68,15 +70,17 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		r.writeStatus(ctx, observation)
 		return ctrl.Result{}, nil
 	}
-	observation.Namespace = r.ensureNamespace(ctx, project, project.Spec.Suspended || tenant.Spec.Suspended)
+	suspended := project.Spec.Suspended || tenant.Spec.Suspended
+	observation.Namespace = r.ensureNamespace(ctx, project, suspended)
 	if observation.Namespace.Ready {
+		observation.Workloads = r.ensureWorkloads(ctx, projectNamespace(project), suspended)
 		observation.SubnetCIDR, observation.Subnet = r.ensureSubnet(ctx, project, tenant)
 		var state quotaState
 		observation.Quota, observation.Used, state = r.ensureQuota(ctx, project, decision)
 		observation.Access = r.accessFor(ctx, project, tenant, state)
 	}
 	r.writeStatus(ctx, observation)
-	return ctrl.Result{RequeueAfter: Interval}, applyFailures(observation)
+	return ctrl.Result{RequeueAfter: Interval}, errors.Join(applyFailures(observation), observation.Workloads)
 }
 
 func (r *ProjectReconciler) tenantOf(ctx context.Context, project iamv1.Project) (iamv1.Tenant, error) {
@@ -239,6 +243,8 @@ func (r *ProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&iamv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.projectsOfTenantObject)).
 		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(r.waitingSiblingsOf)).
 		Watches(&iamv1.Role{}, handler.EnqueueRequestsFromMapFunc(r.projectsOfRole)).
+		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.projectOfWorkload), builder.WithPredicates(bare)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.projectOfWorkload), builder.WithPredicates(bare)).
 		Complete(r)
 }
 

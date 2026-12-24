@@ -55,6 +55,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.ensureFinalizer(ctx, cluster); err != nil {
 		return ctrl.Result{}, fmt.Errorf("add the finalizer: %w", err)
 	}
+	var ns corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: cluster.Namespace}, &ns); err != nil {
+		return ctrl.Result{}, err
+	}
 	done, err := r.converge(ctx, cluster)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -63,13 +67,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	observed.ProjectSuspended = commonv1.Suspended(&ns)
 	if observed.Certificates, err = r.certificates(ctx, cluster, done.Gate, observed); err != nil {
 		return ctrl.Result{}, fmt.Errorf("renew the control plane certificates: %w", err)
 	}
 	if err := r.writeStatus(ctx, cluster, done.Gate, observed); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the cluster status: %w", err)
 	}
-	return ctrl.Result{RequeueAfter: requeueAfter(done, observed, cluster.Spec.Suspended)}, nil
+	return ctrl.Result{RequeueAfter: requeueAfter(done, observed, cluster.Spec.Suspended || observed.ProjectSuspended)}, nil
 }
 
 func requeueAfter(done outcome, observed Observed, suspended bool) time.Duration {

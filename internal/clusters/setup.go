@@ -47,6 +47,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return obj.GetName() == VersionsSetting || strings.HasPrefix(obj.GetName(), "network.") || obj.GetName() == "container.runtime-class" || obj.GetName() == certificateSettingKey
 		}))).
 		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.inNamespace), builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
@@ -86,6 +87,18 @@ func (r *Reconciler) clustersOf(uses clusterFilter) handler.MapFunc {
 		}
 		return requests
 	}
+}
+
+func (r *Reconciler) inNamespace(ctx context.Context, namespace client.Object) []reconcile.Request {
+	var list computev1.KubernetesClusterList
+	if err := r.Client.List(ctx, &list, client.InNamespace(namespace.GetName())); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for index := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[index])})
+	}
+	return requests
 }
 
 func (r *Reconciler) allClusters(ctx context.Context, _ client.Object) []reconcile.Request {

@@ -1,6 +1,9 @@
 package container
 
-import "github.com/cloudyfolks-io/bedrock/internal/network"
+import (
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/network"
+)
 
 const (
 	ReasonNotInProject           = "NotInProject"
@@ -50,6 +53,7 @@ func Reasons() []string {
 		ReasonShareNotFound, ReasonShareNotReady,
 		ReasonRuntimeUnavailable, ReasonPullSecretNotFound, ReasonApplyFailed, ReasonNameConflict,
 		ReasonQuotaExceeded, ReasonDeploying, ReasonRunning, ReasonStopped, ReasonFailed, ReasonImagePullFailed, ReasonContainerConfigError,
+		commonv1.ReasonProjectSuspended,
 	}
 }
 
@@ -59,6 +63,6 @@ func BuildReasons() []string {
 		ReasonManagedEgressNotConfigured, ReasonNoDNSServers, ReasonWaitingForDefaultGroup,
 		ReasonSecretNotFound, ReasonSecretTypeInvalid, ReasonKataUnavailable, ReasonApplyFailed, ReasonNameConflict,
 		ReasonStarting, ReasonRunning, ReasonSucceeded, ReasonFailed, ReasonCloneFailed, ReasonBuildFailed, ReasonPushFailed, ReasonTimeout,
-		ReasonImagePullFailed, ReasonContainerConfigError, ReasonJobMissing,
+		ReasonImagePullFailed, ReasonContainerConfigError, ReasonJobMissing, commonv1.ReasonProjectSuspended,
 	}
 }

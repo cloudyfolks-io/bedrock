@@ -60,6 +60,7 @@ func (r *BuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				obj.GetNamespace() == network.EgressAttachmentNamespace && obj.GetName() == network.EgressAttachmentName
 		}))).
 		Watches(&platformv1.Cluster{}, pending).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.inNamespace), builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Watches(&platformv1.Setting{}, pending, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return strings.HasPrefix(obj.GetName(), "network.") || obj.GetName() == SettingBuildEnabled
 		}))).
@@ -77,6 +78,18 @@ func managedEgressSubnetChanged() predicate.Predicate {
 			old.GetLabels()[network.LabelComponent] != current.GetLabels()[network.LabelComponent] ||
 			old.GetDeletionTimestamp().IsZero() != current.GetDeletionTimestamp().IsZero()
 	}})
+}
+
+func (r *BuildReconciler) inNamespace(ctx context.Context, namespace client.Object) []reconcile.Request {
+	var builds computev1.BuildList
+	if err := r.Client.List(ctx, &builds, client.InNamespace(namespace.GetName())); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(builds.Items))
+	for _, build := range builds.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&build)})
+	}
+	return requests
 }
 
 func (r *BuildReconciler) pendingBuilds(ctx context.Context, obj client.Object) []reconcile.Request {

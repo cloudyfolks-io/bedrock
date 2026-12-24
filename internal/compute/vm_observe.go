@@ -9,8 +9,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
@@ -235,7 +237,20 @@ func (r *VirtualMachineReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&computev1.ClusterImage{}, handler.EnqueueRequestsFromMapFunc(r.referrers("image/cluster/"))).
 		Watches(&networkv1.ElasticIP{}, handler.EnqueueRequestsFromMapFunc(targetedVM)).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.affectedBySetting)).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.inNamespace), builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Complete(r)
+}
+
+func (r *VirtualMachineReconciler) inNamespace(ctx context.Context, namespace client.Object) []reconcile.Request {
+	var vms computev1.VirtualMachineList
+	if err := r.Client.List(ctx, &vms, client.InNamespace(namespace.GetName())); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(vms.Items))
+	for index := range vms.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&vms.Items[index])})
+	}
+	return requests
 }
 
 func sameName(_ context.Context, obj client.Object) []reconcile.Request {

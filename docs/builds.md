@@ -342,6 +342,7 @@ The operator tries again every 30 seconds.
 | `ImagePullFailed` | A pod image stayed unavailable for 2 minutes. The operator deletes the Job. | Read the message. Ask an administrator to check the build image Settings and the registry. |
 | `ContainerConfigError` | The pod could not start a container for 2 minutes, for example a Secret key is missing. The operator deletes the Job. | Read the message and correct the Secret. |
 | `JobMissing` | The Job was deleted for more than one minute before the build ended. | Create a new Build. |
+| `ProjectSuspended` | The project is [suspended](tenancy.md#suspend-a-tenant-or-a-project). The operator deletes the Job of a running build and starts none. | Create a new Build after the project is resumed. |
 
 ## Delete a Build
 

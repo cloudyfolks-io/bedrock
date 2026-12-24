@@ -120,6 +120,8 @@ rules:
 - apiGroups:
   - apps
   resources:
+  - deployments
+  - replicasets
   - statefulsets
   verbs:
   - get
@@ -724,6 +726,14 @@ rules:
   verbs:
   - get
   - list
+- apiGroups:
+  - kubevirt.io
+  resources:
+  - virtualmachines
+  verbs:
+  - get
+  - list
+  - patch
 - apiGroups:
   - kubevirt.io
   resources:
