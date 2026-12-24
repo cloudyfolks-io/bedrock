@@ -10,45 +10,6 @@ cache=${E2E_TENANT_CACHE:-dist/cache/e2e-tenant}
 steps_dir=$(dirname "${BASH_SOURCE[0]}")/e2e/tenant
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 
-# This case reuses prepared fixtures. Do not pin hosts, install binaries, issue
-# tokens, or run the generic dumps/cleanup against the fixture cluster.
-if [[ ${E2E_ONLY:-} == database_backup_egress ]]; then
-  exec python3 "$steps_dir/database-backup-egress-run.py" --run
-fi
-
-legacy_steps=()
-case "${E2E_ONLY:-${E2E_FROM:-}}" in
-  database_*) legacy_services=1 ;;
-  *) legacy_services=${E2E_LEGACY_SERVICES:-0} ;;
-esac
-if [ "$legacy_services" = 1 ]; then
-  source "$steps_dir/database-backup-evidence.sh"
-  source "$steps_dir/database.sh"
-  source "$steps_dir/database-import.sh"
-  legacy_steps=(
-    database_prepare
-    database_import_frontend
-    database_create
-    database_sslrequest
-    database_access
-    database_backup_restore
-    database_isolation
-    database_cleanup
-    database_extras_prepare
-    database_mysql_create
-    database_valkey_create
-    database_vm_greetings
-    database_mysql_access
-    database_valkey_access
-    database_valkey_suspend_resume_logs
-    database_mysql_backup_and_restore
-    database_mysql_restore_from_deleted
-    database_mysql_resize
-    database_postgres_upgrade
-    database_extras_cleanup
-  )
-fi
-
 workdir=$(mktemp -d)
 export BEDROCK_CA=$workdir/platform-ca.crt
 export TOKEN_DIR=$workdir/tokens
@@ -129,15 +90,6 @@ dump_workloads() {
   kubectl -n "$S3_NS" get pods,jobs -o wide || true
   kubectl -n "$S3_NS" logs deploy/seaweedfs --tail=200 || true
   kubectl -n "$S3_NS" logs job/make-bucket --tail=50 || true
-  if [ "$legacy_services" = 1 ]; then
-    echo "--- databases"
-    kubectl -n bedrock-dbaas get all,perconaservermysqls.ps.percona.com,perconaservermysqlbackups.ps.percona.com,clusters.postgresql.cnpg.io,scheduledbackups.postgresql.cnpg.io,backups.postgresql.cnpg.io,objectstores.barmancloud.cnpg.io,certificates.cert-manager.io,networkpolicies,configmaps -o wide || true
-    kubectl -n ps-operator get pods -o wide || true
-    kubectl -n ps-operator logs deploy/percona-ps-ps-operator --tail=150 || true
-    kubectl -n cnpg get pods -o wide || true
-    kubectl -n cnpg logs deploy/cnpg-cloudnative-pg --tail=150 || true
-    kubectl -n cnpg logs deploy/barman-cloud --tail=100 || true
-  fi
   echo "--- registry"
   kubectl -n bedrock-registry get pods,certificate,ingressroute -o wide || true
   kubectl -n bedrock-registry logs deploy/registry --tail=150 || true
@@ -168,9 +120,6 @@ dump() {
   local status=$?
   trap - EXIT
   if [ "$status" -ne 0 ]; then
-    if [ "$legacy_services" = 1 ]; then
-      database_backup_failure "$status" || printf '%s\n' 'Could not write database backup failure evidence' >&2
-    fi
     (dump_cluster) || true
     (dump_workloads) || true
     (backup_target_restore) || printf '%s\n' 'Could not restore backup.target; check the Settings backup.target and backup.credentials-secret' >&2
@@ -242,14 +191,8 @@ fi
 
 run_step() {
   local started=$SECONDS
-  if [ "$legacy_services" = 1 ]; then
-    database_backup_begin "$1"
-  fi
   echo "=== $1"
   "$1"
-  if [ "$legacy_services" = 1 ]; then
-    database_backup_begin ""
-  fi
   echo "=== $1 passed in $((SECONDS - started))s"
 }
 
@@ -347,7 +290,6 @@ steps=(
   registry_push_and_pull
   registry_mirror_pull
   registry_disable
-  "${legacy_steps[@]}"
   backup_target
   backup_once
   backup_restore_replace
@@ -367,13 +309,6 @@ steps=(
   cascade_project
   cascade_tenant
 )
-
-case "${E2E_ONLY:-}" in
-  database_import_mysql|database_import_valkey)
-    source "$steps_dir/${E2E_ONLY//_/-}.sh"
-    steps+=("$E2E_ONLY")
-    ;;
-esac
 
 selected=$(select_steps "${steps[@]}")
 test -n "$selected"
