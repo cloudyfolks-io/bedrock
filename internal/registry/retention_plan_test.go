@@ -40,8 +40,10 @@ func expectPlan(t *testing.T, rule registryv1.RegistryRetention, held inventory.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(plan.tags, tags) || !slices.Equal(plan.manifests, manifests) {
-		t.Fatalf("plan removes tags %v and manifests %v, want %v and %v", plan.tags, plan.manifests, tags, manifests)
+	gotTags, gotManifests := plan.split()
+	slices.Sort(gotTags)
+	if !slices.Equal(gotTags, tags) || !slices.Equal(gotManifests, manifests) {
+		t.Fatalf("plan removes tags %v and manifests %v, want %v and %v", gotTags, gotManifests, tags, manifests)
 	}
 }
 
@@ -109,7 +111,7 @@ func TestRetentionRemovesOnlyUntaggedManifestsThatNothingNeeds(t *testing.T) {
 	// A signature does not keep what it signs: it goes with it.
 	rule := registryv1.RegistryRetention{KeepLastN: number(1)}
 	signatureTag := "sha256-" + strings.TrimPrefix(signed, "sha256:") + ".sig"
-	expectPlan(t, rule, held, []string{signatureTag}, []string{goneIndex, signed, deadReferrer, signature, lone, orphanChild})
+	expectPlan(t, rule, held, []string{signatureTag}, []string{goneIndex, signed, signature, deadReferrer, lone, orphanChild})
 	rule.RetainUntagged = true
 	expectPlan(t, rule, held, nil, nil)
 }

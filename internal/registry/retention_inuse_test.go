@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -166,8 +169,71 @@ func TestRetentionRemovesASignedImageWithItsSignature(t *testing.T) {
 	c.run()
 	c.change(func(r *registryv1.Registry) { r.Annotations = map[string]string{AnnotationRetention: "1"} })
 	status, _ := c.run()
-	expectCalls(t, c.gate, app+" old", app+" "+signatureTag, app+" "+old, app+" "+signature)
+	expectCalls(t, c.gate, app+" old", app+" "+old, app+" "+signatureTag, app+" "+signature)
 	if last := status.LastRetention; last == nil || last.RemovedTags != 2 || last.RemovedManifests != 2 || last.Incomplete {
 		t.Fatalf("last cleanup %+v", status.LastRetention)
+	}
+}
+
+// Between two batches anything can change what stays. No image that stays may
+// have lost its signature by then, and none that is gone leaves one behind.
+func TestRetentionThatStopsKeepsEveryImageWithItsSignature(t *testing.T) {
+	seed := make([]byte, ed25519.SeedSize)
+	jwks, err := trustOf(map[string][]byte{KeyCurrent: seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	object := registry("acme", "images", "reg-a")
+	object.Spec.Retention = &registryv1.RegistryRetention{KeepLastN: number(1), Schedule: "off"}
+	u := newUsage(t, append(platformOn(), object, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: KeysSecret}, Data: map[string][]byte{KeyCurrent: seed},
+	})...)
+	push := func(name string) string {
+		return u.bucket.Image(app, u.bucket.Blob(app, "config of "+name), u.bucket.Blob(app, "layer of "+name))
+	}
+	type signed struct{ tag, image, signature string }
+	var images []signed
+	for n := range 60 {
+		tag := fmt.Sprintf("v%02d", n)
+		image := signed{tag: tag, image: push(tag), signature: push("signature of " + tag)}
+		u.bucket.Tag(app, tag, image.image)
+		u.bucket.Tag(app, attachedTo(image.image, ".sig"), image.signature)
+		images = append(images, image)
+	}
+	u.bucket.Advance(48 * time.Hour)
+	u.bucket.Tag(app, "w-newest", push("newest"))
+	c := &cleanup{usage: u, gate: &fakeGate{t: t, bucket: u.bucket, jwks: jwks}, now: u.bucket.Now().Add(25 * time.Hour)}
+	server := httptest.NewServer(c.gate)
+	t.Cleanup(server.Close)
+	u.reconciler.Gate = server.URL
+	u.reconciler.Now = func() time.Time { return c.now }
+	c.run()
+	// In the second batch, among the signed images.
+	c.gate.after = func() {
+		if len(c.gate.calls) == 61 {
+			c.change(func(r *registryv1.Registry) { r.Spec.Retention.KeepLastN = number(100) })
+		}
+	}
+	c.change(func(r *registryv1.Registry) { r.Annotations = map[string]string{AnnotationRetention: "1"} })
+	c.run()
+
+	there := func(key string) bool { return len(c.bucket.Keys(inventory.Repositories+app+"/_manifests/"+key)) == 1 }
+	revision := func(digest string) bool {
+		return there("revisions/" + strings.Replace(digest, ":", "/", 1) + "/link")
+	}
+	var removed, left int
+	for _, image := range images {
+		stays := revision(image.image)
+		if stays {
+			left++
+		} else {
+			removed++
+		}
+		if revision(image.signature) != stays || there("tags/"+attachedTo(image.image, ".sig")+"/current/link") != stays {
+			t.Errorf("%s: the image stays %t, its signature %t", image.tag, stays, revision(image.signature))
+		}
+	}
+	if removed == 0 || left == 0 {
+		t.Fatalf("%d images removed and %d left: the cleanup did not stop halfway", removed, left)
 	}
 }

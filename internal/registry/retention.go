@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -234,7 +235,8 @@ func (r *RegistryReconciler) preview(ctx context.Context, held retained, next *r
 		if err != nil {
 			return err
 		}
-		tags, manifests = tags+int64(len(plan.tags)), manifests+int64(len(plan.manifests))
+		allTags, allManifests := plan.split()
+		tags, manifests = tags+int64(len(allTags)), manifests+int64(len(allManifests))
 		listed = append(listed, plan.names(name)...)
 	}
 	next.Previewed, next.Tags, next.Manifests, next.Remove = true, tags, manifests, listed[:min(len(listed), listedRemovals)]
@@ -260,7 +262,7 @@ func (r *RegistryReconciler) cleanUp(ctx context.Context, held retained, run *re
 		if err != nil {
 			return err
 		}
-		for done := len(plan.tags)+len(plan.manifests) == 0; !done; {
+		for done := plan.empty(); !done; {
 			if done, err = r.removeHeld(ctx, held, name, run); err != nil {
 				return fmt.Errorf("repository %s: %w", name, err)
 			}
@@ -321,7 +323,7 @@ func (r *RegistryReconciler) removeHeld(ctx context.Context, held retained, name
 		return false, err
 	}
 	plan, err := planRetention(*held.registry.Spec.Retention, contents, used, r.now())
-	if err != nil || len(plan.tags)+len(plan.manifests) == 0 {
+	if err != nil || plan.empty() {
 		return err == nil, err
 	}
 	repository := namespace + "/" + name
@@ -342,30 +344,44 @@ func (r *RegistryReconciler) removeHeld(ctx context.Context, held retained, name
 		}
 		return nil
 	}
-	for _, tag := range plan.tags[:min(len(plan.tags), retentionBatch)] {
+	dropTag := func(tag string) error {
 		logf.FromContext(ctx).Info("retention removes a tag", "repository", repository, "tag", tag, "digest", contents.Tags[tag].Digest)
-		if err := drop(tag, name+":"+tag, &run.RemovedTags); err != nil {
-			return false, err
-		}
+		return drop(tag, name+":"+tag, &run.RemovedTags)
 	}
-	for _, digest := range plan.manifests {
-		if removed >= retentionBatch {
-			break
-		}
+	dropManifest := func(digest string) error {
 		// Deleting a manifest removes its tags. No push goes through the gate
 		// now; this sees a tag that was written around it.
 		times, err := held.bucket.TagTimes(ctx, held.tree, name)
 		if err != nil {
-			return false, err
+			return err
 		}
 		for tag, written := range times {
 			if link, known := contents.Tags[tag]; !known || !link.Written.Equal(written) || link.Digest == digest {
-				return false, fmt.Errorf("the tag %s changed during the cleanup", tag)
+				return fmt.Errorf("the tag %s changed during the cleanup", tag)
 			}
 		}
 		logf.FromContext(ctx).Info("retention removes a manifest", "repository", repository, "digest", digest)
-		if err := drop(digest, name+"@"+digest, &run.RemovedManifests); err != nil {
+		return drop(digest, name+"@"+digest, &run.RemovedManifests)
+	}
+	for _, tag := range plan.tags[:min(len(plan.tags), retentionBatch)] {
+		if err := dropTag(tag); err != nil {
 			return false, err
+		}
+	}
+	for _, group := range plan.groups {
+		// A group is not split over two batches, between which the rules can
+		// change.
+		if removed >= retentionBatch {
+			break
+		}
+		for _, reference := range group {
+			remove := dropTag
+			if strings.Contains(reference, ":") {
+				remove = dropManifest
+			}
+			if err := remove(reference); err != nil {
+				return false, err
+			}
 		}
 	}
 	if removed == 0 {

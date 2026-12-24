@@ -6,6 +6,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
@@ -21,8 +22,31 @@ const retentionGrace = 24 * time.Hour
 var attachedTag = regexp.MustCompile(`^(sha256|sha512)-([a-f0-9]{64,128})(\..*)?$`)
 
 // removal is what the rules remove of one repository, in the order in which
-// it is removed.
-type removal struct{ tags, manifests []string }
+// it is removed: the tags, then the groups. A group holds manifests, each with
+// the tags that are attached to it behind it, and what those name. Nothing
+// attached goes before what it is attached to, so a cleanup that stops never
+// leaves an image without its signature.
+type removal struct {
+	tags   []string
+	groups [][]string
+}
+
+func (r removal) empty() bool { return len(r.tags)+len(r.groups) == 0 }
+
+// split are all tags and all manifests of the removal. A tag has no colon.
+func (r removal) split() (tags, manifests []string) {
+	tags = slices.Clone(r.tags)
+	for _, group := range r.groups {
+		for _, reference := range group {
+			if strings.Contains(reference, ":") {
+				manifests = append(manifests, reference)
+			} else {
+				tags = append(tags, reference)
+			}
+		}
+	}
+	return tags, manifests
+}
 
 // planRetention says what the rules remove. It removes nothing while neither
 // keepLastN nor retainDays is set, nothing that it is not sure about, and no
@@ -60,9 +84,10 @@ func planRetention(rule registryv1.RegistryRetention, held inventory.Contents, u
 		plan.tags = append(plan.tags, tag)
 	}
 	if !rule.RetainUntagged {
-		var attached []string
-		plan.manifests, attached = unneeded(held, plan.tags, used, now)
-		plan.tags = append(plan.tags, attached...)
+		manifests, attached := unneeded(held, plan.tags, used, now)
+		var own []string
+		plan.groups, own = grouped(held, manifests, attached)
+		plan.tags = append(plan.tags, own...)
 	}
 	slices.Sort(plan.tags)
 	return plan, nil
@@ -71,8 +96,8 @@ func planRetention(rule registryv1.RegistryRetention, held inventory.Contents, u
 // unneeded are the manifests that no tag names once removed is gone, and that
 // nothing else needs. An index comes before its images, and a manifest before
 // what refers to it or is attached to it. attached are the tags that are
-// attached to one of them, which go too.
-func unneeded(held inventory.Contents, removed []string, used map[string]bool, now time.Time) (plan, attached []string) {
+// attached to one of them, which go too, with the digest that each is of.
+func unneeded(held inventory.Contents, removed []string, used map[string]bool, now time.Time) (plan []string, attached map[string]string) {
 	young := func(manifest inventory.Manifest) bool { return now.Sub(manifest.Written) < retentionGrace }
 	kept := maps.Clone(used)
 	if kept == nil {
@@ -131,21 +156,61 @@ func unneeded(held inventory.Contents, removed []string, used map[string]bool, n
 			}
 		}
 	}
+	attached = map[string]string{}
 	for tag, subject := range subjectOf {
 		if gone[subject] {
-			attached = append(attached, tag)
+			attached[tag] = subject
 		}
 	}
 	return plan, attached
 }
 
+// grouped puts each manifest into one group with everything that a tag
+// attaches to it, in the order of manifests. own are the tags of the digest of
+// their own manifest, which go with the other tags.
+func grouped(held inventory.Contents, manifests []string, attached map[string]string) (groups [][]string, own []string) {
+	joined := map[string]string{}
+	var root func(string) string
+	root = func(digest string) string {
+		if up, ok := joined[digest]; ok {
+			return root(up)
+		}
+		return digest
+	}
+	tagsOf := map[string][]string{}
+	for _, tag := range slices.Sorted(maps.Keys(attached)) {
+		subject, digest := attached[tag], held.Tags[tag].Digest
+		if subject == digest {
+			own = append(own, tag)
+			continue
+		}
+		tagsOf[subject] = append(tagsOf[subject], tag)
+		if slices.Contains(manifests, digest) {
+			if a, b := root(subject), root(digest); a != b {
+				joined[b] = a
+			}
+		}
+	}
+	index := map[string]int{}
+	for _, digest := range manifests {
+		at, ok := index[root(digest)]
+		if !ok {
+			at, index[root(digest)] = len(groups), len(groups)
+			groups = append(groups, nil)
+		}
+		groups[at] = append(append(groups[at], digest), tagsOf[digest]...)
+	}
+	return groups, own
+}
+
 // names says what a cleanup removed or would remove of a repository.
 func (r removal) names(repository string) []string {
 	var names []string
-	for _, tag := range r.tags {
+	tags, manifests := r.split()
+	for _, tag := range tags {
 		names = append(names, repository+":"+tag)
 	}
-	for _, digest := range r.manifests {
+	for _, digest := range manifests {
 		names = append(names, repository+"@"+digest)
 	}
 	return names

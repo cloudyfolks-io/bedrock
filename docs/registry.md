@@ -335,7 +335,7 @@ A cleanup first removes tags. Then, unless `retainUntagged` is `true`, it remove
 - a tag such as `sha256-<digest>.sig` attaches a manifest to it that was pushed less than 24 hours ago,
 - a workload of the project [names it by digest](#images-in-use).
 
-A tag of the form `sha256-<digest>`, with or without a suffix, attaches its manifest to the manifest of that digest. Signatures and attestations use it. The rules for tags never match it, and it does not keep the manifest of that digest. So a signed image goes like any other image, and its signature goes with it: a cleanup removes the image, the `sha256-*` tags of it and their manifests. With `retainUntagged: true` all of them stay. A signature that is kept in another repository than its image stays.
+A tag of the form `sha256-<digest>`, with or without a suffix, attaches its manifest to the manifest of that digest. Signatures and attestations use it. The rules for tags never match it, and it does not keep the manifest of that digest. So a signed image goes like any other image, and its signature goes with it: a cleanup removes the image, then the `sha256-*` tags of it and their manifests. A cleanup that stops in between leaves at most a signature without its image, never an image without its signature. Such a signature stays. With `retainUntagged: true` all of them stay. A signature that is kept in another repository than its image stays.
 
 In a repository with a manifest that cannot be read, only the rules for tags apply.
 
@@ -349,7 +349,7 @@ A cleanup removes no manifest whose digest a workload of the namespace of the Re
 - a KubeVirt `VirtualMachine` with a `containerDisk`,
 - an [Image](images.md) with a registry source.
 
-While the operator cannot list them, the cleanup removes no manifest. The condition has the reason `Failed`.
+While the operator cannot list them, the cleanup removes nothing, neither tags nor manifests. The condition has the reason `Failed`. With `retainUntagged: true` the operator does not list them.
 
 A build result, a workload of another namespace and a workload of a [Kubernetes cluster](clusters.md) keep nothing. A removed image that they name by digest cannot be pulled again.
 
