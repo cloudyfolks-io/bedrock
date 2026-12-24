@@ -18,6 +18,8 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -95,6 +97,15 @@ func (r *ProjectReconciler) usedQuota(ctx context.Context, project iamv1.Project
 // API server enforces the limits that the status of that one has, and the status
 // of quota does not say so.
 func (r *ProjectReconciler) enforcement(ctx context.Context, quota *unstructured.Unstructured) quotaState {
+	// The CRD of quota is there before AAQ runs, and until then nothing holds
+	// Pods back. The addon has a version once AAQ is deployed.
+	var addon platformv1.Addon
+	if err := r.Reader.Get(ctx, client.ObjectKey{Name: addons.KubeVirt}, &addon); client.IgnoreNotFound(err) != nil {
+		return quotaUnknown
+	}
+	if addon.Status.Version == "" {
+		return quotaPending
+	}
 	hard, _, _ := unstructured.NestedMap(quota.Object, "spec", "hard")
 	left := corev1.ResourceList{}
 	for name, value := range hard {

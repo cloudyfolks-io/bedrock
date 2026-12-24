@@ -304,8 +304,8 @@ kubectl get addons kubevirt
 
 On a new cluster Bedrock installs the addon after the core release. Until then
 `VirtualizationReady` is `False`, no VM or disk can be created, and no member
-gets access to a project. `bedrock init` waits at most 30 minutes for the
-addon.
+gets access to a project (see [tenancy](tenancy.md)). `bedrock init` waits at
+most 30 minutes for the addon.
 
 A change of the version starts only when `VirtualizationReady` is `True` and no
 VM runs on an old launcher (see [KubeVirt upgrades](compute.md#kubevirt-upgrades)).

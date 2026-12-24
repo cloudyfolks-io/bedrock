@@ -20,6 +20,8 @@ import (
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
 )
 
 func quotaObject(t *testing.T, c client.Client, namespace string) *unstructured.Unstructured {
@@ -309,6 +311,32 @@ func TestProjectIsReadyWhenEverythingIsReady(t *testing.T) {
 			t.Fatalf("%s observedGeneration = %d, generation %d", condition.Type, condition.ObservedGeneration, project.Generation)
 		}
 	}
+}
+
+// The CRD of the quota is there before AAQ runs, and until then no Pod is held.
+func TestProjectGrantsNoAccessBeforeAAQIsInstalled(t *testing.T) {
+	c, _ := projectWorld(t)
+	ctx := context.Background()
+	addon := &platformv1.Addon{}
+	if err := c.Get(ctx, client.ObjectKey{Name: addons.KubeVirt}, addon); err != nil {
+		t.Fatal(err)
+	}
+	addon.Status.Version = ""
+	if err := c.Status().Update(ctx, addon); err != nil {
+		t.Fatal(err)
+	}
+	project := membersProject()
+	project.Spec.Quota.CPU = quantity("4")
+	mustCreate(t, c, aliceTenant(), project)
+	waitFor(t, func() bool { return quotaObject(t, c, "acme-shop") != nil })
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
+	requireNever(t, 1500*time.Millisecond, func() bool { return roleBindingNamed(c, "bedrock-project-owner") != nil })
+
+	addon.Status.Version = "1.9"
+	if err := c.Status().Update(ctx, addon); err != nil {
+		t.Fatal(err)
+	}
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionTrue, ReasonBound))
 }
 
 func TestOwnedObjectsCarryOwnerReferences(t *testing.T) {
