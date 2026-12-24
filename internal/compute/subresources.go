@@ -26,7 +26,7 @@ func RegisterSubresources(reg *proxy.Subresources) error {
 	if err != nil {
 		return err
 	}
-	return registerWith(reg, NewDeps(cfg))
+	return registerWith(reg, NewDeps(proxy.AttributedConfig(cfg)))
 }
 
 func registerWith(reg *proxy.Subresources, d Deps) error {

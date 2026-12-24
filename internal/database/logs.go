@@ -52,7 +52,7 @@ func RegisterSubresources(reg *proxy.Subresources) error {
 	if err != nil {
 		return err
 	}
-	source, err := NewLogSource(cfg)
+	source, err := NewLogSource(proxy.AttributedConfig(cfg))
 	if err != nil {
 		return err
 	}
