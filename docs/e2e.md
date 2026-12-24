@@ -21,6 +21,7 @@ hack/local-ci.sh e2e-tenant
 
 The runner builds the release and the bundle, starts a Lima VM, runs `hack/e2e-init.sh` and then the job script.
 The runner deletes the VM at the end.
+For `e2e-tenant`, `E2E_SHARD` is a comma separated list of [shards](#shards). The runner runs them one after another in the same VM.
 
 Without an argument, the runner runs five jobs in this order.
 The full run takes about 6 hours.
@@ -44,6 +45,9 @@ The `make e2e-tenant` target runs the tenant job on a host that you prepared.
 | `hack/e2e/lib.sh` | Host pins, dump helpers, wait helpers, the etcd read and encryption check, the OSD and underlay functions, and the reader of the restore script in docs/backup.md. |
 | `hack/e2e/cluster.yaml.tmpl` | The `ClusterConfig` of the e2e cluster. |
 | `hack/e2e-release-config.sh` | Writes a release config without the `catalog` component. |
+| `hack/e2e/fixtures.sh` | The order of the shards, the reader of a shard file and the fixtures of the tenant job. |
+| `hack/e2e/shards/*.sh` | The steps of the tenant job, one file for each [shard](#shards). |
+| `hack/e2e/flaky.txt` | The steps of the tenant job that are retried once. |
 
 ## Host names
 
@@ -252,7 +256,7 @@ The cleanup removes only the objects that the markers name.
 The scripts do not delete an image file that they did not create.
 If the file at `E2E_OSD_IMAGE` exists before the run, the run stops.
 `hack/e2e-init.sh` runs the cleanup when it fails.
-`hack/e2e-tenant.sh` runs the cleanup when it ends.
+`hack/e2e-tenant.sh` runs the cleanup when it ends, but not after a run with `E2E_SHARD`, `E2E_FROM` or `E2E_ONLY`: such a cluster stays usable for another run.
 It also puts back the cluster state that its steps changed: a step records the state before it changes it (`hack/e2e/tenant/restore.sh`), and the EXIT trap restores the records on success and on failure, newest first. These are the Addons `loki` (with the volume claim of Loki that the suite created), `clusters` and `registry`, the Settings `registry.host` and `registry.replicas`, the namespace `objectstorage-e2e`, the registry on each host with its `docker.io` entry for containerd, the three Settings `network.services.*` that `network_services_identity` sets, and the management of the Hosts if `network_host_guard` could not restore it itself. A record that cannot be restored fails the run, and the trap prints its command.
 To tear down by hand, run `source hack/e2e/lib.sh && e2e_cleanup` as root.
 
@@ -294,6 +298,7 @@ The steps `network_shared_egress` and `build_managed_egress` skip unless shared 
 The cluster has no registry access.
 `hack/e2e-tenant-images.sh` downloads the fixture images with `crane` into `dist/cache/e2e-tenant` and pins their digests.
 The job script imports the tarballs into containerd with `k0s ctr`.
+A shard names more images in `shard_images`, as `docker.io/<path>:<tag>`. They are downloaded, imported and served like busybox.
 
 | Image | Use |
 | --- | --- |
@@ -321,15 +326,83 @@ The files are in `test/e2e/tenant/fixtures`.
 
 ## The tenant job
 
-`hack/e2e-tenant.sh` runs the steps in this order.
-Each area has one file in `hack/e2e/tenant`.
-If a name changes in an area, change it in that file only.
+The steps of `hack/e2e-tenant.sh` are grouped into shards.
+Each area has one file of step functions in `hack/e2e/tenant` and adds its steps to one shard file.
+
+### Shards
+
+A shard file `hack/e2e/shards/<name>.sh` only declares. It runs nothing when it is sourced.
+
+```bash
+shard_fixture=vm              # none | tenancy | vm
+shard_sources=(network)       # files hack/e2e/tenant/<x>.sh
+shard_images=()               # more images to preload, "docker.io/library/x:tag"
+shard_steps=(network_underlay network_frr_agent)
+shard_dump() { network_dump; } # more diagnostics on a failure
+```
+
+A step is a shell function in a file of `shard_sources`.
+It depends on the fixture and on earlier steps of the same shard.
+`hack/test_ci_shards.py` checks that each step is in one shard and that the sources of a shard define every helper that its steps use.
+A shard with no steps is not run.
+
+| Shard | Fixture | Content |
+| --- | --- | --- |
+| `core` | `tenancy` | Encryption, addons basics, tenancy, image upload, parallel delete and the cascade. |
+| `compute` | `vm` | VM, volume, snapshot, console and SSH. |
+| `network` | `vm` | All `network_*` steps and the host guard. |
+| `container` | `vm` | Containers and builds. |
+| `clusters` | `vm` | Managed Kubernetes. |
+| `objectstorage` | `tenancy` | Buckets and users. |
+| `registry` | `tenancy` | The registry. |
+| `backup` | `vm` | Backup and restore. |
+| `observe` | `vm` | Loki, metering, the panel, Grafana and alerts. |
+| `storage` | `vm` | OSD restart. |
+| `database`, `identity` | `tenancy` | No step yet. |
+| `gateway`, `apps` | `vm` | No step yet. |
+
+| Fixture | What it holds |
+| --- | --- |
+| `none` | The installed platform. |
+| `tenancy` | The users and tokens, the tenant `acme` and the projects `web` and `data`. |
+| `vm` | `tenancy`, the ClusterImage `cirros`, the SSHKey `k1`, the SecurityGroup `web` and the VM `vm1`. |
+
+The runner builds a fixture once for a cluster and marks it in `/var/lib/bedrock/e2e/`.
+A later run on the same cluster only issues new tokens.
+The cascade steps delete the fixture and remove the marks.
+
+Run on a machine that `hack/e2e-init.sh` installed, with the variables of the job.
+
+```
+E2E_SHARD=network hack/e2e-tenant.sh
+E2E_SHARD=network E2E_FROM=network_elastic_ip hack/e2e-tenant.sh
+```
+
+Without `E2E_SHARD`, all shards run on one machine in the order of the table, and the cascade steps run last.
+`E2E_FROM` starts at a step, `E2E_ONLY` runs one step.
+`E2E_SPIKES=1` adds `objectstorage_iam_spike`, which proves how Ceph behaves and not Bedrock code.
+
+Each shard writes `dist/e2e-result/<shard>.json`.
+
+```json
+{"shard":"network","ok":false,"failedStep":"network_peering","steps":[{"name":"network_underlay","seconds":1,"retried":false}]}
+```
+
+`ok` is true only after the last step of the shard passed.
+A run that is killed leaves `ok` false and names the step that it was in.
+
+A test step is not retried.
+The exception is a step of `hack/e2e/flaky.txt`, as `<step> <run id> <run id>`: two runs that failed and passed on the same commit.
+Its retry prints `FLAKY-RETRY <step>` and sets `retried` in the result file.
+Downloads, image pulls, pushes and package installs are retried.
+
+### Step files
 
 | Area file | Steps |
 | --- | --- |
 | `restore.sh` | No step. The record of the cluster state that a step changes and its restore (see the cleanup above). |
 | `node-images.sh` | No step. On a cluster of more hosts, the import of the test images (seaweedfs, aws-cli, busybox, registry) into every other Ready Node before the first step: the pods of the steps start on any host, and an offline host cannot pull them. A privileged pod of the image of `daemonset/fabric-cni` on each Node enters the host and runs `k0s ctr images import` on the archive that `kubectl exec` streams to it, then the pod is deleted. On every host, also a single one: a Container pulls its image at each start, so the DaemonSet `e2e-registry` runs a registry on `127.0.0.1:5099`, the host pushes busybox into it, and `/etc/k0s/containerd.d/certs.d/docker.io/hosts.toml` sends pulls from `docker.io` there. The end of the suite removes both. |
-| `encryption.sh` | The fetch of the encryption file with a control-plane token. This step runs first. |
+| `encryption.sh` | The fetch of the encryption file with a control-plane token. This step is the first of the shard `core`. |
 | `addons.sh` | Seeded addons. `kata` is blocked by the preflight when no KVM exists. `loki` is off, then on, then refuses wrong values. Grafana dashboards and the Alertmanager webhook. The core install has no managed database runtime. |
 | `tenancy.sh` | The users and tokens. The tenant `acme` with its Network and owner role. The projects `web` and `data` with quota, the AAQ limit of five VMs, roles and policies. Workload and role checks. Quota edges. |
 | `images.sh` | The ClusterImage `cirros` from the bundle. An image upload through the proxy. |
@@ -364,7 +437,6 @@ The Go test checks HTTP and WebSocket flows.
 ## Container network proof
 
 The step `container_network_proof` in `hack/e2e/tenant/container.sh` proves the pod network that the `Container` kind needs.
-The step runs after `network_isolation`.
 A failed check stops the step.
 The step makes the objects with the identity of `bedrock-operator`, because only the platform can set network annotations.
 
