@@ -1675,6 +1675,51 @@ msgstr "المسار"
 msgid "detail.field.newestTags"
 msgstr "أحدث الوسوم"
 
+msgid "detail.field.keepLastN"
+msgstr "عدد أحدث الوسوم المحتفظ بها"
+
+msgid "detail.field.retainDays"
+msgstr "أيام الاحتفاظ بالوسوم"
+
+msgid "detail.field.tagPattern"
+msgstr "الوسوم الخاضعة للقواعد"
+
+msgid "detail.field.untaggedImages"
+msgstr "الصور بلا وسم"
+
+msgid "retention.untagged.kept"
+msgstr "تبقى"
+
+msgid "retention.untagged.removed"
+msgstr "تُحذف"
+
+msgid "retention.schedule.hourly"
+msgstr "كل ساعة"
+
+msgid "retention.schedule.daily"
+msgstr "يومياً"
+
+msgid "retention.schedule.off"
+msgstr "عند الطلب"
+
+msgid "detail.field.nextCleanup"
+msgstr "التنظيف التالي"
+
+msgid "detail.field.toBeRemovedCount"
+msgstr "عدد ما سيُحذف"
+
+msgid "detail.field.toBeRemoved"
+msgstr "سيُحذف"
+
+msgid "detail.field.lastRemoval"
+msgstr "آخر حذف"
+
+msgid "detail.field.removedCount"
+msgstr "عدد ما حُذف"
+
+msgid "detail.field.removed"
+msgstr "ما حُذف"
+
 msgid "detail.field.untagged"
 msgstr "البيانات بلا وسوم"
 

@@ -17,7 +17,7 @@ A project member cannot read this namespace.
 
 | Part | What it does |
 |---|---|
-| `registry` | The hosted registry. It holds the images of projects and the seeded images. It never drops an image by itself. |
+| `registry` | The hosted registry. It holds the images of projects and the seeded images. Images go only when someone deletes them, or by the [retention rules](#retention-rules) of a Registry. |
 | `registry-gate` | The gate. It checks a login and signs a token for the repositories that the login may use. Every write to the hosted registry passes it. |
 | `registry-cache` | The pull-through cache of one upstream registry. Only with the Setting `registry.cache-upstream`. |
 
@@ -46,6 +46,8 @@ It refuses:
 - the delete of a blob. Delete the manifest instead,
 - an upload or a manifest over a [storage limit](#storage-limits),
 - every write while a [garbage collection](#garbage-collection) runs.
+
+A manifest push waits while the [retention rules](#retention-rules) of its Registry remove images. After a minute it gets `429` and the code `TOOMANYREQUESTS`.
 
 The NetworkPolicy admits only the gate, Traefik and the hosts to port 5000 of the hosted registry, so no pod writes around the gate.
 It does not guard the cache, which takes no write.
@@ -168,8 +170,8 @@ Until then `status.path` is empty, and no login can pull from the path or push t
 | `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
 | `PathTooLong` | The namespace and the name together hold more than 199 characters. Make a Registry with a shorter name. |
 
-The registry does not enforce `retention` or `webhook`.
-A Registry that sets one of them gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
+The registry does not enforce `webhook`.
+A Registry that sets it gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
 
 ## What a Registry holds
 
@@ -185,6 +187,8 @@ The status shows what the bucket holds under the path of the Registry.
 | `repositories` | The first 50 repositories by name. Each has its `tagCount` and its 10 newest tags, with `name`, `digest`, `pushedAt` and `sizeBytes`. |
 | `truncated` | There are more than 50 repositories. |
 | `lastScanTime` | When the numbers were read. |
+| `nextRetention` | What the [retention rules](#retention-rules) would remove, and when. |
+| `lastRetention` | What the retention rules removed last. |
 
 ```sh
 kubectl -n acme-prod get registry images -o jsonpath='{range .status.repositories[*]}{.name}{"\t"}{.tagCount}{"\n"}{end}'
@@ -299,6 +303,90 @@ The gate does not know the cap. A push over it fails with an error of the regist
 For a Registry with a limit, the gate cannot write its record then, and answers `503` with `the registry cannot check the storage limit now`.
 Free space by deleting images and running the garbage collection, or raise the cap. Seed the platform images before you set a small cap.
 
+## Retention rules
+
+`spec.retention` removes images that a Registry no longer needs. A removed image cannot be brought back.
+
+```yaml
+spec:
+  retention:
+    keepLastN: 10
+    retainDays: 30
+    tagPattern: "dev-*"
+    retainUntagged: false
+    schedule: daily
+```
+
+| Field | Meaning |
+|---|---|
+| `keepLastN` | Keep this many of the newest tags of each repository. |
+| `retainDays` | Keep a tag that was pushed within this many days. |
+| `tagPattern` | The tags that the two rules apply to, as a shell pattern. Empty means all. Other tags stay. |
+| `retainUntagged` | Keep images without a tag. |
+| `schedule` | `daily` (also when empty), `hourly`, or `off`, which runs a cleanup only on request. |
+
+A tag stays when one of the set rules keeps it. Tags of the same time stay together.
+
+**Nothing is removed while neither `keepLastN` nor `retainDays` is set.** Without `spec.retention` nothing is removed at all.
+
+A cleanup first removes tags. Then, unless `retainUntagged` is `true`, it removes the manifests that no tag names. This also covers images that were pushed or [seeded](#seed-images-without-upstream-access) by digest only. A manifest stays when:
+
+- another tag names it,
+- it was pushed less than 24 hours ago,
+- an image index that stays names it,
+- it refers to a manifest that stays (`subject`, for example a signature or a list of parts),
+- a tag such as `sha256-<digest>.sig` names its digest. The rules never remove a tag of this form.
+
+So a signed image stays, also without its own tags. In a repository with a manifest that cannot be read, only tags are removed.
+
+A Container or a build result that names a removed image by digest cannot pull it again.
+The blobs stay in the bucket until [garbage collection](#garbage-collection).
+
+### See what goes first
+
+`status.nextRetention` shows what a cleanup would remove now: the numbers `tags` and `manifests`, the first 50 in `remove`, and in `time` when the next cleanup runs.
+
+```sh
+kubectl -n acme-prod get registry images -o jsonpath='{.status.nextRetention}{"\n"}'
+```
+
+The numbers and names are a preview only when `previewed` is `true`. A preview that fails leaves the last one in place.
+
+New and changed rules wait one interval of their schedule before the first cleanup. A scheduled cleanup runs only after a preview was written. If its time comes and none was, the operator writes the preview and waits one more interval. To run a cleanup at once, give the Registry a new value of the annotation:
+
+```sh
+kubectl -n acme-prod annotate registry images bedrock.cloudyfolks.io/run-retention="$(date +%s)" --overwrite
+```
+
+A value that is there when the rules are first set starts nothing. Each value starts one cleanup.
+
+`status.lastRetention` shows the last cleanup that removed something: `time`, `removedTags`, `removedManifests` and the first 50 names in `removed`. The log of the operator names each one with its digest.
+
+The condition `RetentionReady` shows the state:
+
+| Reason | Meaning |
+|---|---|
+| `Ready` | The rules apply. The message says when the next cleanup runs. |
+| `NoRule` | Neither `keepLastN` nor `retainDays` is set. |
+| `InvalidTagPattern` | `tagPattern` is no valid pattern. |
+| `ProjectSuspended` | The project is suspended. After it is resumed, the next cleanup is one interval away. |
+| `PushRunning` | A manifest is pushed. The cleanup tries again. |
+| `Running` | A long cleanup goes on, or the Registry changed and the cleanup starts over. |
+| `GarbageCollection` | The cleanup waits for the [garbage collection](#garbage-collection). |
+| `Failed` | The cleanup stopped. The message says why. It is tried again. |
+
+Another reason is the one of `Ready`: the Registry is not ready.
+
+### How a cleanup removes
+
+The operator removes through the gate, like every write. It signs a token for this: it lives for one minute, covers one repository and can only delete.
+
+The registry removes every tag of a manifest that is deleted by digest. So the gate holds a manifest push while a cleanup removes, and a cleanup waits while a manifest is pushed. Both note this in the bucket, under `bedrock/reservations/`, so all replicas of the gate see it. The operator also reads the tags again before each deletion.
+
+A push that does not pass the gate is not held: a host can reach the port of the registry. A tag that such a push writes between the last reading and the deletion is removed with its manifest.
+
+A bucket that is over its [cap](#cap-of-the-bucket) takes no note, so no cleanup runs there.
+
 ## Delete a Registry
 
 Deleting a Registry deletes its repositories.
@@ -316,7 +404,7 @@ The name stays taken until then, so a new Registry of this name never sees the o
 This works while the addon is off.
 The blobs stay in the bucket until garbage collection, because other repositories can share them.
 
-A [suspended project](#suspended-projects) keeps its images. Only a deletion removes them.
+A [suspended project](#suspended-projects) keeps its images. [Retention rules](#retention-rules) remove nothing there. Only a deletion removes them.
 
 | Reason of `Ready` | Meaning |
 |---|---|
@@ -407,6 +495,8 @@ A project seeds its own images into its own Registry with a `pushPull` credentia
 
 The command does not move tags. Pull a seeded image by digest.
 
+[Retention rules](#retention-rules) of a `Registry` remove an image that no tag names. To keep images that you seed by digest, set `retainUntagged: true` or give each a tag. The path `seed` has no `Registry`, so no rule applies there.
+
 ## Free a path by hand
 
 A new Registry gets `PathNotEmpty` when the bucket still holds images under its path.
@@ -478,7 +568,7 @@ One case needs an administrator. A Pod of the Job on a dead host can still run.
 Writes stay refused until the host is [fenced](maintenance.md#host-fencing) or [removed](runbooks/remove-host.md), because a collector beside new pushes removes their blobs.
 The alert [BedrockRegistryGarbageCollectionStuck](alerts.md#bedrockregistrygarbagecollectionstuck) fires after two hours.
 
-While a collection runs, these wait for its end: the removal of the images of a deleted Registry, a [rotation of the token key](#rotate-the-token-key) and turning the addon off.
+While a collection runs, these wait for its end: the removal of the images of a deleted Registry, a cleanup by [retention rules](#retention-rules), a [rotation of the token key](#rotate-the-token-key) and turning the addon off.
 A restart of the operator loses nothing. It goes on with the step that the ConfigMap `registry-state` names. While no operator runs, a collection does not move on, and writes stay refused.
 
 ## Pull-through cache
@@ -524,8 +614,8 @@ They share the bucket and use different roots: `hosted/` and `cache/`.
 
 Distribution evicts only in proxy mode, and only what its own scheduler recorded under its own root.
 The hosted registry does not run in proxy mode. It has no scheduler and no TTL.
-So an image that was pushed or seeded stays until someone with the `manage` permission deletes it.
-The cache cannot reach it, and no cache Setting can change this.
+So nothing in the cache or in a TTL evicts a hosted image, and no cache Setting can change this.
+A hosted image goes when someone with the `manage` permission deletes it, or by the [retention rules](#retention-rules) of its `Registry`.
 
 Bedrock does not use one registry with a list of pinned images.
 Distribution has no such list. An eviction that depends on a list fails open when the list is wrong.
@@ -549,7 +639,7 @@ The gate reads the new key without a restart.
 
 ## Limits
 
-- No retention or webhook. See `SpecSupported`.
+- No webhook. See `SpecSupported`.
 - Pushes to two Registries of one project that run at the same time can pass the [limit of the project](#storage-limits).
 - Unfinished uploads count against no storage limit.
 - A project with very many tags or blobs makes each read of its Registry slow: the operator lists the whole path each time.

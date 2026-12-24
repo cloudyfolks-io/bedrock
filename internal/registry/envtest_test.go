@@ -2,7 +2,10 @@ package registry
 
 import (
 	"context"
+	"crypto/ed25519"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -284,7 +287,16 @@ func TestAPIServerShowsWhatARegistryHoldsAndRemovesItWithIt(t *testing.T) {
 	}
 	// The wait for the tokens is over at once.
 	later := func() time.Time { return time.Now().Add(tokenDrain) }
-	reconciler := &RegistryReconciler{Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: bucket.URL, Now: later}
+	seed := make([]byte, ed25519.SeedSize)
+	jwks, err := trustOf(map[string][]byte{KeyCurrent: seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create(t, api, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: KeysSecret}, Data: map[string][]byte{KeyCurrent: seed}})
+	gate := &fakeGate{t: t, bucket: bucket, jwks: jwks}
+	gateServer := httptest.NewServer(gate)
+	t.Cleanup(gateServer.Close)
+	reconciler := &RegistryReconciler{Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: bucket.URL, Now: later, Gate: gateServer.URL}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
@@ -335,6 +347,27 @@ func TestAPIServerShowsWhatARegistryHoldsAndRemovesItWithIt(t *testing.T) {
 		live, err := read("empty")
 		return err == nil && meta.IsStatusConditionTrue(live.Status.Conditions, ConditionQuotaExceeded)
 	})
+
+	// Retention: the plan first, then a cleanup on request.
+	imageIn(bucket, ns+"/images/app", "v2")
+	rule := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"retention":{"keepLastN":1,"retainUntagged":true,"schedule":"off"}}}`))
+	if err := api.Patch(ctx, object("images"), rule); err != nil {
+		t.Fatal(err)
+	}
+	until("the plan of the cleanup shows", func() bool {
+		live, err := read("images")
+		return err == nil && live.Status.NextRetention != nil && slices.Equal(live.Status.NextRetention.Remove, []string{"app:v1"})
+	})
+	request := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+AnnotationRetention+`":"now"}}}`))
+	if err := api.Patch(ctx, object("images"), request); err != nil {
+		t.Fatal(err)
+	}
+	until("the cleanup has run", func() bool {
+		live, err := read("images")
+		return err == nil && live.Status.LastRetention != nil && live.Status.LastRetention.RemovedTags == 1 &&
+			live.Status.NextRetention.Request == "now" && value(live.Status.TagCount) == 1
+	})
+	expectCalls(t, gate, ns+"/images/app v1")
 
 	for _, name := range []string{"images", "empty"} {
 		if err := api.Delete(ctx, object(name)); err != nil {

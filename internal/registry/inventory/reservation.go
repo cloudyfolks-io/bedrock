@@ -37,12 +37,27 @@ func (b Bucket) Reserve(ctx context.Context, scope string, adds map[string]int64
 		}
 	}
 	prefix := reservations + scope + "/"
-	own := prefix + rand.Text()
+	own, release, err := b.record(ctx, prefix, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	others, err = b.reserved(ctx, prefix, own)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return others, release, nil
+}
+
+// record writes an entry under the prefix and renews it until release is
+// called.
+func (b Bucket) record(ctx context.Context, prefix string, body []byte) (own string, release func(), err error) {
+	own = prefix + rand.Text()
 	put := func(ctx context.Context) error {
 		return b.S3.PutObject(ctx, b.Endpoint, b.Region, b.Credentials, b.Name, own, body)
 	}
 	if err := put(ctx); err != nil {
-		return nil, nil, err
+		return "", nil, err
 	}
 	stop, renewing := make(chan struct{}), sync.WaitGroup{}
 	renewing.Go(func() {
@@ -69,12 +84,38 @@ func (b Bucket) Reserve(ctx context.Context, scope string, adds map[string]int64
 			logf.FromContext(ctx).Error(err, "remove a storage reservation")
 		}
 	})
-	others, err = b.reserved(ctx, prefix, own)
+	return own, release, nil
+}
+
+// Guard records in scope that something runs and says whether something runs
+// in the scope against. Each records before it looks, so of two that start at
+// once at least one sees the other, in whatever process they are.
+func (b Bucket) Guard(ctx context.Context, scope, against string) (busy bool, release func(), err error) {
+	prefix := reservations + scope + "/"
+	own, release, err := b.record(ctx, prefix, nil)
+	if err != nil {
+		return false, nil, err
+	}
+	// The times of the store compare entries, so no clock of a process does.
+	var written time.Time
+	err = b.each(ctx, own, func(object s3.Object) bool {
+		written = object.Modified
+		return false
+	})
+	if err == nil && written.IsZero() {
+		err = errors.New("the listing does not show the entry that was written")
+	}
+	if err == nil {
+		err = b.each(ctx, reservations+against+"/", func(object s3.Object) bool {
+			busy = written.Sub(object.Modified) <= reservationLifetime
+			return !busy
+		})
+	}
 	if err != nil {
 		release()
-		return nil, nil, err
+		return false, nil, err
 	}
-	return others, release, nil
+	return busy, release, nil
 }
 
 func (b Bucket) remove(ctx context.Context, key string) error {

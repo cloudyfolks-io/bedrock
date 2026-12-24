@@ -87,6 +87,20 @@ CREDENTIAL
   kubectl -n "$NS" get secret ci-docker -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d >"$workdir/registry-login/config.json"
 }
 
+# Retention shows what it would remove, and removes it on request: the older of
+# two tags. The pushed image stays under the other one.
+registry_retention() {
+  local name=$1 image=$2
+  local repository=${image%:latest}
+  retry_until 120 registry_crane push "$cache/busybox.tar" "$repository:newer"
+  kubectl -n "$NS" patch registry "$name" --type merge -p '{"spec":{"retention":{"keepLastN":1,"schedule":"off"}}}'
+  wait_jsonpath 300 "$registry_repository:latest" -n "$NS" get registry "$name" -o jsonpath='{.status.nextRetention.remove[0]}'
+  kubectl -n "$NS" annotate registry "$name" bedrock.cloudyfolks.io/run-retention=e2e
+  wait_jsonpath 300 "$registry_repository:latest" -n "$NS" get registry "$name" -o jsonpath='{.status.lastRetention.removed[0]}'
+  expect_equal newer "$(registry_crane ls "$repository")" "tags after the cleanup"
+  registry_crane pull "$repository:newer" "$workdir/registry-pulled.tar"
+}
+
 registry_push_and_pull() {
   # A run that fails leaves its images in the bucket, so each run needs a name of its own.
   local name path image
@@ -116,10 +130,12 @@ REGISTRY
   kubectl patch project "$PROJECT" --type merge -p '{"spec":{"quota":{"registryStorage":null}}}'
   registry_writes_pass_the_gate "$path/$registry_repository"
   registry_port_is_closed
+  registry_retention "$name" "$image"
   kubectl -n "$NS" delete registrycredential ci --wait=true
   wait_gone 300 secret ci-docker -n "$NS"
-  retry_until 120 registry_login_refused "$image"
-  expect_refused UNAUTHORIZED registry_crane digest "$image"
+  # The cleanup removed the tag latest, so only a tag that is there shows a refused login.
+  retry_until 120 registry_login_refused "${image%:latest}:newer"
+  expect_refused UNAUTHORIZED registry_crane digest "${image%:latest}:newer"
   wait_jsonpath 120 1 -n "$NS" get registry "$name" -o jsonpath='{.status.tagCount}'
   expect_equal "$registry_repository" "$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.repositories[0].name}')" "repository in the status"
   # A Registry with images stays until forceDestroy. The name stays taken

@@ -36,6 +36,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/partial"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
@@ -332,6 +333,7 @@ func newIntegration(t *testing.T) *integration {
 		unclaimed("acme", "reg-a"), unclaimed("globex", "reg-g"), unclaimed("initech", "reg-initech"),
 		credential("acme", "ci", "pushPull"), credential("acme", "reader", "pull"), credential("acme", "owner", "manage"), credential("globex", "ci", "pushPull"),
 		credential("initech", "owner", "manage"),
+		namespace("hooli", "ns-h"), unclaimed("hooli", "reg-h"), credential("hooli", "owner", "manage"),
 		namespace("umbrella-web", "ns-u"), unclaimed("umbrella-web", "reg-u"), credential("umbrella-web", "owner", "manage"), project("umbrella", "web", ""), addon(true), setting(hostSetting, integrationHost),
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StateConfigMap}})
 
@@ -346,6 +348,10 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatal(err)
 	}
 	i.signer = ed25519.NewKeyFromSeed(keys[KeyNext])
+	// Retention signs its own tokens with the key of the token service.
+	if err := i.cluster.Create(t.Context(), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: KeysSecret}, Data: keys}); err != nil {
+		t.Fatal(err)
+	}
 	keyFile := writeFileIn(t, work, "current", string(keys[KeyCurrent]))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -415,12 +421,12 @@ func newIntegration(t *testing.T) *integration {
 		}
 		return live.Status.Path
 	}
-	for _, ns := range []string{"acme", "globex", "initech", "umbrella-web"} {
+	for _, ns := range []string{"acme", "globex", "initech", "umbrella-web", "hooli"} {
 		if path := i.claim(ns, "images"); path != ns+"/images" {
 			t.Fatalf("path of %s/images: %q", ns, path)
 		}
 	}
-	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}, {"initech", "owner"}, {"umbrella-web", "owner"}} {
+	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}, {"initech", "owner"}, {"umbrella-web", "owner"}, {"hooli", "owner"}} {
 		reconcileCredential(t, i.cluster, nil, key[0], key[1])
 	}
 
@@ -1082,6 +1088,180 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 
 	t.Run("a garbage collection frees only blobs that no manifest names", i.collectsGarbage)
 	t.Run("a push over the storage limit of the project is refused", i.holdsTheStorageLimit)
+	t.Run("retention removes what the rules say and nothing that is needed", i.appliesRetention)
+}
+
+// Retention runs through the gate against the real registry, on what docker
+// and signing tools leave there: an image index, two tags on one image, a
+// signature tag, and referrers with and without their list in a tag.
+func (i *integration) appliesRetention(t *testing.T) {
+	const path = "hooli/images"
+	user, password := RobotUsername("hooli", "owner"), i.password("hooli", "owner")
+	login := []remote.Option{remote.WithContext(t.Context()), remote.WithAuth(&authn.Basic{Username: user, Password: password})}
+	repository := i.hosted + "/" + path + "/app"
+	at := func(reference string) name.Reference {
+		t.Helper()
+		parsed, err := name.ParseReference(repository+reference, name.Insecure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := func() v1.Image {
+		t.Helper()
+		layer, err := random.Layer(4<<10, types.OCILayer)
+		must(err)
+		made, err := mutate.AppendLayers(mutate.MediaType(empty.Image, types.OCIManifestSchema1), layer)
+		must(err)
+		return made
+	}
+	describe := func(object partial.Describable) v1.Descriptor {
+		t.Helper()
+		described, err := partial.Descriptor(object)
+		must(err)
+		return *described
+	}
+	digestOf := func(object partial.Describable) string { return describe(object).Digest.String() }
+
+	multi := mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
+	var children []v1.Image
+	for _, arch := range []string{"amd64", "arm64"} {
+		child := image()
+		children = append(children, child)
+		multi = mutate.AppendManifests(multi, mutate.IndexAddendum{Add: child, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: arch}}})
+	}
+	must(remote.WriteIndex(at(":v1"), multi, login...))
+	shared, signed, listed, newest := image(), image(), image(), image()
+	for tag, pushed := range map[string]v1.Image{":v2": shared, ":stable": shared, ":v3": signed, ":v4": listed} {
+		must(remote.Write(at(tag), pushed, login...))
+	}
+	signature := image()
+	signatureTag := "sha256-" + describe(signed).Digest.Hex + ".sig"
+	must(remote.Write(at(":"+signatureTag), signature, login...))
+	// The client keeps the list of referrers in a tag, as this registry has
+	// no referrers API.
+	attached := mutate.Subject(image(), describe(listed)).(v1.Image)
+	must(remote.Write(at("@"+digestOf(attached)), attached, login...))
+	// A referrer that no tag lists.
+	referrer := func(subject partial.Describable) v1.Image {
+		t.Helper()
+		made := mutate.Subject(image(), describe(subject)).(v1.Image)
+		layers, err := made.Layers()
+		must(err)
+		config, err := partial.ConfigLayer(made)
+		must(err)
+		for _, blob := range append(layers, config) {
+			must(remote.WriteLayer(at("").Context(), blob, login...))
+		}
+		raw, err := made.RawManifest()
+		must(err)
+		bearer, _ := i.bearer(Service, user, password, "repository:"+path+"/app:pull,push")
+		status, _, answer := i.call(http.MethodPut, i.hosted, "/v2/"+path+"/app/manifests/"+digestOf(made), bearer,
+			map[string]string{"Content-Type": string(types.OCIManifestSchema1)}, raw)
+		if status != http.StatusCreated {
+			t.Fatalf("push a referrer: HTTP %d %s", status, answer)
+		}
+		return made
+	}
+	ofIndex, ofShared := referrer(multi), referrer(shared)
+	// The store gives whole seconds: this one is the newest.
+	time.Sleep(1100 * time.Millisecond)
+	must(remote.Write(at(":v9"), newest, login...))
+
+	key := ktypes.NamespacedName{Namespace: "hooli", Name: "images"}
+	change := func(edit func(*registryv1.Registry)) {
+		t.Helper()
+		var live registryv1.Registry
+		must(i.cluster.Get(t.Context(), key, &live))
+		edit(&live)
+		must(i.cluster.Update(t.Context(), &live))
+	}
+	reconcile := func() registryv1.RegistryStatus {
+		t.Helper()
+		_, err := i.controller.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+		must(err)
+		var live registryv1.Registry
+		must(i.cluster.Get(t.Context(), key, &live))
+		return live.Status
+	}
+	i.controller.Gate = "http://" + i.hosted
+	// Everything was pushed more than a day ago.
+	i.controller.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	keep := int32(1)
+	change(func(r *registryv1.Registry) {
+		r.Spec.Retention = &registryv1.RegistryRetention{KeepLastN: &keep, TagPattern: "v*", Schedule: "off"}
+	})
+	planned := reconcile().NextRetention
+	gone := []string{"app:v1", "app:v2", "app:v3", "app:v4",
+		"app@" + digestOf(multi), "app@" + digestOf(children[0]), "app@" + digestOf(children[1]), "app@" + digestOf(ofIndex)}
+	slices.Sort(gone)
+	sorted := func(names []string) []string {
+		names = slices.Clone(names)
+		slices.Sort(names)
+		return names
+	}
+	if planned == nil || !slices.Equal(sorted(planned.Remove), gone) {
+		t.Fatalf("plan %+v, want %q", planned, gone)
+	}
+	change(func(r *registryv1.Registry) { r.Annotations = map[string]string{AnnotationRetention: "1"} })
+	status := reconcile()
+	if status.LastRetention == nil || !slices.Equal(sorted(status.LastRetention.Removed), gone) || status.LastRetention.Incomplete {
+		t.Fatalf("status %+v, conditions %+v", status.LastRetention, status.Conditions)
+	}
+
+	for _, tag := range []string{":v1", ":v2", ":v3", ":v4"} {
+		if _, err := remote.Head(at(tag), login...); err == nil {
+			t.Fatalf("the tag %s is left", tag)
+		}
+	}
+	for _, removed := range []partial.Describable{multi, children[0], children[1], ofIndex} {
+		if _, err := remote.Head(at("@"+digestOf(removed)), login...); err == nil {
+			t.Fatalf("the manifest %s is left", digestOf(removed))
+		}
+	}
+	readWhole := func(reference string, want v1.Image) {
+		t.Helper()
+		pulled, err := remote.Image(at(reference), login...)
+		must(err)
+		layers, err := pulled.Layers()
+		must(err)
+		for _, layer := range layers {
+			content, err := layer.Compressed()
+			must(err)
+			_, err = io.Copy(io.Discard, content)
+			must(err)
+			content.Close()
+		}
+		if digest, err := pulled.Digest(); err != nil || digest.String() != digestOf(want) {
+			t.Fatalf("%s is %s: %v", reference, digest, err)
+		}
+	}
+	readWhole(":stable", shared)
+	readWhole(":v9", newest)
+	readWhole(":"+signatureTag, signature)
+	readWhole("@"+digestOf(signed), signed)
+	readWhole("@"+digestOf(listed), listed)
+	readWhole("@"+digestOf(ofShared), ofShared)
+
+	// What this registry does with a deletion by digest is why pushes wait.
+	for _, tag := range []string{":one", ":two"} {
+		must(remote.Write(at(tag), children[0], login...))
+	}
+	manage, _ := i.bearer(Service, user, password, "repository:"+path+"/app:delete")
+	if code, _, _ := i.call(http.MethodDelete, i.hosted, "/v2/"+path+"/app/manifests/"+digestOf(children[0]), manage, nil, nil); code != http.StatusAccepted {
+		t.Fatalf("delete: HTTP %d", code)
+	}
+	for _, tag := range []string{":one", ":two"} {
+		if _, err := remote.Head(at(tag), login...); err == nil {
+			t.Fatalf("the tag %s is left after the deletion of its manifest", tag)
+		}
+	}
 }
 
 // A seeded image has no tag, so a collection must not remove any manifest.
@@ -1561,8 +1741,15 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	if left := uploads(); left != 0 {
 		t.Fatalf("%d unfinished uploads are left", left)
 	}
-	if reservations := i.store("bedrock/reservations/"); len(reservations) != 0 {
-		t.Fatalf("reservations %q", reservations)
+	// The gate removes a reservation after the client has its answer.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		reservations := i.store("bedrock/reservations/")
+		if len(reservations) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reservations %q", reservations)
+		}
 	}
 	limit("")
 }

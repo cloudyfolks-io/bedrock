@@ -59,6 +59,12 @@ type GateConfig struct {
 	// Reserve records what a running write adds until release is called, and
 	// returns what the other writes of the scope record.
 	Reserve func(ctx context.Context, scope string, adds map[string]int64) (others []map[string]int64, release func(), err error)
+	// Guard records in a scope that something runs and says whether something
+	// runs in another; nil means that pushes do not wait for retention.
+	Guard func(ctx context.Context, scope, against string) (busy bool, release func(), err error)
+	// RetentionWait is how long a manifest push waits for retention; zero
+	// means a minute.
+	RetentionWait time.Duration
 	// Recheck is how often a running write is checked; zero means five seconds.
 	Recheck time.Duration
 }
@@ -246,6 +252,11 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ownerKey{}, owner))
 			defer cancel()
 			go g.cutWhenGone(ctx, cancel, namespace, owner)
+			release, ok := g.apart(w, r, namespace)
+			if !ok {
+				return
+			}
+			defer release()
 			admitted, done, ok := g.admit(w, r.WithContext(ctx), namespace)
 			if !ok {
 				return
