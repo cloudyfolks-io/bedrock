@@ -281,7 +281,7 @@ func TestRegistryGetsAReadablePath(t *testing.T) {
 	live = reconcileRegistry(t, cluster, "acme", "legacy")
 	unsupported := meta.FindStatusCondition(live.Status.Conditions, ConditionSpecSupported)
 	if unsupported == nil || unsupported.Status != metav1.ConditionFalse || unsupported.Reason != reasonUnsupported ||
-		unsupported.Message != "the registry does not enforce: retention, webhook" {
+		unsupported.Message != "the registry does not enforce: webhook" {
 		t.Fatalf("condition %+v", unsupported)
 	}
 

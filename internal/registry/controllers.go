@@ -18,10 +18,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -99,8 +101,12 @@ type RegistryReconciler struct {
 	// State reads where the garbage collection is, without a cache; nil means
 	// Client.
 	State client.Reader
-	// Exclusive keeps the collector from starting while a purge runs.
+	// Exclusive keeps the collector from starting while a purge or a cleanup
+	// by retention runs.
 	Exclusive *sync.RWMutex
+	// Gate is the address of the gate, which retention removes through; empty
+	// means its Service.
+	Gate string
 
 	scanner inventory.Scanner
 }
@@ -179,13 +185,22 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if ok {
 		status.Host = host
 	}
+	var retention *metav1.Condition
 	if ready.Status == metav1.ConditionTrue {
 		ready.Message = "push to " + host + "/" + path + "/<repository>"
+		// Before the scan, so the numbers are those of what is left.
+		var again time.Duration
+		if retention, again = r.retain(ctx, &registry, status); again > 0 {
+			requeue = min(requeue, again)
+		}
 		if err := r.scan(ctx, &registry, status); err != nil {
 			logf.FromContext(ctx).Error(err, "read the images of the registry")
 			ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonScanFailed, "the images cannot be read now; the numbers are those of the last scan"
-			requeue = retryRequeue
+			requeue = min(requeue, retryRequeue)
 		}
+	} else if registry.Spec.Retention != nil {
+		retention = &metav1.Condition{Type: ConditionRetentionReady, Status: metav1.ConditionFalse, Reason: ready.Reason,
+			Message: "nothing is removed while the registry is not ready", ObservedGeneration: registry.Generation}
 	}
 	supported := metav1.Condition{Type: ConditionSpecSupported, Status: metav1.ConditionTrue, Reason: reasonSupported, Message: "every field of the spec applies", ObservedGeneration: registry.Generation}
 	if ignored := ignoredFields(registry.Spec); len(ignored) > 0 {
@@ -205,8 +220,13 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	commonv1.SetCondition(&status.Conditions, ready)
 	commonv1.SetCondition(&status.Conditions, supported)
 	commonv1.SetCondition(&status.Conditions, held.condition(registry.Generation))
+	if retention == nil {
+		meta.RemoveStatusCondition(&status.Conditions, ConditionRetentionReady)
+	} else {
+		commonv1.SetCondition(&status.Conditions, *retention)
+	}
 	status.ObservedGeneration = registry.Generation
-	if err := r.apply(ctx, &registry, *status); err != nil {
+	if err := r.applyRecorded(ctx, &registry, *status); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: requeue}, nil
@@ -221,6 +241,25 @@ func (r *RegistryReconciler) apply(ctx context.Context, registry *registryv1.Reg
 		ObjectMeta: metav1.ObjectMeta{Namespace: registry.Namespace, Name: registry.Name, ResourceVersion: registry.ResourceVersion},
 		Status:     status,
 	}, fieldManager)
+}
+
+// applyRecorded is apply, but it does not lose the record of what a cleanup
+// removed to a change of the Registry that was made meanwhile.
+func (r *RegistryReconciler) applyRecorded(ctx context.Context, registry *registryv1.Registry, status registryv1.RegistryStatus) error {
+	err := r.apply(ctx, registry, status)
+	if !apierrors.IsConflict(err) || equality.Semantic.DeepEqual(status.LastRetention, registry.Status.LastRetention) {
+		return err
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var live registryv1.Registry
+		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(registry), &live); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if live.UID != registry.UID || live.Status.Path != "" && live.Status.Path != status.Path {
+			return nil
+		}
+		return r.apply(ctx, &live, status)
+	})
 }
 
 // scan reads what the path of the Registry holds into the status.
@@ -409,9 +448,6 @@ func (r *RegistryReconciler) claim(ctx context.Context, path string) (string, st
 
 func ignoredFields(spec registryv1.RegistryProjectSpec) []string {
 	var ignored []string
-	if spec.Retention != nil {
-		ignored = append(ignored, "retention")
-	}
 	if spec.Webhook != nil {
 		ignored = append(ignored, "webhook")
 	}
@@ -547,7 +583,7 @@ func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	build := ctrl.NewControllerManagedBy(mgr).Named("registry").
 		// Each scan writes the status, which must not start the next one.
-		For(&registryv1.Registry{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&registryv1.Registry{}, builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&corev1.ConfigMap{}, r.written(), builder.WithPredicates(state)).
 		Watches(&registryv1.Registry{}, handler.EnqueueRequestsFromMapFunc(r.siblingsOf), builder.WithPredicates(usageChanged)).
 		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(r.registriesOfProject), builder.WithPredicates(predicate.GenerationChangedPredicate{})).

@@ -65,11 +65,25 @@ func (b *Bucket) Now() time.Time {
 	return b.clock
 }
 
+// Advance moves the time of the writes on.
+func (b *Bucket) Advance(by time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.clock = b.clock.Add(by)
+}
+
 // Delete removes an object.
 func (b *Bucket) Delete(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.objects, key)
+}
+
+// Body is the content of an object.
+func (b *Bucket) Body(key string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.objects[key].body
 }
 
 // Keys are the keys under a prefix, sorted.
