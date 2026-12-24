@@ -54,7 +54,8 @@ Run the workflow `dev-image.yaml` of Fabric for the commit. It pushes
 Run `hack/regen.sh` on the build server and commit the result.
 
 `hack/fabric-chart.patch` holds what Bedrock adds to the chart. When you change
-`charts/fabric` by hand, change the patch too.
+`charts/fabric` by hand, change the patch too. The script refuses to replace a
+chart that differs from the pinned Fabric commit plus the patch.
 
 A release never carries such an image: `hack/check-release.sh` refuses it unless
 the version of the release is `dev` or `ci`. Pin a release of Fabric before you

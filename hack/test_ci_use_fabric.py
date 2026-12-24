@@ -59,10 +59,16 @@ class UseFabricTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.fabric, self.bedrock = root / "fabric", root / "bedrock"
-        write(self.fabric, "charts/fabric/Chart.yaml", "name: fabric\nversion: 1.3.0\nappVersion: v1.3.0\n")
-        write(self.fabric, "charts/fabric/templates/new.yaml", "new\n")
+        # The release that the tree pins before the pairing.
+        write(self.fabric, "charts/fabric/templates/old.yaml", "old\n")
         write(self.fabric, "charts/fabric/templates/rules.yaml", "alert: Down\n")
         git(self.fabric, "init", "-q")
+        git(self.fabric, "add", "-A")
+        git(self.fabric, "commit", "-qm", "release")
+        git(self.fabric, "tag", "-am", "v1.2.9", "v1.2.9")
+        (self.fabric / "charts/fabric/templates/old.yaml").unlink()
+        write(self.fabric, "charts/fabric/Chart.yaml", "name: fabric\nversion: 1.3.0\nappVersion: v1.3.0\n")
+        write(self.fabric, "charts/fabric/templates/new.yaml", "new\n")
         git(self.fabric, "add", "-A")
         git(self.fabric, "commit", "-qm", "chart")
         self.sha = git(self.fabric, "rev-parse", "HEAD")
@@ -76,6 +82,7 @@ class UseFabricTest(unittest.TestCase):
         write(self.bedrock, "release/values/fabric.yaml", VALUES)
         write(self.bedrock, "release/components.yaml", COMPONENTS)
         write(self.bedrock, "charts/fabric/templates/old.yaml", "old\n")
+        write(self.bedrock, "charts/fabric/templates/rules.yaml", "alert: Down\nrunbook_url: here\n")
         self.crane = root / "crane"
         write(root, "crane", textwrap.dedent(f"""\
             #!/bin/sh
@@ -90,7 +97,8 @@ class UseFabricTest(unittest.TestCase):
                               env=env, capture_output=True, text=True, timeout=60)
 
     def tree(self):
-        return {str(p.relative_to(self.bedrock)): p.read_text() for p in self.bedrock.rglob("*") if p.is_file()}
+        return {str(p.relative_to(self.bedrock)): p.read_text() for p in self.bedrock.rglob("*")
+                if p.is_file() and ".git" not in p.parts}
 
     def test_pairs_the_chart_and_the_image_of_one_commit(self):
         result = self.run_script(self.sha)
@@ -122,6 +130,38 @@ class UseFabricTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("hack/fabric-chart.patch", result.stderr)
         self.assertEqual(self.tree(), before)
+
+    def assert_refuses_to_drop(self, sha):
+        write(self.bedrock, "charts/fabric/templates/rules.yaml", "alert: Down\nrunbook_url: here\nby: hand\n")
+        write(self.bedrock, "charts/fabric/templates/mine.yaml", "mine\n")
+        before = self.tree()
+        result = self.run_script(sha)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("rules.yaml", result.stderr)
+        self.assertIn("mine.yaml", result.stderr)
+        self.assertEqual(self.tree(), before)
+
+    def test_refuses_to_drop_a_change_to_the_chart_of_a_release(self):
+        self.assert_refuses_to_drop(self.sha)
+
+    def test_refuses_to_drop_a_change_to_the_chart_of_a_paired_commit(self):
+        self.assertEqual(self.run_script(self.sha).returncode, 0)
+        result = self.run_script(self.sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_refuses_to_drop(self.sha)
+
+    def test_takes_a_patch_that_is_made_again_for_the_new_commit(self):
+        git(self.bedrock, "init", "-q")
+        git(self.bedrock, "add", "-A")
+        git(self.bedrock, "commit", "-qm", "paired")
+        write(self.fabric, "charts/fabric/templates/rules.yaml", "alert: Gone\n")
+        git(self.fabric, "commit", "-qam", "renamed alert")
+        sha = git(self.fabric, "rev-parse", "HEAD")
+        write(self.bedrock, "hack/fabric-chart.patch", PATCH.replace("Down", "Gone"))
+        self.crane.write_text(f"#!/bin/sh\necho {NEW_DIGEST}\n")
+        result = self.run_script(sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.tree()["charts/fabric/templates/rules.yaml"], "alert: Gone\nrunbook_url: here\n")
 
     def test_the_vendored_chart_carries_the_changes_of_bedrock(self):
         result = subprocess.run(["git", "apply", "--reverse", "--check", "hack/fabric-chart.patch"],
