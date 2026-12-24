@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -129,6 +130,15 @@ func floatMin(minimum float64) func(string) error {
 	}
 }
 
+var deviceClassPattern = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$`)
+
+func deviceClassValue(v string) error {
+	if v == "" || deviceClassPattern.MatchString(v) {
+		return nil
+	}
+	return fmt.Errorf("value %q is not a device class", v)
+}
+
 func duration(min time.Duration) func(string) error {
 	return func(v string) error {
 		if v == "" {
@@ -154,6 +164,7 @@ func Catalog() []Definition {
 		{"letsencrypt.email", "", "Account email for Let's Encrypt.", free},
 		{"letsencrypt.solver", "http01", "ACME challenge solver.", oneOf("http01", "dns01")},
 		{"storage.replicas", "1", "Ceph pool replica count.", intMin(1)},
+		{"storage.device-class", "", "Device class of the OSDs that hold the pools of Bedrock. Setting it moves data. An empty value keeps the pools where they are.", deviceClassValue},
 		{"storage.cephx-cipher", "aes", "Key type of the Ceph cephx keys. aes256k needs Linux kernel 7.0 or newer on every host, because the CSI drivers mount with the kernel clients.", oneOf("aes", "aes256k")},
 		{StorageDefaultVolumeType, "block", "VolumeType of a Volume or a root disk that names none. A change moves no existing disk.", dnsLabelValue},
 		{"storage.network", "", "Not supported in this release: Ceph uses the pod network on the management network. Only the empty value is accepted.", unsupported("storage.network", "Ceph runs on the pod network and a dedicated storage network needs host addresses on it, which a VLAN id does not give")},
