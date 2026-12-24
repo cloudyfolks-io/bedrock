@@ -52,7 +52,7 @@ A manifest push waits while the [retention rules](#retention-rules) of its Regis
 The NetworkPolicy admits only the gate, Traefik and the hosts to port 5000 of the hosted registry, so no pod writes around the gate.
 It does not guard the cache, which takes no write.
 
-After a write that stored or deleted something, the gate notes the time for the Registry in the ConfigMap `registry-state`. The operator then reads that Registry again. The gate writes no object of a project.
+After a write that stored or deleted something, the gate notes the time for the Registry in the ConfigMap `registry-state`. The operator then reads that Registry again. It also sends the [webhook](#webhooks) of the Registry. The only object that the gate writes in a project is the Event of a webhook call that failed.
 
 The gate has no time limit for an upload. It ends a running upload when the Registry of its path is deleted, within seconds. When a gate Pod stops, an upload that runs has ten minutes to end.
 While no gate Pod runs, nobody can log in, push or start a new pull.
@@ -82,6 +82,7 @@ The preflight of the addon waits for these:
 | `registry.cache-host` | empty | DNS name of the cache. Empty keeps the cache inside the cluster. |
 | `registry.cache-ttl` | `168h` | Time after which the cache drops a cached image. At least `1h`. |
 | `registry.gc-schedule` | `0 3 * * *` | Cron schedule, five fields, UTC, of the [garbage collection](#garbage-collection). `never` turns the schedule off. An empty value means the default. |
+| `registry.webhook-blocked-cidrs` | empty | Comma list of IPv4 networks that a [webhook](#webhooks) does not reach, besides the ones that it never reaches. |
 
 Bedrock makes the namespace, the object store user `bedrock-registry`, the bucket, the token keys and the HTTP secret of the registry.
 The addon is `Ready` only when the Deployments of the registry are.
@@ -169,9 +170,6 @@ Until then `status.path` is empty, and no login can pull from the path or push t
 | `PathNotEmpty` | The bucket holds images of an earlier Registry under this path. |
 | `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
 | `PathTooLong` | The namespace and the name together hold more than 199 characters. Make a Registry with a shorter name. |
-
-The registry does not enforce `webhook`.
-A Registry that sets it gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
 
 ## What a Registry holds
 
@@ -386,6 +384,88 @@ The registry removes every tag of a manifest that is deleted by digest. So the g
 A push that does not pass the gate is not held: a host can reach the port of the registry. A tag that such a push writes between the last reading and the deletion is removed with its manifest.
 
 A bucket that is over its [cap](#cap-of-the-bucket) takes no note, so no cleanup runs there.
+
+## Webhooks
+
+A Registry calls a URL when an image is pushed to it or deleted from it.
+
+```yaml
+spec:
+  webhook:
+    url: https://hooks.example.com/registry
+    authHeaderSecretRef:
+      name: hook
+      key: authorization
+```
+
+`authHeaderSecretRef` is optional. It names a key of a Secret in the same namespace. Its value goes into the `Authorization` header of each call, for example `Bearer 0123456789`.
+Bedrock copies the value into the namespace `bedrock-registry`. A changed Secret takes effect within five minutes.
+Who may update the Registry can make it send any key of any Secret of the namespace to a URL.
+
+### The call
+
+Each event is one `POST` with a JSON body:
+
+```json
+{
+  "id": "0f6f0c2e-6c0a-4f0e-9a53-1f0f5b7a2a11",
+  "time": "2026-10-01T09:00:00Z",
+  "action": "push",
+  "host": "registry.example.com",
+  "repository": "acme-prod/images/app",
+  "tag": "v2",
+  "digest": "sha256:9b2c5f0e2a6d4c1f8e7a3b5d9c0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `action` | `push`: a manifest was stored. `delete`: a tag or a manifest was deleted. |
+| `tag` | The tag of the push or of the deletion. Not there when the request named a digest. |
+| `digest` | The manifest. Not there for the deletion of a tag. |
+
+A push of a multi-platform image gives one event for each platform and one for the index.
+A deletion by digest removes every tag of the manifest and gives one event.
+
+Deletions by a user and by the [retention rules](#retention-rules) send `delete`.
+The deletion of a whole Registry and the [garbage collection](#garbage-collection) send nothing.
+A write to the path `seed` sends nothing.
+
+### Delivery
+
+A push and a deletion never wait for a call. Delivery is best effort:
+
+- The receiver answers with a `2xx` status within 10 seconds. Redirects are not followed.
+- A call that fails is tried three more times, after 1, 5 and 25 seconds. Then the Registry gets a `Warning` Event with the reason `WebhookFailed`.
+- The calls of one Registry go out one after the other from each gate replica. Two replicas send independently, so sort by `time`, not by arrival.
+- One replica holds at most 100 events of a project and 1000 in all. It drops what does not fit and writes that to its log only.
+- Events that wait are lost when a gate Pod stops.
+
+### Where a call can go
+
+The URL is `https`, without a user or a password, and the certificate is one of a public certificate authority.
+The gate checks the address of each connection, after it resolves the name. It uses IPv4 only and no proxy.
+It connects to:
+
+- a public address,
+- an address of a [provider network](network.md#provider-network-roles) with the role `tenant`, also a private one. Not its gateway and not its `excludeIPs`.
+
+It never connects to the pod, service, join and management networks, the API address (which also serves the platform), the addresses of the Hosts, a provider network with another role, `network.reserved-cidrs` or `registry.webhook-blocked-cidrs`.
+Bedrock knows the addresses of a Host that its Node object holds. Add other public addresses of the platform to `registry.webhook-blocked-cidrs`.
+
+The condition `WebhookReady` of a Registry with a webhook shows the state. It does not say whether the receiver answers.
+
+| Reason | Meaning |
+|---|---|
+| `Ready` | Events are sent. |
+| `URLInvalid` | The URL has no host, or holds a user or a password. |
+| `SecretMissing` | The Secret or its key does not exist, or holds no header value of one line. No event is sent. |
+
+Another reason is the one of `Ready`: the Registry is not ready.
+
+```sh
+kubectl -n acme-prod get events --field-selector reason=WebhookFailed
+```
 
 ## Delete a Registry
 
@@ -639,7 +719,7 @@ The gate reads the new key without a restart.
 
 ## Limits
 
-- No webhook. See `SpecSupported`.
+- A [webhook](#webhooks) call can be lost, and a receiver with a certificate of a private authority is not called.
 - Pushes to two Registries of one project that run at the same time can pass the [limit of the project](#storage-limits).
 - Unfinished uploads count against no storage limit.
 - A project with very many tags or blobs makes each read of its Registry slow: the operator lists the whole path each time.
@@ -653,7 +733,7 @@ The gate reads the new key without a restart.
 
 ## Test against a real registry
 
-The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It runs a garbage collection as the addon does, pushes with `docker` while writes are refused, and pushes over a storage limit. It needs Docker.
+The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It runs a garbage collection as the addon does, pushes with `docker` while writes are refused, pushes over a storage limit, and receives the webhook calls of the gate. It needs Docker.
 CI runs it on every change to the code.
 
 ```sh
