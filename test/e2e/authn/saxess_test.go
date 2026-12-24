@@ -76,7 +76,7 @@ func TestSAxessAddon(t *testing.T) {
 			}
 			return result.stdout, nil
 		},
-		Toggle: func(t *testing.T, on bool) { toggleSAxess(t, e, public, address, on) },
+		Toggle: func(t *testing.T, on bool) { toggleSAxess(t, e, transport, public, address, on) },
 		Now:    time.Now,
 		Expire: func(t *testing.T, deadline time.Time) {
 			wait := time.Until(deadline) + 2*time.Second
@@ -103,9 +103,9 @@ func TestSAxessAddon(t *testing.T) {
 
 // toggleSAxess turns the add-on on or off as the docs say and waits until the
 // cluster and Traefik follow.
-func toggleSAxess(t *testing.T, e env, public *http.Client, address string, on bool) {
+func toggleSAxess(t *testing.T, e env, transport *http.Transport, public *http.Client, address string, on bool) {
 	t.Helper()
-	// Without credentials the add-on answers 401, and Traefik without a route 404.
+	// Without credentials the add-on answers 401.
 	mobile := func() int {
 		response, err := public.Post("https://"+address+saxesstest.PathRequests, "", nil)
 		if err != nil {
@@ -130,7 +130,7 @@ func toggleSAxess(t *testing.T, e env, public *http.Client, address string, on b
 	if !on {
 		eventually(t, "the add-on is gone", func() bool { return !exists() })
 		kubectlDo(t, "-n", saxessNamespace, "wait", "--for=delete", "pod", "-l", "app=saxess", "--timeout=180s")
-		eventually(t, "the mobile paths are gone", func() bool { return mobile() == http.StatusNotFound })
+		eventually(t, "the mobile paths are gone", func() bool { return saxesstest.Unrouted(transport, address) })
 		kubectlDo(t, "-n", saxessNamespace, "get", "secret/saxess-state")
 		return
 	}
