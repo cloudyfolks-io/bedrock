@@ -434,7 +434,9 @@ A VM with [file shares](storage.md#file-shares-in-virtual-machines) can migrate 
 
 ## KubeVirt upgrades
 
-A Bedrock release can bring a new KubeVirt version.
+KubeVirt, CDI and AAQ come from the addon [`kubevirt`](addons.md#kubevirt).
+A Bedrock release brings the patch releases of the installed minor version. An
+administrator changes the minor version with `spec.version` of the addon.
 A running VM stays in the launcher pod of the version that started it.
 After the update, KubeVirt moves VMs into new launcher pods by live migration only.
 It never stops a VM for this.
@@ -444,21 +446,21 @@ It never stops a VM for this.
 - A VM that cannot migrate (its `LiveMigratable` condition is `False`) keeps running on the old launcher until it is restarted.
 - A VM whose migration fails keeps running on the old launcher, and KubeVirt tries again with no limit. It waits 20 seconds after the first failure and doubles the wait up to about five minutes. It keeps the last five finished migrations of a VM with their target pods, and deletes older ones.
 
-The upgrade does not wait for these VMs: the Cluster can record the new version while VMs still run on an old launcher.
+Neither the Bedrock upgrade nor the roll of the addon waits for these VMs.
 
 ### Before the next KubeVirt version
 
-Do not install a release with another KubeVirt version while a VM runs on an old launcher.
-Bedrock does not check this.
+A change of the KubeVirt minor version does not start while a VM runs on an old launcher.
+The condition `VersionCurrent` of the addon has the reason `WaitingForHealth` and names the VMs.
+A patch release does not wait. Move these VMs before the next Bedrock upgrade too,
+so their launchers do not fall further behind.
 
-1. Compare the running KubeVirt version with the `kubevirt` component of the new release:
+1. Look at what holds the change:
 
    ```sh
-   kubectl -n kubevirt get kubevirt kubevirt -o jsonpath='{.status.observedKubeVirtVersion}{"\n"}'
-   tar --zstd -xOf <new bundle> release/release.yaml
+   kubectl get addon kubevirt -o jsonpath='{.status.conditions[?(@.type=="VersionCurrent")].message}{"\n"}'
    ```
 
-   With the same version, there is nothing more to do.
 2. List the VMs on an old launcher:
 
    ```sh
@@ -485,7 +487,7 @@ Bedrock does not check this.
 
    Remove the cause, or restart the VM.
 4. For a VM that cannot migrate, agree on a time with its owner and restart it with the `restart` action (see [Actions, consoles and ports](#actions-consoles-and-ports)). A reboot from inside the guest keeps the old launcher.
-5. Install the release when the list is empty.
+5. The change starts by itself when the list is empty.
 
 ## Host failure
 

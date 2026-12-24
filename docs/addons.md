@@ -1,8 +1,9 @@
 # Addons, audit and monitoring
 
 An addon is a part of Bedrock that an `Addon` object controls. An admin
-turns an optional addon on or off with that object. The addon
-[`rook-ceph`](#rook-ceph) is part of the platform and is always on. This page describes the core addons `kata`, `loki`,
+turns an optional addon on or off with that object. The addons
+[`rook-ceph`](#rook-ceph) and [`kubevirt`](#kubevirt) are part of the platform
+and are always on. This page describes these and the core addons `kata`, `loki`,
 `clusters`, `descheduler`, `registry` and `saxess`, the API server audit log, monitoring and metering.
 Core releases exclude managed databases. The sections for `cnpg` and
 `percona-ps` apply only to legacy releases.
@@ -11,7 +12,7 @@ Core releases exclude managed databases. The sections for `cnpg` and
 
 The `Addon` kind has no namespace. The name of the object is the name of
 the addon. The core release provides `kata`, `loki`, `clusters`, `descheduler`, `registry`,
-`saxess` and `rook-ceph`.
+`saxess`, `rook-ceph` and `kubevirt`.
 
 List the addons:
 
@@ -36,17 +37,17 @@ The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled`, `descheduler.en
 `Addon` objects when Bedrock creates them. After that, only the `Addon`
 object counts. A change of the Setting does not change a live addon.
 Bedrock never changes `spec.enabled` by itself.
-`rook-ceph` has no Setting and cannot be turned off.
+`rook-ceph` and `kubevirt` have no Setting and cannot be turned off.
 
 Bedrock applies the addon objects in a namespace. `kata` and `descheduler` use
-`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. `saxess` uses `saxess`. `rook-ceph` uses `rook-ceph`. Bedrock records the objects of
+`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. `saxess` uses `saxess`. `rook-ceph` uses `rook-ceph`. `kubevirt` uses `kubevirt`, `cdi` and `aaq`. Bedrock records the objects of
 each addon in the ConfigMap `bedrock-system/bedrock-addon-<name>-inventory`.
 Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
 ### Versions
 
-The addons `kata`, `loki`, `clusters`, `descheduler` and `rook-ceph` have
-versions. A
+The addons `kata`, `loki`, `clusters`, `descheduler`, `rook-ceph` and
+`kubevirt` have versions. A
 version is the minor line of the upstream release, for example `3.7` for
 Loki 3.7. Patch releases arrive with the Bedrock release. The addons
 `registry` and `saxess` and the legacy addons have no versions.
@@ -60,6 +61,7 @@ A release carries one version of each of these addons:
 | `clusters` | `2.1` |
 | `descheduler` | `0.35` |
 | `rook-ceph` | `1.21` |
+| `kubevirt` | `1.9` |
 
 `status.version` is the installed version. A version counts as installed only
 after all its workloads were ready. `status.targetVersion` is the version that
@@ -105,7 +107,9 @@ The first install starts at once. Every other roll waits until:
   one. A patch roll has no health check, so a new release can repair a broken
   addon;
 - for an addon that is part of the platform and blocks host maintenance, no
-  other such addon is rolling.
+  other such addon is rolling;
+- for `kubevirt`, the new release is also applied to `rook-ceph`. A roll of
+  `kubevirt` that an older release started does not hold `rook-ceph`.
 
 While a change of the version waits, Bedrock goes on applying the installed
 version. While a patch roll waits, Bedrock applies nothing of the addon. A new
@@ -119,8 +123,8 @@ block host maintenance or another addon.
 Bedrock reads the Hosts again after it records a roll other than a first install.
 If a maintenance was asked for in between, it removes the record and waits.
 
-In this release only [`rook-ceph`](#rook-ceph) has a health check and blocks
-host maintenance.
+In this release [`rook-ceph`](#rook-ceph) and [`kubevirt`](#kubevirt) have a
+health check and block host maintenance.
 
 ### Version condition
 
@@ -140,7 +144,7 @@ wanted one. An addon without versions has it only while a patch roll waits.
 | `SkippedVersion` | `False` | The installed version cannot move to `spec.version` directly. |
 | `ChangeInProgress` | `False` | `spec.version` changed while a roll runs. |
 | `UnknownVersion` | `False` | The release has no version `spec.version`. Bedrock keeps the installed version. With none installed, it installs nothing. An addon without versions ignores `spec.version` and is applied. |
-| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. `rook-ceph` cannot be turned off: install a Bedrock release that lists the installed version. |
+| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. `rook-ceph` and `kubevirt` cannot be turned off: install a Bedrock release that lists the installed version. |
 
 The file `release/components.yaml` lists the versions, one to three for each
 addon. Each version has parts, and each part says what it installs.
@@ -278,6 +282,37 @@ read.
 | `HostNotSet` | `Unknown` | The `registry` addon waits for `registry.host`, the `saxess` addon for `platform.host`. |
 | `CertManagerNotReady` | `Unknown` | The `registry` and `saxess` addons wait for cert-manager. |
 | `HostNotAllowed` | `Unknown` | The address of the `saxess` addon is not a DNS name, is taken or is too long. See [sAxess](#saxess). |
+
+## KubeVirt
+
+The addon `kubevirt` installs the KubeVirt operator, the CDI operator, the AAQ
+operator and the AAQ object. Its version is the KubeVirt minor line. CDI and
+AAQ are tested with KubeVirt, so they share it. The KubeVirt and CDI objects
+belong to the Cluster, not to the addon: the operator writes them from the
+Settings (condition `VirtualizationReady`).
+
+It is part of the platform. Bedrock creates it enabled, refuses to disable or
+delete it, and never removes its objects, also when a release does not have it.
+The CustomResourceDefinitions of the three operators come with the core
+release.
+
+See the installed version:
+
+```
+kubectl get addons kubevirt
+```
+
+On a new cluster Bedrock installs the addon after the core release. Until then
+`VirtualizationReady` is `False`, no VM or disk can be created, and no member
+gets access to a project. `bedrock init` waits at most 30 minutes for the
+addon.
+
+A change of the version starts only when `VirtualizationReady` is `True` and no
+VM runs on an old launcher (see [KubeVirt upgrades](compute.md#kubevirt-upgrades)).
+A patch roll does not wait for either. A roll ends when KubeVirt, CDI and AAQ
+report the versions of their operators. A VM on an old launcher does not hold
+the end. A roll never stops a VM. While it runs, and for less than one hour,
+host maintenance is refused.
 
 ## Kata
 
