@@ -17,13 +17,13 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: ".spec.metadataServer.activeCount"
+    - jsonPath: .spec.metadataServer.activeCount
       name: ActiveMDS
       type: string
-    - jsonPath: ".metadata.creationTimestamp"
+    - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    - jsonPath: ".status.phase"
+    - jsonPath: .status.phase
       name: Phase
       type: string
     name: v1
@@ -94,15 +94,25 @@ spec:
                           - 64Ki
                           - 256Ki
                           - 1Mi
-                          pattern: "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                           x-kubernetes-int-or-string: true
+                        technique:
+                          enum:
+                          - reed_sol_van
+                          - cauchy
+                          - reed_sol_r6_op
+                          - cauchy_orig
+                          - cauchy_good
+                          - liberation
+                          - blaum_roth
+                          - liber8tion
+                          type: string
                       required:
                       - codingChunks
                       - dataChunks
                       type: object
                       x-kubernetes-validations:
-                      - message: crushNumFailureDomains and crushOSDsPerFailureDomain
-                          must be specified together
+                      - message: crushNumFailureDomains and crushOSDsPerFailureDomain must be specified together
                         rule: has(self.crushNumFailureDomains) == has(self.crushOSDsPerFailureDomain)
                     failureDomain:
                       type: string
@@ -154,7 +164,7 @@ spec:
                           format: int64
                           type: integer
                         maxSize:
-                          pattern: "^[0-9]+[\\.]?[0-9]*([KMGTPE]i|[kMGTPE])?$"
+                          pattern: ^[0-9]+[\.]?[0-9]*([KMGTPE]i|[kMGTPE])?$
                           type: string
                       type: object
                     replicated:
@@ -261,15 +271,25 @@ spec:
                         - 64Ki
                         - 256Ki
                         - 1Mi
-                        pattern: "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
+                      technique:
+                        enum:
+                        - reed_sol_van
+                        - cauchy
+                        - reed_sol_r6_op
+                        - cauchy_orig
+                        - cauchy_good
+                        - liberation
+                        - blaum_roth
+                        - liber8tion
+                        type: string
                     required:
                     - codingChunks
                     - dataChunks
                     type: object
                     x-kubernetes-validations:
-                    - message: crushNumFailureDomains and crushOSDsPerFailureDomain
-                        must be specified together
+                    - message: crushNumFailureDomains and crushOSDsPerFailureDomain must be specified together
                       rule: has(self.crushNumFailureDomains) == has(self.crushOSDsPerFailureDomain)
                   failureDomain:
                     type: string
@@ -321,7 +341,7 @@ spec:
                         format: int64
                         type: integer
                       maxSize:
-                        pattern: "^[0-9]+[\\.]?[0-9]*([KMGTPE]i|[kMGTPE])?$"
+                        pattern: ^[0-9]+[\.]?[0-9]*([KMGTPE]i|[kMGTPE])?$
                         type: string
                     type: object
                   replicated:
@@ -1024,7 +1044,7 @@ spec:
                           anyOf:
                           - type: integer
                           - type: string
-                          pattern: "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                           x-kubernetes-int-or-string: true
                         type: object
                       requests:
@@ -1032,7 +1052,7 @@ spec:
                           anyOf:
                           - type: integer
                           - type: string
-                          pattern: "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\\+|-)?(([0-9]+(\\.[0-9]*)?)|(\\.[0-9]+))))?$"
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                           x-kubernetes-int-or-string: true
                         type: object
                     type: object
@@ -1230,6 +1250,10 @@ spec:
                   type: string
                 nullable: true
                 type: object
+              message:
+                maxLength: 500
+                minLength: 1
+                type: string
               mirroringStatus:
                 properties:
                   daemonsStatus:
