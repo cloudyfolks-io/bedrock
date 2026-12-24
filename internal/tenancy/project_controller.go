@@ -76,6 +76,7 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		r.writeStatus(ctx, observation)
 		return ctrl.Result{}, nil
 	}
+	again := Interval
 	suspended := project.Spec.Suspended || tenant.Spec.Suspended
 	observation.Namespace = r.ensureNamespace(ctx, project, suspended)
 	if observation.Namespace.Ready {
@@ -84,10 +85,13 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		var state quotaState
 		observation.Quota, observation.Used, state = r.ensureQuota(ctx, project, decision)
 		observation.Access = r.accessFor(ctx, project, tenant, state)
+		if state == quotaPending {
+			again = quotaInterval
+		}
 		observation.RegistryUsed, err = r.registryUsage(ctx, projectNamespace(project))
 	}
 	r.writeStatus(ctx, observation)
-	return ctrl.Result{RequeueAfter: Interval}, errors.Join(applyFailures(observation), observation.Workloads, err)
+	return ctrl.Result{RequeueAfter: again}, errors.Join(applyFailures(observation), observation.Workloads, err)
 }
 
 func (r *ProjectReconciler) registryUsage(ctx context.Context, namespace string) (*resource.Quantity, error) {
@@ -284,7 +288,7 @@ func (r *ProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func (r *ProjectReconciler) accessFor(ctx context.Context, project iamv1.Project, tenant iamv1.Tenant, state quotaState) Step {
 	switch state {
-	case quotaPresent:
+	case quotaEnforced:
 		return r.ensureAccess(ctx, project, tenant)
 	case quotaAbsent:
 		return r.withholdAccess(ctx, project)

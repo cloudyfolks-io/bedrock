@@ -1427,6 +1427,7 @@ rules:
   - ""
   resources:
   - endpoints
+  - resourcequotas
   - secrets
   verbs:
   - get

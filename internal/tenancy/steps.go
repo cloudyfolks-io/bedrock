@@ -48,7 +48,9 @@ func isQuotaUnavailable(err error) bool {
 type quotaState int
 
 const (
-	quotaPresent quotaState = iota
+	quotaEnforced quotaState = iota
+	// quotaPending: the API server does not refuse anything yet.
+	quotaPending
 	quotaAbsent
 	quotaUnknown
 )
@@ -73,11 +75,51 @@ func (r *ProjectReconciler) usedQuota(ctx context.Context, project iamv1.Project
 	err := r.Reader.Get(ctx, key, existing)
 	switch {
 	case err == nil:
-		return parseUsed(existing), quotaPresent
+		return parseUsed(existing), r.enforcement(ctx, existing)
 	case isQuotaUnavailable(err):
 		return nil, quotaAbsent
 	}
 	return nil, quotaUnknown
+}
+
+// enforcement says whether every limit of quota is in force. AAQ holds back the
+// Pods itself and leaves the other limits to a ResourceQuota that it makes. The
+// API server ignores a limit of that one until its status has it, and the status
+// of quota does not say so.
+func (r *ProjectReconciler) enforcement(ctx context.Context, quota *unstructured.Unstructured) quotaState {
+	hard, _, _ := unstructured.NestedMap(quota.Object, "spec", "hard")
+	var left []corev1.ResourceName
+	for name := range hard {
+		if !heldByAAQ(corev1.ResourceName(name)) {
+			left = append(left, corev1.ResourceName(name))
+		}
+	}
+	if len(left) == 0 {
+		return quotaEnforced
+	}
+	var made corev1.ResourceQuota
+	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: quota.GetNamespace(), Name: quota.GetName() + managedQuotaSuffix}, &made)
+	if client.IgnoreNotFound(err) != nil {
+		return quotaUnknown
+	}
+	for _, name := range left {
+		if _, enforced := made.Status.Hard[name]; !enforced {
+			return quotaPending
+		}
+	}
+	return quotaEnforced
+}
+
+// heldByAAQ says whether AAQ counts the resource with its scheduling gate, as
+// isSchedulableResource of AAQ does.
+func heldByAAQ(name corev1.ResourceName) bool {
+	switch name {
+	case corev1.ResourcePods, corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage:
+		return true
+	case corev1.ResourceRequestsStorage:
+		return false
+	}
+	return strings.HasPrefix(string(name), "requests.") || strings.HasPrefix(string(name), "limits.")
 }
 
 func (r *ProjectReconciler) withholdAccess(ctx context.Context, project iamv1.Project) Step {

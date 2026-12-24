@@ -5,7 +5,9 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -111,6 +113,43 @@ func TestProjectGrantsNoAccessWithoutTheQuota(t *testing.T) {
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "acme-shop", Name: policy.Name}, &policy); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Until the quota controller of Kubernetes has seen the ResourceQuota that AAQ
+// makes, the API server takes a claim of any size.
+func TestProjectGrantsNoAccessBeforeTheQuotaIsEnforced(t *testing.T) {
+	c, _ := projectWorld(t)
+	ctx := context.Background()
+	project := membersProject()
+	project.Spec.Quota.CPU, project.Spec.Quota.Storage = quantity("4"), quantity("100Gi")
+	mustCreate(t, c, aliceTenant(), project)
+	waitFor(t, func() bool { return quotaObject(t, c, "acme-shop") != nil })
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
+	granted := func() bool { return roleBindingNamed(c, "bedrock-project-owner") != nil }
+	requireNever(t, 1500*time.Millisecond, granted)
+
+	enforced := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "acme-shop", Name: QuotaName + managedQuotaSuffix},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceRequestsStorage: *quantity("100Gi")}},
+	}
+	mustCreate(t, c, enforced)
+	requireNever(t, 1500*time.Millisecond, granted)
+
+	enforced.Status.Hard = enforced.Spec.Hard
+	if err := c.Status().Update(ctx, enforced); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, granted)
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionTrue, ReasonBound))
+
+	// Members keep their access while a new limit is not enforced yet.
+	waitFor(t, func() bool {
+		project := fetchProject(t, c, "shop")
+		project.Spec.Quota.VMs = ptr.To(int32(5))
+		return c.Update(ctx, project) == nil
+	})
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
+	requireNever(t, 1500*time.Millisecond, func() bool { return !granted() })
 }
 
 func TestProjectDoesNotRaiseTheQuotaPastTheCeiling(t *testing.T) {
