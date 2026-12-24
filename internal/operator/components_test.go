@@ -489,6 +489,31 @@ func TestCycleOVSHoldsTheGatewaysOfTheNode(t *testing.T) {
 	}
 }
 
+// TestCycleOVSReleasesTheHoldOfANodeWithoutAPod starts a rollout again where
+// the operator stopped before: the old ovs-ovn pod of the gateway node is gone
+// and the new one is not there yet.
+func TestCycleOVSReleasesTheHoldOfANodeWithoutAPod(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	savedReturn := gatewayReturnWait
+	gatewayReturnWait = 200 * time.Millisecond
+	t.Cleanup(func() { gatewayReturnWait = savedReturn })
+	createOVSDaemonSet(t, ctx, c)
+	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldRollout})
+	createNode(t, ctx, c, "node-b", nil)
+	createPod(t, ctx, c, ovsPod("ovs-ovn-b", "node-b", "new", true))
+
+	controller := &fakeDaemonSetController{}
+	time.AfterFunc(500*time.Millisecond, func() { controller.run(ctx, c, []string{"node-a"}) })
+	if err := cycleOVS(ctx, c, 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if got := nodeLabel(t, ctx, c, "node-a", gatewayHoldLabel); got != gatewayHoldNotReady {
+		t.Fatalf("gateway hold of node-a after the cycle: %q, want %q", got, gatewayHoldNotReady)
+	}
+}
+
 // TestAwaitGatewayReturn checks that the next node waits until fabric-daemon
 // lifted the hold of the node that was replaced, and goes on after the bound
 // when nobody lifts it (a Fabric without the hold). In the U3 upgrade of S1-B

@@ -118,7 +118,13 @@ func cycleOVS(ctx context.Context, c client.Client, interval time.Duration) erro
 	if err := c.List(ctx, &pods, client.InNamespace(fabricNamespace), client.MatchingLabels{ovsPodLabel: ovsPodLabelValue}); err != nil {
 		return err
 	}
-	for _, node := range podNodes(pods.Items) {
+	// A rollout that stopped after it deleted the pod of a node left its hold:
+	// the node counts also while it has no pod.
+	var held corev1.NodeList
+	if err := c.List(ctx, &held, client.MatchingLabels{gatewayHoldLabel: gatewayHoldRollout}); err != nil {
+		return err
+	}
+	for _, node := range cycleNodes(pods.Items, held.Items) {
 		if err := waitUntil(ctx, interval, func(ctx context.Context) (bool, string, error) {
 			return cycleOVSOn(ctx, c, node)
 		}); err != nil {
@@ -158,15 +164,18 @@ func awaitGatewayReturn(ctx context.Context, c client.Client, name string, inter
 	return nil
 }
 
-func podNodes(pods []corev1.Pod) []string {
+func cycleNodes(pods []corev1.Pod, held []corev1.Node) []string {
 	var nodes []string
 	for _, pod := range pods {
-		if pod.Spec.NodeName != "" && !slices.Contains(nodes, pod.Spec.NodeName) {
+		if pod.Spec.NodeName != "" {
 			nodes = append(nodes, pod.Spec.NodeName)
 		}
 	}
+	for _, node := range held {
+		nodes = append(nodes, node.Name)
+	}
 	slices.Sort(nodes)
-	return nodes
+	return slices.Compact(nodes)
 }
 
 func cycleOVSOn(ctx context.Context, c client.Client, node string) (bool, string, error) {
