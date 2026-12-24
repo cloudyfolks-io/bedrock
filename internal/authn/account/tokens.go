@@ -64,7 +64,7 @@ func createToken(w http.ResponseWriter, r *http.Request, deps Deps, who caller) 
 		return
 	}
 	if len(body.Grants) > 0 {
-		held, err := holdsGrants(r.Context(), deps, who.user.Name, body.Grants)
+		held, err := bindGrants(r.Context(), deps, who.user.Name, body.Grants)
 		if err != nil {
 			internal(w, r, err)
 			return

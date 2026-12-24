@@ -73,6 +73,13 @@ spec:
                       maxLength: 63
                       minLength: 1
                       type: string
+                    projectUID:
+                      description: |-
+                        The uid of that Project. A later Project of the same name is not in the
+                        grant.
+                      maxLength: 36
+                      minLength: 1
+                      type: string
                     role:
                       description: 'The role in the project: owner, editor, viewer
                         or a custom role.'
@@ -81,6 +88,7 @@ spec:
                       type: string
                   required:
                   - project
+                  - projectUID
                   - role
                   type: object
                 maxItems: 16

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
@@ -29,6 +30,7 @@ type projectChoice struct {
 	Name        string   `json:"name"`
 	DisplayName string   `json:"displayName"`
 	Roles       []string `json:"roles"`
+	uid         types.UID
 }
 
 type grantChoices struct {
@@ -45,7 +47,8 @@ func listGrants(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 	httpjson.Write(w, http.StatusOK, grantChoices{Projects: choices})
 }
 
-// validGrants mirrors the schema of APIToken.spec.grants.
+// validGrants mirrors the schema of APIToken.spec.grants. An empty list is not
+// valid: a caller that ends up with no grant must not get every right.
 func validGrants(grants []iamv1.TokenGrant) bool {
 	projects := map[string]bool{}
 	for _, grant := range grants {
@@ -54,19 +57,26 @@ func validGrants(grants []iamv1.TokenGrant) bool {
 		}
 		projects[grant.Project] = true
 	}
-	return len(grants) <= maxGrants
+	return grants == nil || len(grants) > 0 && len(grants) <= maxGrants
 }
 
-func holdsGrants(ctx context.Context, deps Deps, user string, grants []iamv1.TokenGrant) (bool, error) {
+// bindGrants sets the uid of the project of each grant. It is false when the
+// user does not hold one of the grants.
+func bindGrants(ctx context.Context, deps Deps, user string, grants []iamv1.TokenGrant) (bool, error) {
 	choices, err := choicesOf(ctx, deps, user)
 	if err != nil {
 		return false, err
 	}
-	return !slices.ContainsFunc(grants, func(grant iamv1.TokenGrant) bool {
-		return !slices.ContainsFunc(choices, func(choice projectChoice) bool {
+	for i, grant := range grants {
+		at := slices.IndexFunc(choices, func(choice projectChoice) bool {
 			return choice.Name == grant.Project && slices.Contains(choice.Roles, grant.Role)
 		})
-	}), nil
+		if at < 0 {
+			return false, nil
+		}
+		grants[i].ProjectUID = choices[at].uid
+	}
+	return true, nil
 }
 
 // choicesOf names, for each project, the roles that the user holds. A user that
@@ -112,5 +122,5 @@ func choiceOf(subject methods.Subject, project iamv1.Project, tenants []iamv1.Te
 	names = slices.DeleteFunc(names, func(role string) bool {
 		return !policy.Holds(subject.User.Name, subject.Groups, tenants[at], project, role)
 	})
-	return projectChoice{Name: project.Name, DisplayName: project.Spec.DisplayName, Roles: names}, len(names) > 0
+	return projectChoice{Name: project.Name, DisplayName: project.Spec.DisplayName, Roles: names, uid: project.UID}, len(names) > 0
 }

@@ -9,6 +9,7 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
@@ -16,11 +17,11 @@ import (
 
 // seedProjects gives alice the role editor in web and viewer in db, and no role
 // in hidden. The tenant has one Ready role and one that is not.
-func seedProjects(t *testing.T, h harness) {
+func seedProjects(t *testing.T, h harness) map[string]types.UID {
 	t.Helper()
 	ref := iamv1.SubjectRef{Kind: iamv1.SubjectKindUser, Name: "alice"}
 	project := func(name, role string) *iamv1.Project {
-		p := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: iamv1.ProjectSpec{TenantRef: "acme", DisplayName: "The " + name}}
+		p := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)}, Spec: iamv1.ProjectSpec{TenantRef: "acme", DisplayName: "The " + name}}
 		if role != "" {
 			p.Spec.Members = []iamv1.ProjectMember{{Ref: ref, Role: role}}
 		}
@@ -34,17 +35,19 @@ func seedProjects(t *testing.T, h harness) {
 		}}
 	}
 	ready, broken := role("acme-operator"), role("acme-broken")
-	create(t, h.client, tenant, project("web", iamv1.MemberRoleEditor), project("db", iamv1.MemberRoleViewer), project("hidden", ""), ready, broken)
+	web, db := project("web", iamv1.MemberRoleEditor), project("db", iamv1.MemberRoleViewer)
+	create(t, h.client, tenant, web, db, project("hidden", ""), ready, broken)
 	ready.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Applied", LastTransitionTime: metav1.Now()}}
 	if err := h.client.Status().Update(context.Background(), ready); err != nil {
 		t.Fatal(err)
 	}
+	return map[string]types.UID{"web": web.UID, "db": db.UID}
 }
 
 func TestCreateTokenWithGrants(t *testing.T) {
 	h := newHarness(t)
 	alice := createUser(t, h, "alice", "")
-	seedProjects(t, h)
+	uids := seedProjects(t, h)
 	cookie := loginAs(t, h, alice)
 	csrf := accountOf(t, h, cookie).CSRF
 
@@ -82,6 +85,7 @@ func TestCreateTokenWithGrants(t *testing.T) {
 		"no project":          {{Role: "viewer"}},
 		"no role":             {{Project: "web"}},
 		"too many":            many,
+		"an empty list":       {},
 	}
 	for name, grants := range invalid {
 		if code := errorOf(t, post(grants), http.StatusBadRequest); code != "invalid_request" {
@@ -89,8 +93,10 @@ func TestCreateTokenWithGrants(t *testing.T) {
 		}
 	}
 
-	grants := []iamv1.TokenGrant{{Project: "web", Role: "viewer"}, {Project: "db", Role: "viewer"}}
+	// The server says which project a grant is for, not the caller.
+	grants := []iamv1.TokenGrant{{Project: "web", Role: "viewer", ProjectUID: "of-the-caller"}, {Project: "db", Role: "viewer"}}
 	id := decode[map[string]string](t, post(grants), http.StatusCreated)["id"]
+	grants[0].ProjectUID, grants[1].ProjectUID = uids["web"], uids["db"]
 	var stored iamv1.APIToken
 	if err := h.client.Get(context.Background(), clientKey(id), &stored); err != nil {
 		t.Fatal(err)

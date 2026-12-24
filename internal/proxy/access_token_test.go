@@ -33,6 +33,9 @@ func TestTheAccessOfATokenWithGrantsEndsWithItsUser(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(token), Namespace: "bedrock-system"},
 		Spec:       iamv1.APITokenSpec{UserRef: "alice", Grants: []iamv1.TokenGrant{{Project: "granted", Role: iamv1.MemberRoleViewer}}},
 	}
+	createIfMissing(t, project)
+	stored.Spec.Grants[0].ProjectUID = project.UID
+	t.Cleanup(func() { _ = testClient.Delete(context.Background(), project) })
 	group := iamv1.ScopeGroup(namespace, iamv1.MemberRoleViewer)
 	role := &rbacv1.Role{
 		ObjectMeta: metav1.ObjectMeta{Name: "forward", Namespace: namespace},
@@ -43,7 +46,7 @@ func TestTheAccessOfATokenWithGrantsEndsWithItsUser(t *testing.T) {
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "forward"},
 		Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "Group", Name: group}},
 	}
-	for _, obj := range []client.Object{alice, tenant, project, stored, role, binding} {
+	for _, obj := range []client.Object{alice, tenant, stored, role, binding} {
 		createIfMissing(t, obj)
 		t.Cleanup(func() { _ = testClient.Delete(context.Background(), obj) })
 	}

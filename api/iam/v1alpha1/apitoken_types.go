@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // One right of a token: a role in a project, named as in a ServiceAccount.
@@ -10,6 +11,12 @@ type TokenGrant struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	Project string `json:"project"`
+	// The uid of that Project. A later Project of the same name is not in the
+	// grant.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=36
+	ProjectUID types.UID `json:"projectUID"`
 	// The role in the project: owner, editor, viewer or a custom role.
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`

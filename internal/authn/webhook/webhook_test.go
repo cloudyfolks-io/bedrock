@@ -483,9 +483,10 @@ func TestTokenWithGrants(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(token), Namespace: release.SystemNamespace},
 		Spec: iamv1.APITokenSpec{UserRef: "viv", Grants: []iamv1.TokenGrant{
 			{Project: "web", Role: iamv1.MemberRoleViewer},
-			{Project: "gone", Role: iamv1.MemberRoleOwner},
+			{Project: "gone", ProjectUID: "gone", Role: iamv1.MemberRoleOwner},
 		}},
 	}
+	stored.Spec.Grants[0].ProjectUID = projects[0].UID
 	create(viv, tenant, stored)
 	now := time.Now()
 	reviewed := func() authenticationv1.TokenReviewStatus {
@@ -572,7 +573,7 @@ func TestTokenWithGrants(t *testing.T) {
 func TestGrantsOfATokenDoNotChange(t *testing.T) {
 	c := startTestEnv(t)
 	ctx := context.Background()
-	viewer := []iamv1.TokenGrant{{Project: "web", Role: iamv1.MemberRoleViewer}}
+	viewer := []iamv1.TokenGrant{{Project: "web", ProjectUID: "web", Role: iamv1.MemberRoleViewer}}
 	token := func(name string, grants []iamv1.TokenGrant) *iamv1.APIToken {
 		object := &iamv1.APIToken{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace},
@@ -592,16 +593,23 @@ func TestGrantsOfATokenDoNotChange(t *testing.T) {
 	if err := c.Update(ctx, limited); !apierrors.IsInvalid(err) {
 		t.Fatalf("remove grants: %v", err)
 	}
-	limited.Spec.Grants = []iamv1.TokenGrant{{Project: "web", Role: iamv1.MemberRoleOwner}}
+	limited.Spec.Grants = []iamv1.TokenGrant{{Project: "web", ProjectUID: "web", Role: iamv1.MemberRoleOwner}}
 	if err := c.Update(ctx, limited); !apierrors.IsInvalid(err) {
 		t.Fatalf("change grants: %v", err)
 	}
 	twice := &iamv1.APIToken{
 		ObjectMeta: metav1.ObjectMeta{Name: "twice", Namespace: release.SystemNamespace},
-		Spec:       iamv1.APITokenSpec{UserRef: "viv", Grants: append(slices.Clone(viewer), iamv1.TokenGrant{Project: "web", Role: iamv1.MemberRoleOwner})},
+		Spec:       iamv1.APITokenSpec{UserRef: "viv", Grants: append(slices.Clone(viewer), iamv1.TokenGrant{Project: "web", ProjectUID: "web", Role: iamv1.MemberRoleOwner})},
 	}
 	if err := c.Create(ctx, twice); !apierrors.IsInvalid(err) {
 		t.Fatalf("two grants for one project: %v", err)
+	}
+	unbound := &iamv1.APIToken{
+		ObjectMeta: metav1.ObjectMeta{Name: "unbound", Namespace: release.SystemNamespace},
+		Spec:       iamv1.APITokenSpec{UserRef: "viv", Grants: []iamv1.TokenGrant{{Project: "web", Role: iamv1.MemberRoleViewer}}},
+	}
+	if err := c.Create(ctx, unbound); !apierrors.IsInvalid(err) {
+		t.Fatalf("a grant without the uid of its project: %v", err)
 	}
 }
 

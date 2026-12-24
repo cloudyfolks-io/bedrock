@@ -105,6 +105,9 @@ func grantGroups(ctx context.Context, reader client.Reader, user string, groups 
 		if err != nil {
 			return nil, err
 		}
+		if project.UID != grant.ProjectUID {
+			continue
+		}
 		var tenant iamv1.Tenant
 		err = reader.Get(ctx, client.ObjectKey{Name: project.Spec.TenantRef}, &tenant)
 		if apierrors.IsNotFound(err) {

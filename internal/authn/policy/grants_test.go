@@ -1,11 +1,18 @@
 package policy
 
 import (
+	"context"
+	"slices"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 func TestHolds(t *testing.T) {
@@ -51,5 +58,41 @@ func TestHolds(t *testing.T) {
 				t.Errorf("%s with groups %v holds %s = %v, want %v", tc.user, tc.groups, role, got, want)
 			}
 		}
+	}
+}
+
+func TestAGrantEndsWithItsProject(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	if err := iamv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	tenant := func(name string) *iamv1.Tenant { return &iamv1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: name}} }
+	project := func(uid, tenantRef string) *iamv1.Project {
+		return &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: types.UID(uid)}, Spec: iamv1.ProjectSpec{TenantRef: tenantRef}}
+	}
+	root := &iamv1.User{ObjectMeta: metav1.ObjectMeta{Name: "root", Namespace: release.SystemNamespace}, Spec: iamv1.UserSpec{Groups: []string{iamv1.GroupAdmins}}}
+	first := project("first", "acme")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(root, tenant("acme"), tenant("other"), first).Build()
+	token := iamv1.APIToken{Spec: iamv1.APITokenSpec{UserRef: "root", Grants: []iamv1.TokenGrant{{Project: "web", ProjectUID: "first", Role: iamv1.MemberRoleOwner}}}}
+	groups := func() []string {
+		t.Helper()
+		identity, ok, err := TokenIdentity(ctx, c, token, time.Now())
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		return identity.Groups
+	}
+	if got, want := groups(), []string{"bedrock:scope:acme-web:owner"}; !slices.Equal(got, want) {
+		t.Fatalf("groups %v, want %v", got, want)
+	}
+	if err := c.Delete(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(ctx, project("second", "other")); err != nil {
+		t.Fatal(err)
+	}
+	if got := groups(); len(got) != 0 {
+		t.Fatalf("a new project of the same name gives %v", got)
 	}
 }

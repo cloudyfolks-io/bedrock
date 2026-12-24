@@ -44,13 +44,17 @@ func testTokenGrants(t *testing.T, e env) {
 	if err != nil {
 		t.Fatalf("new api token: %v", err)
 	}
-	apiToken := account.NewToken(user.Name, "e2e-grants", []iamv1.TokenGrant{{Project: granted.Name, Role: iamv1.MemberRoleViewer}}, nil, token)
-	objects := []client.Object{&user, tenant, granted, other, &apiToken}
-	for _, object := range objects {
-		if err := e.k8s.Create(ctx, object); err != nil {
-			t.Fatalf("create %s: %v", object.GetName(), err)
+	create := func(objects ...client.Object) {
+		t.Helper()
+		for _, object := range objects {
+			if err := e.k8s.Create(ctx, object); err != nil {
+				t.Fatalf("create %s: %v", object.GetName(), err)
+			}
 		}
 	}
+	create(&user, tenant, granted, other)
+	apiToken := account.NewToken(user.Name, "e2e-grants", []iamv1.TokenGrant{{Project: granted.Name, ProjectUID: granted.UID, Role: iamv1.MemberRoleViewer}}, nil, token)
+	create(&apiToken)
 	t.Cleanup(func() {
 		for _, object := range []client.Object{granted, other, tenant, &apiToken, &user} {
 			if err := client.IgnoreNotFound(e.k8s.Delete(context.Background(), object)); err != nil {

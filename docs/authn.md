@@ -653,11 +653,17 @@ project and a role in it: `owner`, `editor`, `viewer` or a
 [custom role](tenancy.md#custom-roles), as in a
 [service account](#service-accounts). A token has at most 16 grants, one
 for each project. Choose them on the account page. They cannot change
-later. The account API takes them as `grants`:
+later. The account API takes them as `grants`. Without the field, the
+token has every right of its user. The API refuses an empty list.
 
 ```json
 {"description": "ci", "grants": [{"project": "web", "role": "viewer"}]}
 ```
+
+A grant is for the Project that exists when the token is made. The
+`APIToken` holds its uid in `spec.grants[].projectUID`. When the project
+is deleted, the grant ends. A later project of the same name is not in
+it.
 
 Such a token is its own identity. Its user name is
 `bedrock:token:<uid of the APIToken>`. Its only groups are the scope
