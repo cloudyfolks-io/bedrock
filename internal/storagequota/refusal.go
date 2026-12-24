@@ -119,19 +119,34 @@ func OfClaim(ctx context.Context, c client.Reader, dataVolume *unstructured.Unst
 		if !ok {
 			continue
 		}
-		if event.Reason == reasonPrimeRefused {
-			// The event stays for an hour after CDI could make the claim.
-			err := c.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: "prime-" + string(claim.UID)}, &corev1.PersistentVolumeClaim{})
-			if !apierrors.IsNotFound(err) {
-				if err != nil {
-					return "", err
-				}
+		// The event stays for an hour after CDI could make the claim.
+		if name := refusedClaim(claim, event); name != "" {
+			err := c.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: name}, &corev1.PersistentVolumeClaim{})
+			if err == nil {
 				continue
+			}
+			if !apierrors.IsNotFound(err) {
+				return "", err
 			}
 		}
 		return found + temporaryNote, nil
 	}
 	return "", nil
+}
+
+// refusedClaim is the name of the temporary claim that an event of claim is
+// about, or empty when the event does not tell. CDI copies the events of its
+// prime claim to claim with the name of the prime claim in front, and a scratch
+// claim is one of those.
+func refusedClaim(claim corev1.PersistentVolumeClaim, event corev1.Event) string {
+	prime := "prime-" + string(claim.UID)
+	switch {
+	case event.Reason == reasonPrimeRefused:
+		return prime
+	case strings.HasPrefix(event.Message, "["+prime+"] : "):
+		return prime + "-scratch"
+	}
+	return ""
 }
 
 func refusedDataVolume(dataVolume *unstructured.Unstructured) string {

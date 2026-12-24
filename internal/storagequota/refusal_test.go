@@ -122,6 +122,10 @@ func TestOfClaim(t *testing.T) {
 	refusedCondition := map[string]any{"type": "Bound", "status": "False", "reason": "ErrExceededQuota", "message": refusedFast}
 	prime := claim("prime-target", corev1.ClaimPending)
 	prime.UID = "prime"
+	// CDI copies the event of its prime claim with the name in front.
+	copied := claimEvent("ErrExceededQuota", "[prime-target] : "+refusedFast)
+	scratch := claim("prime-target-scratch", corev1.ClaimPending)
+	scratch.UID = "scratch"
 	old := claimEvent("ErrCreatingPVCPrime", refusedFast)
 	old.InvolvedObject.UID = "gone"
 	for name, test := range map[string]struct {
@@ -134,6 +138,8 @@ func TestOfClaim(t *testing.T) {
 		"the temporary claim is refused":   {dv: dataVolume(), objects: []client.Object{claim("data", corev1.ClaimPending), claimEvent("ErrCreatingPVCPrime", refusedFast)}, want: temporary},
 		"the temporary claim exists now":   {dv: dataVolume(), objects: []client.Object{claim("data", corev1.ClaimPending), prime, claimEvent("ErrCreatingPVCPrime", refusedFast)}},
 		"a scratch or clone claim":         {dv: dataVolume(), objects: []client.Object{claim("data", corev1.ClaimPending), prime, claimEvent("ErrExceededQuota", refusedFast)}, want: temporary},
+		"a refused scratch claim":          {dv: dataVolume(), objects: []client.Object{claim("data", corev1.ClaimPending), prime, copied}, want: temporary},
+		"the scratch claim exists now":     {dv: dataVolume(), objects: []client.Object{claim("data", corev1.ClaimPending), prime, scratch, copied}},
 		"the disk is bound":                {dv: dataVolume(), objects: []client.Object{claim("data", corev1.ClaimBound), claimEvent("ErrExceededQuota", refusedFast)}},
 		"the event of an earlier claim":    {dv: dataVolume(), objects: []client.Object{claim("data", corev1.ClaimPending), old}},
 		"an event that is not about quota": {dv: dataVolume(), objects: []client.Object{claim("data", corev1.ClaimPending), claimEvent("ErrCreatingPVCPrime", "boom")}},
