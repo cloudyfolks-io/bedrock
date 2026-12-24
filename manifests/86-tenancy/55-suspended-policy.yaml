@@ -75,8 +75,8 @@ spec:
   policyName: bedrock-suspended-tenants
   validationActions: [Deny]
 ---
-# A request on behalf of a customer creates no Project and no Network under a
-# suspended Tenant. Both kinds are cluster-scoped, so no namespace label covers
+# A request on behalf of a customer writes no Project, Network or Role of a
+# suspended Tenant. These kinds are cluster-scoped, so no namespace label covers
 # them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -94,19 +94,23 @@ spec:
     resourceRules:
       - apiGroups: [iam.cloudyfolks.io]
         apiVersions: [v1alpha1]
-        operations: [CREATE]
-        resources: [projects]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [projects, roles]
       - apiGroups: [network.cloudyfolks.io]
         apiVersions: [v1alpha1]
-        operations: [CREATE]
+        operations: [CREATE, UPDATE, DELETE]
         resources: [networks]
   matchConditions:
     - name: bedrock-identity
       expression: "request.userInfo.username.startsWith('bedrock:')"
     - name: on-behalf-of-a-customer
       expression: "has(request.userInfo.extra) && 'iam.cloudyfolks.io/on-behalf-of' in request.userInfo.extra"
+  variables:
+    - name: child
+      expression: "request.operation == 'DELETE' ? oldObject : object"
   validations:
-    - expression: "object.spec.tenantRef != params.metadata.name || !(has(params.spec.suspended) && params.spec.suspended)"
+    # A Role can have no tenant.
+    - expression: "!has(variables.child.spec.tenantRef) || variables.child.spec.tenantRef != params.metadata.name || !(has(params.spec.suspended) && params.spec.suspended)"
       message: "the tenant is suspended"
       reason: Forbidden
 ---

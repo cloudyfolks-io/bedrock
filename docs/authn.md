@@ -855,7 +855,7 @@ that customer: the value is what the trusted client says.
 
 A request on behalf of a customer takes rights away. It writes nothing
 in a [suspended project](tenancy.md#suspend-a-tenant-or-a-project), it
-creates no Project and no Network under a suspended tenant, and it
+writes no Project, Network or custom role of a suspended tenant, and it
 cannot suspend or resume.
 
 The [proxy](proxy.md#impersonation) takes one value of at most 128 bytes.
