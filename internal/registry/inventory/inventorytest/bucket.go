@@ -43,7 +43,7 @@ type Bucket struct {
 
 // New serves an empty bucket until the test ends.
 func New(t testing.TB) *Bucket {
-	b := &Bucket{objects: map[string]object{}, clock: time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)}
+	b := &Bucket{objects: map[string]object{}, clock: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
 	server := httptest.NewServer(b)
 	t.Cleanup(server.Close)
 	b.URL = server.URL

@@ -133,6 +133,11 @@ func (s *Scanner) tagged(ctx context.Context, b Bucket, prefix string, object s3
 		return "", err
 	}
 	link = tagLink{modified: object.Modified, digest: strings.TrimSpace(string(body))}
+	// A store can give whole seconds, so a tag that was just written can move
+	// without a new time.
+	if time.Since(link.modified) < time.Minute {
+		return link.digest, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tags[prefix] != nil {
