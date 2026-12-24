@@ -74,8 +74,8 @@ type VolumeReport struct {
 }
 
 // Release force-unmounts the CephFS mounts, lazily unmounts the mounts of
-// guest devices, detaches the loop
-// devices that kubelet holds on them, force-unmaps the RBD devices and stops
+// guest devices, detaches the loop devices that kubelet holds on them, removes
+// the LUKS mappings of encrypted disks, force-unmaps the RBD devices and stops
 // the servers of the NBD devices.
 func (v VolumeRelease) Release(ctx context.Context) (VolumeReport, error) {
 	var report VolumeReport
@@ -107,6 +107,15 @@ func (v VolumeRelease) Release(ctx context.Context) (VolumeReport, error) {
 	}
 	for _, loop := range loops {
 		v.run(ctx, &report, "detach "+loop, "losetup", "-d", loop)
+	}
+	mappings, err := v.luksMappings()
+	if err != nil {
+		return report, err
+	}
+	for _, name := range slices.Sorted(maps.Values(mappings)) {
+		// --force takes the table away from a mapping that is still open, so
+		// that the RBD device below it comes free.
+		v.run(ctx, &report, "remove the mapping "+name, "dmsetup", "remove", "--force", name)
 	}
 	rbds, err := v.RBDDevices()
 	if err != nil {
@@ -157,10 +166,41 @@ func (v VolumeRelease) RBDDevices() ([]string, error) {
 	return ids, nil
 }
 
-// guestMounts lists the mount points of RBD and NBD devices, also the bind
+// ceph-csi names the LUKS mapping of an encrypted RBD volume after the volume.
+const luksMapping = "luks-rbd-"
+
+// luksMappings maps each device-mapper device of an encrypted guest volume,
+// as dm-<n>, to its name.
+func (v VolumeRelease) luksMappings() (map[string]string, error) {
+	entries, err := os.ReadDir(filepath.Join(v.Root, "sys", "block"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	mappings := map[string]string{}
+	for _, entry := range entries {
+		name, err := os.ReadFile(filepath.Join(v.Root, "sys", "block", entry.Name(), "dm", "name"))
+		if err != nil {
+			continue
+		}
+		if mapping := strings.TrimSpace(string(name)); strings.HasPrefix(mapping, luksMapping) {
+			mappings[entry.Name()] = mapping
+		}
+	}
+	return mappings, nil
+}
+
+// guestMounts lists the mount points of RBD and NBD devices and of the LUKS
+// mappings on them, also the bind
 // mounts of their device files that kubelet makes for block volumes. A mount
 // comes before the mounts that it is under.
 func (v VolumeRelease) guestMounts() ([]string, error) {
+	mappings, err := v.luksMappings()
+	if err != nil {
+		return nil, err
+	}
 	file, err := os.Open(filepath.Join(v.Root, "proc", "self", "mountinfo"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -178,7 +218,9 @@ func (v VolumeRelease) guestMounts() ([]string, error) {
 			continue
 		}
 		root, target, fstype, source := fields[3], fields[4], fields[separator+1], fields[separator+2]
-		if rbdDevice.MatchString(source) || nbdDevice.MatchString(source) || (fstype == "devtmpfs" && guestDevice.MatchString(root)) {
+		_, mapped := mappings[strings.TrimPrefix(root, "/")]
+		if rbdDevice.MatchString(source) || nbdDevice.MatchString(source) || strings.HasPrefix(source, "/dev/mapper/"+luksMapping) ||
+			(fstype == "devtmpfs" && (guestDevice.MatchString(root) || mapped)) {
 			targets = append(targets, unescapeMount(target))
 		}
 	}
@@ -224,12 +266,17 @@ func unescapeMount(path string) string {
 	return strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`).Replace(path)
 }
 
-// guestLoops lists the loop devices whose backing file is an RBD or NBD device.
+// guestLoops lists the loop devices whose backing file is an RBD or NBD
+// device, or a LUKS mapping.
 func (v VolumeRelease) guestLoops() ([]string, error) {
 	entries, err := os.ReadDir(filepath.Join(v.Root, "sys", "block"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	mappings, err := v.luksMappings()
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +290,8 @@ func (v VolumeRelease) guestLoops() ([]string, error) {
 			continue
 		}
 		file := strings.TrimSuffix(strings.TrimSpace(string(backing)), " (deleted)")
-		if rbdDevice.MatchString(file) || nbdDevice.MatchString(file) {
+		_, mapped := mappings[strings.TrimPrefix(file, "/dev/")]
+		if mapped || rbdDevice.MatchString(file) || nbdDevice.MatchString(file) || strings.HasPrefix(file, "/dev/mapper/"+luksMapping) {
 			loops = append(loops, "/dev/"+entry.Name())
 		}
 	}

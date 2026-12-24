@@ -193,7 +193,7 @@ func TestApplyKeepsLVMOffTheGuestVolumes(t *testing.T) {
 		t.Fatalf("lvmFilter %+v", got)
 	}
 	local, _ := os.ReadFile(filepath.Join(root, "etc", "lvm", "lvmlocal.conf"))
-	if !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]`) {
+	if !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|", "r|^/dev/mapper/luks-rbd-|" ]`) {
 		t.Fatalf("lvmlocal.conf %q", local)
 	}
 }

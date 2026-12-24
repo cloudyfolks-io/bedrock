@@ -32,8 +32,8 @@ func TestLVMFilterRejectsRBDAndNBDAndKeepsTheLocalSection(t *testing.T) {
 	if got := readLVMLocal(t, root); got != want {
 		t.Fatalf("lvmlocal.conf\n%s\nwant\n%s", got, want)
 	}
-	if !strings.Contains(want, `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]`) {
-		t.Fatal("the filter must reject /dev/rbd* and /dev/nbd*")
+	if !strings.Contains(want, `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|", "r|^/dev/mapper/luks-rbd-|" ]`) {
+		t.Fatal("the filter must reject RBD, NBD and LUKS devices")
 	}
 }
 
