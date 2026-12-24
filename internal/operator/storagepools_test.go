@@ -16,7 +16,6 @@ import (
 	sigyaml "sigs.k8s.io/yaml"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
-	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 // layoutCeph answers the read commands of a Ceph cluster from its fields.

@@ -3,6 +3,7 @@ package operator
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -66,6 +67,29 @@ type cephLayout struct {
 	Objects    map[string]int64
 }
 
+// ruleClasses is the device class of each CRUSH rule that takes one.
+func ruleClasses(data []byte) (map[int]string, error) {
+	var rules []struct {
+		ID    int `json:"rule_id"`
+		Steps []struct {
+			Op   string `json:"op"`
+			Item string `json:"item_name"`
+		} `json:"steps"`
+	}
+	if err := json.Unmarshal(data, &rules); err != nil {
+		return nil, fmt.Errorf("parse ceph osd crush rule dump: %w", err)
+	}
+	classes := map[int]string{}
+	for _, rule := range rules {
+		for _, step := range rule.Steps {
+			if _, class, found := strings.Cut(step.Item, "~"); found && step.Op == "take" {
+				classes[rule.ID] = class
+			}
+		}
+	}
+	return classes, nil
+}
+
 func readCephLayout(ctx context.Context, run runFunc) (*cephLayout, error) {
 	out, err := run(ctx, cephArgs("status", "-f", "json"))
 	if err != nil {
@@ -109,23 +133,13 @@ func readCephLayout(ctx context.Context, run runFunc) (*cephLayout, error) {
 			facts.Hosts[class]++
 		}
 	}
-	var rules []struct {
-		ID    int `json:"rule_id"`
-		Steps []struct {
-			Op   string `json:"op"`
-			Item string `json:"item_name"`
-		} `json:"steps"`
-	}
-	if err := readJSON(ctx, run, &rules, cephArgs("osd", "crush", "rule", "dump", "-f", "json")); err != nil {
+	out, err = run(ctx, cephArgs("osd", "crush", "rule", "dump", "-f", "json"))
+	if err != nil {
 		return nil, unreadable("ceph osd crush rule dump", err)
 	}
-	classes := map[int]string{}
-	for _, rule := range rules {
-		for _, step := range rule.Steps {
-			if _, class, found := strings.Cut(step.Item, "~"); found && step.Op == "take" {
-				classes[rule.ID] = class
-			}
-		}
+	classes, err := ruleClasses(out)
+	if err != nil {
+		return nil, unreadable("ceph osd crush rule dump", err)
 	}
 	var pools []struct {
 		Name string `json:"pool_name"`
