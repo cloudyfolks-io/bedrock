@@ -250,8 +250,9 @@ sudo bedrock init -f cluster.yaml --bundle bedrock-<version>-bundle-<arch>.tar.z
 
 `bedrock init` prints each preflight result, installs k0s as a controller
 with a kubelet, puts the VIP on the management interface, installs the
-release and waits until the Cluster reports the version. The default timeout
-is 30 minutes (`--timeout`). It prints the password of the user `admin` once:
+release and waits until the Cluster reports the version, the addon
+[`rook-ceph`](addons.md#rook-ceph) is installed and the storage is ready (Step
+6). The default timeout is 30 minutes (`--timeout`). It prints the password of the user `admin` once:
 store it. The admin kubeconfig is `/var/lib/k0s/pki/admin.conf`. It goes to
 the API server of its host and does not pass the
 [proxy](proxy.md#kubectl-and-scripts), so it works when the proxy is down.

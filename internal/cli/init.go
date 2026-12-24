@@ -451,6 +451,10 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		if err := waitAddonVersion(rookCtx, c, addons.Rook, deps.pause(5*time.Second)); err != nil {
 			return fail(stderr, err)
 		}
+		step(stdout, "waiting for the storage")
+		if err := waitStorage(ctx, c, deps.pause(5*time.Second)); err != nil {
+			return fail(stderr, err)
+		}
 	}
 	fmt.Fprintf(stdout, "cluster %s ready\n", bundle.Spec.Version)
 	fmt.Fprintf(stdout, "kubeconfig: %s\n", hostpaths.AdminKubeconfig(o.dataDir))

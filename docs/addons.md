@@ -140,7 +140,7 @@ wanted one. An addon without versions has it only while a patch roll waits.
 | `SkippedVersion` | `False` | The installed version cannot move to `spec.version` directly. |
 | `ChangeInProgress` | `False` | `spec.version` changed while a roll runs. |
 | `UnknownVersion` | `False` | The release has no version `spec.version`. Bedrock keeps the installed version. With none installed, it installs nothing. An addon without versions ignores `spec.version` and is applied. |
-| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. |
+| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. `rook-ceph` cannot be turned off: install a Bedrock release that lists the installed version. |
 
 The file `release/components.yaml` lists the versions, one to three for each
 addon. Each version has parts, and each part says what it installs.

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -14,8 +15,8 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-// An installation has its storage when init returns, although the operator
-// installs Rook as an addon after the core release.
+// The operator installs Rook as an addon after the core release, and init
+// returns only after that and after the storage.
 const rookInstallTimeout = 30 * time.Minute
 
 // defaultRookImages are the images of the Rook version that a new
@@ -46,6 +47,36 @@ func waitAddonVersion(ctx context.Context, c client.Client, name string, pause t
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("addon %s is not installed (%s): %w", name, addonState(addon.Status.Conditions), ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitStorage waits until the storage is ready, or until only a disk or
+// another host can bring it further.
+func waitStorage(ctx context.Context, c client.Client, pause time.Duration) error {
+	ticker := time.NewTicker(pause)
+	defer ticker.Stop()
+	var conditions []metav1.Condition
+	for {
+		var cluster platformv1.Cluster
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil {
+			conditions = cluster.Status.Conditions
+		}
+		if storage := meta.FindStatusCondition(conditions, platformv1.ConditionStorageReady); storage != nil {
+			if storage.Status == metav1.ConditionTrue {
+				return nil
+			}
+			switch storage.Reason {
+			case "NoDevices", "DevicesNotAccepted", platformv1.ReasonWaitingForIdentity, platformv1.ReasonWaitingForHosts:
+				return nil
+			case "Failed":
+				return fmt.Errorf("storage failed: %s", storage.Message)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("storage is not ready (%s): %w", addonState(conditions), ctx.Err())
 		case <-ticker.C:
 		}
 	}

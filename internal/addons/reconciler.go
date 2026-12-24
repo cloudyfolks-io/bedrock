@@ -86,7 +86,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	decision := Decide(input.decision)
 	listed := r.Bundle.AddonVersions(addon.Name)
-	choice := chooseVersion(listed, addon.Spec.Version, currentVersion(addon.Status), locked(addon.Status, r.Bundle.Spec.Version, time.Now()))
+	choice := chooseVersion(listed, addon.Spec.Version, currentVersion(addon.Status), locked(addon.Status, r.Bundle.Spec.Version, time.Now()), def.Required)
 	var plan rollPlan
 	if decision.Action == ActionApply {
 		if plan, err = r.planRoll(ctx, def, addon.Status, choice); err != nil {
@@ -124,7 +124,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		held := locked(*status, r.Bundle.Spec.Version, time.Now())
 		status.AvailableVersions = availableVersions(listed, current, held)
 		// A prune can have ended what was wrong with the installed version.
-		left := chooseVersion(listed, addon.Spec.Version, current, held)
+		left := chooseVersion(listed, addon.Spec.Version, current, held, def.Required)
 		switch {
 		case plan.reason != "":
 			setCondition(status, versionCurrent(metav1.ConditionFalse, plan.reason, plan.message), addon.Generation)

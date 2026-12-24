@@ -417,7 +417,7 @@ Do the steps in this order.
    ```
 
    The default timeout is 30 minutes. The lab needed 45 minutes. Use `--timeout 45m` or more.
-   `bedrock init` writes the Rook identity first and returns after the addon `rook-ceph` is installed.
+   `bedrock init` writes the Rook identity first. It waits for the addon `rook-ceph`, and then for the storage unless the adoption waits for another host.
    The preflight checks the key file, the disk labels, the mon stores and the monitor addresses.
    It refuses a disk with a Ceph label of another fsid.
    It refuses a disk that has another signature and no Ceph label.

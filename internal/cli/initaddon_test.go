@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -91,9 +92,10 @@ func TestRunInitWaitsForTheRookAddon(t *testing.T) {
 	run.args[slices.Index(run.args, "--release-dir")+1] = releaseWithRook(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	installed := make(chan struct{})
+	stored := make(chan struct{})
 	go func() {
-		// The stand-in for the operator installs the addon a moment later.
+		// The stand-in for the operator installs the addon a moment later, and
+		// the storage a moment after that.
 		for ctx.Err() == nil {
 			var cluster platformv1.Cluster
 			if err := run.c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil && cluster.Status.Version != "" {
@@ -107,13 +109,69 @@ func TestRunInitWaitsForTheRookAddon(t *testing.T) {
 			return
 		}
 		addon.Status.Version = "1.21"
-		close(installed)
-		_ = run.c.Status().Update(ctx, addon)
+		if err := run.c.Status().Update(ctx, addon); err != nil {
+			return
+		}
+		time.Sleep(10 * testPause)
+		close(stored)
+		setStorage(ctx, run.c, metav1.ConditionTrue, "Ready")
 	}()
 	out := runPreparedInit(t, run)
 	select {
-	case <-installed:
+	case <-stored:
 	default:
-		t.Fatalf("init returned before the addon was installed:\n%s", out)
+		t.Fatalf("init returned before the storage was ready:\n%s", out)
+	}
+}
+
+func setStorage(ctx context.Context, c client.Client, status metav1.ConditionStatus, reason string) error {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
+		return err
+	}
+	before := cluster.DeepCopy()
+	cluster.Status.Conditions = []metav1.Condition{{Type: platformv1.ConditionStorageReady, Status: status, Reason: reason, Message: "of the test", LastTransitionTime: metav1.Now()}}
+	return c.Status().Patch(ctx, &cluster, client.MergeFrom(before))
+}
+
+func TestWaitStorageEndsWhenInitCannotBringStorageFurther(t *testing.T) {
+	c, _ := startEnv(t)
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "cluster.yaml")
+	if err := os.WriteFile(path, []byte(initConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := config.ToCluster(cfg)
+	if err := c.Create(ctx, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	wait := func() error {
+		short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		return waitStorage(short, c, testPause)
+	}
+	for reason, want := range map[string]string{
+		"WaitingForAddon":    "StorageReady=False WaitingForAddon",
+		"Progressing":        "StorageReady=False Progressing",
+		"WaitingForQuorum":   "StorageReady=False WaitingForQuorum",
+		"Failed":             "storage failed: of the test",
+		"NoDevices":          "",
+		"DevicesNotAccepted": "",
+		"WaitingForIdentity": "",
+		"WaitingForHosts":    "",
+	} {
+		if err := setStorage(ctx, c, metav1.ConditionFalse, reason); err != nil {
+			t.Fatal(err)
+		}
+		switch err := wait(); {
+		case want == "" && err != nil:
+			t.Errorf("%s: %v", reason, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%s: error %v, want %q", reason, err, want)
+		}
 	}
 }
