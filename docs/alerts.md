@@ -150,6 +150,16 @@ With the reason `Failed`, the message says why. Pushes work. Start a new run whe
 With `Collecting` or `Restoring`, pushes are refused until no Pod of the Job `registry-gc` is left. Run `kubectl -n bedrock-registry get pods -l app=registry-gc -o wide`. A Pod on a dead host stays until the host is fenced or removed. Fence or remove the host. Do not delete the Pod by force while the host can still run it.
 See [garbage collection](registry.md#garbage-collection).
 
+## Virtual machines
+
+### BedrockVMOnOldLauncher
+
+KubeVirt moves a VM to a new launcher by live migration only, and never stops it.
+A VM that stays on the old launcher for 24 hours cannot migrate, or its migrations fail.
+Look at the condition `LiveMigratable` and at the migrations of the VM.
+Restart or migrate the VM.
+See [before the next KubeVirt version](compute.md#before-the-next-kubevirt-version).
+
 ## Audit export
 
 These alerts exist only while the Setting `audit.export-url` is set. See

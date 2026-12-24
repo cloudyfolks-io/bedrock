@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,12 @@ func auditEvent(t *testing.T, match func(auditv1.Event) bool) auditv1.Event {
 			t.Fatal("no such event in the audit log")
 		}
 	}
+}
+
+// onceName keeps what one run writes, and its audit events, apart from those
+// of an earlier run of -count.
+func onceName(name string) string {
+	return name + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 }
 
 func impersonateRule(group, resource string, names ...string) rbacv1.PolicyRule {
@@ -149,10 +156,11 @@ func TestTheAuditLogNamesTheActorAndTheCustomerOfASubresource(t *testing.T) {
 		{"for-customer", asSelf("bedrock:alice", "cust-7"), "bedrock-proxy actor=bedrock:alice on-behalf-of=cust-7"},
 		{"escaped", asSelf("bedrock:alice", "cust 7 actor=root/;,é"), "bedrock-proxy actor=bedrock:alice on-behalf-of=cust%207%20actor=root%2F%3B%2C%C3%A9"},
 	} {
-		if answer := stopVM(router, jwtShapedAlice, c.name, c.header); answer.Code != http.StatusAccepted {
+		name := onceName(c.name)
+		if answer := stopVM(router, jwtShapedAlice, name, c.header); answer.Code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s", c.name, answer.Code, answer.Body.String())
 		}
-		if event := auditEvent(t, proxyWrote(c.name)); event.UserAgent != c.agent {
+		if event := auditEvent(t, proxyWrote(name)); event.UserAgent != c.agent {
 			t.Errorf("%s: user agent %q, want %q", c.name, event.UserAgent, c.agent)
 		}
 	}
@@ -177,16 +185,17 @@ func TestASubresourceTakesOnlyAnImpersonationThatTheCallerMayUse(t *testing.T) {
 		{"empty", jwtShapedAlice, asSelf("bedrock:alice", ""), http.StatusBadRequest, "invalid_on_behalf_of"},
 		{"two", jwtShapedAlice, asSelf("bedrock:alice", "cust-7", "cust-8"), http.StatusBadRequest, "invalid_on_behalf_of"},
 	} {
-		answer := stopVM(router, c.token, c.name, c.header)
+		name := onceName(c.name)
+		answer := stopVM(router, c.token, name, c.header)
 		if answer.Code != c.want || !strings.Contains(answer.Body.String(), `"`+c.code+`"`) {
 			t.Errorf("%s: %d %s", c.name, answer.Code, answer.Body.String())
 		}
 		var written corev1.ConfigMap
-		if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: behalfNamespace, Name: c.name}, &written); err == nil {
+		if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: behalfNamespace, Name: name}, &written); err == nil {
 			t.Errorf("%s: the handler ran", c.name)
 		}
 	}
-	if answer := stopVM(router, jwtShapedAlice, "longest", asSelf("bedrock:alice", strings.Repeat("a", 128))); answer.Code != http.StatusAccepted {
+	if answer := stopVM(router, jwtShapedAlice, onceName("longest"), asSelf("bedrock:alice", strings.Repeat("a", 128))); answer.Code != http.StatusAccepted {
 		t.Errorf("a value of 128 bytes: %d %s", answer.Code, answer.Body.String())
 	}
 }
@@ -195,13 +204,14 @@ func TestAnObjectCreatedForACustomerNamesItInTheAuditLog(t *testing.T) {
 	behalfRights(t)
 	router := behalfRouter(t)
 	path := "/api/v1/namespaces/" + behalfNamespace + "/configmaps"
-	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"direct"}}`))
+	direct := onceName("direct")
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"`+direct+`"}}`))
 	request.Header = asSelf("bedrock:alice", "cust-7")
 	request.Header.Set("Content-Type", "application/json")
 	if answer := do(asCaller(router, jwtShapedAlice), request); answer.Code != http.StatusCreated {
 		t.Fatalf("%d %s", answer.Code, answer.Body.String())
 	}
-	event := auditEvent(t, proxyWrote("direct"))
+	event := auditEvent(t, proxyWrote(direct))
 	if event.User.Username != "bedrock:alice" || event.ImpersonatedUser == nil || event.ImpersonatedUser.Username != "bedrock:alice" {
 		t.Fatalf("user %+v impersonated %+v", event.User, event.ImpersonatedUser)
 	}
@@ -334,8 +344,9 @@ func TestAnOpenStreamEndsWithTheRightToNameItsCustomer(t *testing.T) {
 func TestTheServedProxyNamesTheActorInWhatItWrites(t *testing.T) {
 	behalfRights(t)
 	fx := newServerFixture(t, "lab.example")
+	served := onceName("served")
 	err := fx.subs.Register("virtualmachines", "start", func(ctx context.Context, c client.Client, _ client.ObjectKey, w http.ResponseWriter, _ *http.Request) {
-		if err := c.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: behalfNamespace, Name: "served"}}); err != nil {
+		if err := c.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: behalfNamespace, Name: served}}); err != nil {
 			t.Error(err)
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -347,7 +358,7 @@ func TestTheServedProxyNamesTheActorInWhatItWrites(t *testing.T) {
 	if answer.StatusCode != http.StatusAccepted {
 		t.Fatalf("%d %s", answer.StatusCode, bodyOf(t, answer))
 	}
-	if event := auditEvent(t, proxyWrote("served")); event.UserAgent != "bedrock-proxy actor=bedrock:alice" {
+	if event := auditEvent(t, proxyWrote(served)); event.UserAgent != "bedrock-proxy actor=bedrock:alice" {
 		t.Errorf("user agent %q", event.UserAgent)
 	}
 }
