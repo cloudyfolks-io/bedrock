@@ -109,6 +109,28 @@ elif args[:2] == ["run", "download"]:
         sys.exit("no artifact")
     Path(option("-D"), f"{shard}.json").write_text(json.dumps(
         {"shard": shard, "ok": result == "success", "failedStep": "" if result == "success" else f"{shard}_step", "steps": []}))
+elif args[:2] == ["pr", "list"]:
+    pulls = load("pulls.json", [])
+    if "--head" in args:
+        pulls = [pull for pull in pulls if pull["headRefName"] == option("--head")]
+    print(json.dumps([pull for pull in pulls if pull["state"] == "open"]))
+elif args[:2] == ["pr", "create"]:
+    pulls = load("pulls.json", [])
+    number = len(pulls) + 1
+    pulls.append({"number": number, "state": "open", "headRefName": option("--head"), "title": option("--title"),
+                  "url": f"https://example.invalid/pull/{number}"})
+    store("pulls.json", pulls)
+    print(pulls[-1]["url"])
+elif args[:2] == ["pr", "merge"]:
+    pulls = load("pulls.json", [])
+    pull = next(pull for pull in pulls if str(pull["number"]) == args[2])
+    head = git("rev-parse", pull["headRefName"])
+    if head != option("--match-head-commit"):
+        sys.exit("the head moved")
+    merge = git("commit-tree", f"{head}^{{tree}}", "-p", "main", "-p", head, "-m", option("--subject"))
+    git("update-ref", "refs/heads/main", merge)
+    pull["state"] = "merged"
+    store("pulls.json", pulls)
 elif args[:2] == ["run", "cancel"]:
     find()["open"] = False
     store("runs.json", runs)
@@ -388,6 +410,65 @@ class RunTest(TrainCase):
 
         self.assertIn("build again", self.train("run", "t1", code=1))
         self.assertFalse((self.root / "runs.json").exists())
+
+
+class LandTest(TrainCase):
+    def heads(self):
+        return [line.split("\t")[1] for line in self.git("ls-remote", "--heads", "origin").splitlines()]
+
+    def test_land_merges_the_proven_tree_and_cleans_up(self):
+        self.branch("a", {"a.txt": "a\n"})
+        self.branch("b", {"b.txt": "b\n"})
+        (self.root / "pulls.json").write_text(json.dumps([
+            {"number": 1, "state": "open", "headRefName": "a", "url": "https://example.invalid/pull/1"}]))
+        self.train("build", "t1", "a", "b")
+        self.train("run", "t1")
+        head = self.state()["head"]
+
+        out = self.train("land", "t1")
+
+        self.git("fetch", "-q", "origin")
+        self.assertEqual(self.git("rev-parse", "origin/main^{tree}"), self.git("rev-parse", f"{head}^{{tree}}"))
+        self.assertEqual(self.heads(), ["refs/heads/main"])
+        self.assertEqual(self.git("branch", "--list", "integration/*"), "")
+        self.assertIn("https://example.invalid/pull/1", out)
+        self.assertEqual(json.loads((self.root / "pulls.json").read_text())[1]["title"], "chore(train): t1")
+
+    def test_land_needs_a_green_run(self):
+        self.branch("a", {"a.txt": "a\n", "break-network": "x\n"})
+        self.train("build", "t1", "a")
+
+        self.assertIn("no run of all jobs", self.train("land", "t1", code=1))
+        self.train("run", "t1", code=1)
+        self.assertIn("not green", self.train("land", "t1", code=1))
+        self.assertFalse((self.root / "pulls.json").exists())
+
+    def test_land_refuses_when_main_has_moved(self):
+        self.branch("a", {"a.txt": "a\n"})
+        self.train("build", "t1", "a")
+        self.train("run", "t1")
+        self.write({"other.txt": "x\n"})
+        self.commit("other")
+        self.git("push", "-q", "origin", "main")
+
+        self.assertIn("origin/main has moved", self.train("land", "t1", code=1))
+        self.assertFalse((self.root / "pulls.json").exists())
+
+    def test_drop_builds_again_without_the_branch_and_what_is_stacked_on_it(self):
+        self.branch("a", {"a.txt": "a\n"})
+        self.branch("bad", {"break-network": "x\n"})
+        self.branch("on-bad", {"on.txt": "x\n"}, base="bad")
+        self.train("build", "t1", "a", "bad", "on-bad")
+        self.train("run", "t1", code=1)
+        self.assertIn("refs/heads/integration/t1-p1", self.heads())
+
+        out = self.train("drop", "t1", "bad")
+
+        self.assertIn("drop on-bad too: it is stacked on bad", out)
+        self.assertEqual([m["name"] for m in self.state()["members"]], ["a"])
+        self.assertEqual([h for h in self.heads() if "-p" in h], [])
+        self.assertIn("green", self.train("run", "t1"))
+        self.train("land", "t1")
 
 
 if __name__ == "__main__":

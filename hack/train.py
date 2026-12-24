@@ -517,6 +517,65 @@ class Train:
                         for path in member["files"])]
         say(f"suspects of {shard}: " + (" ".join(names) or "none by its changed files"))
 
+    # drop, land
+
+    def drop(self, names):
+        self.need()
+        unknown = [name for name in names if name not in self.state["branches"]]
+        if unknown:
+            raise TrainError(f"not in train {self.id}: {' '.join(unknown)}")
+        dropped = list(names)
+        for member in self.state["members"]:
+            below = [name for name in member["on"] if name in dropped]
+            if below and member["name"] not in dropped:
+                say(f"drop {member['name']} too: it is stacked on {below[0]}")
+                dropped.append(member["name"])
+        self.build([name for name in self.state["branches"] if name not in dropped])
+
+    def land(self):
+        self.need()
+        head, full = self.state["head"], self.state.get("full")
+        if not full or not full["id"] or full["sha"] != head:
+            raise TrainError(f"no run of all jobs for {head[:12]}: train.py run {self.id}")
+        run = view(full)
+        if (run["status"], run["conclusion"], run["headSha"]) != ("completed", "success", head):
+            raise TrainError(f"the run of all jobs is not green: {run['url']}")
+        git("fetch", "-q", "--prune", "origin")
+        members = [member["name"].removeprefix("origin/") for member in self.state["members"]]
+        pulls = json.loads(gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,url"))
+        # After a lost session the merge can be there already.
+        if not is_ancestor(head, "origin/main"):
+            if git("rev-parse", "origin/main") != self.state["base"]:
+                raise TrainError("origin/main has moved: build again and run again")
+            if remote_branches(self.branch).get(self.branch) != head:
+                raise TrainError(f"{self.branch} on origin is not {head[:12]}")
+            self.merge_pull_request(head, run["url"])
+        git("fetch", "-q", "origin")
+        if not is_ancestor(head, "origin/main"):
+            raise TrainError("the pull request is not merged into origin/main")
+        if git("rev-parse", "origin/main^{tree}") != git("rev-parse", f"{head}^{{tree}}"):
+            say("warning: origin/main is not the tree that the run proved; it moved during the merge")
+        say(f"landed {self.branch}: {' '.join(members)}")
+        branches = list(remote_branches(self.branch)) + [
+            name for name in remote_branches(f"{self.branch}-p*")
+            if re.fullmatch(rf"{re.escape(self.branch)}-p\d+", name)]
+        if branches:
+            git("push", "-q", "origin", "--delete", *branches)
+        git("update-ref", "-d", f"refs/heads/{self.branch}")
+        for pull in pulls:
+            if pull["headRefName"] in members:
+                say(f"close: {pull['url']} ({pull['headRefName']})")
+
+    def merge_pull_request(self, head, proof):
+        found = json.loads(gh("pr", "list", "--head", self.branch, "--state", "open", "--json", "number"))
+        if not found:
+            body = "\n".join([f"- {member['name']}" for member in self.state["members"]] + ["", f"Run: {proof}"])
+            gh("pr", "create", "--base", "main", "--head", self.branch,
+               "--title", f"chore(train): {self.id}", "--body", body, tries=1)
+            found = json.loads(gh("pr", "list", "--head", self.branch, "--state", "open", "--json", "number"))
+        gh("pr", "merge", str(found[0]["number"]), "--merge", "--match-head-commit", head,
+           "--subject", f"chore(train): {self.id}", "--body", "", tries=1)
+
 
 def tail(text, lines=60):
     return "\n".join(text.rstrip().splitlines()[-lines:])
@@ -553,6 +612,11 @@ def main(argv):
     build.add_argument("branches", nargs="+")
     run = commands.add_parser("run", help="run all of ci.yml on the train and search what broke it")
     run.add_argument("id")
+    drop = commands.add_parser("drop", help="build again without branches and what is stacked on them")
+    drop.add_argument("id")
+    drop.add_argument("branches", nargs="+")
+    land = commands.add_parser("land", help="merge the train into main after a green run of all jobs")
+    land.add_argument("id")
     args = parser.parse_args(argv)
     try:
         train = Train(args.id)
@@ -563,6 +627,10 @@ def main(argv):
                 raise TrainError("another train.py is running: only one train at a time")
             if args.command == "build":
                 train.build(args.branches)
+            elif args.command == "drop":
+                train.drop(args.branches)
+            elif args.command == "land":
+                train.land()
             elif not train.run():
                 return 1
     except TrainError as error:
