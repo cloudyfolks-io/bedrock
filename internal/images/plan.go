@@ -22,6 +22,10 @@ type World struct {
 	DataVolumes    []unstructured.Unstructured
 	Claims         []corev1.PersistentVolumeClaim
 	Prev           computev1.ImageStatus
+
+	// FullCopy and SourceInUse are about a volume source that has no import yet.
+	FullCopy    bool
+	SourceInUse string
 }
 
 type Plan struct {

@@ -74,7 +74,8 @@ func TestVolumeRefImageWaitsForAVolumeThatIsInUse(t *testing.T) {
 	vm := &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "acme-web"},
 		Spec: computev1.VirtualMachineSpec{
-			RootDisk: computev1.VMRootDisk{VolumeRef: "web-root"},
+			InstanceType: "small",
+			RootDisk:     computev1.VMRootDisk{VolumeRef: "web-root"},
 		},
 	}
 	pod := &corev1.Pod{

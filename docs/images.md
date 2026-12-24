@@ -119,6 +119,10 @@ spec:
       name: web-root
 ```
 
+A volume whose [type](storage.md#volume-types) keeps its data in other pools than the type `block` is copied byte by byte.
+Bedrock copies it only when nothing uses it: detach it from its virtual machine first.
+Until then the image is `Pending` with the reason `SourceInUse`.
+
 If you change the source, Bedrock imports the disk again.
 The old golden copy stays as an older version.
 
