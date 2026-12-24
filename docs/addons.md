@@ -414,10 +414,10 @@ kubectl patch addon cnpg --type merge -p '{"spec":{"enabled":true}}'
 ## Registry
 
 The addon `registry` installs CNCF Distribution with the Bedrock object store
-as its storage, a gate that issues tokens and takes the writes, and an
-optional pull-through cache, in the
-namespace `bedrock-registry`. It serves the kinds `Registry` and
-`RegistryCredential`. The addon is off by default. The Setting
+as its storage, and a gate that issues tokens and takes the writes, in the
+namespace `bedrock-registry`. It serves the kinds `Registry`,
+`RegistryCredential` and `RegistryMirror`, a pull-through cache of one
+upstream registry. The addon is off by default. The Setting
 `registry.enabled` sets the first state.
 
 The preflight waits for the Setting `registry.host` (`HostNotSet`) and for
@@ -498,7 +498,7 @@ The value is an `http` or `https` URL with a host.
 | `egress.no-proxy` | empty | Comma list of hosts, domains and networks that bypass the proxy. |
 | `letsencrypt.dns01-nameservers` | empty | Comma list of `host:port` servers or `https` DNS-over-HTTPS URLs for the DNS-01 self check. |
 
-With `egress.http-proxy` set, the cert-manager controller gets the variables `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`.
+With `egress.http-proxy` set, the [registry mirrors](registry.md#registry-mirrors) and the cert-manager controller get the variables `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`.
 The CDI object gets `spec.config.importProxy` with `HTTPProxy`, `HTTPSProxy` and `noProxy`.
 Bedrock always adds the pod network, the service network, the API address, `localhost`, `127.0.0.1`, `cluster.local` and `.svc` to the no-proxy list.
 `egress.no-proxy` adds more entries, for example your own domains.

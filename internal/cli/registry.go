@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	registryUsage = "usage: bedrock registry gate --upstream <url> --realm <url> [--listen :8080] [--key-file /keys/current] [--jwks /trust/jwks.json] [--bucket name] [--service name] [--cache-service name]\n" +
+	registryUsage = "usage: bedrock registry gate --upstream <url> --realm <url> [--listen :8080] [--key-file /keys/current] [--jwks /trust/jwks.json] [--bucket name] [--service name]\n" +
 		"       bedrock registry seed --layout <dir> --target <host>/<repository>@sha256:<digest> --username <login> --password-file <file> [--ca-file <pem>] [--token-realm <url>] [--plain-http] [--max-bytes <n>]"
 	registryPasswordEnv = "BEDROCK_REGISTRY_PASSWORD"
 	registryMaxSecret   = 8 << 10
@@ -80,12 +80,11 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 	listen := flags.String("listen", ":8080", "address to serve HTTP on; TLS ends at the ingress")
 	keyFile := flags.String("key-file", "/keys/"+registry.KeyCurrent, "file with the Ed25519 seed that signs tokens")
 	service := flags.String("service", registry.Service, "service name of the registry")
-	cacheService := flags.String("cache-service", "", "service name of the pull-through cache; empty means none")
 	jwksFile := flags.String("jwks", "/trust/"+registry.JWKSFile, "trust file of the registry, which checks the tokens of writes")
 	bucket := flags.String("bucket", "bedrock-registry", "bucket of the registry, which the storage limits are counted in")
 	upstream := flags.String("upstream", "", "address of the hosted registry, which takes the writes")
 	realm := flags.String("realm", "", "public address of the token endpoint")
-	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || *service == "" || *service == *cacheService {
+	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || *service == "" {
 		fmt.Fprintln(stderr, registryUsage)
 		return 2
 	}
@@ -94,10 +93,7 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 		fmt.Fprintln(stderr, registryUsage)
 		return 2
 	}
-	keys := &tokenserver.KeyFile{Path: *keyFile, Issuer: registry.TokenIssuer, Names: map[string]bool{*service: false}}
-	if *cacheService != "" {
-		keys.Names[*cacheService] = true
-	}
+	keys := &tokenserver.KeyFile{Path: *keyFile, Issuer: registry.TokenIssuer, Name: *service}
 	if _, _, err := keys.Service(*service); err != nil {
 		return fail(stderr, fmt.Errorf("registry token key: %w", err))
 	}
@@ -127,8 +123,10 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 		Upstream: target, JWKSFile: *jwksFile, Realm: *realm,
 		Tokens: &tokenserver.Handler{Auth: directory, Services: keys},
 		Owner:  directory.Owner, Written: registry.MarkWritten(objects.GetClient()),
-		Blocked: registry.WritesBlocked(objects.GetClient()),
-		Notify:  webhooks.Notify,
+		Blocked:       registry.WritesBlocked(objects.GetClient()),
+		Notify:        webhooks.Notify,
+		Mirror:        directory.Mirror,
+		HostsPassword: registry.HostsPassword(objects.GetClient()),
 	}, objects.GetClient(), &s3.Client{}, objectstorage.Endpoint, *bucket)))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {

@@ -37,7 +37,7 @@ type HostConfigReconciler struct {
 }
 
 func (r *HostConfigReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	registry, _, ok, err := available(ctx, r.Client)
+	registry, ok, err := available(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

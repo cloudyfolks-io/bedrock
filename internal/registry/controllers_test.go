@@ -132,14 +132,14 @@ func TestPlatformMakesKeysAndRotatesOnlyAfterTheRollout(t *testing.T) {
 	if waits != nil || len(jwks) == 0 {
 		t.Fatal(waits)
 	}
-	if err := reconciler.ensureHTTPSecret(ctx); err != nil {
+	if err := reconciler.ensureRandomSecret(ctx, HTTPSecret, HTTPSecretKey); err != nil {
 		t.Fatal(err)
 	}
 	var shared corev1.Secret
 	if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: HTTPSecret}, &shared); err != nil || len(shared.Data[HTTPSecretKey]) != 64 {
 		t.Fatalf("HTTP secret %q: %v", shared.Data[HTTPSecretKey], err)
 	}
-	if err := reconciler.ensureHTTPSecret(ctx); err != nil {
+	if err := reconciler.ensureRandomSecret(ctx, HTTPSecret, HTTPSecretKey); err != nil {
 		t.Fatal(err)
 	}
 	var again corev1.Secret
@@ -415,7 +415,7 @@ func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 		Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: "pushPull"},
 	}
 	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a"), credential, addon(true),
-		setting(hostSetting, "registry.example.com"), setting(cacheHostSetting, "mirror.example.com"), setting("registry.cache-upstream", "https://registry-1.docker.io"))
+		setting(hostSetting, "registry.example.com"))
 	random := counting()
 	login := func() corev1.Secret {
 		t.Helper()
@@ -441,8 +441,8 @@ func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 	if err := json.Unmarshal(first.Data[dockerConfigKey], &config); err != nil {
 		t.Fatal(err)
 	}
-	if first.Type != corev1.SecretTypeDockerConfigJson || len(first.Data["password"]) != 43 || len(config.Auths) != 2 ||
-		config.Auths["registry.example.com"].Password != string(first.Data["password"]) || config.Auths["mirror.example.com"].Username != "robot+acme+ci" {
+	if first.Type != corev1.SecretTypeDockerConfigJson || len(first.Data["password"]) != 43 || len(config.Auths) != 1 ||
+		config.Auths["registry.example.com"].Password != string(first.Data["password"]) || config.Auths["registry.example.com"].Username != "robot+acme+ci" {
 		t.Fatalf("login Secret %v", config)
 	}
 	if !metav1.IsControlledBy(&first, &live) {

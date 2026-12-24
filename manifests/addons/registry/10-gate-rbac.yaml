@@ -10,7 +10,7 @@ metadata:
   name: bedrock-registry-gate
 rules:
   - apiGroups: [registry.cloudyfolks.io]
-    resources: [registries, registrycredentials]
+    resources: [registries, registrycredentials, registrymirrors]
     verbs: [get, list, watch]
   # The storage limit of a push is that of its Registry and of its project,
   # within the ceiling of the tenant.

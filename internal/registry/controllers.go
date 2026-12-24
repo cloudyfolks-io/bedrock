@@ -145,7 +145,7 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, err
 		}
 	}
-	host, _, ok, err := available(ctx, r.Client)
+	host, ok, err := available(ctx, r.Client)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -697,7 +697,7 @@ func (r *CredentialReconciler) converge(ctx context.Context, credential *registr
 	if err != nil {
 		return "", "", err
 	}
-	host, cacheHost, ok, err := available(ctx, r.Client)
+	host, ok, err := available(ctx, r.Client)
 	if err != nil {
 		return "", "", err
 	}
@@ -722,7 +722,7 @@ func (r *CredentialReconciler) converge(ctx context.Context, credential *registr
 		return "", "", err
 	}
 	password := tenant.Data["password"]
-	desired, err := dockerConfig(username, string(password), host, cacheHost)
+	desired, err := dockerConfig(username, string(password), host)
 	if err != nil {
 		return "", "", err
 	}
@@ -744,7 +744,7 @@ func (r *CredentialReconciler) converge(ctx context.Context, credential *registr
 			return "", "", err
 		}
 		password = []byte(base64.RawURLEncoding.EncodeToString(raw))
-		if desired, err = dockerConfig(username, string(password), host, cacheHost); err != nil {
+		if desired, err = dockerConfig(username, string(password), host); err != nil {
 			return "", "", err
 		}
 		digest := &corev1.Secret{

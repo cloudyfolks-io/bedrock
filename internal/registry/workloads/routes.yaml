@@ -33,6 +33,13 @@ spec:
       services:
         - name: registry
           port: 5000
+    # A read through a mirror is authorized by the gate.
+    - match: Host(`${BEDROCK_REGISTRY_HOST}`) && PathPrefix(`/v2/mirrors/`)
+      kind: Rule
+      priority: 27
+      services:
+        - name: registry-gate
+          port: 8080
     - match: Host(`${BEDROCK_REGISTRY_HOST}`) && Path(`/token`)
       kind: Rule
       priority: 30
@@ -41,34 +48,3 @@ spec:
           port: 8080
   tls:
     secretName: registry-public-tls
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: registry-cache-public
-  namespace: bedrock-registry
-spec:
-  secretName: registry-cache-public-tls
-  dnsNames:
-    - ${BEDROCK_REGISTRY_CACHE_HOST}
-  issuerRef:
-    group: cert-manager.io
-    kind: ClusterIssuer
-    name: ${BEDROCK_REGISTRY_ISSUER}
----
-apiVersion: traefik.io/v1alpha1
-kind: IngressRoute
-metadata:
-  name: registry-cache
-  namespace: bedrock-registry
-spec:
-  entryPoints: [websecure]
-  routes:
-    - match: Host(`${BEDROCK_REGISTRY_CACHE_HOST}`) && PathPrefix(`/v2/`)
-      kind: Rule
-      priority: 20
-      services:
-        - name: registry-cache
-          port: 5000
-  tls:
-    secretName: registry-cache-public-tls
