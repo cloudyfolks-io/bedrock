@@ -370,7 +370,7 @@ func TestImageMajorReadsTheReleaseTag(t *testing.T) {
 func TestAdoptedProblemsNamesAnImageWithoutAReleaseTag(t *testing.T) {
 	ceph := adoptedFixture(t)
 	got := problemsOf(t, ceph, func(in *AddonInput) {
-		in.Bundle.Spec.Components[0].Image = "quay.io/ceph/ceph@sha256:abcdef"
+		in.CephImage = "quay.io/ceph/ceph@sha256:abcdef"
 	})
 	want := []string{`ceph versions: the image "quay.io/ceph/ceph@sha256:abcdef" has no release tag`}
 	if !slices.Equal(got, want) {
@@ -478,6 +478,7 @@ func TestAddonInputReadsTheAdoptedCephClusterOnlyAfterAdopted(t *testing.T) {
 		t.Fatal(err)
 	}
 	createRookOperatorPod(t, ctx, c, "rook-ceph-operator-0", corev1.PodRunning)
+	recordRook(t, c)
 	bundle := storageInput(nil, "1").Bundle
 	cases := []struct {
 		name    string

@@ -18,8 +18,8 @@ import (
 func storageInput(hosts []platformv1.Host, replicas string) AddonInput {
 	bundle := release.Bundle{}
 	bundle.Spec.Version = "v0.1.0-test"
-	bundle.Spec.Components = []platformv1.ReleaseComponent{{Name: "rook", Version: "1.21.0", Image: "quay.io/ceph/ceph:v20.2.4"}}
-	return AddonInput{Hosts: hosts, Settings: map[string]string{"storage.replicas": replicas}, Bundle: bundle}
+	bundle.Spec.Addons = []platformv1.ReleaseAddon{{Name: "rook-ceph", Versions: []platformv1.ReleaseAddonVersion{{Version: "1.21", Parts: []platformv1.ReleaseComponent{{Name: "rook", Version: "1.21.0", Image: "quay.io/ceph/ceph:v20.2.4"}}}}}}
+	return AddonInput{Hosts: hosts, Settings: map[string]string{"storage.replicas": replicas}, Bundle: bundle, CephImage: "quay.io/ceph/ceph:v20.2.4"}
 }
 
 // osdHost is a host whose agent found every device clean.
@@ -251,14 +251,6 @@ func TestRenderStorageTopologyDoesNotShrink(t *testing.T) {
 	size, _, _ := unstructured.NestedInt64(findObject(shrunk.Objects, "CephBlockPool", blockPoolName).Object, "spec", "replicated", "size")
 	if size != 3 {
 		t.Fatalf("replica size shrank to %d", size)
-	}
-}
-
-func TestRenderStorageRequiresCephImage(t *testing.T) {
-	in := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1")
-	in.Bundle.Spec.Components = nil
-	if _, err := RenderStorage(in); err == nil {
-		t.Fatal("missing ceph image must fail")
 	}
 }
 

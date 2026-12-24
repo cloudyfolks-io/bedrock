@@ -136,6 +136,7 @@ func newAdoptionChain(t *testing.T) *adoptionChain {
 	if err := c.Status().Update(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
+	recordRook(t, c)
 	return &adoptionChain{t: t, c: c, sim: newAdoptionSimulator(), failing: map[string]error{}}
 }
 

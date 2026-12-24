@@ -13,15 +13,26 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
-	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 func rbacBundle(t *testing.T) release.Bundle {
 	t.Helper()
-	bundle := testBundle(t)
-	bundle.Spec.Components = append(bundle.Spec.Components, platformv1.ReleaseComponent{Name: "rook", Version: "1.21.0", Image: "quay.io/ceph/ceph:v20.2.4"})
-	return bundle
+	return testBundle(t)
+}
+
+// The operator applies the Ceph CRs only once rook-ceph is there, and its role
+// covers them all the same.
+func TestOperatorRoleCoversTheCephObjects(t *testing.T) {
+	role, err := OperatorRole(rbacBundle(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, resource := range []string{"cephclusters", "cephblockpools", "cephfilesystems", "cephobjectstores"} {
+		if !allows(role, "ceph.rook.io", resource, "patch") {
+			t.Errorf("the role does not allow patch on %s", resource)
+		}
+	}
 }
 
 func allows(role rbacv1.ClusterRole, group, resource, verb string) bool {

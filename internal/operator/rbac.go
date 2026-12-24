@@ -268,8 +268,10 @@ func sampleAddonInputs(bundle release.Bundle) []AddonInput {
 	ca := &corev1.Secret{Data: map[string][]byte{"ca.crt": []byte("ca"), "tls.crt": []byte("ca"), "tls.key": []byte("key")}}
 	letsEncrypt := withSettings(sampleSettings(), map[string]string{"platform.tls-mode": "LetsEncrypt", "letsencrypt.email": "ops@example.com"})
 	custom := withSettings(sampleSettings(), map[string]string{"platform.tls-mode": "Custom", "platform.custom-tls": "sample"})
+	// Any image: the kinds of the rendered objects do not depend on it.
+	const ceph = "sample"
 	return []AddonInput{
-		{Cluster: cluster, Hosts: hosts, Settings: sampleSettings(), Bundle: bundle, PlatformCA: ca, WebhookToken: "sample", AuthnInstalled: true},
+		{CephImage: ceph, Cluster: cluster, Hosts: hosts, Settings: sampleSettings(), Bundle: bundle, PlatformCA: ca, WebhookToken: "sample", AuthnInstalled: true},
 		{Cluster: cluster, Hosts: hosts, Settings: letsEncrypt, Bundle: bundle, PlatformCA: ca, WebhookToken: "sample", AuthnInstalled: true},
 		{Cluster: cluster, Hosts: hosts, Settings: custom, Bundle: bundle, CustomTLS: secret, PlatformCA: ca, WebhookToken: "sample", AuthnInstalled: true},
 	}

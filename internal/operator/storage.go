@@ -43,7 +43,10 @@ func RenderStorage(in AddonInput) (Rendered, error) {
 	if len(hosts) == 0 {
 		return withoutDevices(refused), nil
 	}
-	image, replicas, err := storageSettings(in)
+	if in.CephImage == "" {
+		return rookPending(), nil
+	}
+	replicas, err := storageReplicas(in)
 	if err != nil {
 		return Rendered{}, err
 	}
@@ -52,7 +55,7 @@ func RenderStorage(in AddonInput) (Rendered, error) {
 		return Rendered{}, err
 	}
 	plan := planCephx(in, nil)
-	cluster := cephCluster(image, hosts, monCount(replicas), replicas, plan, sizing)
+	cluster := cephCluster(in.CephImage, hosts, monCount(replicas), replicas, plan, sizing)
 	objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
 	return Rendered{Objects: objects, Probes: storageProbes(refusedGate(cephGate(deviceCount(hosts)), refused), len(hosts)), Conditions: plan.Conditions}, nil
 }
@@ -70,16 +73,17 @@ func withoutDevices(refused string) Rendered {
 	return noDevices()
 }
 
-func storageSettings(in AddonInput) (string, int, error) {
-	image := componentImage(in.Bundle, "rook")
-	if image == "" {
-		return "", 0, fmt.Errorf("release does not name the ceph image for component rook")
-	}
+func storageReplicas(in AddonInput) (int, error) {
 	replicas, err := replicaCount(in.Settings[storageReplicasKey])
 	if err != nil {
-		return "", 0, fmt.Errorf("storage.replicas: %w", err)
+		return 0, fmt.Errorf("storage.replicas: %w", err)
 	}
-	return image, replicas, nil
+	return replicas, nil
+}
+
+func rookPending() Rendered {
+	reason, message := waitingForRook()
+	return Rendered{SkipReason: reason, SkipMessage: message}
 }
 
 func storageObjects(replicas int, hosts []platformv1.Host, dnsNames []string, sizing cephSizing) []*unstructured.Unstructured {
@@ -145,15 +149,6 @@ func cmpString(a, b string) int {
 		return 1
 	}
 	return 0
-}
-
-func componentImage(bundle release.Bundle, name string) string {
-	for _, component := range bundle.Spec.Components {
-		if component.Name == name {
-			return component.Image
-		}
-	}
-	return ""
 }
 
 func replicaCount(value string) (int, error) {

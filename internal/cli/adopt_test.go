@@ -20,7 +20,6 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
-	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
 
@@ -251,15 +250,14 @@ func assertNoRookObjects(t *testing.T, c client.Client) {
 	}
 }
 
-func TestRookIdentityHookActsOnlyAfterTheRookGroup(t *testing.T) {
+func TestRookIdentityWritesTheNamespaceTheSecretAndTheMonitors(t *testing.T) {
 	c := rookTestClient(t)
 	adopt := rookTestAdopt(missingKeyFile(t))
-	hook := rookIdentityHook(c, adopt, rookTestSecret())
-	if err := hook(context.Background(), release.Group{Name: "traefik"}); err != nil {
+	if err := ensureRookIdentity(context.Background(), c, *adopt, rookTestSecret()); err != nil {
 		t.Fatal(err)
 	}
-	assertNoRookObjects(t, c)
-	if err := hook(context.Background(), release.Group{Name: "rook"}); err != nil {
+	var namespace corev1.Namespace
+	if err := c.Get(context.Background(), client.ObjectKey{Name: "rook-ceph"}, &namespace); err != nil {
 		t.Fatal(err)
 	}
 	secret, endpoints := getRookObjects(t, c)
@@ -273,19 +271,13 @@ func TestRookIdentityHookActsOnlyAfterTheRookGroup(t *testing.T) {
 	}
 }
 
-func TestRookIdentityHookWithoutAdoptDoesNothing(t *testing.T) {
+func TestRookIdentityKeepsWhatRookChanged(t *testing.T) {
 	c := rookTestClient(t)
-	if err := rookIdentityHook(c, nil, nil)(context.Background(), release.Group{Name: "rook"}); err != nil {
-		t.Fatal(err)
-	}
-	assertNoRookObjects(t, c)
-}
-
-func TestRookIdentityHookKeepsWhatRookChanged(t *testing.T) {
-	c := rookTestClient(t)
-	hook := rookIdentityHook(c, rookTestAdopt(missingKeyFile(t)), rookTestSecret())
 	ctx := context.Background()
-	if err := hook(ctx, release.Group{Name: "rook"}); err != nil {
+	write := func() error {
+		return ensureRookIdentity(ctx, c, *rookTestAdopt(missingKeyFile(t)), rookTestSecret())
+	}
+	if err := write(); err != nil {
 		t.Fatal(err)
 	}
 	secret, endpoints := getRookObjects(t, c)
@@ -297,7 +289,7 @@ func TestRookIdentityHookKeepsWhatRookChanged(t *testing.T) {
 	if err := c.Update(ctx, &endpoints); err != nil {
 		t.Fatal(err)
 	}
-	if err := hook(ctx, release.Group{Name: "rook"}); err != nil {
+	if err := write(); err != nil {
 		t.Fatal(err)
 	}
 	secret, endpoints = getRookObjects(t, c)
@@ -306,38 +298,38 @@ func TestRookIdentityHookKeepsWhatRookChanged(t *testing.T) {
 	}
 }
 
-func TestRookIdentityHookRefusesASecretOfAnotherCluster(t *testing.T) {
+func TestRookIdentityRefusesASecretOfAnotherCluster(t *testing.T) {
 	existing := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "rook-ceph", Name: "rook-ceph-mon"}, Data: map[string][]byte{"fsid": []byte(otherFSID)}}
 	c := rookTestClient(t, existing)
-	err := rookIdentityHook(c, rookTestAdopt(missingKeyFile(t)), rookTestSecret())(context.Background(), release.Group{Name: "rook"})
+	err := ensureRookIdentity(context.Background(), c, *rookTestAdopt(missingKeyFile(t)), rookTestSecret())
 	if err == nil || err.Error() != "secret rook-ceph/rook-ceph-mon holds another fsid than storage.adopt.fsid" {
 		t.Fatalf("error %v", err)
 	}
-	assertNoKeyText(t, "hook error", err.Error())
+	assertNoKeyText(t, "identity error", err.Error())
 	if rookObjectExists(c, &corev1.ConfigMap{}, "rook-ceph-mon-endpoints") {
 		t.Fatal("the configmap was written after the refusal")
 	}
 }
 
-func TestRookIdentityHookNeedsNoKeyFileWhenTheSecretExists(t *testing.T) {
+func TestRookIdentityNeedsNoKeyFileWhenTheSecretExists(t *testing.T) {
 	existing := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "rook-ceph", Name: "rook-ceph-mon"}, Data: map[string][]byte{"fsid": []byte(labelFSID), "ceph-secret": []byte("kept-by-rook")}}
 	c := rookTestClient(t, existing)
-	if err := rookIdentityHook(c, rookTestAdopt(missingKeyFile(t)), nil)(context.Background(), release.Group{Name: "rook"}); err != nil {
+	if err := ensureRookIdentity(context.Background(), c, *rookTestAdopt(missingKeyFile(t)), nil); err != nil {
 		t.Fatal(err)
 	}
 	secret, endpoints := getRookObjects(t, c)
 	if string(secret.Data["ceph-secret"]) != "kept-by-rook" || len(secret.Data) != 2 {
-		t.Fatal("the hook changed the secret")
+		t.Fatal("a second run changed the secret")
 	}
 	if want := mustEndpoints(t, rookTestAdopt("").Monitors); !reflect.DeepEqual(endpoints.Data, want.Data) {
 		t.Fatalf("configmap %v", endpoints.Data)
 	}
 }
 
-func TestRookIdentityHookReadsTheKeyFileWhenTheSecretIsAbsent(t *testing.T) {
+func TestRookIdentityReadsTheKeyFileWhenTheSecretIsAbsent(t *testing.T) {
 	c := rookTestClient(t)
 	path := writeKeyFile(t, 0o600, rookKeyFileContent(labelFSID))
-	if err := rookIdentityHook(c, rookTestAdopt(path), nil)(context.Background(), release.Group{Name: "rook"}); err != nil {
+	if err := ensureRookIdentity(context.Background(), c, *rookTestAdopt(path), nil); err != nil {
 		t.Fatal(err)
 	}
 	secret, _ := getRookObjects(t, c)
@@ -346,10 +338,10 @@ func TestRookIdentityHookReadsTheKeyFileWhenTheSecretIsAbsent(t *testing.T) {
 	}
 }
 
-func TestRookIdentityHookStopsWithoutSecretAndKeyFile(t *testing.T) {
+func TestRookIdentityStopsWithoutSecretAndKeyFile(t *testing.T) {
 	c := rookTestClient(t)
 	path := missingKeyFile(t)
-	err := rookIdentityHook(c, rookTestAdopt(path), nil)(context.Background(), release.Group{Name: "rook"})
+	err := ensureRookIdentity(context.Background(), c, *rookTestAdopt(path), nil)
 	if want := "adopt key file " + path + ": no such file or directory"; err == nil || err.Error() != want {
 		t.Fatalf("error %v, want %q", err, want)
 	}
@@ -433,22 +425,6 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 }
 
-func releaseWithRookGroup(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "release", "testdata", "good"))); err != nil {
-		t.Fatal(err)
-	}
-	group := filepath.Join(dir, "manifests", "40-rook")
-	if err := os.MkdirAll(group, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(group, "namespace.yaml"), []byte("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: rook-ceph\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
 type adoptInitRun struct {
 	c       client.Client
 	keyPath string
@@ -528,7 +504,7 @@ func runScriptedAdoptInit(t *testing.T, script k0sScript, prepare func(t *testin
 	deps.NewClient = newClient
 	deps.Executable = fakeExecutable(t)
 	var out, errOut bytes.Buffer
-	code := RunInit(ctx, []string{"-f", configPath, "--release-dir", releaseWithRookGroup(t), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir, "--timeout", "30s"}, deps, &out, &errOut)
+	code := RunInit(ctx, []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir, "--timeout", "30s"}, deps, &out, &errOut)
 	assertNoKeyText(t, "stdout", out.String())
 	assertNoKeyText(t, "stderr", errOut.String())
 	return adoptInitRun{c: c, keyPath: keyPath, code: code, out: out.String(), errOut: errOut.String()}
@@ -648,8 +624,8 @@ func TestRunInitAdoptRerunNeedsTheKeyFileWhenTheSecretIsAbsent(t *testing.T) {
 	if want := "adopt key file " + run.keyPath + ": no such file or directory"; !strings.Contains(run.errOut, want) {
 		t.Fatalf("stderr %q lacks %q", run.errOut, want)
 	}
-	if !strings.Contains(run.out, "group rook failed") {
-		t.Fatalf("a re-run must read the key file at the rook group, stdout %s", run.out)
+	if strings.Contains(run.out, "group ") {
+		t.Fatalf("a re-run must read the key file before it applies a group, stdout %s", run.out)
 	}
 	var secret corev1.Secret
 	if err := run.c.Get(context.Background(), client.ObjectKey{Namespace: "rook-ceph", Name: "rook-ceph-mon"}, &secret); err == nil {

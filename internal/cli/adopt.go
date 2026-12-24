@@ -17,11 +17,9 @@ import (
 	"sigs.k8s.io/yaml"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
-	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 const (
-	rookGroup             = "rook"
 	rookNamespace         = "rook-ceph"
 	rookMonSecretName     = "rook-ceph-mon"
 	rookMonEndpointsName  = "rook-ceph-mon-endpoints"
@@ -163,19 +161,11 @@ func monitorIndex(id string) int {
 	return index - 1
 }
 
-func rookIdentityHook(c client.Client, adopt *platformv1.AdoptSpec, preloaded *corev1.Secret) func(context.Context, release.Group) error {
-	if adopt == nil {
-		return release.SkipHook
-	}
-	return func(ctx context.Context, group release.Group) error {
-		if group.Name != rookGroup {
-			return nil
-		}
-		return ensureRookIdentity(ctx, c, *adopt, preloaded)
-	}
-}
-
 func ensureRookIdentity(ctx context.Context, c client.Client, adopt platformv1.AdoptSpec, preloaded *corev1.Secret) error {
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: rookNamespace}}
+	if err := client.IgnoreAlreadyExists(c.Create(ctx, namespace, client.FieldOwner(initFieldOwner))); err != nil {
+		return err
+	}
 	adopted, err := rookSecretAdopted(ctx, c, adopt.FSID)
 	if err != nil {
 		return err

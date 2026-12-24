@@ -48,7 +48,7 @@ check "$inputs/rook-charts.sha256"
 
 case "$2" in
   snapshot-crds)
-    cd "$repo/manifests/40-rook"
+    cd "$repo/manifests/40-snapshots"
     check <<'SHA256SUMS'
 75e6565aac2c0f2949ed13ea884bbaa388cb7be576b558b709cf1168e011828d  00-volumesnapshotclasses.yaml
 895a3c1e73b60f06a0deb566dd123d01bdf1b2efc5d5ff5231ff8bbcf42dafc7  01-volumesnapshotcontents.yaml
