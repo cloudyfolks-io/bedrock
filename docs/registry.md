@@ -713,6 +713,7 @@ The agent writes `/etc/k0s/containerd.d/certs.d/<upstream>/hosts.toml`. containe
 3. the upstream itself.
 
 It goes on to the next one when a request fails, so a pull does not depend on the mirror.
+A mirror that does not take a connection is left after 3 seconds.
 A mirror that holds a request, for example while it fetches a large layer, is left after 30 seconds. The mirror goes on with the download.
 The pull secret of a Pod does not reach the mirror, only the registry that asks for it.
 

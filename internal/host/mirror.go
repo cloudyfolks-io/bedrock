@@ -108,6 +108,9 @@ func hostsTOML(mirror Mirror) string {
 	if mirror.CA != "" {
 		content += fmt.Sprintf("ca = %q\n", registryCAFile)
 	}
+	// A mirror whose address drops packets must not cost each request the
+	// default of 30s before containerd asks the next one.
+	content += "dial_timeout = \"3s\"\n"
 	content += fmt.Sprintf("[host.%q.header]\nAuthorization = %q\n", mirror.Endpoint, mirror.Authorization)
 	if mirror.Fallback != "" {
 		content += entry(mirror.Fallback)

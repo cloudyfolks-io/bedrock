@@ -348,6 +348,7 @@ func TestMirrorOfAnUpstreamComesBeforeTheClusterMirror(t *testing.T) {
 capabilities = ["pull", "resolve"]
 override_path = true
 ca = "ca.crt"
+dial_timeout = "3s"
 [host."https://registry.example.com/v2/mirrors/dockerhub".header]
 Authorization = "Basic aG9zdHM6cHc="
 [host."https://m.example"]
