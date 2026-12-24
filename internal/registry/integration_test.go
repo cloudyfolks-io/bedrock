@@ -1384,10 +1384,15 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	// links stay.
 	collect := func() {
 		t.Helper()
-		started := time.Now()
+		// The store gives whole seconds. The addon blocks pushes for longer than
+		// that before and after a collection.
+		nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
+		nextSecond()
+		started := time.Now().Truncate(time.Second)
 		if out, err := i.collect(); err != nil {
 			t.Fatalf("garbage-collect: %v\n%s", err, out)
 		}
+		nextSecond()
 		// What the operator writes when the Job has succeeded.
 		ended, err := json.Marshal(struct {
 			Collected time.Time `json:"collected"`
