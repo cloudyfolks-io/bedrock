@@ -36,6 +36,7 @@ upload_request() {
 
 images_upload() {
   local token response url upload_token started
+  wait_condition 300 cluster.platform.cloudyfolks.io cluster UploadReady True
   token=$(cat "$TOKEN_DIR/dana")
   truncate -s 80M "$workdir/disk.raw"
   kubectl -n "$NS" apply -f - <<IMAGE

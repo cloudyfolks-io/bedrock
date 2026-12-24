@@ -22,9 +22,6 @@ owned_kinds=(
   jointokenrequests.k0smotron.io
   certificates.cert-manager.io
 )
-if [ "$legacy_services" = 1 ]; then
-  owned_kinds+=(clusters.postgresql.cnpg.io objectstores.barmancloud.cnpg.io)
-fi
 
 owned_objects_gone() {
   local joined

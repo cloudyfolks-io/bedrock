@@ -200,3 +200,9 @@ objectstorage_public_host() {
   wait_gone 300 certificate objectstorage-public -n rook-ceph
   wait_jsonpath 900 Ready -n rook-ceph get cephobjectstore bedrock-rgw -o jsonpath='{.status.phase}'
 }
+
+objectstorage_dump() {
+  echo "--- object storage jobs"
+  kubectl -n objectstorage-e2e get jobs,pods -o wide || true
+  kubectl -n objectstorage-e2e logs -l job-name --tail=50 --prefix || true
+}

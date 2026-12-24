@@ -28,9 +28,6 @@ addons_seeded() {
 }
 
 addons_no_legacy_runtime() {
-  if [ "$legacy_services" = 1 ]; then
-    return
-  fi
   local namespace crd versions
   for namespace in cnpg ps-operator bedrock-dbaas; do
     expect_refused NotFound kubectl get namespace "$namespace"

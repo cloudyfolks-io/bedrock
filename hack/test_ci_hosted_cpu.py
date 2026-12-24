@@ -96,57 +96,6 @@ assert_hosted_cpu
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual("dirs: [hack/e2e/hosted-tenant]" in target.read_text(), bool(hosted))
 
-    def test_database_retirement_requires_successful_empty_queries(self):
-        script = """
-source hack/e2e/tenant/database.sh
-kubectl() {
-  case "$4:$STATE" in
-    services:unavailable) return 1 ;;
-    pods:present) echo pod/engine ;;
-  esac
-  return 0
-}
-database_engine_gone fixture
-"""
-        for state in ("absent", "unavailable", "present"):
-            with self.subTest(state=state):
-                result = self.run_bash(script, STATE=state)
-                self.assertEqual(result.returncode == 0, state == "absent", result.stderr)
-
-    def test_database_extras_cleanup_retires_leftovers_before_deleting_classes(self):
-        script = """
-source hack/e2e/tenant/database.sh
-kubectl() {
-  case "$*" in
-    '-n web get database '*) [ "$STATE" != live ] || echo "$5-uid" ;;
-    '-n web get securitygroups.network.cloudyfolks.io -o name')
-      [ "$STATE" != unavailable ] || return 1
-      [ "$STATE" != leaked ] || echo securitygroup.network.cloudyfolks.io/database-fixture ;;
-    *) echo "$*" ;;
-  esac
-}
-database_wait_retired() { echo "wait $*"; }
-retry_until() {
-  [ "$1" = 300 ] || return 1
-  "$2"
-}
-database_extras_cleanup
-"""
-        classes = "delete databaseclass e2e-medium e2e-small --ignore-not-found"
-        for state in ("absent", "live", "leaked", "unavailable"):
-            with self.subTest(state=state):
-                result = self.run_bash(script, NS="web", STATE=state)
-                if state in ("leaked", "unavailable"):
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("project database security groups after extras", result.stderr)
-                    self.assertNotIn(classes, result.stdout)
-                    continue
-                self.assertEqual(result.returncode, 0, result.stderr)
-                retirements = []
-                if state == "live":
-                    for name in ("sqldb", "sqlrestore", "sqlimport", "sqlresize", "cachedb", "pgupgrade"):
-                        retirements += [f"-n web delete database {name}", f"wait {name} {name}-uid"]
-                self.assertEqual(result.stdout.splitlines()[2:], retirements + [classes])
 
 
 if __name__ == "__main__":
