@@ -136,4 +136,3 @@ func (g *gate) admit(w http.ResponseWriter, r *http.Request, namespace string) (
 	r.Body = body
 	return r, true
 }
-

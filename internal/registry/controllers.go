@@ -238,9 +238,13 @@ func (r *RegistryReconciler) scan(ctx context.Context, registry *registryv1.Regi
 	if !found {
 		return errors.New("the object store identity is not ready")
 	}
+	state, err := readCollection(ctx, cmp.Or[client.Reader](r.State, r.Client))
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.ScanTimeout, scanDeadline))
 	defer cancel()
-	held, err := r.scanner.Scan(ctx, bucket, tree)
+	held, err := r.scanner.Scan(ctx, bucket, tree, state.Collected)
 	if err != nil {
 		return err
 	}
@@ -472,7 +476,9 @@ func (r *RegistryReconciler) written() handler.Funcs {
 				marked[uid] = true
 			}
 		}
-		if len(marked) == 0 {
+		// A collection frees storage of the registries that lost images.
+		collected := collectedAt(before) != collectedAt(after)
+		if len(marked) == 0 && !collected {
 			return
 		}
 		// Every stored blob is a mark, and a status is large: nothing here is
@@ -483,11 +489,17 @@ func (r *RegistryReconciler) written() handler.Funcs {
 			return
 		}
 		for i := range registries.Items {
-			if registry := &registries.Items[i]; marked[string(registry.UID)] {
+			if registry := &registries.Items[i]; collected || marked[string(registry.UID)] {
 				queue.AddAfter(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(registry)}, markSettle)
 			}
 		}
 	}}
+}
+
+func collectedAt(state *corev1.ConfigMap) time.Time {
+	var held collection
+	_ = json.Unmarshal([]byte(state.Data[collectionKey]), &held)
+	return held.Collected
 }
 
 func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {

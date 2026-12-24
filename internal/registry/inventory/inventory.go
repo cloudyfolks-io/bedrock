@@ -61,8 +61,8 @@ type Repository struct {
 // Inventory is what a prefix of the repositories holds.
 type Inventory struct {
 	Repositories []Repository
-	// Blobs has the real size of each digest that a repository links, the
-	// manifests included.
+	// Blobs has the real size of each digest that counts, the manifests
+	// included.
 	Blobs map[string]int64
 }
 
@@ -140,6 +140,8 @@ func (s *Scanner) tagged(ctx context.Context, b Bucket, prefix string, object s3
 
 type links struct {
 	layers, revisions map[string]bool
+	// written is when the newest link of each digest was written.
+	written map[string]time.Time
 	// tags has the object of the current link of each tag.
 	tags map[string]s3.Object
 }
@@ -296,8 +298,11 @@ func (b Bucket) linksUnder(ctx context.Context, prefix string) (map[string]*link
 		}
 		held := found[repository]
 		if held == nil {
-			held = &links{layers: map[string]bool{}, revisions: map[string]bool{}, tags: map[string]s3.Object{}}
+			held = &links{layers: map[string]bool{}, revisions: map[string]bool{}, written: map[string]time.Time{}, tags: map[string]s3.Object{}}
 			found[repository] = held
+		}
+		if kind != "tag" && object.Modified.After(held.written[value]) {
+			held.written[value] = object.Modified
 		}
 		switch kind {
 		case "layer":
@@ -312,9 +317,31 @@ func (b Bucket) linksUnder(ctx context.Context, prefix string) (map[string]*link
 	return found, err
 }
 
-func (s *Scanner) addSizes(ctx context.Context, b Bucket, held *links, sizes map[string]int64) error {
-	for _, linked := range []map[string]bool{held.layers, held.revisions} {
-		for digest := range linked {
+// count adds the size of each digest of the links that counts: one that a
+// manifest under the prefix names, and one without a manifest that was written
+// after the last collection. The collector removed the older ones and leaves
+// their links.
+func (s *Scanner) count(ctx context.Context, b Bucket, found map[string]*links, collected time.Time, sizes map[string]int64) error {
+	named := map[string]bool{}
+	if !collected.IsZero() {
+		for _, held := range found {
+			for digest := range held.revisions {
+				next, err := s.names(ctx, b, digest)
+				if err != nil {
+					return err
+				}
+				named[digest] = true
+				for _, one := range next {
+					named[one] = true
+				}
+			}
+		}
+	}
+	for _, held := range found {
+		for digest, written := range held.written {
+			if !collected.IsZero() && !named[digest] && !written.After(collected) {
+				continue
+			}
 			size, err := s.size(ctx, b, digest)
 			if err != nil {
 				return err
@@ -325,9 +352,9 @@ func (s *Scanner) addSizes(ctx context.Context, b Bucket, held *links, sizes map
 	return nil
 }
 
-// Stored is the real size of each digest that a repository under the prefix
-// links, as Inventory.Blobs of a scan, without reading a tag or a manifest.
-func (s *Scanner) Stored(ctx context.Context, b Bucket, prefix string) (map[string]int64, error) {
+// Stored is the real size of each digest that counts under the prefix, as
+// Inventory.Blobs of a scan, without reading a tag.
+func (s *Scanner) Stored(ctx context.Context, b Bucket, prefix string, collected time.Time) (map[string]int64, error) {
 	if err := inRepositories(prefix); err != nil {
 		return nil, err
 	}
@@ -336,17 +363,13 @@ func (s *Scanner) Stored(ctx context.Context, b Bucket, prefix string) (map[stri
 		return nil, err
 	}
 	sizes := map[string]int64{}
-	for _, held := range found {
-		if err := s.addSizes(ctx, b, held, sizes); err != nil {
-			return nil, err
-		}
-	}
-	return sizes, nil
+	return sizes, s.count(ctx, b, found, collected, sizes)
 }
 
 // Scan reads what the prefix holds. The prefix is Repositories, at least one
-// path component and a slash.
-func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory, error) {
+// path component and a slash. collected is when the last garbage collection
+// started that succeeded, zero when none has.
+func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string, collected time.Time) (Inventory, error) {
 	if err := inRepositories(prefix); err != nil {
 		return Inventory{}, err
 	}
@@ -356,11 +379,11 @@ func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory,
 	}
 	s.keep(prefix, found)
 	inventory := Inventory{Blobs: map[string]int64{}}
+	if err := s.count(ctx, b, found, collected, inventory.Blobs); err != nil {
+		return Inventory{}, err
+	}
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		held := found[name]
-		if err := s.addSizes(ctx, b, held, inventory.Blobs); err != nil {
-			return Inventory{}, err
-		}
 		if len(held.revisions) == 0 {
 			continue
 		}

@@ -22,10 +22,11 @@ import (
 
 // What a Registry may store has two limits: its own quotaGB, and the
 // registryStorage of its project, which all registries of the project share.
-// Both count the real size of each blob that a repository links, once in each
-// Registry: with a manifest or without one, until garbage collection removes
-// it. An upload that still runs does not count. The gate, the condition of a
-// Registry and the usage of its project follow this one rule.
+// Both count the real size of each blob, once in each Registry: one that a
+// manifest of the Registry names, tagged or not, and one that was uploaded
+// after the last garbage collection and has no manifest. An upload that still
+// runs does not count. The gate, the condition of a Registry and the usage of
+// its project follow this one rule.
 
 const (
 	ConditionQuotaExceeded = "QuotaExceeded"
@@ -203,7 +204,11 @@ func StoredIn(c client.Reader, objects *s3.Client, endpoint, bucket string) func
 		if err := c.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity); err != nil {
 			return nil, err
 		}
-		return scanner.Stored(ctx, bucketWith(identity, objects, endpoint, bucket), repositoriesPrefix+namespace+"/")
+		state, err := readCollection(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		return scanner.Stored(ctx, bucketWith(identity, objects, endpoint, bucket), repositoriesPrefix+namespace+"/", state.Collected)
 	}
 }
 

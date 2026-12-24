@@ -305,6 +305,10 @@ func TestGarbageCollectionBlocksWritesAroundTheReadOnlyJob(t *testing.T) {
 	if len(c.pruned) != 1 {
 		t.Fatalf("pruned %d times", len(c.pruned))
 	}
+	// Links that are older than this run point at nothing that it removed.
+	if state, err := readCollection(t.Context(), c.cluster); err != nil || !state.Collected.Equal(collectionStart) {
+		t.Fatalf("collected %v %v", state.Collected, err)
+	}
 	// The same value runs once.
 	c.garbage()
 	c.step()
@@ -344,6 +348,9 @@ func TestFailedGarbageCollectionRestoresWritesOnlyAfterItsPodsAreGone(t *testing
 	c.remove(collectorPod())
 	c.step()
 	c.expect("Failed", false)
+	if state, err := readCollection(t.Context(), c.cluster); err != nil || !state.Collected.IsZero() {
+		t.Fatalf("a failed run counts as none: %v %v", state.Collected, err)
+	}
 	if message := c.condition().Message; !strings.Contains(message, "BackoffLimitExceeded") || c.readOnly() {
 		t.Fatalf("message %q", message)
 	}

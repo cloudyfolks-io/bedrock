@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
@@ -30,7 +31,7 @@ func sum(bucket *inventorytest.Bucket, digests ...string) int64 {
 
 func scan(t *testing.T, scanner *inventory.Scanner, bucket *inventorytest.Bucket) inventory.Inventory {
 	t.Helper()
-	found, err := scanner.Scan(t.Context(), location(bucket), tree)
+	found, err := scanner.Scan(t.Context(), location(bucket), tree, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,12 +190,12 @@ func TestScanThatFailsKeepsTheTagsThatItRead(t *testing.T) {
 	at := location(bucket)
 	at.Endpoint = server.URL
 	scanner := &inventory.Scanner{}
-	if _, err := scanner.Scan(t.Context(), at, tree); err == nil {
+	if _, err := scanner.Scan(t.Context(), at, tree, time.Time{}); err == nil {
 		t.Fatal("the scan passed")
 	}
 	down.Store(false)
 	before := len(bucket.Calls())
-	if _, err := scanner.Scan(t.Context(), at, tree); err != nil {
+	if _, err := scanner.Scan(t.Context(), at, tree, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if read := gets(bucket.Calls()[before:]); len(read) != 1 || !strings.Contains(read[0], "/tags/b/") {
@@ -206,7 +207,7 @@ func TestScanFailsWhenTheStoreDoesAndRefusesAPrefixOutsideTheRepositories(t *tes
 	bucket := inventorytest.New(t)
 	bucket.Image("acme/images/app", bucket.Blob("acme/images/app", "config"))
 	bucket.SetDown(true)
-	if _, err := (&inventory.Scanner{}).Scan(t.Context(), location(bucket), tree); !s3.IsUnavailable(err) {
+	if _, err := (&inventory.Scanner{}).Scan(t.Context(), location(bucket), tree, time.Time{}); !s3.IsUnavailable(err) {
 		t.Fatalf("error %v", err)
 	}
 	if _, err := location(bucket).HoldsImages(t.Context(), tree); !s3.IsUnavailable(err) {
@@ -214,7 +215,7 @@ func TestScanFailsWhenTheStoreDoesAndRefusesAPrefixOutsideTheRepositories(t *tes
 	}
 	bucket.SetDown(false)
 	for _, prefix := range []string{"", "hosted/", inventory.Repositories, inventory.Repositories + "acme/images", "cache/docker/registry/v2/repositories/acme/images/"} {
-		if _, err := (&inventory.Scanner{}).Scan(t.Context(), location(bucket), prefix); err == nil {
+		if _, err := (&inventory.Scanner{}).Scan(t.Context(), location(bucket), prefix, time.Time{}); err == nil {
 			t.Errorf("scanned %q", prefix)
 		}
 	}
@@ -254,7 +255,7 @@ func TestStoredIsWhatAScanCounts(t *testing.T) {
 	bucket.Image("acme/images-old/app", bucket.Blob("acme/images-old/app", "old"))
 
 	scanner := &inventory.Scanner{}
-	stored, err := scanner.Stored(t.Context(), location(bucket), tree)
+	stored, err := scanner.Stored(t.Context(), location(bucket), tree, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,14 +264,53 @@ func TestStoredIsWhatAScanCounts(t *testing.T) {
 		t.Fatalf("stored %v, a scan finds %v", stored, found.Blobs)
 	}
 	before := len(bucket.Calls())
-	if _, err := scanner.Stored(t.Context(), location(bucket), tree); err != nil {
+	if _, err := scanner.Stored(t.Context(), location(bucket), tree, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	// Sizes are kept, so a second count only lists the path.
 	if calls := bucket.Calls()[before:]; len(calls) != 1 {
 		t.Fatalf("calls %q", calls)
 	}
-	if _, err := scanner.Stored(t.Context(), location(bucket), inventory.Repositories); err == nil {
+	if _, err := scanner.Stored(t.Context(), location(bucket), inventory.Repositories, time.Time{}); err == nil {
 		t.Fatal("counted all repositories")
+	}
+}
+
+// The collector removes a blob that no manifest names and leaves its links.
+func TestAfterACollectionOnlyNewUploadsCountWithoutAManifest(t *testing.T) {
+	bucket := inventorytest.New(t)
+	const repository = "acme/images/app"
+	config := bucket.Blob(repository, "config")
+	layer := bucket.Blob(repository, "layer")
+	app := bucket.Image(repository, config, layer)
+	// Another repository of the Registry names it: this one does not.
+	bucket.Blob("acme/images/team/app", "layer")
+	removed := bucket.Blob(repository, "of a deleted image")
+	// Its content is there again: another Registry holds it.
+	again := bucket.Blob(repository, "pushed by another")
+	collected := bucket.Now()
+	bucket.Delete(inventorytest.BlobKey(removed))
+	upload := bucket.Blob(repository, "uploaded since")
+
+	want := map[string]int64{config: bucket.Size(config), layer: bucket.Size(layer), app: bucket.Size(app), upload: bucket.Size(upload)}
+	scanner := &inventory.Scanner{}
+	before := len(bucket.Calls())
+	stored, err := scanner.Stored(t.Context(), location(bucket), tree, collected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range bucket.Calls()[before:] {
+		for _, gone := range []string{removed, again} {
+			if strings.Contains(call, gone[len("sha256:"):]) {
+				t.Errorf("asked for a blob that does not count: %s", call)
+			}
+		}
+	}
+	found, err := scanner.Scan(t.Context(), location(bucket), tree, collected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(stored, want) || !maps.Equal(found.Blobs, want) {
+		t.Fatalf("stored %v, a scan finds %v, want %v", stored, found.Blobs, want)
 	}
 }

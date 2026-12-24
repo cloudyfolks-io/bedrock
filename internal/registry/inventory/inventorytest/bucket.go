@@ -56,6 +56,13 @@ func (b *Bucket) Put(key, body string) {
 	b.objects[key] = object{body: body, modified: b.clock}
 }
 
+// Now is the time of the last write.
+func (b *Bucket) Now() time.Time {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.clock
+}
+
 // Delete removes an object.
 func (b *Bucket) Delete(key string) {
 	b.mu.Lock()

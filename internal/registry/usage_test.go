@@ -411,6 +411,12 @@ func TestOnlyAMovedMarkListsTheRegistries(t *testing.T) {
 	if len(queue.added) != 1 || queue.added[0].Name != "other" {
 		t.Fatalf("queued %v", queue.added)
 	}
+	// A collection that ended freed storage of any of them.
+	queue.added = nil
+	update(map[string]string{collectionKey: `{}`}, map[string]string{collectionKey: `{"collected":"2026-12-24T03:00:00Z"}`})
+	if len(queue.added) != 2 {
+		t.Fatalf("queued after a collection %v", queue.added)
+	}
 }
 
 type recordedQueue struct {
