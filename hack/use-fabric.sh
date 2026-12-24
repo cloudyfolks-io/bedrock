@@ -17,6 +17,9 @@ trap 'rm -rf "$work"' EXIT
 git init -q --bare "$work/fabric.git"
 git --git-dir="$work/fabric.git" fetch -q --depth 1 "${FABRIC_REPO:-https://github.com/cloudyfolks-io/fabric.git}" "$sha"
 git --git-dir="$work/fabric.git" archive "$sha" charts/fabric | tar -xf - -C "$work"
+# Bedrock adds to the chart, such as the runbook links of the alerts.
+git -C "$work" --git-dir=fabric.git --work-tree=. apply "$PWD/hack/fabric-chart.patch" ||
+  { echo "the chart of $sha does not take hack/fabric-chart.patch: make the patch again" >&2; exit 1; }
 version=$(awk '$1 == "version:" { print $2; exit }' "$work/charts/fabric/Chart.yaml")
 
 awk -v tag="dev-$sha@$digest" '$1 == "tag:" { sub(/tag: .*/, "tag: " tag); found++ } { print } END { exit found != 1 }' \

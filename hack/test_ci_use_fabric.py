@@ -32,6 +32,14 @@ COMPONENTS = """components:
 """
 
 
+PATCH = """--- a/charts/fabric/templates/rules.yaml
++++ b/charts/fabric/templates/rules.yaml
+@@ -1 +1,2 @@
+ alert: Down
++runbook_url: here
+"""
+
+
 def write(root, name, text):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,6 +61,7 @@ class UseFabricTest(unittest.TestCase):
         self.fabric, self.bedrock = root / "fabric", root / "bedrock"
         write(self.fabric, "charts/fabric/Chart.yaml", "name: fabric\nversion: 1.3.0\nappVersion: v1.3.0\n")
         write(self.fabric, "charts/fabric/templates/new.yaml", "new\n")
+        write(self.fabric, "charts/fabric/templates/rules.yaml", "alert: Down\n")
         git(self.fabric, "init", "-q")
         git(self.fabric, "add", "-A")
         git(self.fabric, "commit", "-qm", "chart")
@@ -63,6 +72,7 @@ class UseFabricTest(unittest.TestCase):
         git(self.fabric, "commit", "-qm", "later")
 
         write(self.bedrock, "hack/use-fabric.sh", (HACK / "use-fabric.sh").read_text())
+        write(self.bedrock, "hack/fabric-chart.patch", PATCH)
         write(self.bedrock, "release/values/fabric.yaml", VALUES)
         write(self.bedrock, "release/components.yaml", COMPONENTS)
         write(self.bedrock, "charts/fabric/templates/old.yaml", "old\n")
@@ -87,7 +97,9 @@ class UseFabricTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         tree = self.tree()
         self.assertEqual(sorted(name for name in tree if name.startswith("charts/")),
-                         ["charts/fabric/Chart.yaml", "charts/fabric/templates/new.yaml"])
+                         ["charts/fabric/Chart.yaml", "charts/fabric/templates/new.yaml",
+                          "charts/fabric/templates/rules.yaml"])
+        self.assertEqual(tree["charts/fabric/templates/rules.yaml"], "alert: Down\nrunbook_url: here\n")
         self.assertEqual(tree["release/values/fabric.yaml"],
                          VALUES.replace(f"v1.2.9@{OLD_DIGEST}", f"dev-{self.sha}@{NEW_DIGEST}"))
         self.assertEqual(tree["release/components.yaml"], COMPONENTS.replace("version: 1.2.9", "version: 1.3.0"))
@@ -102,6 +114,19 @@ class UseFabricTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertEqual(self.tree(), before)
+
+    def test_refuses_a_chart_that_the_changes_of_bedrock_do_not_fit(self):
+        write(self.bedrock, "hack/fabric-chart.patch", PATCH.replace("Down", "Gone"))
+        before = self.tree()
+        result = self.run_script(self.sha)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("hack/fabric-chart.patch", result.stderr)
+        self.assertEqual(self.tree(), before)
+
+    def test_the_vendored_chart_carries_the_changes_of_bedrock(self):
+        result = subprocess.run(["git", "apply", "--reverse", "--check", "hack/fabric-chart.patch"],
+                                cwd=HACK.parent, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ReleaseGuardTest(unittest.TestCase):
