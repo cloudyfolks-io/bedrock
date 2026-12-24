@@ -1454,9 +1454,11 @@ rules:
   - ""
   resources:
   - configmaps
+  - events
   - pods
   - podtemplates
   - replicationcontrollers
+  - resourcequotas
   verbs:
   - list
 - apiGroups:

@@ -24,7 +24,16 @@ import (
 
 type ImageReconciler struct {
 	Client client.Client
+	// Events reads the events of claims without a cache; nil reads with Client.
+	Events client.Reader
 	Now    func() time.Time
+}
+
+func (r *ImageReconciler) events() client.Reader {
+	if r.Events != nil {
+		return r.Events
+	}
+	return r.Client
 }
 
 type ClusterImageReconciler struct {
@@ -46,7 +55,7 @@ func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	tenant, project := tenantOf(namespace)
 	now := r.Now()
-	plan, err := reconcileSubject(ctx, r.Client, SubjectOfImage(img, tenant, project), img.Status, now)
+	plan, err := reconcileSubject(ctx, r.Client, r.events(), SubjectOfImage(img, tenant, project), img.Status, now)
 	if plan.Result.Phase == "" {
 		return ctrl.Result{}, err
 	}
@@ -62,7 +71,7 @@ func (r *ClusterImageReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, nil
 	}
 	now := r.Now()
-	plan, err := reconcileSubject(ctx, r.Client, SubjectOfClusterImage(img), img.Status, now)
+	plan, err := reconcileSubject(ctx, r.Client, r.Client, SubjectOfClusterImage(img), img.Status, now)
 	if plan.Result.Phase == "" {
 		return ctrl.Result{}, err
 	}
@@ -85,7 +94,7 @@ func setupControllers(mgr ctrl.Manager) error {
 	images := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("image").For(&computev1.Image{})).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(platformSettings())).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(registriesSecret()))
-	if err := images.Complete(&ImageReconciler{Client: mgr.GetClient(), Now: time.Now}); err != nil {
+	if err := images.Complete(&ImageReconciler{Client: mgr.GetClient(), Events: mgr.GetAPIReader(), Now: time.Now}); err != nil {
 		return err
 	}
 	clusterImages := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("clusterimage").For(&computev1.ClusterImage{})).

@@ -95,7 +95,7 @@ func TestAdditionalCAIsPerNamespace(t *testing.T) {
 		img.Namespace = namespace
 		img.Spec = httpSpec("https://example.com/a.qcow2")
 		s := SubjectOfImage(img, "acme", "web")
-		if _, err := reconcileSubject(context.Background(), c, s, computev1.ImageStatus{}, testNow); err != nil {
+		if _, err := reconcileSubject(context.Background(), c, c, s, computev1.ImageStatus{}, testNow); err != nil {
 			t.Fatal(err)
 		}
 		if cm, err := additionalCAIn(c, namespace); err != nil || cm.Data["ca.crt"] != testPEM {

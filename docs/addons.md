@@ -828,7 +828,7 @@ the restored silence and notification history checks pass.
 
 ## Metering
 
-Bedrock records ten series for each project. Each series has the labels
+Bedrock records eleven series for each project. Each series has the labels
 `tenant` and `project`. The rules join every source series with the
 labels of the project namespaces. They never match a namespace name.
 
@@ -838,6 +838,7 @@ labels of the project namespaces. They never match a namespace name.
 | `bedrock:project_vm_vcpu:sum` | vCPUs of the running VMs | `kubevirt_vmi_vcpu_seconds_total` |
 | `bedrock:project_vm_memory_bytes:sum` | Guest memory of the running VMs | `kubevirt_vmi_memory_domain_bytes` |
 | `bedrock:project_volume_requested_bytes:sum` | Requested bytes of all volume claims | `kube_persistentvolumeclaim_resource_requests_storage_bytes` |
+| `bedrock:project_volume_type_requested_bytes:sum` | Requested bytes of the claims of each volume type, with the label `volume_type`. Claims of other classes, such as file shares and VM state, have no type and are not in it | `kube_persistentvolumeclaim_resource_requests_storage_bytes`, `kube_persistentvolumeclaim_info` |
 | `bedrock:project_vm_cpu_usage_cores:rate5m` | Used CPU cores, 5 minute rate | `kubevirt_vmi_cpu_usage_seconds_total` |
 | `bedrock:project_vm_network_receive_bytes:rate5m` | Received bytes per second, 5 minute rate | `kubevirt_vmi_network_receive_bytes_total` |
 | `bedrock:project_vm_network_transmit_bytes:rate5m` | Sent bytes per second, 5 minute rate | `kubevirt_vmi_network_transmit_bytes_total` |

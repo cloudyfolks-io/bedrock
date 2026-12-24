@@ -301,6 +301,13 @@ reason `VolumeTypeMissing`, and Bedrock changes nothing. The message names the
 type. An administrator creates a VolumeType with that name again, and the
 restore goes on.
 
+A restore with `replace: true` also needs room in the storage quota for the
+disks of the VM. While the project is over a limit without them, the restore
+has the phase `Pending` and the reason `QuotaExceeded`, and Bedrock changes
+nothing. The message names the limit. This is so for a type that has the limit
+`0`, see [Volume type limits](tenancy.md#volume-type-limits). Raise the limit
+or delete other disks, and the restore goes on.
+
 This example restores a VM after you deleted it:
 
 ```yaml

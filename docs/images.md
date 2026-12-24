@@ -247,6 +247,7 @@ The operator has no clone permission in other namespaces.
 | --- | --- | --- |
 | `Pending` with the reason `SnapshotFormatUnavailable` | The StorageProfile has no snapshot format. Ceph or the snapshot class is missing. | `kubectl describe image <name>` |
 | `WaitingForUpload` and `uploadURL` is empty | The Setting `platform.host` is not set. | `kubectl describe image <name>` |
+| `Pending` with the reason `QuotaExceeded` | The storage quota of the project has no room for the import, which needs claims of the volume type `block`. See [Volume type limits](tenancy.md#volume-type-limits). | The condition message names the limit |
 | `Failed` with the reason `ImportFailed` | The importer could not read the source. | `kubectl get datavolume -A` |
 | Upload answers `409` | The image is not in the phase `WaitingForUpload`, or it has no upload source. | `kubectl describe image <name>` |
 | `CatalogNamespaceMissing` | The namespace `bedrock-images` does not exist. | `kubectl get namespace bedrock-images` |

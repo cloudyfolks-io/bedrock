@@ -16,7 +16,11 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
-type Gate struct{ Reason, Message string }
+type Gate struct {
+	Reason, Message string
+	// KeepsReady marks a refusal that takes nothing from the VM as it is.
+	KeepsReady bool
+}
 
 type ObservedVM struct {
 	PrintableStatus, Message, NodeName string
@@ -27,7 +31,7 @@ type ObservedVM struct {
 
 var (
 	reasonsBeforeNetwork = []string{ReasonSubnetNotReady, ReasonAddressOutsideSubnet, ReasonAddressReserved, ReasonAddressInUse, ReasonSecurityGroupNotReady, ReasonWaitingForDefaultGroup}
-	reasonsAfterNetwork  = []string{ReasonSSHKeyNotReady, ReasonInvalidUserData, ReasonVolumeNotFound, ReasonVolumeInUse, ReasonVolumeNotUsable, ReasonApplyFailed, ReasonNameConflict, ReasonNoDedicatedCPUHost}
+	reasonsAfterNetwork  = []string{ReasonSSHKeyNotReady, ReasonInvalidUserData, ReasonVolumeNotFound, ReasonVolumeInUse, ReasonVolumeNotUsable, ReasonApplyFailed, ReasonNameConflict, ReasonNoDedicatedCPUHost, ReasonQuotaExceeded}
 )
 
 func Phase(printableStatus string, desiredRunning bool) string {
@@ -163,7 +167,7 @@ func Conditions(generation int64, phase string, desiredRunning bool, gate *Gate,
 
 func readyCondition(phase string, gate *Gate, observed ObservedVM) metav1.Condition {
 	cond := metav1.Condition{Type: commonv1.ConditionReady}
-	if gate != nil {
+	if gate != nil && !gate.KeepsReady {
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, gate.Reason, gate.Message
 		return cond
 	}
@@ -183,6 +187,9 @@ func readyCondition(phase string, gate *Gate, observed ObservedVM) metav1.Condit
 		if observed.Unplaced != nil {
 			cond.Reason, cond.Message = observed.Unplaced.Reason, observed.Unplaced.Message
 		}
+	}
+	if gate != nil {
+		cond.Reason, cond.Message = gate.Reason, gate.Message
 	}
 	return cond
 }

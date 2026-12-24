@@ -33,10 +33,10 @@ func SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func setupControllers(mgr ctrl.Manager) error {
-	vms := &VirtualMachineReconciler{Client: mgr.GetClient(), Secrets: mgr.GetAPIReader(), FabricIPs: mgr.GetCache(), Scheme: mgr.GetScheme(), GuestInfo: guestInfoFrom(mgr.GetConfig()), Now: time.Now}
+	vms := &VirtualMachineReconciler{Client: mgr.GetClient(), Secrets: mgr.GetAPIReader(), Events: mgr.GetAPIReader(), FabricIPs: mgr.GetCache(), Scheme: mgr.GetScheme(), GuestInfo: guestInfoFrom(mgr.GetConfig()), Now: time.Now}
 	for _, setup := range []func(ctrl.Manager) error{
 		vms.SetupWithManager,
-		(&VolumeReconciler{Client: mgr.GetClient()}).SetupWithManager,
+		(&VolumeReconciler{Client: mgr.GetClient(), Events: mgr.GetAPIReader()}).SetupWithManager,
 		(&VolumeSnapshotReconciler{Client: mgr.GetClient(), Now: time.Now}).SetupWithManager,
 		(&SSHKeyReconciler{Client: mgr.GetClient()}).SetupWithManager,
 		(&FileShareReconciler{Client: mgr.GetClient()}).SetupWithManager,

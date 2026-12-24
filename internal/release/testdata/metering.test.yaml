@@ -325,3 +325,37 @@ tests:
         exp_samples:
           - labels: '{project="web", tenant="acme"}'
             value: 240
+  - name: requested bytes per volume type, and the total as before
+    interval: 1m
+    input_series:
+      - series: 'kube_namespace_labels{namespace="acme-web", label_bedrock_cloudyfolks_io_tenant="acme", label_bedrock_cloudyfolks_io_project="web"}'
+        values: '1+0x60'
+      - series: 'kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace="acme-web", persistentvolumeclaim="root"}'
+        values: '1073741824+0x60'
+      - series: 'kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace="acme-web", persistentvolumeclaim="data"}'
+        values: '2147483648+0x60'
+      - series: 'kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace="acme-web", persistentvolumeclaim="more"}'
+        values: '4294967296+0x60'
+      - series: 'kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace="acme-web", persistentvolumeclaim="share"}'
+        values: '8589934592+0x60'
+      - series: 'kube_persistentvolumeclaim_info{namespace="acme-web", persistentvolumeclaim="root", storageclass="block"}'
+        values: '1+0x60'
+      - series: 'kube_persistentvolumeclaim_info{namespace="acme-web", persistentvolumeclaim="data", storageclass="vt-fast"}'
+        values: '1+0x60'
+      - series: 'kube_persistentvolumeclaim_info{namespace="acme-web", persistentvolumeclaim="more", storageclass="vt-fast"}'
+        values: '1+0x60'
+      - series: 'kube_persistentvolumeclaim_info{namespace="acme-web", persistentvolumeclaim="share", storageclass="filesystem"}'
+        values: '1+0x60'
+    promql_expr_test:
+      - expr: 'bedrock:project_volume_requested_bytes:sum'
+        eval_time: 1h
+        exp_samples:
+          - labels: 'bedrock:project_volume_requested_bytes:sum{project="web", tenant="acme"}'
+            value: 16106127360
+      - expr: 'bedrock:project_volume_type_requested_bytes:sum'
+        eval_time: 1h
+        exp_samples:
+          - labels: 'bedrock:project_volume_type_requested_bytes:sum{project="web", tenant="acme", volume_type="block"}'
+            value: 1073741824
+          - labels: 'bedrock:project_volume_type_requested_bytes:sum{project="web", tenant="acme", volume_type="fast"}'
+            value: 6442450944

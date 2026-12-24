@@ -332,6 +332,7 @@ The quota of a project becomes one ApplicationAwareResourceQuota.
 | memory | requests.memory |
 | storage | requests.storage |
 | fileStorage | filesystem.storageclass.storage.k8s.io/requests.storage |
+| storageByType, for each type | `<class>.storageclass.storage.k8s.io/requests.storage`, see [Volume type limits](#volume-type-limits) |
 | vms | count/virtualmachines.compute.cloudyfolks.io |
 | containers | count/containers.compute.cloudyfolks.io |
 | kubernetesClusters | count/kubernetesclusters.compute.cloudyfolks.io |
@@ -350,7 +351,7 @@ The pods of a Container run in Kata, so the quota also counts the overhead of th
 The quota of a tenant has three kinds of ceiling.
 
 - `projects` is the maximum count of projects.
-- `cpu`, `memory`, `storage` and `fileStorage` limit the sum of the project quotas.
+- `cpu`, `memory`, `storage`, `fileStorage` and each type of `storageByType` limit the sum of the project quotas.
 - `elasticIPs` limits the public addresses. The network controller enforces it. An ElasticIP over the limit reports `QuotaExceeded`. A lowered limit does not remove an ElasticIP that already has an address.
 
 The field `status.usage` shows measured use.
@@ -364,6 +365,64 @@ The operator never removes a project that already exists, when an administrator 
 
 The quota system adds a scheduling gate to each Pod of a project.
 A Pod with `spec.nodeName` fails in a project namespace.
+
+### Volume type limits
+
+`storageByType` limits the capacity that a project has of each [volume type](storage.md#volume-types).
+
+```yaml
+quota:
+  storage: 500Gi
+  storageByType:
+    block: 400Gi
+    fast: 100Gi
+```
+
+A key is the name of a VolumeType. The class of a type is `block` for the type `block` and `vt-<type>` for every other type.
+The name of the class follows from the name of the type, so a limit stays when Bedrock makes the class anew.
+A key without a VolumeType is allowed. The limit applies when a type of that name exists.
+A deleted type leaves its key. A new type of the same name gets that limit.
+A quota names at most 16 types.
+A type without a key is limited only by `storage`.
+
+The limit `0` gives the project no new disk of the type. Disks that exist stay.
+A limit does not open a [closed class](#storage-classes).
+The capacity of a type also counts in `storage`.
+
+A tenant ceiling for a type works like the ceiling of `storage`: every project of the tenant must set a limit for that type.
+A project that does not gets the condition `Admitted` or `QuotaReady` with the reason `QuotaRequired`, and its quota object keeps the old limits.
+`status.usage.storageByType` shows the use of the types that have a limit.
+The [metering series](addons.md#metering) show the bytes of every type.
+
+### What counts
+
+| Claim | Counts against |
+|---|---|
+| A Volume, also a restore of a snapshot and a clone | its type |
+| The root disk of a VM, also of a worker of a KubernetesCluster | its type |
+| A CD-ROM drive of a VM | `block`, the default class |
+| The import of an Image of the project, until the golden copy exists | `block` |
+| A temporary claim of CDI | the type of the disk that CDI fills |
+| The claims of the control plane of a KubernetesCluster | `block` |
+| A claim that a user makes with `kubectl` | the type of its class; a class of no type counts in `storage` only |
+| A claim that a restore of a backup makes | the type of its class |
+| A FileShare | `fileStorage` and `storage`, no type |
+| The state claim of a VM with a persistent TPM or EFI | `storage`, no type |
+| A Database | nothing: its claims are in a namespace of the platform |
+| A Container, a build, a Registry, a VolumeSnapshot, a ClusterImage | nothing: they make no claim in the project |
+
+CDI fills a disk from a source through a temporary claim of the same size, and it can do the same for a blank disk.
+While it does, the disk takes twice its size of the quota.
+Leave room for that: a type limit of 10Gi can be too small for a disk of 10Gi.
+
+A refused claim shows the reason `QuotaExceeded` on the Volume, the VirtualMachine or the Image, with a message such as:
+
+```
+the quota of the project for the volume type "fast" is too small: 10Gi more are requested and 5Gi of 12Gi are used
+```
+
+A KubernetesCluster shows it before it makes its control plane.
+Once the control plane exists, a claim that k0smotron cannot make shows only in the events of its StatefulSet.
 
 ## Network
 

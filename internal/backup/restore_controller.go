@@ -4,17 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -24,6 +28,7 @@ import (
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
+	"github.com/cloudyfolks-io/bedrock/internal/storagequota"
 )
 
 const (
@@ -35,6 +40,7 @@ const (
 	RestoreReasonSpecMissing            = "VirtualMachineSpecMissing"
 	RestoreReasonSpecInvalid            = "VirtualMachineSpecInvalid"
 	RestoreReasonVolumeTypeMissing      = "VolumeTypeMissing"
+	RestoreReasonQuotaExceeded          = "QuotaExceeded"
 	RestoreReasonPreparing              = "Preparing"
 	RestoreReasonRestoring              = "Restoring"
 	RestoreReasonVeleroNotInstalled     = "VeleroNotInstalled"
@@ -232,6 +238,12 @@ func (r *RestoreReconciler) start(ctx context.Context, vmr *storagev1.VirtualMac
 		return *halted, nil
 	}
 	if vmr.Spec.Replace {
+		// Once disks are removed, the restore goes on: stopping would leave the VM without them.
+		if vmr.Status.Phase != storagev1.RestorePhaseInProgress {
+			if halted, err := r.noRoomToReplace(ctx, scope, bedrockVM); err != nil || halted != nil {
+				return orZero(halted), err
+			}
+		}
 		gone, err := r.prepare(ctx, vmr, scope, bedrockVM)
 		if err != nil || !gone {
 			return halt(storagev1.RestorePhaseInProgress, RestoreReasonPreparing, takeover+"the VM objects are being removed", requeuePreparing), err
@@ -349,6 +361,52 @@ func (r *RestoreReconciler) missingType(ctx context.Context, backup *unstructure
 		return &next, nil
 	}
 	return nil, nil
+}
+
+// noRoomToReplace waits while the quota could not take the disks of vm back. A
+// replace frees what they use and a disk only grows, so the restore asks for at
+// least as much: the quota refuses it when it is over a limit without them.
+func (r *RestoreReconciler) noRoomToReplace(ctx context.Context, scope Scope, vm *computev1.VirtualMachine) (*stop, error) {
+	freed := map[string]resource.Quantity{}
+	for _, selector := range underlyingSelectors(scope, vm) {
+		var claims corev1.PersistentVolumeClaimList
+		if err := r.reader().List(ctx, &claims, client.InNamespace(scope.Namespace), client.MatchingLabels(selector)); err != nil {
+			return nil, err
+		}
+		for _, claim := range claims.Items {
+			volumeType := storagev1.TypeOfClass(ptr.Deref(claim.Spec.StorageClassName, ""))
+			size := freed[volumeType]
+			size.Add(claim.Spec.Resources.Requests[corev1.ResourceStorage])
+			freed[volumeType] = size
+		}
+	}
+	var quotas corev1.ResourceQuotaList
+	if err := r.reader().List(ctx, &quotas, client.InNamespace(scope.Namespace)); err != nil {
+		return nil, err
+	}
+	for _, volumeType := range slices.Sorted(maps.Keys(freed)) {
+		size := freed[volumeType]
+		if refused := storagequota.Room(without(quotas.Items, volumeType, size), volumeType, size); refused != "" {
+			next := halt(storagev1.RestorePhasePending, RestoreReasonQuotaExceeded, refused+"; the disks of the VM stay until the quota has room to restore them", requeueInstalling)
+			return &next, nil
+		}
+	}
+	return nil, nil
+}
+
+// without is quotas as they are when claims of the type and this size are gone.
+func without(quotas []corev1.ResourceQuota, volumeType string, size resource.Quantity) []corev1.ResourceQuota {
+	out := make([]corev1.ResourceQuota, len(quotas))
+	for i := range quotas {
+		out[i] = *quotas[i].DeepCopy()
+		for _, name := range []corev1.ResourceName{storagequota.Key(volumeType), corev1.ResourceRequestsStorage} {
+			if used, found := out[i].Status.Used[name]; found {
+				used.Sub(size)
+				out[i].Status.Used[name] = used
+			}
+		}
+	}
+	return out
 }
 
 func vmFromBackup(backup *unstructured.Unstructured, namespace, name string) (*computev1.VirtualMachine, *stop) {

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 
+	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -18,11 +19,13 @@ import (
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
 	"github.com/cloudyfolks-io/bedrock/internal/k0sversion"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
+	"github.com/cloudyfolks-io/bedrock/internal/storagequota"
 )
 
 const VersionsSetting = "clusters.versions"
@@ -65,13 +68,34 @@ func notFound(err error) bool {
 
 func (r Resolver) Resolve(ctx context.Context, cluster computev1.KubernetesCluster) (Resolved, *Gate, error) {
 	var in Resolved
-	steps := []resolveStep{r.stepAddon, r.stepSubnet, r.stepSecurityGroups, r.stepCIDRs, r.stepVersion, r.stepHighAvailability, r.stepAddress, r.stepPodNetwork}
+	steps := []resolveStep{r.stepAddon, r.stepSubnet, r.stepSecurityGroups, r.stepCIDRs, r.stepVersion, r.stepHighAvailability, r.stepStorageRoom, r.stepAddress, r.stepPodNetwork}
 	for _, step := range steps {
 		next, gate, err := step(ctx, cluster, in)
 		if err != nil || gate != nil {
 			return in, gate, err
 		}
 		in = next
+	}
+	return in, nil, nil
+}
+
+// stepStorageRoom refuses a new control plane whose claims the quota of the
+// project has no room for. k0smotron makes the claims, and no object of the
+// project would show their refusal.
+func (r Resolver) stepStorageRoom(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+	existing := &unstructured.Unstructured{}
+	existing.SetGroupVersionKind(clusterGVK)
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(&cluster), existing)
+	if err == nil || !notFound(err) {
+		return in, nil, err
+	}
+	var quotas corev1.ResourceQuotaList
+	if err := r.Reader.List(ctx, &quotas, client.InNamespace(cluster.Namespace)); err != nil {
+		return in, nil, err
+	}
+	need := Requests(Replicas(cluster.Spec))[corev1.ResourceRequestsStorage]
+	if refused := storagequota.Room(quotas.Items, storagev1.TypeOfClass(DataStorageClass), need); refused != "" {
+		return in, gateOf(ReasonQuotaExceeded, "%s", refused), nil
 	}
 	return in, nil, nil
 }

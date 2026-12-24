@@ -286,8 +286,11 @@ A snapshot restores only into its own type.
 | `VolumeTypeNotFound` | Volume, VirtualMachine | The type does not exist. |
 | `VolumeTypeNotReady` | Volume, VirtualMachine | The type is not ready or is being deleted. |
 | `TypeMismatch` | Volume | `spec.type` differs from the type of the source snapshot. |
+| `QuotaExceeded` | Volume, VirtualMachine | The storage quota of the project refuses a claim of the disk. A disk that cannot grow keeps its size and stays ready. |
 
 A type holds back only a disk that has no claim yet. A disk that exists keeps working.
+
+A project and a tenant can limit the storage of each type, see [Volume type limits](tenancy.md#volume-type-limits).
 
 ## File shares
 

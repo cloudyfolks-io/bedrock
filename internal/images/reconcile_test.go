@@ -29,7 +29,7 @@ type loop struct {
 
 func (l *loop) pass(s Subject) Plan {
 	l.t.Helper()
-	plan, err := reconcileSubject(context.Background(), l.c, s, l.status, time.Now())
+	plan, err := reconcileSubject(context.Background(), l.c, l.c, s, l.status, time.Now())
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -268,5 +268,26 @@ func TestReconcileReportsAFailedApply(t *testing.T) {
 	cond := got.Status.Conditions[0]
 	if got.Status.Phase != "Failed" || cond.Status != metav1.ConditionFalse || cond.Reason != "ApplyFailed" || !strings.Contains(cond.Message, "admission webhook denied") {
 		t.Fatalf("status %+v", got.Status)
+	}
+}
+
+func TestImageShowsTheRefusalOfItsImportClaim(t *testing.T) {
+	c := startEnv(t)
+	tenantNamespace(t, c, "acme-web")
+	s := imageSubject(httpSpec("https://example.com/rocky.qcow2"), "rocky")
+	l := &loop{t: t, c: c}
+	l.pass(s)
+	refusal := `is forbidden: exceeded quota: project-quota, requested: block.storageclass.storage.k8s.io/requests.storage=10Gi, used: block.storageclass.storage.k8s.io/requests.storage=5Gi, limited: block.storageclass.storage.k8s.io/requests.storage=12Gi`
+	want := `the quota of the project for the volume type "block" is too small: 10Gi more are requested and 5Gi of 12Gi are used`
+	dv := fetch(t, c, DataVolumeGVK, "acme-web", "rocky-import")
+	dv.Object["status"] = map[string]any{"phase": "Pending", "conditions": []any{
+		map[string]any{"type": "Bound", "status": "False", "reason": "ErrExceededQuota", "message": refusal},
+	}}
+	if err := c.Status().Update(context.Background(), dv); err != nil {
+		t.Fatal(err)
+	}
+	plan := l.pass(s)
+	if plan.Result.Phase != "Pending" || plan.Result.Reason != ReasonQuotaExceeded || plan.Result.Message != want || plan.Requeue == 0 {
+		t.Fatalf("plan %+v", plan)
 	}
 }

@@ -21,6 +21,7 @@ func TestOperatorRoleCoversBackup(t *testing.T) {
 		{"velero.io", "datauploads", "list"},
 		{"cdi.kubevirt.io", "datavolumes", "delete"},
 		{"", "persistentvolumeclaims", "delete"},
+		{"", "resourcequotas", "list"},
 		{"", "secrets", "patch"},
 		{"kubevirt.io", "virtualmachines", "delete"},
 		{"compute.cloudyfolks.io", "virtualmachines", "create"},

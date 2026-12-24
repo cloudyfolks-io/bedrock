@@ -297,3 +297,86 @@ func TestDecideDeniedProvisionedProjectDoesNotPoisonLaterOnes(t *testing.T) {
 		t.Fatalf("c: %+v", got)
 	}
 }
+
+func typed(limits map[string]string) map[string]resource.Quantity {
+	out := map[string]resource.Quantity{}
+	for name, value := range limits {
+		out[name] = resource.MustParse(value)
+	}
+	return out
+}
+
+func TestQuotaHardLimitsTheClassOfEachVolumeType(t *testing.T) {
+	hard := QuotaHard(iamv1.ProjectQuota{StorageByType: typed(map[string]string{"block": "10Gi", "fast": "0", "filesystem": "1Gi"})})
+	want := map[corev1.ResourceName]string{
+		"block.storageclass.storage.k8s.io/requests.storage":         "10Gi",
+		"vt-fast.storageclass.storage.k8s.io/requests.storage":       "0",
+		"vt-filesystem.storageclass.storage.k8s.io/requests.storage": "1Gi",
+	}
+	if len(hard) != len(want) {
+		t.Fatalf("hard %v", hard)
+	}
+	for name, value := range want {
+		got := hard[name]
+		if _, found := hard[name]; !found || got.Cmp(resource.MustParse(value)) != 0 {
+			t.Errorf("%s is %s, want %s", name, got.String(), value)
+		}
+	}
+}
+
+func TestProjectUsageReportsBytesPerVolumeType(t *testing.T) {
+	usage := ProjectUsage(corev1.ResourceList{
+		"requests.storage": resource.MustParse("30Gi"),
+		"block.storageclass.storage.k8s.io/requests.storage":      resource.MustParse("10Gi"),
+		"vt-fast.storageclass.storage.k8s.io/requests.storage":    resource.MustParse("20Gi"),
+		"filesystem.storageclass.storage.k8s.io/requests.storage": resource.MustParse("1Gi"),
+	})
+	fast, block := usage.StorageByType["fast"], usage.StorageByType["block"]
+	if len(usage.StorageByType) != 2 || fast.Cmp(resource.MustParse("20Gi")) != 0 || block.Cmp(resource.MustParse("10Gi")) != 0 {
+		t.Fatalf("storageByType %v", usage.StorageByType)
+	}
+	if ProjectUsage(corev1.ResourceList{"requests.storage": resource.MustParse("1Gi")}).StorageByType != nil {
+		t.Fatal("a project without type limits reports types")
+	}
+}
+
+func TestTenantUsageSumsVolumeTypes(t *testing.T) {
+	projects := []iamv1.Project{
+		{Status: iamv1.ProjectStatus{Usage: iamv1.ProjectQuota{StorageByType: typed(map[string]string{"fast": "1Gi"})}}},
+		{Status: iamv1.ProjectStatus{Usage: iamv1.ProjectQuota{StorageByType: typed(map[string]string{"fast": "2Gi", "block": "5Gi"})}}},
+	}
+	usage := TenantUsage(projects, 0)
+	fast, block := usage.StorageByType["fast"], usage.StorageByType["block"]
+	if len(usage.StorageByType) != 2 || fast.Cmp(resource.MustParse("3Gi")) != 0 || block.Cmp(resource.MustParse("5Gi")) != 0 {
+		t.Fatalf("storageByType %v", usage.StorageByType)
+	}
+	if TenantUsage(projects[:0], 0).StorageByType != nil {
+		t.Fatal("a tenant without type usage reports types")
+	}
+}
+
+func TestDecideTypeCeiling(t *testing.T) {
+	ceiling := iamv1.TenantQuota{StorageByType: typed(map[string]string{"fast": "10Gi"})}
+	limit := func(value string) iamv1.ProjectQuota {
+		return iamv1.ProjectQuota{StorageByType: typed(map[string]string{"fast": value})}
+	}
+	projects := []iamv1.Project{
+		projectAt("first", 0, limit("6Gi"), "acme-first"),
+		projectAt("second", time.Second, limit("5Gi"), "acme-second"),
+		projectAt("third", 2*time.Second, iamv1.ProjectQuota{}, "acme-third"),
+		projectAt("fourth", 3*time.Second, limit("5Gi"), ""),
+		projectAt("fifth", 4*time.Second, limit("4Gi"), ""),
+	}
+	want := map[string]Decision{
+		"first":  {Admitted: true, QuotaAllowed: true},
+		"second": {Admitted: true, Reason: ReasonTenantQuotaExceeded, Message: "tenant acme has no storage of the volume type fast left to allocate"},
+		"third":  {Admitted: true, Reason: ReasonQuotaRequired, Message: "the project must set storageByType.fast because tenant acme limits it"},
+		"fourth": {Reason: ReasonTenantQuotaExceeded, Message: "tenant acme has no storage of the volume type fast left to allocate"},
+		"fifth":  {Admitted: true, QuotaAllowed: true},
+	}
+	for name, decision := range want {
+		if got := Decide(ceiling, projects, name); got != decision {
+			t.Errorf("%s: %+v, want %+v", name, got, decision)
+		}
+	}
+}

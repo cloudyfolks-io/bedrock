@@ -1,6 +1,7 @@
 package images
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -14,9 +15,11 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/storagequota"
 )
 
-func reconcileSubject(ctx context.Context, c client.Client, s Subject, prev computev1.ImageStatus, now time.Time) (Plan, error) {
+// reconcileSubject reads the events of claims with events, which has no cache.
+func reconcileSubject(ctx context.Context, c client.Client, events client.Reader, s Subject, prev computev1.ImageStatus, now time.Time) (Plan, error) {
 	if s.Kind == KindClusterImage {
 		present, err := catalogNamespaceExists(ctx, c)
 		if err != nil {
@@ -54,12 +57,31 @@ func reconcileSubject(ctx context.Context, c client.Client, s Subject, prev comp
 		return Plan{}, err
 	}
 	plan := Decide(s, world, now)
+	if plan, err = heldByQuota(ctx, events, world, plan); err != nil {
+		return Plan{}, err
+	}
 	plan.Result.AdditionalCAConflict = conflict
 	if err := Execute(ctx, c, plan); err != nil {
 		failure := Result{Phase: computev1.ImagePhaseFailed, Reason: ReasonApplyFailed, Message: err.Error(), AdditionalCAConflict: conflict}
 		plan.Result = keepPrevious(failure, prev)
 		return plan, err
 	}
+	return plan, nil
+}
+
+// heldByQuota says on the image that the quota of the project refuses a claim
+// of its import.
+func heldByQuota(ctx context.Context, events client.Reader, w World, plan Plan) (Plan, error) {
+	unfinished := plan.Result.Phase == computev1.ImagePhasePending || plan.Result.Phase == computev1.ImagePhaseImporting
+	if w.DataVolume == nil || len(plan.Delete) > 0 || !unfinished {
+		return plan, nil
+	}
+	refused, err := storagequota.OfClaim(ctx, events, w.DataVolume)
+	if err != nil || refused == "" {
+		return plan, err
+	}
+	plan.Result.Phase, plan.Result.Reason, plan.Result.Message = computev1.ImagePhasePending, ReasonQuotaExceeded, refused
+	plan.Requeue = cmp.Or(plan.Requeue, 30*time.Second)
 	return plan, nil
 }
 
