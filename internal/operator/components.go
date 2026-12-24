@@ -120,11 +120,11 @@ func cycleOVS(ctx context.Context, c client.Client, interval time.Duration) erro
 	}
 	// A rollout that stopped after it deleted the pod of a node left its hold:
 	// the node counts also while it has no pod.
-	var held corev1.NodeList
-	if err := c.List(ctx, &held, client.MatchingLabels{gatewayHoldLabel: gatewayHoldRollout}); err != nil {
+	held, err := heldNodes(ctx, c)
+	if err != nil {
 		return err
 	}
-	for _, node := range cycleNodes(pods.Items, held.Items) {
+	for _, node := range cycleNodes(pods.Items, held) {
 		if err := waitUntil(ctx, interval, func(ctx context.Context) (bool, string, error) {
 			return cycleOVSOn(ctx, c, node)
 		}); err != nil {
@@ -135,6 +135,13 @@ func cycleOVS(ctx context.Context, c client.Client, interval time.Duration) erro
 		}
 	}
 	return nil
+}
+
+// heldNodes are the nodes that still have the hold of a rollout.
+func heldNodes(ctx context.Context, c client.Client) ([]corev1.Node, error) {
+	var held corev1.NodeList
+	err := c.List(ctx, &held, client.MatchingLabels{gatewayHoldLabel: gatewayHoldRollout})
+	return held.Items, err
 }
 
 // awaitGatewayReturn waits, for at most gatewayReturnWait, until fabric-daemon
@@ -192,6 +199,11 @@ func cycleOVSOn(ctx context.Context, c client.Client, node string) (bool, string
 		return false, prefix + ": " + err.Error(), nil
 	}
 	pod := livePodOn(pods.Items, node)
+	if pod == nil {
+		if err := c.Get(ctx, client.ObjectKey{Name: node}, &corev1.Node{}); apierrors.IsNotFound(err) {
+			return true, "", nil
+		}
+	}
 	switch ovsAction(pod, revision) {
 	case ovsDone:
 		if err := releaseGatewayHold(ctx, c, node); err != nil {

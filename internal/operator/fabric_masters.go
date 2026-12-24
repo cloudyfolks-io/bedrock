@@ -54,6 +54,9 @@ func (r *ClusterReconciler) reconcileFabricMasters(ctx context.Context) error {
 		return nil
 	}
 	if normalizedAddresses(liveNodeIPs(central)) == normalizedAddresses(desired) && centralSettled(central) {
+		if err := r.finishOVSCycle(ctx); err != nil {
+			return err
+		}
 		return r.recordFabricMasters(ctx, cluster, desired)
 	}
 	masters, err := release.MasterNodes(ctx, r.Client)
@@ -85,6 +88,19 @@ func (r *ClusterReconciler) reconcileFabricMasters(ctx context.Context) error {
 		return err
 	}
 	return r.recordFabricMasters(ctx, cluster, desired)
+}
+
+// finishOVSCycle ends the replacement of the ovs-ovn pods that an operator
+// started and did not finish. A gateway node with the hold of the rollout tells
+// of one.
+func (r *ClusterReconciler) finishOVSCycle(ctx context.Context) error {
+	held, err := heldNodes(ctx, r.Client)
+	if err != nil || len(held) == 0 {
+		return err
+	}
+	ctx, cancel := withTimeout(ctx, r.GroupTimeout)
+	defer cancel()
+	return cycleOVS(ctx, r.Client, r.Interval)
 }
 
 func (r *ClusterReconciler) growCentral(ctx context.Context, vars map[string]string, steps [][]release.MasterNode) error {

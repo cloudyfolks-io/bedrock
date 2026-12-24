@@ -266,6 +266,7 @@ func TestCycleOVSTimesOutNamingTheNode(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	createOVSDaemonSet(t, ctx, c)
+	createNode(t, ctx, c, "node-a", nil)
 	createPod(t, ctx, c, ovsPod("ovs-ovn-a", "node-a", "old", true))
 	short, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -511,6 +512,21 @@ func TestCycleOVSReleasesTheHoldOfANodeWithoutAPod(t *testing.T) {
 	}
 	if got := nodeLabel(t, ctx, c, "node-a", gatewayHoldLabel); got != gatewayHoldNotReady {
 		t.Fatalf("gateway hold of node-a after the cycle: %q, want %q", got, gatewayHoldNotReady)
+	}
+}
+
+// A node can leave the cluster during the rollout.
+func TestCycleOVSDoesNotWaitForANodeThatIsGone(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	createOVSDaemonSet(t, ctx, c)
+	createNode(t, ctx, c, "node-a", nil)
+	if done, status, err := cycleOVSOn(ctx, c, "node-a"); done || err != nil {
+		t.Fatalf("a node without a pod: done %t, %q, %v", done, status, err)
+	}
+	if done, status, err := cycleOVSOn(ctx, c, "node-b"); !done || err != nil {
+		t.Fatalf("a node that is gone: done %t, %q, %v", done, status, err)
 	}
 }
 

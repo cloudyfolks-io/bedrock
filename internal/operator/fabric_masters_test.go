@@ -19,6 +19,7 @@ import (
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
+	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
 
 func ovnCentralBundle(t *testing.T) release.Bundle {
@@ -246,15 +247,10 @@ func TestFabricMastersRetryTheWaitUntilItSucceeds(t *testing.T) {
 	}
 }
 
-func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
-	c, _ := StartTestEnv(t)
+// settleCentral makes the one replica of ovn-central ready.
+func settleCentral(t *testing.T, c client.Client) {
+	t.Helper()
 	ctx := context.Background()
-	gateFails.Store(false)
-	r := fabricMastersReconciler(t, c)
-	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if _, err := r.applyRelease(ctx, platformv1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
-		t.Fatal(err)
-	}
 	var deployment appsv1.Deployment
 	if err := c.Get(ctx, client.ObjectKey{Namespace: fabricNamespace, Name: ovnCentralDeployment}, &deployment); err != nil {
 		t.Fatal(err)
@@ -268,6 +264,18 @@ func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
 	if err := c.Status().Update(ctx, &deployment); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx := context.Background()
+	gateFails.Store(false)
+	r := fabricMastersReconciler(t, c)
+	addMasterNode(t, c, "host-1", "10.0.10.11")
+	if _, err := r.applyRelease(ctx, platformv1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+		t.Fatal(err)
+	}
+	settleCentral(t, c)
 	before := gateCalls.Load()
 	if err := r.reconcileFabricMasters(ctx); err != nil {
 		t.Fatal(err)
@@ -284,6 +292,49 @@ func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
 	}
 	if condition := clusterConditionOf(t, c, conditionFabricMastersApplied); condition == nil || condition.Status != metav1.ConditionTrue {
 		t.Fatalf("condition %+v", condition)
+	}
+}
+
+// The operator stopped while it replaced the ovs-ovn pods for new masters:
+// ovn-central has them already, a gateway node still has the hold of the
+// rollout and another node still has its old pod.
+func TestFabricMastersFinishARolloutThatStopped(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	savedReturn := gatewayReturnWait
+	gatewayReturnWait = 200 * time.Millisecond
+	t.Cleanup(func() { gatewayReturnWait = savedReturn })
+	gateFails.Store(false)
+	r := fabricMastersReconciler(t, c)
+	addMasterNode(t, c, "host-1", "10.0.10.11")
+	if _, err := r.applyRelease(ctx, platformv1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+		t.Fatal(err)
+	}
+	settleCentral(t, c)
+	createOVSDaemonSet(t, ctx, c)
+	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldRollout})
+	createNode(t, ctx, c, "node-b", nil)
+	createPod(t, ctx, c, ovsPod("ovs-ovn-a", "node-a", "new", true))
+	createPod(t, ctx, c, ovsPod("ovs-ovn-b", "node-b", "old", true))
+	controller := &fakeDaemonSetController{}
+	go controller.run(ctx, c, []string{"node-a", "node-b"})
+
+	if err := r.reconcileFabricMasters(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := nodeLabel(t, ctx, c, "node-a", gatewayHoldLabel); got != gatewayHoldNotReady {
+		t.Errorf("gateway hold of node-a: %q, want %q", got, gatewayHoldNotReady)
+	}
+	if got := controller.order(); !slices.Equal(got, []string{"node-b"}) {
+		t.Errorf("replaced the pods of %v, want node-b", got)
+	}
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	if cluster.Annotations[fabricMastersAppliedAnnotation] != "10.0.10.11" {
+		t.Errorf("annotations %v", cluster.Annotations)
 	}
 }
 
