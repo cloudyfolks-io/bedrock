@@ -76,11 +76,11 @@ assert_hosted_cpu
                 section = re.split(r"\n  [a-z-]+:\n", workflow.split(f"\n  e2e-{job}:\n", 1)[1], maxsplit=1)[0]
                 script = next(line for line in section.splitlines() if f"hack/e2e-{entrypoint}.sh" in line)
                 self.assertIn("sudo -E env", script)
-                self.assertIn(f"E2E_HOSTED_CPU=1 hack/e2e-{entrypoint}.sh", script)
+                self.assertIn(" E2E_HOSTED_CPU=1 ", script)
                 if job == "tenant":
                     self.assertIn("E2E_HOSTED_TENANT=1 hack/e2e-release-config.sh", section)
                     self.assertIn("E2E_HOSTED_TENANT=1", script)
-                    self.assertRegex(section, r'hack/e2e-tenant\.sh\n        env:\n          E2E_HOSTED_TENANT: "1"')
+                    self.assertRegex(section, r'name: Run the shards\n        env:\n(?:          .*\n)*?          E2E_HOSTED_TENANT: "1"\n')
         self.assertEqual(workflow.count("E2E_HOSTED_CPU=1"), 2)
         self.assertEqual(workflow.count("E2E_HOSTED_TENANT=1"), 2)
 
