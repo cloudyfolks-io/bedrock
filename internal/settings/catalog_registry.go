@@ -20,7 +20,15 @@ func registryDefinitions() []Definition {
 		{"registry.cache-upstream", "", "https URL of the one upstream registry that the pull-through cache mirrors, for example https://registry-1.docker.io. Empty means no cache: use it for a cluster without upstream access.", upstreamURL},
 		{"registry.cache-host", "", "DNS name of the pull-through cache. Empty keeps the cache inside the cluster.", domainName},
 		{"registry.cache-ttl", "168h", "Time after which the cache drops a cached image, at least 1h. Images in the registry itself are never dropped.", duration(time.Hour)},
+		{"registry.gc-schedule", "0 3 * * *", "Cron schedule, five fields, UTC, of the garbage collection of the registry. A push is refused while it runs. never turns the schedule off.", collectionSchedule},
 	}
+}
+
+func collectionSchedule(v string) error {
+	if v == "never" {
+		return nil
+	}
+	return cronSchedule(v)
 }
 
 func upstreamURL(v string) error {
