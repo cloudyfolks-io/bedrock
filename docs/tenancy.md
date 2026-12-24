@@ -177,7 +177,7 @@ In a suspended project:
 - Users read objects and logs, and list VM snapshots.
 - The API server refuses every other request in the namespace: create, update, delete, `exec`, `attach`, `port-forward` and `proxy`. This holds for members, tenant owners, custom roles, service accounts and API tokens. The role bindings do not change.
 - The proxy refuses the other [subresources](proxy.md#subresources), and ends open consoles, port forwards and `exec` sessions.
-- The [registry](registry.md#suspended-projects) takes no robot login and no push.
+- The [registry](registry.md#suspended-projects) takes no robot login and no push. Its retention rules remove nothing.
 - A service account still gets a token. It can only read.
 
 A user who has the verb `suspend` is not refused. A request on behalf of a customer, with the impersonation extra `iam.cloudyfolks.io/on-behalf-of`, is refused even when the user has the verb. Such a request also creates, changes and deletes no Project, Network or custom role of a suspended tenant.
