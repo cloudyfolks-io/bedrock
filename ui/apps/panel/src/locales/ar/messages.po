@@ -2059,6 +2059,9 @@ msgstr "{number} {unit, select, KiB {كيبي بايت} MiB {ميبي بايت} 
 msgid "tenantDetail.quota.fileStorage"
 msgstr "تخزين الملفات"
 
+msgid "tenantDetail.quota.registryStorage"
+msgstr "تخزين السجل"
+
 msgid "tenantDetail.quota.noUsage"
 msgstr "{resource}: الحد {limit} (بيانات الاستخدام غير متاحة)"
 

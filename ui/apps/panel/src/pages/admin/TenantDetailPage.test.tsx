@@ -61,6 +61,15 @@ describe("TenantDetailPage", () => {
   });
 
   it.each([
+    ["en", "Registry storage: 256 GiB / 1 TiB"],
+    ["fa", /^فضای رجیستری: ۲۵۶/],
+    ["ar", /^تخزين السجل: /],
+  ] as const)("shows the registry storage ceiling in bytes (%s)", async (locale, name) => {
+    render({ ...acme, spec: { ...acme.spec, quota: { registryStorage: "1Ti" } }, status: { usage: { registryStorage: "256Gi" } } }, locale);
+    expect(await screen.findByRole("progressbar", { name })).toBeTruthy();
+  });
+
+  it.each([
     ["en", "Storage of volume type fast: 256 GiB / 1 TiB"],
     ["fa", /^فضای ذخیره‌سازی نوع fast: ۲۵۶/],
     ["ar", /^تخزين النوع fast: /],
