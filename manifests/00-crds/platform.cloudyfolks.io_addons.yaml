@@ -165,8 +165,10 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
-        - message: rook-ceph is part of the platform and cannot be disabled
-          rule: self.metadata.name != 'rook-ceph' || self.spec.enabled
+        - message: the addon is part of the platform and cannot be disabled
+          messageExpression: self.metadata.name + ' is part of the platform and cannot
+            be disabled'
+          rule: '!(self.metadata.name in [''rook-ceph'', ''kubevirt'']) || self.spec.enabled'
     served: true
     storage: true
     subresources:
