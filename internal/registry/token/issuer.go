@@ -21,6 +21,9 @@ import (
 // Distribution v3.1.5 allows another minute of verifier clock skew after exp.
 const lifetime = 60 * time.Second
 
+// Expiry is the longest that a verifier accepts a token after it was issued.
+const Expiry = lifetime + jwt.DefaultLeeway
+
 const (
 	// A blob mount needs two scopes. The caps bound the token size and the
 	// authorization lookups that one unauthenticated-size request can cause.
@@ -65,7 +68,9 @@ func Only(owned, permission string) Authorizer {
 	}
 }
 
-func namespaceOf(repository string) string {
+// NamespaceOf is the repository namespace that a repository belongs to, empty
+// when no Registry can own it.
+func NamespaceOf(repository string) string {
 	parts := strings.SplitN(repository, "/", 3)
 	switch {
 	case parts[0] == SeedNamespace:
@@ -211,7 +216,7 @@ func (i *Issuer) Issue(subject, service string, scopes []string, authorize Autho
 			if kind != "repository" || !localName.MatchString(name) {
 				continue
 			}
-			namespace := namespaceOf(name)
+			namespace := NamespaceOf(name)
 			permission, known := permissions[namespace]
 			if !known {
 				if len(permissions) == maxNamespaces {

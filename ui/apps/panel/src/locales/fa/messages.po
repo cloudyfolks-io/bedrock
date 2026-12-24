@@ -359,6 +359,9 @@ msgstr "زیرشبکه"
 msgid "col.suspended"
 msgstr "تعلیق‌شده"
 
+msgid "col.tags"
+msgstr "برچسب‌ها"
+
 msgid "col.target"
 msgstr "هدف"
 
@@ -1657,6 +1660,9 @@ msgstr "نشانی داخلی"
 msgid "detail.field.lastBackup"
 msgstr "آخرین پشتیبان‌گیری"
 
+msgid "detail.field.lastScan"
+msgstr "آخرین خوانش"
+
 msgid "detail.field.objects"
 msgstr "اشیا"
 
@@ -1665,6 +1671,12 @@ msgstr "پورت"
 
 msgid "detail.field.path"
 msgstr "مسیر"
+
+msgid "detail.field.newestTags"
+msgstr "تازه‌ترین برچسب‌ها"
+
+msgid "detail.field.untagged"
+msgstr "مانیفست‌های بدون برچسب"
 
 msgid "detail.field.proxyAddress"
 msgstr "نشانی پراکسی"

@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.repositoryCount
       name: Repositories
       type: integer
+    - jsonPath: .status.tagCount
+      name: Tags
+      type: integer
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
@@ -59,7 +62,9 @@ spec:
             description: The settings of a container registry.
             properties:
               forceDestroy:
-                description: Delete the registry even if it holds images.
+                description: |-
+                  Delete the images with the registry. Without it, the deletion of a
+                  registry that holds images waits.
                 type: boolean
               quotaGB:
                 description: The storage limit in GB.
@@ -196,6 +201,10 @@ spec:
               host:
                 description: The host name of the registry.
                 type: string
+              lastScanTime:
+                description: When the images were last read.
+                format: date-time
+                type: string
               observedGeneration:
                 description: The generation of the object that this status describes.
                 format: int64
@@ -203,12 +212,69 @@ spec:
               path:
                 description: The path of the images on the host.
                 type: string
+              repositories:
+                description: The first repositories by name.
+                items:
+                  description: A repository of a registry.
+                  properties:
+                    name:
+                      description: The name below the path of the registry.
+                      type: string
+                    tagCount:
+                      description: The number of tags.
+                      format: int64
+                      type: integer
+                    tags:
+                      description: The newest tags.
+                      items:
+                        description: A tag of a repository.
+                        properties:
+                          digest:
+                            description: The digest of the image.
+                            type: string
+                          name:
+                            description: The name of the tag.
+                            type: string
+                          pushedAt:
+                            description: When the tag was written.
+                            format: date-time
+                            type: string
+                          sizeBytes:
+                            description: The size of the image.
+                            format: int64
+                            type: integer
+                        required:
+                        - digest
+                        - name
+                        - pushedAt
+                        - sizeBytes
+                        type: object
+                      maxItems: 10
+                      type: array
+                  required:
+                  - name
+                  - tagCount
+                  type: object
+                maxItems: 50
+                type: array
               repositoryCount:
-                description: The number of repositories.
+                description: The number of repositories with an image.
+                format: int64
+                type: integer
+              tagCount:
+                description: The number of tags.
+                format: int64
+                type: integer
+              truncated:
+                description: There are more repositories than the list holds.
+                type: boolean
+              untaggedCount:
+                description: The number of manifests that no tag names, directly or
+                  in an index.
                 format: int64
                 type: integer
               usedBytes:
-                description: The storage in use.
+                description: The storage in use, at the real size of each blob.
                 format: int64
                 type: integer
             type: object

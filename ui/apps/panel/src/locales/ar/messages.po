@@ -359,6 +359,9 @@ msgstr "الشبكة الفرعية"
 msgid "col.suspended"
 msgstr "معلّق"
 
+msgid "col.tags"
+msgstr "الوسوم"
+
 msgid "col.target"
 msgstr "الهدف"
 
@@ -1657,6 +1660,9 @@ msgstr "العنوان الداخلي"
 msgid "detail.field.lastBackup"
 msgstr "آخر نسخة احتياطية"
 
+msgid "detail.field.lastScan"
+msgstr "آخر قراءة"
+
 msgid "detail.field.objects"
 msgstr "الكائنات"
 
@@ -1665,6 +1671,12 @@ msgstr "المنفذ"
 
 msgid "detail.field.path"
 msgstr "المسار"
+
+msgid "detail.field.newestTags"
+msgstr "أحدث الوسوم"
+
+msgid "detail.field.untagged"
+msgstr "البيانات بلا وسوم"
 
 msgid "detail.field.proxyAddress"
 msgstr "عنوان الخادم الوكيل"

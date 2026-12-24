@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func listing(keys map[string]int64, truncated bool, token string) string {
@@ -150,5 +151,39 @@ func TestDeletePrefixRefusesAnEmptyOrShortPrefix(t *testing.T) {
 	}
 	if len(requests()) != 0 {
 		t.Fatalf("calls %+v", requests())
+	}
+}
+
+func TestListObjectsV2ReadsWhenAnObjectWasWritten(t *testing.T) {
+	endpoint, _ := bucketServer(t, func(_ bucketRequest, w http.ResponseWriter) {
+		io.WriteString(w, "<ListBucketResult><Contents><Key>a/b</Key><Size>3</Size><LastModified>2026-12-23T10:11:12.000Z</LastModified></Contents></ListBucketResult>")
+	})
+	page, err := testClient().ListObjectsV2(context.Background(), endpoint, "us-east-1", testCredentials, "backups", "a/", "")
+	if err != nil || len(page.Objects) != 1 || !page.Objects[0].Modified.Equal(time.Date(2026, 12, 23, 10, 11, 12, 0, time.UTC)) {
+		t.Fatalf("page %+v err %v", page, err)
+	}
+}
+
+func TestGetObjectReadsAWholeObjectAndNoMoreThanItsLimit(t *testing.T) {
+	body := strings.Repeat("x", 3<<20)
+	endpoint, requests := bucketServer(t, func(call bucketRequest, w http.ResponseWriter) {
+		if call.path != "/backups/uid/big" {
+			s3Error(w, 404, NoSuchKey)
+			return
+		}
+		io.WriteString(w, body)
+	})
+	got, err := testClient().GetObject(context.Background(), endpoint, "us-east-1", testCredentials, "backups", "uid/big", 4<<20)
+	if err != nil || string(got) != body {
+		t.Fatalf("%d bytes, err %v", len(got), err)
+	}
+	if call := requests()[0]; call.method != "GET" || call.query != "" {
+		t.Fatalf("request %+v", call)
+	}
+	if _, err := testClient().GetObject(context.Background(), endpoint, "us-east-1", testCredentials, "backups", "uid/big", 1<<20); err == nil {
+		t.Fatal("an object over the limit was accepted")
+	}
+	if _, err := testClient().GetObject(context.Background(), endpoint, "us-east-1", testCredentials, "backups", "uid/none", 1<<20); !IsCode(err, NoSuchKey) {
+		t.Fatalf("error %v", err)
 	}
 }

@@ -65,7 +65,8 @@ type RegistryProjectSpec struct {
 	// A URL that the registry calls on events.
 	// +optional
 	Webhook *RegistryWebhook `json:"webhook,omitempty"`
-	// Delete the registry even if it holds images.
+	// Delete the images with the registry. Without it, the deletion of a
+	// registry that holds images waits.
 	// +optional
 	ForceDestroy bool `json:"forceDestroy,omitempty"`
 }
@@ -79,15 +80,55 @@ type RegistryStatus struct {
 	// The path of the images on the host.
 	// +optional
 	Path string `json:"path,omitempty"`
-	// The storage in use.
+	// The storage in use, at the real size of each blob.
 	// +optional
-	UsedBytes int64 `json:"usedBytes,omitempty"`
+	UsedBytes *int64 `json:"usedBytes,omitempty"`
 	// The storage limit in bytes.
 	// +optional
 	HardBytes int64 `json:"hardBytes,omitempty"`
-	// The number of repositories.
+	// The number of repositories with an image.
 	// +optional
-	RepositoryCount int64 `json:"repositoryCount,omitempty"`
+	RepositoryCount *int64 `json:"repositoryCount,omitempty"`
+	// The number of tags.
+	// +optional
+	TagCount *int64 `json:"tagCount,omitempty"`
+	// The number of manifests that no tag names, directly or in an index.
+	// +optional
+	UntaggedCount *int64 `json:"untaggedCount,omitempty"`
+	// The first repositories by name.
+	// +kubebuilder:validation:MaxItems=50
+	// +optional
+	Repositories []RegistryRepository `json:"repositories,omitempty"`
+	// There are more repositories than the list holds.
+	// +optional
+	Truncated bool `json:"truncated,omitempty"`
+	// When the images were last read.
+	// +optional
+	LastScanTime *metav1.Time `json:"lastScanTime,omitempty"`
+}
+
+// A repository of a registry.
+type RegistryRepository struct {
+	// The name below the path of the registry.
+	Name string `json:"name"`
+	// The number of tags.
+	TagCount int64 `json:"tagCount"`
+	// The newest tags.
+	// +kubebuilder:validation:MaxItems=10
+	// +optional
+	Tags []RegistryTag `json:"tags,omitempty"`
+}
+
+// A tag of a repository.
+type RegistryTag struct {
+	// The name of the tag.
+	Name string `json:"name"`
+	// The digest of the image.
+	Digest string `json:"digest"`
+	// When the tag was written.
+	PushedAt metav1.Time `json:"pushedAt"`
+	// The size of the image.
+	SizeBytes int64 `json:"sizeBytes"`
 }
 
 // A private container registry of a project.
@@ -98,6 +139,7 @@ type RegistryStatus struct {
 // +kubebuilder:printcolumn:name="Path",type=string,JSONPath=`.status.path`
 // +kubebuilder:printcolumn:name="Used",type=integer,JSONPath=`.status.usedBytes`
 // +kubebuilder:printcolumn:name="Repositories",type=integer,JSONPath=`.status.repositoryCount`
+// +kubebuilder:printcolumn:name="Tags",type=integer,JSONPath=`.status.tagCount`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type Registry struct {

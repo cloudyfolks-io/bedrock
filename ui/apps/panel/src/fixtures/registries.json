@@ -24,10 +24,33 @@
       },
       "status": {
         "host": "registry.lab.example.test",
-        "path": "br-b8e5b42ee393073aff29fda188144267b7c84e60",
+        "path": "acme-web/images",
         "usedBytes": 2147483648,
         "hardBytes": 10737418240,
         "repositoryCount": 3,
+        "tagCount": 2,
+        "untaggedCount": 0,
+        "repositories": [
+          {
+            "name": "app",
+            "tagCount": 2,
+            "tags": [
+              {
+                "name": "v2",
+                "digest": "sha256:9b2c5f0e2a6d4c1f8e7a3b5d9c0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a",
+                "pushedAt": "2026-10-01T09:00:00Z",
+                "sizeBytes": 1073741824
+              },
+              {
+                "name": "v1",
+                "digest": "sha256:1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809",
+                "pushedAt": "2026-10-01T08:00:00Z",
+                "sizeBytes": 1073741824
+              }
+            ]
+          }
+        ],
+        "lastScanTime": "2026-10-01T10:00:00Z",
         "conditions": [
           {
             "type": "Ready",

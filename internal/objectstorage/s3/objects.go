@@ -7,13 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const listPageSize = 1000
 
 type Object struct {
-	Key  string
-	Size int64
+	Key      string
+	Size     int64
+	Modified time.Time
 }
 
 type ObjectPage struct {
@@ -42,8 +44,9 @@ func (c *Client) ListObjectsV2(ctx context.Context, endpoint, region string, cre
 		Truncated bool   `xml:"IsTruncated"`
 		NextToken string `xml:"NextContinuationToken"`
 		Contents  []struct {
-			Key  string `xml:"Key"`
-			Size int64  `xml:"Size"`
+			Key      string    `xml:"Key"`
+			Size     int64     `xml:"Size"`
+			Modified time.Time `xml:"LastModified"`
 		} `xml:"Contents"`
 	}
 	if err := xml.Unmarshal(got.body, &result); err != nil {
@@ -51,9 +54,24 @@ func (c *Client) ListObjectsV2(ctx context.Context, endpoint, region string, cre
 	}
 	page := ObjectPage{Truncated: result.Truncated, NextToken: result.NextToken}
 	for _, found := range result.Contents {
-		page.Objects = append(page.Objects, Object{Key: found.Key, Size: found.Size})
+		page.Objects = append(page.Objects, Object{Key: found.Key, Size: found.Size, Modified: found.Modified})
 	}
 	return page, nil
+}
+
+// GetObject reads one object of at most limit bytes.
+func (c *Client) GetObject(ctx context.Context, endpoint, region string, creds Credentials, bucket, key string, limit int64) ([]byte, error) {
+	got, err := c.do(ctx, call{operation: "get-object", method: http.MethodGet, endpoint: endpoint, region: region, bucket: bucket, path: "/" + bucket + "/" + key, creds: creds, limit: limit + 1})
+	if err != nil {
+		return nil, err
+	}
+	if err := failure(got, bucket, "get-object"); err != nil {
+		return nil, err
+	}
+	if int64(len(got.body)) > limit {
+		return nil, fmt.Errorf("s3 get-object %s: the object is larger than %d bytes", bucket, limit)
+	}
+	return got.body, nil
 }
 
 type PrefixUsage struct {
