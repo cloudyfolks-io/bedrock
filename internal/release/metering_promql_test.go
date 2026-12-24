@@ -23,7 +23,7 @@ func prometheusImage(images []string) (string, error) {
 }
 
 func meteringRuleFile(bundle Bundle) ([]byte, error) {
-	rule := objectNamed(groupObjects(bundle, "kube-prometheus-stack"), "PrometheusRule", "bedrock-metering")
+	rule := objectNamed(stackObjects(bundle), "PrometheusRule", "bedrock-metering")
 	if rule == nil {
 		return nil, fmt.Errorf("the built stack has no PrometheusRule bedrock-metering")
 	}

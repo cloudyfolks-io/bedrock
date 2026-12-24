@@ -80,7 +80,7 @@ func TestEtcdAlertFileHasNoComments(t *testing.T) {
 
 func TestEtcdAlertReachesTheBuiltStack(t *testing.T) {
 	bundle, _ := buildStack(t)
-	if objectNamed(groupObjects(bundle, "kube-prometheus-stack"), "PrometheusRule", "bedrock-etcd") == nil {
+	if objectNamed(stackObjects(bundle), "PrometheusRule", "bedrock-etcd") == nil {
 		t.Fatal("bedrock-etcd is not in the built group")
 	}
 }

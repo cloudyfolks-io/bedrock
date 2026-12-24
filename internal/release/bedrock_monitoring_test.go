@@ -161,7 +161,7 @@ func TestMeteringRulesHaveNoComments(t *testing.T) {
 
 func TestMeteringRulesReachTheBuiltStack(t *testing.T) {
 	bundle, _ := buildStack(t)
-	if objectNamed(groupObjects(bundle, "kube-prometheus-stack"), "PrometheusRule", "bedrock-metering") == nil {
+	if objectNamed(stackObjects(bundle), "PrometheusRule", "bedrock-metering") == nil {
 		t.Fatal("bedrock-metering is not in the built group")
 	}
 	if _, err := json.Marshal(bundle.Groups); err != nil {
@@ -421,7 +421,7 @@ func toStringSlice(values []any) []string {
 
 func TestReaderPolicyReachesTheBuiltStack(t *testing.T) {
 	bundle, _ := buildStack(t)
-	if objectNamed(groupObjects(bundle, "kube-prometheus-stack"), "NetworkPolicy", "bedrock-metrics-readers") == nil {
+	if objectNamed(stackObjects(bundle), "NetworkPolicy", "bedrock-metrics-readers") == nil {
 		t.Fatal("bedrock-metrics-readers is not in the built group")
 	}
 }
