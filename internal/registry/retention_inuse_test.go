@@ -230,7 +230,7 @@ func TestRetentionThatStopsKeepsEveryImageWithItsSignature(t *testing.T) {
 			removed++
 		}
 		if revision(image.signature) != stays || there("tags/"+attachedTo(image.image, ".sig")+"/current/link") != stays {
-			t.Errorf("%s: the image stays %t, its signature %t", image.tag, stays, revision(image.signature))
+			t.Errorf("%s: the image stays %t, its signature %t, the tag of it %t", image.tag, stays, revision(image.signature), there("tags/"+attachedTo(image.image, ".sig")+"/current/link"))
 		}
 	}
 	if removed == 0 || left == 0 {
