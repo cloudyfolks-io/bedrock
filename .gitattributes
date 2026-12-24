@@ -1,8 +1,11 @@
 # The merge train sets the drivers with git -c, so nothing depends on the config of a developer.
-# Without them git merges these files as usual.
+# Without them git merges these files as usual,
+# except that the docs then take the built-in union driver.
 #   merge.po.driver=python3 hack/po_merge.py %O %A %B
+#   merge.union.driver=python3 hack/doc_merge.py %O %A %B
 #   merge.regen.driver=true
 #   merge.pins.driver=python3 hack/regen_pins.py merge %O %A %B
+# union replaces the driver of git, which interleaves two new sections that share a line.
 # regen keeps one side. hack/regen.sh then writes the file again.
 *.po merge=po
 docs/**/*.md merge=union

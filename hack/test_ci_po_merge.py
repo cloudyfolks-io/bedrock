@@ -25,6 +25,10 @@ def catalog(*entries):
 BASE = catalog(entry("b.one", "one"), entry("a.two", "two"))
 
 
+def section(title, name):
+    return f"## {title}\n\n| Field | Meaning |\n|---|---|\n| `{name}` | one |\n\n```sh\nkubectl get {name}\n```\n"
+
+
 class MergeTest(unittest.TestCase):
     def merge(self, ours, theirs, base=BASE):
         with tempfile.TemporaryDirectory() as temp:
@@ -98,7 +102,7 @@ class BranchMergeTest(unittest.TestCase):
     def setUp(self):
         self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.git("init", "--quiet", "--initial-branch=main")
-        for name in (".gitattributes", "hack/po_merge.py"):
+        for name in (".gitattributes", "hack/po_merge.py", "hack/doc_merge.py"):
             self.write(name, (ROOT / name).read_text(encoding="utf-8"))
         self.commit({CATALOG: BASE, CRD: "base: true\n", DOC: "# Storage\n\nOld sentence.\n"})
 
@@ -120,13 +124,16 @@ class BranchMergeTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "--quiet", "-m", "test")
 
-    def merge(self, ours, theirs):
+    def merge(self, ours, theirs, base=None):
+        if base:
+            self.commit(base)
         self.git("switch", "--quiet", "-c", "theirs")
         self.commit(theirs)
         self.git("switch", "--quiet", "main")
         self.commit(ours)
         return self.git(
             "-c", "merge.regen.driver=true",
+            "-c", f"merge.union.driver={sys.executable} hack/doc_merge.py %O %A %B",
             "-c", f"merge.po.driver={sys.executable} hack/po_merge.py %O %A %B",
             "merge", "--no-ff", "--no-edit", "theirs", check=False,
         )
@@ -146,6 +153,24 @@ class BranchMergeTest(unittest.TestCase):
             entry("b.one", "one"), entry("a.two", "two"), entry("d.theirs", "theirs"), entry("c.ours", "ours")))
         self.assertEqual(self.read(CRD), "ours: true\n")
         self.assertEqual(self.read(DOC), "# Storage\n\nSentence of ours.\nSentence of theirs.\n")
+
+    def test_two_new_sections_of_a_doc_stay_whole(self):
+        ours, theirs = section("Snapshots", "snapshot"), section("Quotas", "quota")
+        start, end = "# Storage\n\nOld sentence.\n", "## Limits\n\nNone.\n"
+        done = self.merge(
+            {DOC: f"{start}\n{ours}", "docs/more.md": f"{start}\n{ours}\n{end}"},
+            {DOC: f"{start}\n{theirs}", "docs/more.md": f"{start}\n{theirs}\n{end}"},
+            {"docs/more.md": f"{start}\n{end}"},
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.read(DOC), f"{start}\n{ours}\n{theirs}")
+        self.assertEqual(self.read("docs/more.md"), f"{start}\n{ours}\n{theirs}\n{end}")
+
+    def test_the_same_new_section_of_a_doc_comes_once(self):
+        doc = "# Storage\n\nOld sentence.\n\n" + section("Snapshots", "snapshot")
+        done = self.merge({DOC: doc, CRD: "ours: true\n"}, {DOC: doc})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.read(DOC), doc)
 
     def test_two_texts_for_one_id_stop_the_merge(self):
         done = self.merge(
