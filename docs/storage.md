@@ -304,6 +304,56 @@ A type holds back only a disk that has no claim yet. A disk that exists keeps wo
 
 A project and a tenant can limit the storage of each type, see [Volume type limits](tenancy.md#volume-type-limits).
 
+## Disk limits
+
+A type can limit how fast a disk of the type is read and written.
+
+```yaml
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: VolumeType
+metadata:
+  name: block
+spec:
+  limits:
+    readIOPS: 5000
+    writeIOPS: 2000
+    readBytesPerSecond: 200Mi
+    writeBytesPerSecond: 100Mi
+```
+
+A field that is not set is not limited.
+The IOPS fields take 100 or more, the byte fields 1Mi or more.
+The limits can be added, changed and removed at any time.
+The type `block` takes limits too.
+
+The agent of each host sets them with `io.max` of cgroup v2, on the cgroup of the VM or pod, for the device of the disk.
+The device of an encrypted disk is its LUKS mapping.
+KubeVirt has no setting for this, and the QoS of Ceph CSI needs a restart of the pod and does not reach the disks of a VM that are attached while it runs.
+
+- The limits apply in the namespaces of projects and tenants: to the root disk and the attached disks of a VM, and to the pods that mount a claim of the type. The pods of the platform are not limited.
+- Each limit is per disk and per VM or pod. Two disks of a VM each get the limit. A disk that two VMs share gives each of them the limit.
+- A claim of the class `block` takes the limits of the type `block`, also when Bedrock or an operator made it: CD-ROM disks, the disks of managed databases and of cluster workers.
+- The pods that copy data into a new disk in a project are limited too, so a limit makes such a copy slower.
+- A change reaches running VMs and pods within seconds. No restart is needed.
+- A VM or pod that starts, or a VM that migrates, is unlimited for a short moment. While the agent of a host does not run, new VMs and pods on it stay unlimited and the others keep their limits.
+- Reads and writes through the page cache count too. The writes of the journal of a filesystem volume do not.
+- A Kata pod is not limited: Kata does its disk I/O outside the cgroup of the pod.
+- File shares and buckets have no limits.
+
+A disk that the agent cannot limit stays unlimited. Nothing is stopped or refused.
+The condition `IOLimitsApplied` of the Host says so:
+
+| Reason | Status | Meaning |
+| --- | --- | --- |
+| `Applied` | `True` | Every limit of the host is set. |
+| `IOControllerUnavailable` | `False` | cgroup v2 of the host has no io controller. No disk of the host is limited. |
+| `ApplyFailed` | `False` | The message names the pods whose disks are not limited, and why. |
+
+```sh
+kubectl get host <name> -o jsonpath='{.status.conditions[?(@.type=="IOLimitsApplied")]}'
+cat /sys/fs/cgroup/kubepods*/<the slice of the pod>/io.max   # on the host
+```
+
 ## Encrypted volume types
 
 A type with `encryption` keeps its disks encrypted in Ceph with LUKS2.
