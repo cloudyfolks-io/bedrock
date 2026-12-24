@@ -164,13 +164,12 @@ func (f *fakeDaemonSetController) replace(ctx context.Context, c client.Client, 
 	if err := c.Create(ctx, &replacement); err != nil {
 		return
 	}
-	replacement.Status = ovsPod("", node, "new", true).Status
-	if err := c.Status().Update(ctx, &replacement); err != nil {
-		return
-	}
+	// The rollout can end as soon as the pod is ready, so this comes first.
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.replaced = append(f.replaced, node)
+	f.mu.Unlock()
+	replacement.Status = ovsPod("", node, "new", true).Status
+	_ = c.Status().Update(ctx, &replacement)
 }
 
 func (f *fakeDaemonSetController) order() []string {
@@ -184,6 +183,9 @@ func TestCycleOVS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 	createOVSDaemonSet(t, ctx, c)
+	for _, node := range []string{"node-a", "node-b", "node-c"} {
+		createNode(t, ctx, c, node, nil)
+	}
 	createPod(t, ctx, c, ovsPod("ovs-ovn-b", "node-b", "old", true))
 	createPod(t, ctx, c, ovsPod("ovs-ovn-a", "node-a", "old", true))
 	createPod(t, ctx, c, ovsPod("ovs-ovn-c", "node-c", "new", true))
@@ -280,6 +282,7 @@ func TestCycleOVSWaitsForAnIdentifiedRevision(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := t.Context()
 	ds := createOVSDaemonSet(t, ctx, c)
+	createNode(t, ctx, c, "node-a", nil)
 	createPod(t, ctx, c, ovsPod("ovs-ovn-a", "node-a", "old", true))
 	ds.Status.ObservedGeneration = 0
 	if err := c.Status().Update(ctx, &ds); err != nil {
