@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-func TestKnownAddonsAreKataLokiClustersCNPGRegistryPerconaDeschedulerAndSAxess(t *testing.T) {
+func TestKnownAddons(t *testing.T) {
 	known := Known()
-	if len(known) != 8 || known[0].Name != "kata" || known[1].Name != "loki" || known[2].Name != "clusters" || known[3].Name != "cnpg" || known[4].Name != "registry" || known[5].Name != "percona-ps" || known[6].Name != "descheduler" || known[7].Name != "saxess" {
+	if len(known) != 9 || known[0].Name != "kata" || known[1].Name != "loki" || known[2].Name != "clusters" || known[3].Name != "cnpg" || known[4].Name != "registry" || known[5].Name != "percona-ps" || known[6].Name != "descheduler" || known[7].Name != "saxess" || known[8].Name != "rook-ceph" {
 		t.Fatalf("known %+v", known)
 	}
 	if known[0].EnabledSetting != "kata.enabled" || len(known[0].Values) != 0 || known[0].Preflight == nil || known[0].Vars != nil {

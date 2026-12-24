@@ -11,6 +11,7 @@ const (
 	PerconaPS               = "percona-ps"
 	Descheduler             = "descheduler"
 	SAxess                  = "saxess"
+	Rook                    = "rook-ceph"
 	ConditionPreflight      = "Preflight"
 	ConditionVersionCurrent = "VersionCurrent"
 	LabelKVM                = "bedrock.cloudyfolks.io/kvm"

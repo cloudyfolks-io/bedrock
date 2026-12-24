@@ -38,6 +38,10 @@ type AddonStatus struct {
 	// When the running roll started. Empty when no roll runs.
 	// +optional
 	RollStartedAt *metav1.Time `json:"rollStartedAt,omitempty"`
+	// The version whose operator and drivers are rolled out, of the last roll
+	// that started. Ceph moves to the image of this version. Only rook-ceph has it.
+	// +optional
+	AppliedVersion string `json:"appliedVersion,omitempty"`
 	// What spec.version may be set to now.
 	// +optional
 	AvailableVersions []string `json:"availableVersions,omitempty"`
@@ -51,6 +55,7 @@ type AddonStatus struct {
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.version`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'rook-ceph' || self.spec.enabled",message="rook-ceph is part of the platform and cannot be disabled"
 type Addon struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

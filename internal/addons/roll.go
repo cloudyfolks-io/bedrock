@@ -192,6 +192,7 @@ func (r *Reconciler) startRoll(ctx context.Context, addon platformv1.Addon, plan
 		status.TargetVersion = plan.version
 		status.ReleaseVersion = r.Bundle.Spec.Version
 		status.RollStartedAt = &metav1.Time{Time: time.Now()}
+		status.AppliedVersion = ""
 	}); err != nil || !plan.gated {
 		return plan, err
 	}
@@ -205,6 +206,7 @@ func (r *Reconciler) startRoll(ctx context.Context, addon platformv1.Addon, plan
 		status.TargetVersion = addon.Status.TargetVersion
 		status.ReleaseVersion = addon.Status.ReleaseVersion
 		status.RollStartedAt = addon.Status.RollStartedAt
+		status.AppliedVersion = addon.Status.AppliedVersion
 	})
 	return rollPlan{hold: true, reason: reasonHostInMaintenance, message: maintenanceMessage(maintained)}, errors.Join(err, undo)
 }

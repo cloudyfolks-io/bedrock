@@ -35,7 +35,8 @@ type Definition struct {
 	// Adjust changes the rendered objects for what the variables of the
 	// manifests cannot say.
 	Adjust func(settings map[string]string, objects []*unstructured.Unstructured) []*unstructured.Unstructured
-	// Required addons that also block maintenance roll one at a time.
+	// Required addons are part of the platform: they are always on and are
+	// never removed. Those that also block maintenance roll one at a time.
 	Required bool
 	// BlocksMaintenance refuses host maintenance while a roll runs.
 	BlocksMaintenance bool
@@ -45,10 +46,16 @@ type Definition struct {
 	// Done says, after the workloads are ready, whether the applied objects
 	// finished their own roll.
 	Done func(ctx context.Context, c client.Reader, objects []*unstructured.Unstructured) (bool, string, error)
+	// Applied says, once per roll and after the workloads are ready, that the
+	// version has taken over what it runs itself. It is then recorded in
+	// status.appliedVersion.
+	Applied func(ctx context.Context, c client.Reader, version platformv1.ReleaseAddonVersion) (bool, string, error)
+	// Upgraded ends a roll of an installed addon, after Applied.
+	Upgraded func(ctx context.Context, c client.Reader, version platformv1.ReleaseAddonVersion) (bool, string, error)
 }
 
 func Known() []Definition {
-	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition()}
+	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition(), rookDefinition()}
 }
 
 func Lookup(name string) (Definition, bool) {

@@ -61,6 +61,8 @@ type outcome struct {
 	version string
 	// pruned says that the objects are gone.
 	pruned bool
+	// applied is the version that Applied of the addon passed for.
+	applied string
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -71,9 +73,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	def, known := findDefinition(r.definitions(), addon.Name)
 	if !addon.DeletionTimestamp.IsZero() {
-		return r.finalize(ctx, addon)
+		return r.finalize(ctx, addon, def)
 	}
-	if known && !controllerutil.ContainsFinalizer(&addon, Finalizer) {
+	if known && !def.Required && !controllerutil.ContainsFinalizer(&addon, Finalizer) {
 		if err := r.addFinalizer(ctx, addon.Name); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -103,13 +105,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if preflight, ok := preflightCondition(def, input, addon.Generation); ok {
 			setCondition(status, preflight, addon.Generation)
 		}
+		if result.applied != "" {
+			status.AppliedVersion = result.applied
+		}
 		if result.done {
 			status.Version = result.version
 			status.TargetVersion = ""
 			status.RollStartedAt = nil
 		}
 		if result.pruned && !addon.Spec.Enabled {
-			status.Version, status.TargetVersion, status.ReleaseVersion = "", "", ""
+			status.Version, status.TargetVersion, status.ReleaseVersion, status.AppliedVersion = "", "", "", ""
 			status.RollStartedAt = nil
 		}
 		if !known {
@@ -206,7 +211,7 @@ func (r *Reconciler) certManagerReady(ctx context.Context) bool {
 }
 
 func (r *Reconciler) gather(ctx context.Context, addon platformv1.Addon, def Definition, known bool) (gathered, error) {
-	input := gathered{decision: DecisionInput{Known: known, Enabled: addon.Spec.Enabled}}
+	input := gathered{decision: DecisionInput{Known: known, Enabled: addon.Spec.Enabled || def.Required}}
 	if !known {
 		return input, nil
 	}
@@ -254,7 +259,13 @@ func (r *Reconciler) act(ctx context.Context, addon platformv1.Addon, def Defini
 			}
 			return outcome{ready: notReady(plan.reason, plan.message)}
 		}
-		return r.apply(ctx, def, input, plan.version)
+		// A roll that was just recorded has applied nothing yet.
+		applied := addon.Status.AppliedVersion
+		if plan.start {
+			applied = ""
+		}
+		installed := addon.Status.Version != ""
+		return r.apply(ctx, def, input, plan.version, progress{applied: applied == plan.version, upgrading: installed && (plan.start || rolling(addon.Status))})
 	case ActionPrune:
 		return r.prune(ctx, addon.Name, decision)
 	}
@@ -265,7 +276,15 @@ func notReady(reason, message string) metav1.Condition {
 	return metav1.Condition{Type: conditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message}
 }
 
-func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, version string) outcome {
+// progress says how far the version that is applied has come.
+type progress struct {
+	// applied says that Applied has passed for it in this roll.
+	applied bool
+	// upgrading says that a roll of an installed addon runs.
+	upgrading bool
+}
+
+func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, version string, at progress) outcome {
 	objects, ok := r.Bundle.Addons[def.Name][version]
 	if !ok {
 		return outcome{ready: notReady("RenderFailed", "the release has no manifests for addon "+def.Name)}
@@ -319,7 +338,42 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, 
 			ready = notReady("Progressing", message)
 		}
 	}
-	return outcome{ready: ready, done: ready.Status == metav1.ConditionTrue, version: version}
+	result := outcome{ready: ready, version: version}
+	if ready.Status == metav1.ConditionTrue {
+		r.converge(ctx, def, at, &result)
+	}
+	result.done = result.ready.Status == metav1.ConditionTrue
+	return result
+}
+
+// converge asks, after the workloads are ready, what the addon still waits
+// for. Both questions are about a version of the release.
+func (r *Reconciler) converge(ctx context.Context, def Definition, at progress, result *outcome) {
+	listed := r.Bundle.AddonVersions(def.Name)
+	i := slices.IndexFunc(listed, func(v platformv1.ReleaseAddonVersion) bool { return v.Version == result.version })
+	if i < 0 {
+		return
+	}
+	pending := func(check func(context.Context, client.Reader, platformv1.ReleaseAddonVersion) (bool, string, error)) bool {
+		ok, message, err := check(ctx, r.Reader, listed[i])
+		if err != nil {
+			message = err.Error()
+		}
+		if !ok || err != nil {
+			result.ready = notReady("Progressing", message)
+			return true
+		}
+		return false
+	}
+	if def.Applied != nil && !at.applied {
+		if pending(def.Applied) {
+			return
+		}
+		result.applied = result.version
+	}
+	if def.Upgraded != nil && at.upgrading {
+		pending(def.Upgraded)
+	}
 }
 
 func (r *Reconciler) applyObjects(ctx context.Context, objects []*unstructured.Unstructured) (metav1.Condition, bool) {
@@ -418,9 +472,13 @@ func (r *Reconciler) pruneOnce(ctx context.Context, addon string) (bool, []strin
 	return true, nil, deleteInventory(ctx, r.Client, addon)
 }
 
-func (r *Reconciler) finalize(ctx context.Context, addon platformv1.Addon) (ctrl.Result, error) {
+func (r *Reconciler) finalize(ctx context.Context, addon platformv1.Addon, def Definition) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(&addon, Finalizer) {
 		return ctrl.Result{}, nil
+	}
+	// What is part of the platform is never removed: the data lives behind it.
+	if def.Required {
+		return ctrl.Result{}, r.removeFinalizer(ctx, addon.Name)
 	}
 	done, waiting, err := r.pruneOnce(ctx, addon.Name)
 	if err != nil {

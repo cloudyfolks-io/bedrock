@@ -71,6 +71,11 @@ spec:
           status:
             description: The state of an addon.
             properties:
+              appliedVersion:
+                description: |-
+                  The version whose operator and drivers are rolled out, of the last roll
+                  that started. Ceph moves to the image of this version. Only rook-ceph has it.
+                type: string
               availableVersions:
                 description: What spec.version may be set to now.
                 items:
@@ -159,6 +164,9 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: rook-ceph is part of the platform and cannot be disabled
+          rule: self.metadata.name != 'rook-ceph' || self.spec.enabled
     served: true
     storage: true
     subresources:

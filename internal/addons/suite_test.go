@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	testBundle = buildBundle(built)
-	env := testenv.New(testenv.Options{CRDPaths: append(append(testenv.CRDPaths(), monitoringCRDPaths()...), traefikCRDPaths()...)})
+	env := testenv.New(testenv.Options{CRDPaths: append(append(append(testenv.CRDPaths(), monitoringCRDPaths()...), traefikCRDPaths()...), filepath.Join("..", "..", "test", "crds", "rook", "1.21", "cephclusters.ceph.rook.io.yaml"))})
 	cfg, err := env.Start()
 	if err != nil {
 		panic(err)

@@ -43,12 +43,13 @@ func Seed(ctx context.Context, c client.Client, bundle release.Bundle) error {
 	}
 	for _, def := range Known() {
 		switch def.Name {
-		case CNPG, PerconaPS, Registry, SAxess:
+		case Rook, CNPG, PerconaPS, Registry, SAxess:
 			if _, included := bundle.Addons[def.Name]; !included {
 				continue
 			}
 		}
 		enabled, _ := strconv.ParseBool(values[def.EnabledSetting])
+		enabled = enabled || def.Required
 		addon := &platformv1.Addon{
 			ObjectMeta: metav1.ObjectMeta{Name: def.Name, Labels: map[string]string{commonv1.LabelKind: "Addon", commonv1.LabelName: def.Name}},
 			Spec:       platformv1.AddonSpec{Enabled: enabled},

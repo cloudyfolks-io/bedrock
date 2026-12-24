@@ -25,7 +25,7 @@ import (
 // honours a PodDisruptionBudget, and a new operator resumes from the
 // status alone. The cluster has no Ceph.
 func TestMaintenanceAgainstTheAPIServer(t *testing.T) {
-	c, _ := startTestEnvWithCRDs(t, filepath.Join("..", "..", "test", "crds", "kubevirt"), filepath.Join("..", "..", "test", "crds", "rook"))
+	c, _ := startTestEnvWithCRDs(t, filepath.Join("..", "..", "test", "crds", "kubevirt"), filepath.Join("..", "..", "test", "crds", "rook", "1.21"))
 	ctx := context.Background()
 	now := time.Now()
 	for _, namespace := range []string{"tenant-a", storageNamespace} {
