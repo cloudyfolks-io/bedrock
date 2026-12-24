@@ -25,6 +25,12 @@ dump() {
     kubectl -n authn-e2e get pods -o wide || true
     kubectl -n authn-e2e logs deploy/openldap --tail=100 || true
     kubectl -n authn-e2e logs deploy/dex --tail=100 || true
+    echo "--- sAxess add-on"
+    kubectl get addon saxess -o yaml || true
+    kubectl -n saxess get all,certificate,networkpolicy,ingressroute -o wide || true
+    kubectl -n saxess logs -l app=saxess --tail=100 --prefix || true
+    kubectl -n traefik logs daemonset/traefik --tail=100 || true
+    kubectl get tenant,project || true
     echo "--- auth requests"
     kubectl -n bedrock-system get authrequests -o 'custom-columns=CLIENT:.spec.clientID,STEP:.status.login.step,DONE:.status.done,EXPIRES:.spec.expiresAt' || true
     echo "--- device requests"
@@ -49,6 +55,7 @@ kubectl apply -f test/e2e/authn/fixtures/openldap.yaml
 BEDROCK_HOST=$host envsubst '${BEDROCK_HOST}' <test/e2e/authn/fixtures/dex.yaml | kubectl apply -f -
 dex_ip=$(kubectl -n authn-e2e get svc dex -o jsonpath='{.spec.clusterIP}')
 pin_hosts "$vip" "$host"
+printf '%s saxess.%s\n' "$vip" "$host" >>/etc/hosts
 printf '%s dex.authn-e2e.svc\n' "$dex_ip" >>/etc/hosts
 
 for _ in $(seq 1 30); do
@@ -101,7 +108,7 @@ grep -q '"issuer"' "$workdir/dex.out" || {
 install -m 0755 "$plugin" /usr/local/bin/kubectl-bedrock
 
 BEDROCK_HOST=$host KUBECTL_BEDROCK_BIN=/usr/local/bin/kubectl-bedrock ADMIN_PASSWORD=$(cat "$admin_password_file") \
-  "$test_bin" -test.count=1 -test.v -test.timeout 20m
+  "$test_bin" -test.count=1 -test.v -test.timeout 35m
 
 # A service account signs in with its secret, and no longer once it is disabled.
 account_secret=brs_$(openssl rand -hex 24)

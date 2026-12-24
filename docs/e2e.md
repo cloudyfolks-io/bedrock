@@ -8,7 +8,7 @@ Each job starts a real single-node cluster and checks the product from the outsi
 | Job | What it proves |
 | --- | --- |
 | `e2e-kind` | The operator and the CRDs work in a kind cluster. |
-| `e2e-authn` | Offline bundle installation, local, LDAP and OIDC login, tokens, the Kubernetes API webhook, and `kubectl logs` and `exec` through the proxy. |
+| `e2e-authn` | Offline bundle installation, local, LDAP and OIDC login, tokens, the Kubernetes API webhook, `kubectl logs` and `exec` through the proxy, and the [sAxess add-on](#the-saxess-add-on). |
 | `e2e-tenant` | Tenants, projects, images, VMs, networks, backups, object storage, the panel and the metering, all together. |
 
 ## Run a job
@@ -52,6 +52,25 @@ No public DNS exists for it.
 The function `pin_hosts` in `hack/e2e/lib.sh` writes one line to `/etc/hosts`.
 The line maps the apex name, `sso.`, `api.`, `console.` and `upload.` to the cluster VIP.
 Every job script calls `pin_hosts` before it uses these names.
+`hack/e2e-authn.sh` also writes `saxess.` to the same address.
+
+## The sAxess add-on
+
+`e2e-authn` turns the add-on on, proves it and turns it off.
+A fake phone with a software card key speaks the four paths of the sAxess Pro app through Traefik.
+The flow is in `internal/saxess/saxesstest`.
+It enrols devices, signs in with both uses, and checks what fails: another card, a lost approval, an expired request, the add-on turned off, a deleted `FactorProvider` and a removed device.
+The job also checks the public paths, the response headers, the ports, the NetworkPolicy and the rights of the ServiceAccount.
+It makes a Tenant and a Project for one probe pod and deletes them.
+
+The same flow runs without a cluster against `bedrock saxess serve` and the sign-in server:
+
+```
+go test ./internal/saxess/saxesstest
+```
+
+Neither run uses the real app or a real card.
+The [runbook](runbooks/saxess.md) has that run.
 
 ## Ceph with a real OSD
 
