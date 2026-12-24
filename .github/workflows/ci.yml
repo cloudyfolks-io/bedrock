@@ -4,11 +4,17 @@ on:
   schedule:
     - cron: "20 1 * * *"
   workflow_dispatch:
+    inputs:
+      shards:
+        description: End-to-end shards to run alone, with commas. Empty or all runs every job.
+        type: string
+        default: ""
   workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # A run of named shards does not wait for a full run of the same branch.
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ inputs.shards != 'all' && inputs.shards || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   source-tree:
@@ -63,6 +69,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      shards: ${{ steps.plan.outputs.shards }}
+      partial: ${{ steps.plan.outputs.partial }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,13 +81,14 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          SHARDS: ${{ inputs.shards }}
         run: |
           : > changed-paths
           if [ "$EVENT" = pull_request ]; then
             git diff --no-renames --name-only -z "$BASE...$HEAD" > changed-paths
             python3 hack/ci_plan.py --paths-file changed-paths >> "$GITHUB_OUTPUT"
           else
-            python3 hack/ci_plan.py --paths-file changed-paths --full >> "$GITHUB_OUTPUT"
+            python3 hack/ci_plan.py --paths-file changed-paths --full --shards="$SHARDS" >> "$GITHUB_OUTPUT"
           fi
   ui:
     runs-on: ubuntu-latest
@@ -102,6 +111,7 @@ jobs:
             internal/authn/server/ui/dist
             internal/proxy/ui/dist
   ui-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.shards == '' || inputs.shards == 'all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,6 +125,7 @@ jobs:
           version: 12.6.0
       - run: make ui-test
   fast-checks:
+    if: github.event_name != 'workflow_dispatch' || inputs.shards == '' || inputs.shards == 'all'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -128,6 +139,7 @@ jobs:
       - run: make lint
       - run: make test-unit
   tooling-tests:
+    if: github.event_name != 'workflow_dispatch' || inputs.shards == '' || inputs.shards == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -164,6 +176,7 @@ jobs:
   release-check:
     runs-on: ubuntu-latest
     needs: ui
+    if: github.event_name != 'workflow_dispatch' || inputs.shards == '' || inputs.shards == 'all'
     env:
       UI_PREBUILT: "1"
     steps:
@@ -186,6 +199,7 @@ jobs:
       # The kind smoke test packs the binary it has built, so this is what tests the Containerfile.
       - run: docker build --build-arg VERSION=ci -f Containerfile .
   envtest:
+    if: github.event_name != 'workflow_dispatch' || inputs.shards == '' || inputs.shards == 'all'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -218,13 +232,23 @@ jobs:
           evidence = "success" if pull_request else "skipped"
           if jobs["source-tree"]["result"] != evidence:
               raise SystemExit(f"source-tree did not return {evidence}")
-          for name in ("plan", "ui", "ui-tests", "fast-checks", "tooling-tests", "release-check", "envtest"):
+          for name in ("plan", "ui"):
               if jobs[name]["result"] != "success":
                   raise SystemExit(f"{name} did not succeed")
 
+          # A run of named shards skips these.
+          partial = json.loads(jobs["plan"]["outputs"]["partial"])
+          expected = "skipped" if partial else "success"
+          for name in ("ui-tests", "fast-checks", "tooling-tests", "release-check", "envtest"):
+              if jobs[name]["result"] != expected:
+                  raise SystemExit(f"{name}: expected {expected}, got {jobs[name]['result']}")
+
           selected = json.loads(jobs["plan"]["outputs"]["jobs"])
           full = ["authn", "kind", "tenant"]
-          allowed = ([], ["kind"], full) if pull_request else (full,)
+          if partial:
+              allowed = () if pull_request else (["tenant"],)
+          else:
+              allowed = ([], ["kind"], full) if pull_request else (full,)
           if selected not in allowed:
               raise SystemExit("Unexpected qualification plan")
           tiers = {"registry-integration": "kind", "e2e-kind": "kind", "e2e-authn": "authn", "e2e-tenant": "tenant"}
@@ -233,6 +257,8 @@ jobs:
               result = jobs[name]["result"]
               if result != expected:
                   raise SystemExit(f"{name}: expected {expected}, got {result}")
+          if partial:
+              print("PARTIAL: not a qualification")
           PY
   e2e-kind:
     runs-on: ubuntu-latest
@@ -308,9 +334,14 @@ jobs:
       - run: sudo -E env "PATH=$PATH" E2E_TEST=dist/e2e-authn-amd64.test hack/e2e-authn.sh
   e2e-tenant:
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 90
     needs: [ui, plan]
     if: contains(fromJSON(needs.plan.outputs.jobs), 'tenant')
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each entry lists the shards that share one installed machine.
+        shards: ${{ fromJSON(needs.plan.outputs.shards) }}
     env:
       UI_PREBUILT: "1"
     steps:
@@ -340,10 +371,41 @@ jobs:
       - run: CGO_ENABLED=0 go test -c -tags e2e -o dist/e2e-tenant-amd64.test ./test/e2e/tenant
       - run: CGO_ENABLED=0 go build -o dist/e2e-kubectl-bedrock ./cmd/kubectl-bedrock
       - run: make crane && CRANE=$(go env GOPATH)/bin/crane hack/e2e-tenant-images.sh
-      - run: sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_OVN_TLS=true E2E_OSD_DEVICE=loop E2E_PROVIDER_NETWORK=public E2E_HOSTED_TENANT=1 E2E_HOSTED_CPU=1 hack/e2e-init.sh
-      - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 CRANE="$(go env GOPATH)/bin/crane" E2E_TEST=dist/e2e-tenant-amd64.test hack/e2e-tenant.sh
+      - name: Install Bedrock
         env:
+          SHARDS: ${{ join(matrix.shards, ' ') }}
+        # A shard with its own shard_setup is alone on its machine.
+        run: |
+          sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_OVN_TLS=true E2E_OSD_DEVICE=loop E2E_PROVIDER_NETWORK=public E2E_HOSTED_TENANT=1 E2E_HOSTED_CPU=1 bash -euo pipefail -c 'source "hack/e2e/shards/$1.sh"; if declare -F shard_setup >/dev/null; then shard_setup; else hack/e2e-init.sh; fi' bash "${SHARDS%% *}"
+      - name: Run the shards
+        env:
+          SHARDS: ${{ join(matrix.shards, ' ') }}
           E2E_HOSTED_TENANT: "1"
+          E2E_SPIKES: ${{ github.event_name == 'schedule' && '1' || '' }}
+        run: |
+          failed=
+          for shard in $SHARDS; do
+            sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 CRANE="$(go env GOPATH)/bin/crane" E2E_TEST=dist/e2e-tenant-amd64.test E2E_SHARD="$shard" hack/e2e-tenant.sh || failed+=" $shard"
+          done
+          if [ -n "$failed" ]; then echo "Failed shards:$failed" >&2; exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.shards[0]
+        with:
+          name: e2e-result-${{ matrix.shards[0] }}
+          path: dist/e2e-result/${{ matrix.shards[0] }}.json
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.shards[1]
+        with:
+          name: e2e-result-${{ matrix.shards[1] }}
+          path: dist/e2e-result/${{ matrix.shards[1] }}.json
+          overwrite: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && matrix.shards[2]
+        with:
+          name: e2e-result-${{ matrix.shards[2] }}
+          path: dist/e2e-result/${{ matrix.shards[2] }}.json
+          overwrite: true
   registry-integration:
     runs-on: ubuntu-latest
     needs: plan

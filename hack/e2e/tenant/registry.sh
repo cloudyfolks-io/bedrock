@@ -19,6 +19,7 @@ registry_login_refused() {
 }
 
 registry_enable() {
+  wait_jsonpath 600 Ready -n rook-ceph get cephobjectstore bedrock-rgw -o jsonpath='{.status.phase}'
   record_setting registry.host
   record_setting registry.replicas
   record_addon registry
@@ -101,6 +102,12 @@ registry_retention() {
   registry_crane pull "$repository:newer" "$workdir/registry-pulled.tar"
 }
 
+# A webhook whose host resolves into the service network is never called: the
+# deletions of the cleanup that follows end in a Warning Event.
+registry_webhook_stays_outside() {
+  wait_jsonpath 300 Warning -n "$NS" get events --field-selector "reason=WebhookFailed,involvedObject.name=$1" -o jsonpath='{.items[0].type}'
+}
+
 registry_push_and_pull() {
   # A run that fails leaves its images in the bucket, so each run needs a name of its own.
   local name path image
@@ -130,7 +137,10 @@ REGISTRY
   kubectl patch project "$PROJECT" --type merge -p '{"spec":{"quota":{"registryStorage":null}}}'
   registry_writes_pass_the_gate "$path/$registry_repository"
   registry_port_is_closed
+  kubectl -n "$NS" patch registry "$name" --type merge -p '{"spec":{"webhook":{"url":"https://kubernetes.default.svc/hooks"}}}'
+  wait_condition 300 registry "$name" WebhookReady True -n "$NS"
   registry_retention "$name" "$image"
+  registry_webhook_stays_outside "$name"
   kubectl -n "$NS" delete registrycredential ci --wait=true
   wait_gone 300 secret ci-docker -n "$NS"
   # The cleanup removed the tag latest, so only a tag that is there shows a refused login.
@@ -163,10 +173,127 @@ REGISTRY
   wait_gone 420 registry "$name" -n "$NS"
 }
 
+# The offline install of the suite has a _default of its own that refuses every
+# pull (hack/e2e-init.sh). Bedrock writes no RegistryMirror beside a _default
+# that it did not write, and says so on the Host.
+registry_default_block=/etc/k0s/containerd.d/certs.d/_default
+
+registry_default_block_restore() {
+  [ ! -d "$E2E_DATA_DIR/certs-default" ] || mv -T "$E2E_DATA_DIR/certs-default" "$registry_default_block"
+}
+
+registry_mirror_is_held() {
+  kubectl get hosts.platform.cloudyfolks.io \
+    -o jsonpath='{.items[*].status.conditions[?(@.type=="ManagementApplied")].message}' |
+    grep -q 'no registry mirror for upstream.e2e'
+}
+
+# A RegistryMirror of an upstream inside the cluster, so no public registry is
+# asked. The name upstream.e2e does not resolve: a pull of it that works went
+# through the mirror.
+registry_mirror_pull() {
+  local name=mirror-upstream push_host=mirror-upstream.test forward image
+  local hosts_file=/etc/k0s/containerd.d/certs.d/upstream.e2e/hosts.toml
+  image=$(kubectl -n bedrock-registry get deployment registry -o jsonpath='{.spec.template.spec.containers[0].image}')
+  kubectl -n default apply -f - <<UPSTREAM
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: $name
+spec:
+  secretName: $name-tls
+  dnsNames: [$name.default.svc, $push_host]
+  issuerRef:
+    kind: ClusterIssuer
+    name: bedrock-ca
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $name
+  labels:
+    app: $name
+spec:
+  containers:
+    - name: registry
+      image: $image
+      env:
+        - {name: REGISTRY_HTTP_TLS_CERTIFICATE, value: /tls/tls.crt}
+        - {name: REGISTRY_HTTP_TLS_KEY, value: /tls/tls.key}
+        - {name: OTEL_TRACES_EXPORTER, value: none}
+      readinessProbe:
+        tcpSocket: {port: 5000}
+      volumeMounts:
+        - {name: tls, mountPath: /tls, readOnly: true}
+  volumes:
+    - name: tls
+      secret:
+        secretName: $name-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: $name
+spec:
+  selector:
+    app: $name
+  ports:
+    - port: 5000
+UPSTREAM
+  kubectl -n default wait pod "$name" --for=condition=Ready --timeout=300s
+  # crane speaks plain HTTP to a loopback name, so the forward needs one of its own.
+  printf '127.0.0.1 %s\n' "$push_host" >>/etc/hosts
+  kubectl -n default port-forward "pod/$name" 15000:5000 >/dev/null &
+  forward=$!
+  retry_until 120 registry_crane push "$cache/busybox.tar" "$push_host:15000/library/busybox:latest"
+  kill "$forward"
+  sed -i "/[[:space:]]${push_host//./\\.}\$/d" /etc/hosts
+  kubectl apply -f - <<MIRROR
+apiVersion: registry.cloudyfolks.io/v1alpha1
+kind: RegistryMirror
+metadata:
+  name: e2e
+spec:
+  upstream: upstream.e2e
+  url: https://$name.default.svc:5000
+  caBundle: |
+$(sed 's/^/    /' "$BEDROCK_CA")
+MIRROR
+  wait_condition 600 registrymirror e2e Ready True
+  if [ -d "$registry_default_block" ]; then
+    retry_until 300 registry_mirror_is_held
+    test ! -e "$hosts_file"
+    restore_record registry/default-block registry_default_block_restore
+    mkdir -p "$E2E_DATA_DIR"
+    mv -T "$registry_default_block" "$E2E_DATA_DIR/certs-default"
+  fi
+  retry_until 300 test -f "$hosts_file"
+  expect_equal 600 "$(stat -c %a "$hosts_file")" "mode of the file with the password of the hosts"
+  kubectl -n default run registry-mirrored --restart=Never --image=upstream.e2e/library/busybox:latest --command -- true
+  if ! kubectl -n default wait pod registry-mirrored --for=jsonpath='{.status.phase}'=Succeeded --timeout=600s; then
+    kubectl -n default describe pod registry-mirrored >&2 || true
+    return 1
+  fi
+  kubectl delete registrymirror e2e --wait=true --timeout=300s
+  retry_until 300 test ! -e "$hosts_file"
+  restore_run registry/default-block
+  kubectl -n default delete pod registry-mirrored "$name" --wait=false
+  kubectl -n default delete service "$name"
+  kubectl -n default delete certificate "$name"
+  kubectl -n default delete secret "$name-tls" --ignore-not-found
+}
+
 # The addon goes off again: the next steps need its memory.
 registry_disable() {
   restore_run addon/registry
   restore_run setting/registry.
   wait_gone 300 deployment registry -n bedrock-registry
   wait_gone 300 deployment registry-gate -n bedrock-registry
+}
+
+registry_dump() {
+  echo "--- registry"
+  kubectl -n bedrock-registry get pods,certificate,ingressroute -o wide || true
+  kubectl -n bedrock-registry logs deploy/registry --tail=150 || true
+  kubectl -n bedrock-registry logs deploy/registry-gate --tail=150 || true
 }

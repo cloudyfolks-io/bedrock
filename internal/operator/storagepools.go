@@ -26,8 +26,8 @@ const (
 	cephMgrPool           = ".mgr"
 	// cephErasurePool is the type of an erasure coded pool in the OSD map.
 	cephErasurePool = 3
-	// The data that moves to a device class must stay below the nearfull
-	// ratio of Ceph on it.
+	// The data that moves to a device class, or gets more copies, must stay
+	// below the nearfull ratio of Ceph.
 	nearFullPercent = 85
 )
 
@@ -52,6 +52,10 @@ type layoutPool struct {
 	Erasure bool
 	// Class is the device class of the CRUSH rule, "" for all devices.
 	Class string
+	// Stored is one copy of the data. Used is what an erasure coded pool
+	// takes on the devices.
+	Stored int64
+	Used   int64
 }
 
 // cephLayout is what Ceph says about its pools, its devices and its health.
@@ -70,6 +74,12 @@ type cephLayout struct {
 	// Stored is the data in all pools, one copy of it.
 	Stored  int64
 	Objects map[string]int64
+}
+
+// dataFor is the data to hold in size copies. The used raw bytes count the
+// overhead, and Stored counts a pool that is about to get more copies.
+func (l *cephLayout) dataFor(size int) int64 {
+	return max(l.Stored, l.UsedRaw/int64(max(size, 1)))
 }
 
 // ruleClasses is the device class of each CRUSH rule that takes one.
@@ -190,6 +200,7 @@ func readCephLayout(ctx context.Context, run runFunc) (*cephLayout, error) {
 			Stats struct {
 				Objects *int64 `json:"objects"`
 				Stored  *int64 `json:"stored"`
+				Used    *int64 `json:"bytes_used"`
 			} `json:"stats"`
 		} `json:"pools"`
 	}
@@ -202,6 +213,16 @@ func readCephLayout(ctx context.Context, run runFunc) (*cephLayout, error) {
 			return nil, unreadable("ceph df", fmt.Errorf("no stored bytes of pool %s", pool.Name))
 		}
 		facts.Stored += *pool.Stats.Stored
+		if listed, ok := facts.Pools[pool.Name]; ok {
+			listed.Stored = *pool.Stats.Stored
+			if listed.Erasure {
+				if pool.Stats.Used == nil {
+					return nil, unreadable("ceph df", fmt.Errorf("no used bytes of pool %s", pool.Name))
+				}
+				listed.Used = *pool.Stats.Used
+			}
+			facts.Pools[pool.Name] = listed
+		}
 		if pool.Stats.Objects != nil {
 			facts.Objects[pool.Name] = *pool.Stats.Objects
 		}
@@ -232,23 +253,24 @@ type livePool struct {
 type poolState struct {
 	// Apply is the device class to give every built-in pool now, "" to keep
 	// the class that each one has.
-	Apply     string
-	Live      map[string]livePool
-	Hosts     map[string]int
+	Apply string
+	Live  map[string]livePool
+	// Grow has the device classes whose pools may gain replicas, "" for the
+	// pools without one.
+	Grow      map[string]bool
 	Condition *metav1.Condition
+	// Replicas says whether a pool has another number of replicas than the
+	// Setting asks.
+	Replicas *metav1.Condition
 }
 
-// pool is the device class and the size of a built-in pool. A pool without a
-// device class follows the replicas of the Setting. One with a class never
-// loses replicas, and gains them only when the class has enough hosts.
+// pool is the device class and the size of a built-in pool. A pool never loses
+// replicas, and one that exists gains them only when its hosts can hold them.
 func (s poolState) pool(key string, replicas int) (string, int) {
 	live := s.Live[key]
 	class := cmp.Or(s.Apply, live.Class)
-	if class == "" {
-		return "", replicas
-	}
 	size := max(replicas, live.Size)
-	if s.Apply == "" && live.Size > 0 && size > live.Size && s.Hosts[class] < size {
+	if s.Apply == "" && live.Size > 0 && size > live.Size && !s.Grow[class] {
 		size = live.Size
 	}
 	return class, size
@@ -272,6 +294,63 @@ func deviceClassCondition(status metav1.ConditionStatus, reason, message string)
 	return &metav1.Condition{Type: platformv1.ConditionStorageDeviceClass, Status: status, Reason: reason, Message: message}
 }
 
+// growth says for each device class whether its pools may get the replicas of
+// the Setting now, and why the first one may not. facts is nil when Ceph could
+// not be read. Health is not asked: a pool with one copy is itself a warning.
+func growth(replicas int, live map[string]livePool, facts *cephLayout) (map[string]bool, *metav1.Condition) {
+	grow := map[string]bool{}
+	var held *metav1.Condition
+	for _, key := range slices.Sorted(maps.Keys(live)) {
+		pool := live[key]
+		if pool.Size == 0 || pool.Size >= replicas {
+			continue
+		}
+		class, of := pool.Class, ""
+		if class != "" {
+			of = " of the device class " + class
+		}
+		refuse := func(reason, format string, args ...any) {
+			if held == nil {
+				message := fmt.Sprintf("%s is %d, but pools keep fewer replicas: ", storageReplicasKey, replicas) + fmt.Sprintf(format, args...)
+				held = &metav1.Condition{Type: platformv1.ConditionStorageReplicas, Status: metav1.ConditionFalse, Reason: reason, Message: message}
+			}
+		}
+		switch {
+		case facts == nil:
+			refuse("CephUnreadable", "cannot read Ceph")
+		case !facts.Clean:
+			refuse("CephNotReady", "PGs are not %s", cephActiveClean)
+		case facts.Hosts[class] < replicas:
+			refuse("NotEnoughHosts", "%d hosts%s can hold them, %d are needed", facts.Hosts[class], of, replicas)
+		case !facts.canGrow(class, replicas):
+			refuse("NotEnoughCapacity", "the hosts%s cannot hold the copies below %d percent", of, nearFullPercent)
+		default:
+			grow[class] = true
+		}
+	}
+	return grow, held
+}
+
+// replicasCondition reports the pools that keep more replicas than the
+// Setting. It stays nil on a cluster whose pools never differed from it.
+func replicasCondition(replicas int, live map[string]livePool, reported bool) *metav1.Condition {
+	kept := 0
+	for _, pool := range live {
+		kept = max(kept, pool.Size)
+	}
+	condition := metav1.Condition{Type: platformv1.ConditionStorageReplicas, Status: metav1.ConditionFalse, Reason: "SettingLower"}
+	switch {
+	case kept > replicas:
+		condition.Message = fmt.Sprintf("%s is %d, but the pools keep up to %d replicas: Bedrock never lowers the replicas of a pool", storageReplicasKey, replicas, kept)
+	case reported:
+		condition.Status, condition.Reason = metav1.ConditionTrue, "NotLower"
+		condition.Message = "no pool has more replicas than " + storageReplicasKey
+	default:
+		return nil
+	}
+	return &condition
+}
+
 // appliedClass says whether every built-in pool asks for the class already.
 func appliedClass(class string, live map[string]livePool) bool {
 	if _, mgr := live[poolMgr]; !mgr {
@@ -285,14 +364,32 @@ func appliedClass(class string, live map[string]livePool) bool {
 	return true
 }
 
-// canHold says whether size copies of data bytes, each on another host, stay
-// below the nearfull ratio on these hosts.
-func canHold(hosts []int64, data int64, size int) bool {
+// canHold says whether copies bytes of data bytes, each copy on another host,
+// stay below the nearfull ratio on these hosts.
+func canHold(hosts []int64, data, copies int64) bool {
 	var fill int64
 	for _, bytes := range hosts {
 		fill += min(bytes/100*nearFullPercent, data)
 	}
-	return fill >= data*int64(size)
+	return fill >= copies
+}
+
+// canGrow says whether the hosts of a device class can hold its pools once the
+// replicated ones have replicas copies. With no class it counts every pool.
+func (l *cephLayout) canGrow(class string, replicas int) bool {
+	var data, copies int64
+	for _, pool := range l.Pools {
+		if class != "" && pool.Class != class {
+			continue
+		}
+		data += pool.Stored
+		if pool.Erasure {
+			copies += pool.Used
+		} else {
+			copies += pool.Stored * int64(max(pool.Size, replicas))
+		}
+	}
+	return canHold(l.HostBytes[class], data, copies)
 }
 
 // unmovedPool is the first built-in pool that Ceph does not yet place on the
@@ -373,10 +470,8 @@ func planDeviceClass(setting string, adopted bool, replicas int, live map[string
 			return refuse("ErasureCodedPoolWithoutClass", "Ceph cannot move the erasure coded pool %s to a device class; delete its volume types first", name)
 		}
 	}
-	// The used raw bytes count the overhead, and Stored counts a pool that is
-	// about to get more copies.
-	data := max(facts.Stored, facts.UsedRaw/int64(max(need, 1)))
-	if !canHold(facts.HostBytes[setting], data, need) {
+	data := facts.dataFor(need)
+	if !canHold(facts.HostBytes[setting], data, data*int64(need)) {
 		return refuse("NotEnoughCapacity", "the hosts of the device class %s cannot hold %d copies of %d bytes below %d percent", setting, need, data, nearFullPercent)
 	}
 	return setting, deviceClassCondition(metav1.ConditionFalse, "Applying", "the pools move to the device class "+setting)
@@ -441,8 +536,8 @@ func readLivePools(ctx context.Context, c client.Reader) (map[string]livePool, e
 	return live, nil
 }
 
-// readPoolState reads Ceph only when a device class is wanted or a pool with
-// a class is to gain replicas.
+// readPoolState reads Ceph only when a device class is wanted or a pool is to
+// gain replicas.
 func readPoolState(ctx context.Context, c client.Client, exec execFunc, in AddonInput) (poolState, error) {
 	live, err := readLivePools(ctx, c)
 	if err != nil {
@@ -458,7 +553,7 @@ func readPoolState(ctx context.Context, c client.Client, exec execFunc, in Addon
 	adopted := in.Cluster.Spec.Storage.Adopt != nil
 	grows := false
 	for _, pool := range live {
-		grows = grows || (pool.Class != "" && pool.Size < replicas)
+		grows = grows || (pool.Size > 0 && pool.Size < replicas)
 	}
 	var facts *cephLayout
 	if grows || (setting != "" && !adopted) {
@@ -475,9 +570,11 @@ func readPoolState(ctx context.Context, c client.Client, exec execFunc, in Addon
 	if state.Condition == nil && meta.FindStatusCondition(in.Cluster.Status.Conditions, platformv1.ConditionStorageDeviceClass) != nil {
 		state.Condition = deviceClassCondition(metav1.ConditionTrue, "NotSet", "storage.device-class is empty, the pools use all devices")
 	}
-	if facts != nil && facts.Problem == "" {
-		state.Hosts = facts.Hosts
+	var held *metav1.Condition
+	if state.Apply == "" {
+		state.Grow, held = growth(replicas, live, facts)
 	}
+	state.Replicas = cmp.Or(held, replicasCondition(replicas, live, meta.FindStatusCondition(in.Cluster.Status.Conditions, platformv1.ConditionStorageReplicas) != nil))
 	if _, mgr := live[poolMgr]; !mgr && state.Apply != "" {
 		live[poolMgr] = livePool{Size: facts.Pools[cephMgrPool].Size}
 	}

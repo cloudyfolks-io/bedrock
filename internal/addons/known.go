@@ -32,6 +32,9 @@ type Definition struct {
 	Preflight      func(hosts []platformv1.Host) Verdict
 	Check          func(Facts) Verdict
 	Vars           func(values, settings map[string]string) (map[string]string, error)
+	// Prepare makes, before the objects are applied, what they need and what
+	// must outlive them.
+	Prepare func(ctx context.Context, c client.Client) error
 	// Adjust changes the rendered objects for what the variables of the
 	// manifests cannot say.
 	Adjust func(settings map[string]string, objects []*unstructured.Unstructured) []*unstructured.Unstructured
@@ -45,6 +48,9 @@ type Definition struct {
 	// Start is the health that a change of the version waits for. A patch
 	// roll does not ask it, so a new release can repair a broken addon.
 	Start func(ctx context.Context, c client.Reader) (ok bool, message string, err error)
+	// Complete refuses a version whose rendered objects lack what the addon
+	// cannot do without. Such a version is not applied, so it prunes nothing.
+	Complete func(version platformv1.ReleaseAddonVersion, objects []*unstructured.Unstructured) error
 	// Done says, after the workloads are ready, whether the applied objects
 	// finished their own roll.
 	Done func(ctx context.Context, c client.Reader, objects []*unstructured.Unstructured) (bool, string, error)
@@ -57,7 +63,7 @@ type Definition struct {
 }
 
 func Known() []Definition {
-	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition(), rookDefinition(), kubevirtDefinition()}
+	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition(), rookDefinition(), kubevirtDefinition(), monitoringDefinition()}
 }
 
 func Lookup(name string) (Definition, bool) {

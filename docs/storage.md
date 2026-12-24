@@ -238,6 +238,17 @@ kubectl -n rook-ceph rollout status deploy/rook-ceph-mon-<id>
 
 Bedrock owns the `config` key of this ConfigMap and writes it back on each reconcile.
 
+## Ceph image
+
+Bedrock runs `ghcr.io/cloudyfolks-io/ceph`, the official Ceph image with a fix for the start of an OSD. Without it, an OSD can wait forever for a volume that only this OSD can serve, and every volume that needs it stops until the host reboots. [images/ceph](../images/ceph/README.md) describes the fault and how to change the image.
+
+A cluster that was adopted, or that an older Bedrock installed, has the fix once its CephCluster shows the new image and its OSDs have restarted:
+
+```
+kubectl -n rook-ceph get cephcluster rook-ceph -o jsonpath='{.spec.cephVersion.image}{"\n"}'
+kubectl -n rook-ceph get pods -l app=rook-ceph-osd -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.initContainers[?(@.name=="activate")].image}{"\n"}{end}'
+```
+
 ## Volume types
 
 A VolumeType is a kind of block storage that an administrator offers.
@@ -286,6 +297,7 @@ A snapshot restores only into its own type.
 | `DefaultDeviceClassRequired` | VolumeType | Its pool would overlap other pools. Set `storage.device-class` and wait until it is applied. |
 | `DeviceClassNotFound` | VolumeType | No OSD that is up has the device class. |
 | `NotEnoughHosts` | VolumeType | The hosts of the device class are too few for the pool or its new replicas. |
+| `NotEnoughCapacity` | VolumeType | The hosts of the device class cannot hold the new replicas of the pool. |
 | `NotEnoughReplicas` | VolumeType | The type is erasure coded and `storage.replicas`, or the pool with its image headers, is below 3. |
 | `PoolNameTaken` | VolumeType | A pool with the name that the type needs exists and Bedrock did not make it. |
 | `PoolNotReady` | VolumeType | Rook still makes the pool, or Ceph is not healthy or cannot be read. |
@@ -340,7 +352,8 @@ One more host lets it.
 
 Bedrock makes and deletes pools only while `ceph status` shows `HEALTH_OK` and every placement group is `active+clean`.
 It never takes over or deletes a pool that it did not make.
-A pool never loses replicas. It gains replicas when its class has enough hosts.
+A pool never loses replicas.
+A pool that exists gains replicas when every placement group is `active+clean` and the hosts of its class, or all hosts for a pool without a class, are enough for them and can hold the copies below the `nearfull` ratio.
 
 Deleting the last type of a layout deletes its pool, when the pool is empty.
 A deleted type that is still in use counts as a type of its layout.
@@ -379,7 +392,6 @@ The condition `StorageDeviceClass` of the Cluster shows where this stands.
 | `ErasureCodedPoolWithoutClass` | An erasure coded pool uses all devices. |
 
 An empty value moves nothing back.
-A pool with a device class keeps its replicas when you lower `storage.replicas`.
 A new value moves the pools again, under the same rules.
 Erasure coded pools keep the class that they got.
 
@@ -415,9 +427,18 @@ Deleted blocks are free again when the guest trims them.
 | Erasure coded 6+3 | 67 % | 9 | 2 |
 | Erasure coded 8+4 | 67 % | 12 | 2 |
 
-The image headers limit what an erasure coded layout survives: it survives the smaller of `codingChunks` and `storage.replicas` minus 1 host failures.
+The image headers limit what an erasure coded layout survives: it survives the smaller of `codingChunks` and the replicas of the pool with its headers minus 1 host failures.
 So 6+3 survives 3 failures with 4 replicas, and 8+4 survives 4 with 5.
-Lowering `storage.replicas` also lowers the replicas of a `bedrock-block` without a device class, and with it what the erasure coded disks with headers there survive.
+Lowering `storage.replicas` lowers no pool. New pools get the lower number.
+The condition `StorageReplicas` of the Cluster is `False` while a built-in pool has another number of replicas than the Setting.
+
+| Reason | Meaning |
+| --- | --- |
+| `SettingLower` | A pool has more replicas than the Setting. It keeps them. |
+| `NotEnoughHosts` | The hosts are too few for the replicas of the Setting. The pools keep theirs. |
+| `NotEnoughCapacity` | The hosts cannot hold the copies. The pools keep their replicas. |
+| `CephNotReady` | Placement groups are not `active+clean`. The pools keep their replicas until they are. |
+| `CephUnreadable` | Bedrock cannot read Ceph. The pools keep their replicas until it can. |
 
 All pools of one class share its space.
 Plan to stay below 85 percent of it, where Ceph warns, and keep free space for the data of one failed host.

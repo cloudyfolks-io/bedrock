@@ -613,7 +613,6 @@ func TestTheFactorEndpointTakesOnlyItsOwnAnswers(t *testing.T) {
 		{Type: methods.ChallengePassword, Password: testPassword},
 		{Type: methods.ChallengeTOTP, Code: "123456"},
 		{Type: methods.ChallengeRecovery, Code: "aaaaa-bbbbb"},
-		{Type: AnswerSAxessStart, Username: "alice"},
 	} {
 		resp := send(t, browser, http.MethodPost, l.server.URL+"/api/v1/login/answer", waiting.CSRF, given, nil)
 		if code := errorOf(t, resp, http.StatusBadRequest); code != "unexpected_answer" {
@@ -710,12 +709,11 @@ func TestOutsideSignInLimits(t *testing.T) {
 	})
 }
 
-func TestAFactorProviderNamedSaxessWorksBesideTheBuiltIn(t *testing.T) {
-	builtIn := &SAxessConfig{Backend: &fakeSAxess{}, ClientID: "bedrock-console", RedirectURI: testConsoleRedirect}
-	l := outsideLoginOf(t, newHarnessWithSAxess(t, methods.NewRateLimiter(100, time.Minute), nil, builtIn), "saxess")
+func TestAFactorProviderNamedSaxessSignsIn(t *testing.T) {
+	l := outsideLoginOf(t, newHarness(t, methods.NewRateLimiter(100, time.Minute)), "saxess")
 	browser, id, first := l.console(t)
-	if !first.SAxess || len(first.SignInMethods) != 1 {
-		t.Fatalf("both must be offered: %+v", first)
+	if len(first.SignInMethods) != 1 {
+		t.Fatalf("not offered: %+v", first)
 	}
 	waiting := l.factor(t, browser, first.CSRF, factorStart("saxess", "alice"))
 	if waiting.Type != methods.ChallengeFactor {
@@ -726,19 +724,6 @@ func TestAFactorProviderNamedSaxessWorksBesideTheBuiltIn(t *testing.T) {
 	login := storedRequest(t, l.client, id).Status.Login
 	if done.Type != methods.ChallengeDone || login.PrimaryCredential != string(l.credential.UID) || login.Provider != "" {
 		t.Fatalf("done %+v, login %+v", done, login)
-	}
-
-	create(t, l.client, &iamv1.Group{
-		ObjectMeta: metav1.ObjectMeta{Name: iamv1.GroupAdmins, Namespace: release.SystemNamespace},
-		Spec:       iamv1.GroupSpec{Members: []string{"alice"}},
-	})
-	browser, id, first = l.console(t)
-	pending := answerWith(t, l.harness, browser, first.CSRF, methods.Answer{Type: AnswerSAxessStart, Username: "alice"})
-	builtIn.Backend.(*fakeSAxess).approve(t, string(l.user.UID))
-	done = answerWith(t, l.harness, browser, pending.CSRF, methods.Answer{Type: ChallengeSAxess})
-	login = storedRequest(t, l.client, id).Status.Login
-	if done.Type != methods.ChallengeDone || login.PrimaryCredential != "" || login.Provider != string(l.user.UID) || len(l.addon.Challenges()) != 1 {
-		t.Fatalf("the built-in: %+v, login %+v", done, login)
 	}
 }
 

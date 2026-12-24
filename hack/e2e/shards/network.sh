@@ -1,0 +1,22 @@
+shard_fixture=vm
+shard_sources=(network)
+shard_images=()
+shard_steps=(
+  network_underlay
+  network_frr_agent
+  network_subnet_rules
+  network_security_group
+  network_guest_parity
+  network_elastic_ip
+  network_elastic_ip_pool_choice
+  network_elastic_ip_quota
+  network_load_balancer_and_dns
+  network_internet_gateway
+  network_peering
+  network_internal_load_balancer
+  network_services_identity
+  network_shared_egress
+  network_isolation
+  network_host_guard
+)
+shard_dump() { network_dump; }

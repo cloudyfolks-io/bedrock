@@ -25,12 +25,17 @@ components:
     values: release/values/cert-manager.yaml
     crdsToGroup: crds
     extraImages: [quay.io/jetstack/cert-manager-acmesolver:v1.20.2]
+  # Only the metrics-server part of the addon: kind has no block storage.
   - name: monitoring
-    order: 70
-    chart: charts/metrics-server
-    version: 3.13.1
-    namespace: kube-system
-    values: release/values/metrics-server.yaml
+    addon: true
+    versions:
+      - version: "3.13"
+        parts:
+          - name: monitoring
+            chart: charts/metrics-server
+            version: 3.13.1
+            namespace: kube-system
+            values: release/values/metrics-server.yaml
   - name: bedrock
     order: 90
     dirs: [manifests/90-bedrock]

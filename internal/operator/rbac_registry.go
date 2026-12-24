@@ -21,6 +21,6 @@ func registryRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"networkpolicies"}, Verbs: applied},
 		{APIGroups: []string{"cert-manager.io"}, Resources: []string{"certificates"}, Verbs: applied},
 		{APIGroups: []string{"traefik.io"}, Resources: []string{"ingressroutes"}, Verbs: applied},
-		{APIGroups: []string{registryv1.GroupVersion.Group}, Resources: []string{"registries", "registries/finalizers", "registrycredentials", "registrycredentials/finalizers"}, Verbs: standardVerbs()},
+		{APIGroups: []string{registryv1.GroupVersion.Group}, Resources: []string{"registries", "registries/finalizers", "registrycredentials", "registrycredentials/finalizers", "registrymirrors", "registrymirrors/finalizers"}, Verbs: standardVerbs()},
 	}
 }

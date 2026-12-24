@@ -53,6 +53,11 @@ func Observe(ctx context.Context, c client.Reader, s Subject, prev computev1.Ima
 		if world.SourceClaim, err = getClaim(ctx, c, s.Namespace, ref.Name); err != nil {
 			return World{}, err
 		}
+		if world.SourceClaim != nil && world.DataVolume == nil {
+			if err := observeVolumeSource(ctx, c, *world.SourceClaim, &world); err != nil {
+				return World{}, err
+			}
+		}
 	}
 	if world.Snapshots, err = observeSnapshots(ctx, c, s); err != nil {
 		return World{}, err

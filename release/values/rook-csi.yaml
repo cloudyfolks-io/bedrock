@@ -3,7 +3,7 @@ operatorConfig:
   driverSpecDefaults:
     imageSet:
       name: rook-csi-operator-image-set-configmap
-    # ceph-csi-operator v1.1.0 does not watch the image set ConfigMap: a
+    # ceph-csi-operator v1.1.1 does not watch the image set ConfigMap: a
     # changed image reaches the plugins only when the OperatorConfig or a
     # Driver changes. The annotation carries the ceph-csi image, so an
     # upgrade that changes it changes the OperatorConfig, and the operator

@@ -49,8 +49,7 @@ import (
 )
 
 const (
-	initFieldOwner       = "bedrock-init"
-	monitoringStackGroup = "kube-prometheus-stack"
+	initFieldOwner = "bedrock-init"
 )
 
 var authnBootstrapDir = hostpaths.Rel(hostpaths.AuthnBootstrapDir)
@@ -498,16 +497,11 @@ func installRelease(ctx context.Context, c client.Client, deps InitDeps, o initO
 		settingValues[initOVNTLSSetting] = mode
 	}
 	maps.Copy(vars, release.SettingVars(settingValues, cfg.Spec.API.VIP, config.NetworksOf(cfg)))
-	grafanaHook := grafanaAdminHook(c, rand.Reader)
-	beforeGroup := grafanaHook
-	if o.bundleDir != "" {
-		beforeGroup = func(ctx context.Context, group release.Group) error {
-			images := release.ImagesOf([]release.Group{group})
-			if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, deps.pause(2*time.Second)); err != nil {
-				return err
-			}
-			return grafanaHook(ctx, group)
+	beforeGroup := func(ctx context.Context, group release.Group) error {
+		if o.bundleDir == "" {
+			return nil
 		}
+		return agent.WaitForImages(ctx, deps.Exec, o.k0sBin, release.ImagesOf([]release.Group{group}), deps.pause(2*time.Second))
 	}
 	// The identity is there before anything starts the Rook operator.
 	if adopt := cfg.Spec.Storage.Adopt; adopt != nil {
@@ -519,7 +513,7 @@ func installRelease(ctx context.Context, c client.Client, deps InitDeps, o initO
 		return err
 	}
 	if o.bundleDir != "" {
-		for _, name := range requiredAddons {
+		for _, name := range preloadedAddons {
 			images, err := defaultAddonImages(bundle, name)
 			if err != nil {
 				return err
@@ -563,18 +557,6 @@ func clusterInstalled(ctx context.Context, c client.Client) (bool, error) {
 		return false, err
 	}
 	return cluster.Status.Version != "", nil
-}
-
-func grafanaAdminHook(c client.Client, random io.Reader) func(context.Context, release.Group) error {
-	return func(ctx context.Context, group release.Group) error {
-		if group.Name != monitoringStackGroup {
-			return nil
-		}
-		if err := addons.EnsureMonitoringNamespace(ctx, c); err != nil {
-			return err
-		}
-		return addons.EnsureGrafanaAdmin(ctx, c, random)
-	}
 }
 
 // installKubectlKo installs kubectl-ko of the bundle, the kubectl plugin

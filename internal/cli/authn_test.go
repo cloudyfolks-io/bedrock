@@ -45,14 +45,14 @@ func TestAuthnServeFlags(t *testing.T) {
 	if defaults != (serveOptions{listen: ":8443", tlsCert: "/tls/tls.crt", tlsKey: "/tls/tls.key"}) {
 		t.Fatalf("defaults %+v", defaults)
 	}
-	custom, err := parseServeFlags([]string{"--listen", "127.0.0.1:9443", "--tls-cert", "/a.crt", "--tls-key", "/a.key", "--ui-dir", "/srv/ui", "--experimental-saxess-state-secret", "card-state"}, io.Discard)
+	custom, err := parseServeFlags([]string{"--listen", "127.0.0.1:9443", "--tls-cert", "/a.crt", "--tls-key", "/a.key", "--ui-dir", "/srv/ui"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if custom != (serveOptions{listen: "127.0.0.1:9443", tlsCert: "/a.crt", tlsKey: "/a.key", uiDir: "/srv/ui", saxessStateSecret: "card-state"}) {
+	if custom != (serveOptions{listen: "127.0.0.1:9443", tlsCert: "/a.crt", tlsKey: "/a.key", uiDir: "/srv/ui"}) {
 		t.Fatalf("custom %+v", custom)
 	}
-	for _, args := range [][]string{{"--nope"}, {"extra"}, {"--experimental-saxess-state-secret="}, {"--experimental-saxess-state-secret=other/card-state"}} {
+	for _, args := range [][]string{{"--nope"}, {"extra"}, {"--experimental-saxess-state-secret", "card-state"}} {
 		if _, err := parseServeFlags(args, io.Discard); err == nil {
 			t.Fatalf("args %v must fail", args)
 		}
@@ -397,5 +397,15 @@ func TestCreateAdminUsage(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := RunCreateAdmin(context.Background(), []string{"alice"}, newClient, rand.Reader, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "usage: bedrock authn create-admin") || out.Len() != 0 {
 		t.Fatalf("exit %d stdout %q stderr %q", code, out.String(), errOut.String())
+	}
+}
+
+func TestAuthnHasNoSAxessCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := authnCommand([]string{"saxess", "invite", "operator"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	if got := stderr.String(); got != "unknown authn command: saxess\n" {
+		t.Fatalf("stderr %q", got)
 	}
 }

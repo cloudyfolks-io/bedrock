@@ -364,3 +364,76 @@ func TestDatabaseProxyControllerUpdates(t *testing.T) {
 		t.Fatalf("Fabric controller could not clear stale allocation markers: %v", err)
 	}
 }
+
+func TestProxyIdentityPolicyReadsTheObjectOfACollectionDelete(t *testing.T) {
+	admin, cfg := startEnv(t)
+	ctx := context.Background()
+	const (
+		label   = "bedrock.cloudyfolks.io/database-gate-client"
+		message = "database proxy resource or identity"
+	)
+	mustCreate(t, admin,
+		namespaceNamed("t-acme", map[string]string{commonv1.LabelTenant: "acme"}),
+		&rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "collection-deleter", Namespace: "t-acme"},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{""}, Resources: []string{"pods", "configmaps", "secrets"}, Verbs: []string{"delete", "deletecollection"}},
+				{APIGroups: []string{"apps"}, Resources: []string{"deployments", "replicasets"}, Verbs: []string{"delete", "deletecollection"}},
+			},
+		},
+		&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "collection-deleter", Namespace: "t-acme"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "collection-deleter"},
+			Subjects:   []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "bedrock:alice"}},
+		},
+	)
+	applyFile(t, admin, manifestPath("86-tenancy", "90-database-adopt-policy.yaml"))
+	alice := actingAs(t, cfg, "bedrock:alice")
+	spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "test:1"}}}
+	objects := func(name string, labels map[string]string) []client.Object {
+		meta := func() metav1.ObjectMeta {
+			return metav1.ObjectMeta{Name: name, Namespace: "t-acme", Labels: labels}
+		}
+		selector := &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}}
+		template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: selector.MatchLabels}, Spec: spec}
+		return []client.Object{
+			&corev1.Pod{ObjectMeta: meta(), Spec: spec},
+			&corev1.ConfigMap{ObjectMeta: meta()},
+			&corev1.Secret{ObjectMeta: meta()},
+			&appsv1.Deployment{ObjectMeta: meta(), Spec: appsv1.DeploymentSpec{Selector: selector, Template: template}},
+			&appsv1.ReplicaSet{ObjectMeta: meta(), Spec: appsv1.ReplicaSetSpec{Selector: selector, Template: template}},
+		}
+	}
+	collection := func(obj client.Object, set string) error {
+		return alice.DeleteAllOf(ctx, obj, client.InNamespace("t-acme"), client.MatchingLabels{"set": set})
+	}
+	probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-db-proxy-probe", Namespace: "t-acme"}}
+	mustCreate(t, admin, probe)
+	if err := eventuallyForbidden(t, func() error { return alice.Delete(ctx, probe, client.DryRunAll) }); !apierrors.IsForbidden(err) {
+		t.Fatalf("the proxy policy never denied: %v", err)
+	}
+	protected := map[string][]client.Object{
+		"by-name":  objects("bedrock-db-proxy-own", map[string]string{"set": "by-name"}),
+		"by-label": objects("labelled", map[string]string{"set": "by-label", label: "orders"}),
+	}
+	for set, group := range protected {
+		for _, obj := range group {
+			mustCreate(t, admin, obj)
+			if err := alice.Delete(ctx, obj, client.DryRunAll); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), message) {
+				t.Errorf("%s %T: single delete: %v", set, obj, err)
+			}
+			if err := collection(obj, set); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), message) {
+				t.Errorf("%s %T: collection delete: %v", set, obj, err)
+			}
+			if err := admin.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				t.Errorf("%s %T is gone: %v", set, obj, err)
+			}
+		}
+	}
+	for _, obj := range objects("customer", map[string]string{"set": "customer"}) {
+		mustCreate(t, admin, obj)
+		if err := collection(obj, "customer"); err != nil {
+			t.Errorf("%T: collection delete of an ordinary object: %v", obj, err)
+		}
+	}
+}

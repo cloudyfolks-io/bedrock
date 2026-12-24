@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ FABRIC_REF = (
 )
 BUNDLE_PINS = ("k0s_version", "k0s_airgap_digest", "fabric_verifier_digest")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+THREAD_EXIT_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -76,9 +78,19 @@ def _interruption(signum):
     return InterruptedError(f"smoke inputs interrupted by {signal.Signals(signum).name}")
 
 
+def _only_one_task():
+    # A joined thread stays listed until the kernel has ended it.
+    deadline = time.monotonic() + THREAD_EXIT_SECONDS
+    while len(os.listdir("/proc/self/task")) != 1:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.001)
+    return True
+
+
 def require_single_threaded_launcher():
     if (threading.current_thread() is not threading.main_thread() or threading.active_count() != 1
-            or (sys.platform == "linux" and len(os.listdir("/proc/self/task")) != 1)):
+            or (sys.platform == "linux" and not _only_one_task())):
         raise ValueError("smoke inputs require a single-threaded main launcher")
 
 

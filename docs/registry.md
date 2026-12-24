@@ -10,7 +10,7 @@ The registry is CNCF Distribution 3.1.5.
 The image blobs are in one bucket of the Bedrock object store.
 Bedrock issues the tokens that the registry accepts. No anonymous request passes.
 
-The addon serves the kinds `Registry` and `RegistryCredential`.
+The addon serves the kinds `Registry`, `RegistryCredential` and `RegistryMirror`.
 
 The addon runs in the namespace `bedrock-registry`.
 A project member cannot read this namespace.
@@ -19,7 +19,7 @@ A project member cannot read this namespace.
 |---|---|
 | `registry` | The hosted registry. It holds the images of projects and the seeded images. Images go only when someone deletes them, or by the [retention rules](#retention-rules) of a Registry. |
 | `registry-gate` | The gate. It checks a login and signs a token for the repositories that the login may use. Every write to the hosted registry passes it. |
-| `registry-cache` | The pull-through cache of one upstream registry. Only with the Setting `registry.cache-upstream`. |
+| `mirror-<name>` | The pull-through cache of one upstream registry, one for each [RegistryMirror](#registry-mirrors). |
 
 ## Who runs what
 
@@ -33,7 +33,7 @@ Turning the addon off deletes them. The bucket, the keys and the namespace stay.
 A stopped operator leaves the registry running.
 
 The routes of `registry.host` send `GET` and `HEAD` on `/v2/` to the hosted registry, so a pull does not pass the gate.
-Every other request goes to the gate: `/token` and each write.
+Every other request goes to the gate: `/token`, each write and each pull through a [mirror](#registry-mirrors).
 
 The gate forwards a write that carries a valid token, and the registry then checks what the token grants.
 It forwards a write without a token too, and the registry answers with its challenge.
@@ -50,9 +50,9 @@ It refuses:
 A manifest push waits while the [retention rules](#retention-rules) of its Registry remove images. After a minute it gets `429` and the code `TOOMANYREQUESTS`.
 
 The NetworkPolicy admits only the gate, Traefik and the hosts to port 5000 of the hosted registry, so no pod writes around the gate.
-It does not guard the cache, which takes no write.
+A mirror has its own NetworkPolicy: only the gate reaches it.
 
-After a write that stored or deleted something, the gate notes the time for the Registry in the ConfigMap `registry-state`. The operator then reads that Registry again. The gate writes no object of a project.
+After a write that stored or deleted something, the gate notes the time for the Registry in the ConfigMap `registry-state`. The operator then reads that Registry again. It also sends the [webhook](#webhooks) of the Registry. The only object that the gate writes in a project is the Event of a webhook call that failed.
 
 The gate has no time limit for an upload. It ends a running upload when the Registry of its path is deleted, within seconds. When a gate Pod stops, an upload that runs has ten minutes to end.
 While no gate Pod runs, nobody can log in, push or start a new pull.
@@ -75,13 +75,13 @@ The preflight of the addon waits for these:
 |---|---|---|
 | `registry.enabled` | `false` | First state of the addon. Change the Addon object after install. |
 | `registry.host` | empty | DNS name of the registry. |
-| `registry.replicas` | `2` | Replicas of the registry, the gate and the cache. From 1 to 5. |
+| `registry.replicas` | `2` | Replicas of the registry and the gate. From 1 to 5. |
 | `registry.bucket` | `bedrock-registry` | Bucket of the image blobs. |
 | `registry.max-size` | empty | [Cap of the bucket](#cap-of-the-bucket), a quantity such as `500Gi`. Empty means no cap. |
-| `registry.cache-upstream` | empty | `https` URL of the one upstream registry of the cache. Empty means no cache. |
-| `registry.cache-host` | empty | DNS name of the cache. Empty keeps the cache inside the cluster. |
-| `registry.cache-ttl` | `168h` | Time after which the cache drops a cached image. At least `1h`. |
+| `registry.mirror-bucket` | `bedrock-registry-mirrors` | Bucket of the images that the [mirrors](#registry-mirrors) cache. Not the bucket of `registry.bucket`. |
+| `registry.mirror-max-size` | `100Gi` | Most that the bucket of the mirrors may hold. Empty means no cap. |
 | `registry.gc-schedule` | `0 3 * * *` | Cron schedule, five fields, UTC, of the [garbage collection](#garbage-collection). `never` turns the schedule off. An empty value means the default. |
+| `registry.webhook-blocked-cidrs` | empty | Comma list of IPv4 networks that a [webhook](#webhooks) does not reach, besides the ones that it never reaches. |
 
 Bedrock makes the namespace, the object store user `bedrock-registry`, the bucket, the token keys and the HTTP secret of the registry.
 The addon is `Ready` only when the Deployments of the registry are.
@@ -114,13 +114,12 @@ With `bedrock-ca`, Bedrock hands its CA to everything in the cluster that reache
 | [Builds](builds.md) | The CA is in the ConfigMap of the Build. BuildKit and the buildpacks phases read it. |
 | [Images](images.md) with a registry source on `registry.host` | The ConfigMap `bedrock-registry-ca` in the namespace of the Image, for the import pods of CDI. |
 
-The operator writes the list to the Secret `bedrock-host-registries` in `bedrock-system`. A node can read this one Secret.
-With Let's Encrypt the list is empty: the certificate is public.
+The operator writes the list, with the [mirrors of the Hosts](#hosts-pull-through-the-mirrors), to the Secret `bedrock-host-registries` in `bedrock-system`. A node can read this one Secret.
+With Let's Encrypt the list holds no CA: the certificate is public.
 The operator reads the certificate again every few minutes, so a new or renewed CA arrives with that delay.
 A directory `certs.d/<registry.host>` that you wrote yourself stays. The Host reports it in the message of the step `containerdMirrors`, or of the condition `ManagementApplied` when management is off. See [registry configuration on the hosts](install-datacenter.md#registry-configuration-on-the-hosts).
 
 Every host and every build must resolve `registry.host` and reach it. Bedrock does not add a DNS record.
-The pull-through cache has its own host name. Bedrock does not hand its CA to anyone.
 
 ## Create a registry and a login
 
@@ -170,9 +169,6 @@ Until then `status.path` is empty, and no login can pull from the path or push t
 | `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
 | `PathTooLong` | The namespace and the name together hold more than 199 characters. Make a Registry with a shorter name. |
 
-The registry does not enforce `webhook`.
-A Registry that sets it gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
-
 ## What a Registry holds
 
 The status shows what the bucket holds under the path of the Registry.
@@ -212,7 +208,7 @@ It limits the sum of the project limits, like the [other ceilings](tenancy.md#qu
 A project that the ceiling does not allow takes no push at all.
 With no limit, a project can fill the bucket.
 The limit `0` refuses every push.
-The path `seed` and the pull-through cache have no such limit.
+The path `seed` and the mirrors have no such limit.
 
 ```sh
 kubectl patch project web --type merge -p '{"spec":{"quota":{"registryStorage":"50Gi"}}}'
@@ -295,10 +291,10 @@ A project that its tenant does not allow to push gets `the project takes no push
 ### Cap of the bucket
 
 The Setting `registry.max-size` holds the whole bucket to a size, with a quota of the object store.
-It counts everything in the bucket: hosted, seeded and cached images, blobs that wait for garbage collection and unfinished uploads.
+It counts everything in the bucket: hosted and seeded images, blobs that wait for garbage collection and unfinished uploads.
 The registry removes an unfinished upload after 24 hours, and the operator removes its data.
 
-A full bucket takes no push, no seed and no new cached image. Pulls of stored images and deletes go on, so seeded images stay usable.
+A full bucket takes no push and no seed. Pulls of stored images and deletes go on, so seeded images stay usable.
 The gate does not know the cap. A push over it fails with an error of the registry: the clients retry, and then show `500 Internal Server Error` or `unknown error`.
 For a Registry with a limit, the gate cannot write its record then, and answers `503` with `the registry cannot check the storage limit now`.
 Free space by deleting images and running the garbage collection, or raise the cap. Seed the platform images before you set a small cap.
@@ -335,11 +331,28 @@ A cleanup first removes tags. Then, unless `retainUntagged` is `true`, it remove
 - it was pushed less than 24 hours ago,
 - an image index that stays names it,
 - it refers to a manifest that stays (`subject`, for example a signature or a list of parts),
-- a tag such as `sha256-<digest>.sig` names its digest. The rules never remove a tag of this form.
+- a tag such as `sha256-<digest>.sig` attaches it to a manifest that stays, or to one that the repository does not hold,
+- a tag such as `sha256-<digest>.sig` attaches a manifest to it that was pushed less than 24 hours ago,
+- a workload of the project [names it by digest](#images-in-use).
 
-So a signed image stays, also without its own tags. In a repository with a manifest that cannot be read, only tags are removed.
+A tag of the form `sha256-<digest>`, with or without a suffix, attaches its manifest to the manifest of that digest. Signatures and attestations use it. The rules for tags never match it, and it does not keep the manifest of that digest. So a signed image goes like any other image, and its signature goes with it: a cleanup removes the image, then the `sha256-*` tags of it and their manifests. A cleanup that stops in between leaves at most a signature without its image, never an image without its signature. Such a signature stays. With `retainUntagged: true` all of them stay. A signature that is kept in another repository than its image stays.
 
-A Container or a build result that names a removed image by digest cannot pull it again.
+In a repository with a manifest that cannot be read, only the rules for tags apply.
+
+### Images in use
+
+A cleanup removes no manifest whose digest a workload of the namespace of the Registry names as `@sha256:`. These are the workloads:
+
+- a Pod,
+- a Deployment,
+- a [Container](containers.md),
+- a KubeVirt `VirtualMachine` with a `containerDisk`,
+- an [Image](images.md) with a registry source.
+
+While the operator cannot list them, the cleanup removes nothing, neither tags nor manifests. The condition has the reason `Failed`. With `retainUntagged: true` the operator does not list them.
+
+A build result, a workload of another namespace and a workload of a [Kubernetes cluster](clusters.md) keep nothing. A removed image that they name by digest cannot be pulled again.
+
 The blobs stay in the bucket until [garbage collection](#garbage-collection).
 
 ### See what goes first
@@ -386,6 +399,95 @@ The registry removes every tag of a manifest that is deleted by digest. So the g
 A push that does not pass the gate is not held: a host can reach the port of the registry. A tag that such a push writes between the last reading and the deletion is removed with its manifest.
 
 A bucket that is over its [cap](#cap-of-the-bucket) takes no note, so no cleanup runs there.
+
+## Webhooks
+
+A Registry calls a URL when an image is pushed to it or deleted from it.
+
+```yaml
+spec:
+  webhook:
+    url: https://hooks.example.com/registry
+    authHeaderSecretRef:
+      name: hook
+      key: authorization
+```
+
+`authHeaderSecretRef` is optional. It names a key of a Secret in the same namespace. Its value goes into the `Authorization` header of each call, for example `Bearer 0123456789`.
+The Secret must have the type `registry.cloudyfolks.io/webhook`:
+
+```sh
+kubectl -n acme-prod create secret generic hook --type=registry.cloudyfolks.io/webhook --from-file=authorization=header.txt
+```
+
+Bedrock copies the value into the namespace `bedrock-registry`. A changed Secret takes effect within five minutes.
+The copy is removed while the Registry is not ready.
+Who may update the Registry can send every Secret of this type in the namespace to a URL. No other Secret is sent.
+
+### The call
+
+Each event is one `POST` with a JSON body:
+
+```json
+{
+  "id": "0f6f0c2e-6c0a-4f0e-9a53-1f0f5b7a2a11",
+  "time": "2026-10-01T09:00:00Z",
+  "action": "push",
+  "host": "registry.example.com",
+  "repository": "acme-prod/images/app",
+  "tag": "v2",
+  "digest": "sha256:9b2c5f0e2a6d4c1f8e7a3b5d9c0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `action` | `push`: a manifest was stored. `delete`: a tag or a manifest was deleted. |
+| `tag` | The tag of the push or of the deletion. Not there when the request named a digest. |
+| `digest` | The manifest. Not there for the deletion of a tag. |
+
+A push of a multi-platform image gives one event for each platform and one for the index.
+A deletion by digest removes every tag of the manifest and gives one event.
+
+Deletions by a user and by the [retention rules](#retention-rules) send `delete`.
+The deletion of a whole Registry and the [garbage collection](#garbage-collection) send nothing.
+A write to the path `seed` sends nothing.
+
+### Delivery
+
+A push and a deletion never wait for a call. Delivery is best effort:
+
+- The receiver answers with a `2xx` status within 10 seconds. Redirects are not followed.
+- A call that fails is tried three more times, after 1, 5 and 25 seconds. Then the Registry gets a `Warning` Event with the reason `WebhookFailed`.
+- The calls of one Registry go out one after the other from each gate replica. Two replicas send independently, so sort by `time`, not by arrival.
+- One replica holds at most 100 events of a project. When it holds 1000 in all, it takes an event only from a project with fewer than 5 waiting. It drops what does not fit and writes that to its log only.
+- Events that wait are lost when a gate Pod stops.
+
+### Where a call can go
+
+The URL is `https`, without a user or a password, and the certificate is one of a public certificate authority.
+The gate checks the address of each connection, after it resolves the name. It uses IPv4 only and no proxy.
+It connects to:
+
+- a public address,
+- an address of a [provider network](network.md#provider-network-roles) with the role `tenant`, also a private one. Not its gateway and not its `excludeIPs`.
+
+It never connects to the pod, service, join and management networks, the API address (which also serves the platform), the addresses of the Hosts, a provider network with another role, `network.reserved-cidrs` or `registry.webhook-blocked-cidrs`.
+Bedrock knows the addresses of a Host that its Node object holds. Add other public addresses of the platform to `registry.webhook-blocked-cidrs`.
+
+The condition `WebhookReady` of a Registry with a webhook shows the state. It does not say whether the receiver answers.
+
+| Reason | Meaning |
+|---|---|
+| `Ready` | Events are sent. |
+| `URLInvalid` | The URL has no host, or holds a user or a password. |
+| `SecretMissing` | The Secret or its key does not exist, the Secret has another type, or the key holds no header value of one line. No event is sent. |
+
+Another reason is the one of `Ready`: the Registry is not ready.
+
+```sh
+kubectl -n acme-prod get events --field-selector reason=WebhookFailed
+```
 
 ## Delete a Registry
 
@@ -543,7 +645,7 @@ Distribution removes blobs safely only while it takes no write. So a collection 
 3. A Job `registry-gc` runs `registry garbage-collect`.
 4. When no Pod of the Job is left, the hosted registry rolls back, and the gate takes writes again.
 
-Pulls go on the whole time. The cache is not part of it.
+Pulls go on the whole time. The mirrors are not part of it.
 A push that runs when a collection starts fails. Push again after it.
 
 The condition `GarbageCollection` of the Addon shows where it is:
@@ -571,58 +673,153 @@ The alert [BedrockRegistryGarbageCollectionStuck](alerts.md#bedrockregistrygarba
 While a collection runs, these wait for its end: the removal of the images of a deleted Registry, a cleanup by [retention rules](#retention-rules), a [rotation of the token key](#rotate-the-token-key) and turning the addon off.
 A restart of the operator loses nothing. It goes on with the step that the ConfigMap `registry-state` names. While no operator runs, a collection does not move on, and writes stay refused.
 
-## Pull-through cache
+## Registry mirrors
 
-Set the upstream to turn the cache on:
+A `RegistryMirror` is a pull-through cache of one upstream registry.
+It is cluster-scoped, so it is an object of the administrator.
 
-```sh
-kubectl patch setting registry.cache-upstream --type merge -p '{"spec":{"value":"https://registry-1.docker.io"}}'
-kubectl patch setting registry.cache-host --type merge -p '{"spec":{"value":"mirror.example.com"}}'
+```yaml
+apiVersion: registry.cloudyfolks.io/v1alpha1
+kind: RegistryMirror
+metadata:
+  name: dockerhub
+spec:
+  upstream: docker.io
 ```
 
-The cache serves `mirror.example.com/<upstream repository>`.
-It fetches an image from the upstream on the first pull and drops it after `registry.cache-ttl`.
-Every login can pull from the cache. Nobody can push to it.
-The `<name>-docker` Secret also holds the login for the cache host.
+The mirror serves `registry.example.com/mirrors/dockerhub/<upstream repository>`, for example `registry.example.com/mirrors/dockerhub/library/alpine:3.22`.
+`status.endpoint` holds this path.
+It fetches an image from the upstream on the first pull and drops it after `spec.ttl`.
 
-The cache checks the digest of a whole blob before it sends the first byte of it.
-So the first pull of a large layer starts late.
-The cache has one hour to fetch and store a blob (`cachewritetimeout: 1h`). It goes on when the client gives up, so a later pull finds a slow blob.
+| Field | Meaning |
+|---|---|
+| `spec.upstream` | The registry as image references name it, such as `docker.io` or `ghcr.io`. A new upstream is a new mirror. |
+| `spec.url` | `https` URL of the upstream. Default: `https://` and `spec.upstream`. For `docker.io` it is `https://registry-1.docker.io`. |
+| `spec.trustedRealms` | `https` origins of the token service of the upstream, when it is not at the origin of `spec.url`. |
+| `spec.caBundle` | PEM certificates of the CA of the upstream, when a public CA did not sign its certificate. |
+| `spec.credentialsSecretRef` | The login of the upstream, see below. It cannot be added or removed later. |
+| `spec.shared` | Opens a mirror with a login to every user and every host. |
+| `spec.ttl` | Time after which the mirror drops a cached image. Default `168h`, at least `1h`. |
 
-An upstream download that stalls and keeps its connection open holds every later pull of that blob on the same cache replica.
-The hold stays when the upstream works again. It can last the whole hour. Then the held pulls fail, and the next pull fetches the blob again.
-To end the hold at once, restart the cache:
+The condition `Ready` of a mirror shows its state.
+
+| Reason | Meaning |
+|---|---|
+| `Ready` | The mirror runs. |
+| `RolloutPending` | The mirror is not running yet. |
+| `RegistryNotAvailable` | The addon is off, or `registry.host` is empty. |
+| `UpstreamNotAllowed` | The upstream is this registry. |
+| `UpstreamTaken` | An older mirror has this upstream. |
+| `SecretMissing` | The Secret of the login is missing or wrong. The message says why. |
+| `InvalidSettings` | A Setting of the mirrors has a wrong value. |
+| `StorePending` | The object store user or the bucket is not ready yet. |
+| `BucketNotOwned` | The bucket exists and another identity owns it. |
+| `CapFailed` | The object store refused the cap of the bucket. |
+| `MissingCRD` | Rook is not installed. |
+| `ApplyFailed` | The API server refused an object of the mirror. |
+
+### Hosts pull through the mirrors
+
+containerd on every Host pulls an image of `spec.upstream` through the mirror. No image reference changes.
+This holds for a mirror that is `Ready` and open to all, see [who may pull](#who-may-pull).
+
+The agent writes `/etc/k0s/containerd.d/certs.d/<upstream>/hosts.toml`. containerd asks, in this order:
+
+1. the mirror,
+2. `spec.registry.mirror` of the `Cluster`, when it is set,
+3. the upstream itself.
+
+It goes on to the next one when a request fails, so a pull does not depend on the mirror.
+A mirror that does not take a connection is left after 3 seconds.
+A mirror that holds a request, for example while it fetches a large layer, is left after 30 seconds. The mirror goes on with the download.
+The pull secret of a Pod does not reach the mirror, only the registry that asks for it.
+
+The file holds the password with which the Hosts pull, and only root reads it.
+containerd reads it at the next pull. Nothing restarts.
+A mirror that is deleted or not `Ready` leaves the Hosts.
+
+A Host with a hand-written `certs.d/_default` gets no mirror, because a directory of one registry goes before `_default`.
+A hand-written `certs.d/<upstream>` stays. The Host reports both, see [registry configuration on the hosts](install-datacenter.md#registry-configuration-on-the-hosts).
+
+Builds and image imports do not use the mirrors.
+
+### Who may pull
+
+| Mirror | Who may pull |
+|---|---|
+| Without a login, or with `spec.shared: true` | Every login of the registry, and every Host. So every Container can run its images, without a pull secret. |
+| With a login and without `spec.shared` | A user who may update the RegistryMirror. No robot and no Host. |
+
+Nobody can push to a mirror. A pull passes the gate, which checks the login.
+
+### The login of an upstream
+
+Create the Secret in `bedrock-registry`, and name it in `spec.credentialsSecretRef`.
 
 ```sh
-kubectl -n bedrock-registry rollout restart deployment registry-cache
+kubectl -n bedrock-registry create secret generic ghcr-login --type=registry.cloudyfolks.io/upstream \
+  --from-literal=url=https://ghcr.io --from-literal=username=<user> --from-literal=password=<token>
 ```
+
+The Secret must have the type `registry.cloudyfolks.io/upstream`, and its key `url` must be the URL of the mirror.
+So a mirror cannot send another Secret of the namespace to an address.
+
+What the login can read at the upstream, everyone who may pull through the mirror can read.
+Use a login that reads only what you want to share, and set `spec.shared` only then.
+
+### Upstreams
 
 The upstream must meet these rules of Distribution:
 
-- Its token service has the same host and port as the upstream. Docker Hub is the one exception, as `https://registry-1.docker.io`. An upstream with its token service on another host does not work, for example `registry.gitlab.com`.
-- When it redirects a download to another host, port or scheme, the DNS of the cluster gives the target host a public address. A DNS service that answers with a private or `100.64.0.0/10` address makes the pull fail. The log of the cache then says `refusing non-public upstream redirect destination`.
+- It answers when the mirror starts. A mirror that restarts during an outage of its upstream does not start, and serves nothing, also not what it cached.
+- Its token service has the origin of `spec.url`, or is in `spec.trustedRealms`. Docker Hub needs neither.
+- When it redirects a download to another host, port or scheme, the DNS of the cluster gives the target host a public address. A DNS service that answers with a private or `100.64.0.0/10` address makes the pull fail. The log of the mirror then says `refusing non-public upstream redirect destination`.
 
-One cache has one upstream. This is a limit of Distribution.
-For an upstream that needs a login, create the Secret `registry-cache-upstream` in `bedrock-registry` with the keys `username` and `password`.
+A tag is read from the upstream first.
+On any error of the upstream, a running mirror answers with the digest that it last saw for the tag.
+This includes a rate limit, a refused login and a tag that is deleted upstream. containerd then does not ask the upstream itself.
+`spec.ttl` does not limit this. It drops cached images, not what the mirror knows about tags.
+To drop it, delete the mirror.
 
-Leave `registry.cache-upstream` empty in a cluster without upstream access. Bedrock then makes no cache at all.
+With the Setting `egress.http-proxy`, a mirror reaches its upstream through the proxy. `egress.no-proxy` names the hosts that it reaches directly.
+
+In a cluster without upstream access, create no RegistryMirror.
+
+### Downloads
+
+The mirror checks the digest of a whole blob before it sends the first byte of it.
+So the first pull of a large layer starts late.
+The mirror has one hour to fetch and store a blob (`cachewritetimeout: 1h`). It goes on when the client gives up, so a later pull finds a slow blob.
+
+An upstream download that stalls and keeps its connection open holds every later pull of that blob.
+The hold stays when the upstream works again. It can last the whole hour. Then the held pulls fail, and the next pull fetches the blob again.
+To end the hold at once, restart the mirror:
+
+```sh
+kubectl -n bedrock-registry rollout restart deployment mirror-dockerhub
+```
+
+### Storage
+
+All mirrors share the bucket of `registry.mirror-bucket`, and each mirror has its own root in it.
+The bucket belongs to the object store user `bedrock-registry-mirrors`.
+`registry.mirror-max-size` holds the bucket to a size. A full bucket caches nothing new.
+A download that stopped can leave parts in the bucket. The operator removes them after a day.
+Deleting a mirror stops it and removes what it cached.
 
 ## Why seeded images are never evicted
 
-The hosted registry and the cache are two Distribution processes.
-They share the bucket and use different roots: `hosted/` and `cache/`.
+The hosted registry and the mirrors are separate Distribution processes.
+They use separate buckets, and separate object store users.
 
-Distribution evicts only in proxy mode, and only what its own scheduler recorded under its own root.
+Distribution evicts only in proxy mode, and only what its own scheduler recorded.
 The hosted registry does not run in proxy mode. It has no scheduler and no TTL.
-So nothing in the cache or in a TTL evicts a hosted image, and no cache Setting can change this.
+So nothing in a mirror or in a TTL evicts a hosted image.
 A hosted image goes when someone with the `manage` permission deletes it, or by the [retention rules](#retention-rules) of its `Registry`.
 
 Bedrock does not use one registry with a list of pinned images.
 Distribution has no such list. An eviction that depends on a list fails open when the list is wrong.
-Two roots fail closed: the cache has no path to hosted data.
-
-The two registries also have different token services, `bedrock-registry` and `bedrock-registry-cache`.
-A token for one is not valid for the other.
+Two buckets fail closed: the key of a mirror cannot write a hosted image.
 
 ## Rotate the token key
 
@@ -639,21 +836,20 @@ The gate reads the new key without a restart.
 
 ## Limits
 
-- No webhook. See `SpecSupported`.
+- A [webhook](#webhooks) call can be lost, and a receiver with a certificate of a private authority is not called.
 - Pushes to two Registries of one project that run at the same time can pass the [limit of the project](#storage-limits).
 - Unfinished uploads count against no storage limit.
 - A project with very many tags or blobs makes each read of its Registry slow: the operator lists the whole path each time.
 - A garbage collection refuses every push while it runs. Choose a quiet time for `registry.gc-schedule`.
 - A manifest without a tag stays, with its layers. Delete it to free them.
 - No limit on failed logins in the gate. Limit them at the edge.
-- The NetworkPolicy guards only the hosted registry. The cache and the gate accept connections from every pod.
-- One upstream per cache.
-- Hosts, builds and images trust only `registry.host`, not `registry.cache-host`. With the `bedrock-ca` issuer, give a client of the cache the CA of the platform.
+- The NetworkPolicies guard the hosted registry and the mirrors. The gate accepts connections from every pod.
+- A mirror runs one Pod. While it moves to another host, pulls through it fail.
 - A client outside the cluster needs the CA of the platform with the `bedrock-ca` issuer.
 
 ## Test against a real registry
 
-The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It runs a garbage collection as the addon does, pushes with `docker` while writes are refused, and pushes over a storage limit. It needs Docker.
+The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It runs a garbage collection as the addon does, pushes with `docker` while writes are refused, pushes over a storage limit, and receives the webhook calls of the gate. It needs Docker.
 CI runs it on every change to the code.
 
 ```sh

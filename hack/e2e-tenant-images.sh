@@ -5,6 +5,12 @@ arch=${ARCH:-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}
 crane=${CRANE:-crane}
 out=dist/cache/e2e-tenant
 images=(docker.io/chrislusf/seaweedfs:4.48 docker.io/amazon/aws-cli:2.37.10 docker.io/library/busybox:1.37.0 docker.io/library/registry:3)
+source "$(dirname "${BASH_SOURCE[0]}")/e2e/fixtures.sh"
+for shard in "${e2e_shards[@]}"; do
+  load_shard "$shard"
+  images+=("${shard_images[@]}")
+done
+mapfile -t images < <(printf '%s\n' "${images[@]}" | awk '!seen[$0]++')
 
 mkdir -p "$out"
 
@@ -21,8 +27,7 @@ retry() {
 
 pinned=""
 for image in "${images[@]}"; do
-  name=$(basename "${image%%:*}")
-  file="$out/$name.tar"
+  file="$out/$(image_file "$image")"
   digest=$(retry 3 "$crane" digest --platform "linux/$arch" "$image")
   pin="$image@$digest"
   if [ -f "$file" ] && grep -qxF "$pin" "$out/images.txt" 2>/dev/null; then

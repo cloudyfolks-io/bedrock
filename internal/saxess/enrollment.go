@@ -207,8 +207,9 @@ func (b *Backend) ApproveDevice(ctx context.Context, operatorID, deviceID, publi
 }
 
 // RevokeDevice permanently invalidates the device credential and any unused
-// browser approvals made with it. The built-in retains ownership to prevent
-// reassignment; the add-on deletes the device, whose id it chose at random.
+// browser approvals made with it. A subject with a user name is one of the
+// add-on, which deletes the device, whose id it chose at random. Other subjects
+// retain ownership to prevent reassignment.
 func (b *Backend) RevokeDevice(ctx context.Context, operatorID, deviceID string) error {
 	return b.update(ctx, func(s *State, now time.Time) error {
 		d, ok := s.Devices[deviceID]

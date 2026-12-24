@@ -196,6 +196,7 @@ func fixedRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{registryv1.GroupVersion.Group}, Resources: []string{
 			"registries", "registries/status",
 			"registrycredentials", "registrycredentials/status",
+			"registrymirrors", "registrymirrors/status",
 		}, Verbs: standardVerbs()},
 		{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "patch", "update", "watch"}},
 		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"delete", "get", "list", "watch"}},

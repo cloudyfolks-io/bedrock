@@ -34,6 +34,17 @@ spec:
             summary: 'A Bedrock controller fails to reconcile.'
             description: 'The controller {{ $labels.controller }} returned reconcile errors for 30 minutes.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockreconcileerrors
+    - name: bedrock.vms
+      rules:
+        - alert: BedrockVMOnOldLauncher
+          expr: 'max by (namespace, name) (kubevirt_vmi_info{outdated="true"}) == 1'
+          for: 24h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A VM runs on a launcher of an older KubeVirt version.'
+            description: 'The VM {{ $labels.namespace }}/{{ $labels.name }} has run on an old launcher for 24 hours, so it misses the fixes of the KubeVirt update. Migrate it with the migrate action. When it cannot migrate, restart it with the restart action at a time that its owner agrees to.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockvmonoldlauncher
     - name: bedrock.conditions
       rules:
         - alert: BedrockClusterConditionFalse

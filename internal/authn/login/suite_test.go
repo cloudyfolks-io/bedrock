@@ -171,11 +171,6 @@ func newHarness(t *testing.T, limiter *methods.RateLimiter) harness {
 
 func newHarnessWithLookups(t *testing.T, limiter, lookups *methods.RateLimiter) harness {
 	t.Helper()
-	return newHarnessWithSAxess(t, limiter, lookups, nil)
-}
-
-func newHarnessWithSAxess(t *testing.T, limiter, lookups *methods.RateLimiter, saxess *SAxessConfig) harness {
-	t.Helper()
 	c := startTestEnv(t)
 	dials := &atomic.Int64{}
 	settings := func(context.Context) (policy.Settings, error) { return testSettings(), nil }
@@ -207,7 +202,6 @@ func newHarnessWithSAxess(t *testing.T, limiter, lookups *methods.RateLimiter, s
 		Clock:    func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
 		Limiter:  limiter,
 		Lookups:  lookups,
-		SAxess:   saxess,
 
 		FactorStarts:  methods.NewRateLimiter(10, 10*time.Minute),
 		FactorCertDir: addon.CertDir,

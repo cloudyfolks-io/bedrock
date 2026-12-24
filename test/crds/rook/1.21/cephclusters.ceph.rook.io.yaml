@@ -969,6 +969,56 @@ spec:
                     type: integer
                   interval:
                     type: string
+                  metricRelabelings:
+                    items:
+                      properties:
+                        action:
+                          default: replace
+                          enum:
+                          - replace
+                          - Replace
+                          - keep
+                          - Keep
+                          - drop
+                          - Drop
+                          - hashmod
+                          - HashMod
+                          - labelmap
+                          - LabelMap
+                          - labeldrop
+                          - LabelDrop
+                          - labelkeep
+                          - LabelKeep
+                          - lowercase
+                          - Lowercase
+                          - uppercase
+                          - Uppercase
+                          - keepequal
+                          - KeepEqual
+                          - dropequal
+                          - DropEqual
+                          type: string
+                        modulus:
+                          format: int64
+                          minimum: 0
+                          type: integer
+                        regex:
+                          type: string
+                        replacement:
+                          type: string
+                        separator:
+                          type: string
+                        sourceLabels:
+                          items:
+                            type: string
+                          type: array
+                        targetLabel:
+                          type: string
+                      type: object
+                    maxItems: 100
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
                   metricsDisabled:
                     type: boolean
                   metricsTLS:
@@ -1015,7 +1065,68 @@ spec:
                     maximum: 65535
                     minimum: 0
                     type: integer
+                  relabelings:
+                    items:
+                      properties:
+                        action:
+                          default: replace
+                          enum:
+                          - replace
+                          - Replace
+                          - keep
+                          - Keep
+                          - drop
+                          - Drop
+                          - hashmod
+                          - HashMod
+                          - labelmap
+                          - LabelMap
+                          - labeldrop
+                          - LabelDrop
+                          - labelkeep
+                          - LabelKeep
+                          - lowercase
+                          - Lowercase
+                          - uppercase
+                          - Uppercase
+                          - keepequal
+                          - KeepEqual
+                          - dropequal
+                          - DropEqual
+                          type: string
+                        modulus:
+                          format: int64
+                          minimum: 0
+                          type: integer
+                        regex:
+                          type: string
+                        replacement:
+                          type: string
+                        separator:
+                          type: string
+                        sourceLabels:
+                          items:
+                            type: string
+                          type: array
+                        targetLabel:
+                          type: string
+                      type: object
+                    maxItems: 100
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  scrapeClass:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  scrapeTimeoutSeconds:
+                    format: int64
+                    minimum: 1
+                    type: integer
                 type: object
+                x-kubernetes-validations:
+                - message: scrapeTimeoutSeconds must not be greater than interval, which defaults to 10s
+                  rule: '!has(self.scrapeTimeoutSeconds) || (has(self.interval) ? duration(self.interval).getSeconds() : 10) >= self.scrapeTimeoutSeconds'
               network:
                 nullable: true
                 properties:
@@ -2022,6 +2133,10 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  osdUpdateFailureDomain:
+                    maxLength: 63
+                    minLength: 1
+                    type: string
                   scheduleAlways:
                     type: boolean
                   storageClassDeviceSets:

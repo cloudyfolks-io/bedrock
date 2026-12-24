@@ -16,8 +16,8 @@ import (
 type KeyFile struct {
 	Path   string
 	Issuer string
-	// Names maps a service name to whether it is a pull-through cache.
-	Names map[string]bool
+	// Name is the service that the tokens are for.
+	Name string
 
 	mu       sync.Mutex
 	modified time.Time
@@ -40,15 +40,11 @@ func (k *KeyFile) Service(name string) (Service, bool, error) {
 		if len(seed) != ed25519.SeedSize {
 			return Service{}, false, fmt.Errorf("the registry token key must be a %d-byte Ed25519 seed", ed25519.SeedSize)
 		}
-		var services Static
-		for service, cache := range k.Names {
-			issuer, err := token.NewIssuer(k.Issuer, service, ed25519.NewKeyFromSeed(seed))
-			if err != nil {
-				return Service{}, false, err
-			}
-			services = append(services, Service{Issuer: issuer, Cache: cache})
+		issuer, err := token.NewIssuer(k.Issuer, k.Name, ed25519.NewKeyFromSeed(seed))
+		if err != nil {
+			return Service{}, false, err
 		}
-		k.loaded, k.modified, k.size = services, info.ModTime(), info.Size()
+		k.loaded, k.modified, k.size = Static{{Issuer: issuer}}, info.ModTime(), info.Size()
 	}
 	return k.loaded.Service(name)
 }

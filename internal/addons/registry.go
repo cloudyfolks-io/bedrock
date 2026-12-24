@@ -15,9 +15,7 @@ import (
 const (
 	RegistryNamespace = "bedrock-registry"
 
-	registryHost          = "registry.host"
-	registryCacheHost     = "registry.cache-host"
-	registryCacheUpstream = "registry.cache-upstream"
+	registryHost = "registry.host"
 	// The condition that the registry controller writes on the Addon.
 	registryRuntime = "RuntimeReady"
 )
@@ -47,20 +45,14 @@ func registryVars(_, settings map[string]string) (map[string]string, error) {
 	if host == "" {
 		return nil, fmt.Errorf("setting %s must be set", registryHost)
 	}
-	if cache := settings[registryCacheHost]; cache == host {
-		return nil, fmt.Errorf("settings %s and %s must differ", registryHost, registryCacheHost)
-	}
 	issuer := "bedrock-ca"
 	if settings["platform.tls-mode"] == "LetsEncrypt" {
 		issuer = "letsencrypt"
 	}
 	return map[string]string{
-		VarName(Registry, "host"):           host,
-		VarName(Registry, "bucket"):         settings["registry.bucket"],
-		VarName(Registry, "issuer"):         issuer,
-		VarName(Registry, "cache-host"):     settings[registryCacheHost],
-		VarName(Registry, "cache-upstream"): settings[registryCacheUpstream],
-		VarName(Registry, "cache-ttl"):      settings["registry.cache-ttl"],
+		VarName(Registry, "host"):   host,
+		VarName(Registry, "bucket"): settings["registry.bucket"],
+		VarName(Registry, "issuer"): issuer,
 	}, nil
 }
 

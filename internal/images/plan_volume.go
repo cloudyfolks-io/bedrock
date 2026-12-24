@@ -36,9 +36,17 @@ func decideVolume(s Subject, w World) Plan {
 	case spec.Source.VolumeRef != nil && w.SourceClaim == nil:
 		message := fmt.Sprintf("claim %s not found in %s", spec.Source.VolumeRef.Name, s.Namespace)
 		return pending(computev1.ImagePhasePending, ReasonVolumeNotFound, message, 30*time.Second)
+	case w.DataVolume == nil && w.SourceInUse != "":
+		return pending(computev1.ImagePhasePending, ReasonSourceInUse, w.SourceInUse, 30*time.Second)
 	case w.DataVolume == nil:
+		dv := ImportDataVolume(s, importSizeGi(spec, w.SourceClaim))
+		if w.FullCopy {
+			annotations := dv.GetAnnotations()
+			annotations[annotationUsePopulator] = "false"
+			dv.SetAnnotations(annotations)
+		}
 		return Plan{
-			Apply:   []*unstructured.Unstructured{ImportDataVolume(s, importSizeGi(spec, w.SourceClaim))},
+			Apply:   []*unstructured.Unstructured{dv},
 			Result:  Result{Phase: computev1.ImagePhasePending, Reason: ReasonImportScheduled},
 			Requeue: 5 * time.Second,
 		}

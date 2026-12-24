@@ -143,6 +143,25 @@ func TestPruneKeepsAnObjectThatMovedToAnotherVersion(t *testing.T) {
 	}
 }
 
+func TestPruneKeepsPrometheusAndAlertmanager(t *testing.T) {
+	var deleted []string
+	c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{Delete: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.DeleteOption) error {
+		deleted = append(deleted, obj.GetName())
+		return nil
+	}}).Build()
+	previous := Inventory{
+		{APIVersion: "monitoring.coreos.com/v1", Kind: "Prometheus", Namespace: "monitoring", Name: "series"}:   {},
+		{APIVersion: "monitoring.coreos.com/v1", Kind: "Alertmanager", Namespace: "monitoring", Name: "alerts"}: {},
+		{APIVersion: "monitoring.coreos.com/v1", Kind: "ServiceMonitor", Namespace: "monitoring", Name: "gone"}: {},
+	}
+	if err := (Applier{Client: c}).Prune(context.Background(), previous, Inventory{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(deleted, []string{"gone"}) {
+		t.Fatalf("deleted %v, want the ServiceMonitor only", deleted)
+	}
+}
+
 func TestInstallAppliesAllGroupsAndPrunes(t *testing.T) {
 	c, _ := startTestEnv(t)
 	ctx := context.Background()

@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -40,12 +41,15 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"golang.org/x/crypto/bcrypt"
+	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ktypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -71,10 +75,11 @@ import (
 // It starts only containers and one network named regtest-<id>-* and removes them.
 
 const (
-	integrationHost     = "registry.example.com"
-	integrationUpstream = "https://upstream.example.com"
-	integrationBucket   = "bedrock-registry"
-	integrationCacheTTL = "20s"
+	integrationHost         = "registry.example.com"
+	integrationBucket       = "bedrock-registry"
+	integrationMirrorBucket = "bedrock-registry-mirrors"
+	integrationMirrorTTL    = 20 * time.Second
+	integrationHostsSecret  = "hosts-password"
 )
 
 type docker struct {
@@ -153,7 +158,6 @@ type integration struct {
 	realm   string
 	signer  ed25519.PrivateKey
 	hosted  string
-	cache   string
 	store   func(prefix string) []string
 	purge   func(prefix string)
 	claim   func(namespace, name string) string
@@ -169,9 +173,19 @@ type integration struct {
 	collect  func() (string, error)
 	bucket   inventory.Bucket
 
+	// hook receives the webhook calls of the gate. A call of /held stays
+	// open until answer is closed.
+	hook   *hook
+	answer chan struct{}
+
 	docker            docker
 	upstream          string
 	upstreamContainer string
+	// mirrorStore lists the bucket of the mirrors, mirrors maps a name to
+	// its object.
+	mirrorStore func(prefix string) []string
+	mirrors     map[string]*registryv1.RegistryMirror
+	private     struct{ address, username, password string }
 }
 
 func (i *integration) password(namespace, credential string) string {
@@ -311,7 +325,7 @@ func newIntegration(t *testing.T) *integration {
 	access := &reviews{
 		tokens: map[string]authenticationv1.UserInfo{"token-admin": {Username: "root"}, "token-viewer": {Username: "vic"}},
 		allowed: map[string][]string{
-			"root": {"update addons /" + addons.Registry},
+			"root": {"update addons /" + addons.Registry, "update registrymirrors /private"},
 			"vic":  {"get registries acme/images"},
 		},
 	}
@@ -336,6 +350,24 @@ func newIntegration(t *testing.T) *integration {
 		namespace("hooli", "ns-h"), unclaimed("hooli", "reg-h"), credential("hooli", "owner", "manage"),
 		namespace("umbrella-web", "ns-u"), unclaimed("umbrella-web", "reg-u"), credential("umbrella-web", "owner", "manage"), project("umbrella", "web", ""), addon(true), setting(hostSetting, integrationHost),
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StateConfigMap}})
+	i.mirrors = map[string]*registryv1.RegistryMirror{}
+	for _, mirrorName := range []string{"public", "private"} {
+		mirror := &registryv1.RegistryMirror{
+			ObjectMeta: metav1.ObjectMeta{Name: mirrorName, UID: ktypes.UID("uid-" + mirrorName)},
+			Spec: registryv1.RegistryMirrorSpec{
+				Upstream: mirrorName + ".example.com", URL: "https://" + mirrorName + ".example.com",
+				TTL: &metav1.Duration{Duration: integrationMirrorTTL},
+			},
+			Status: registryv1.RegistryMirrorStatus{Endpoint: integrationHost + "/mirrors/" + mirrorName},
+		}
+		if mirrorName == "private" {
+			mirror.Spec.CredentialsSecretRef = &registryv1.RegistryMirrorSecretRef{Name: "private-login"}
+		}
+		i.mirrors[mirrorName] = mirror
+		if err := i.cluster.Create(t.Context(), mirror.DeepCopy()); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Keys as the platform reconciler makes them. The token service signs
 	// with "current"; the registries also trust "next".
@@ -368,37 +400,45 @@ func newIntegration(t *testing.T) *integration {
 	i.realm = server.URL + tokenserver.Path
 
 	// The store, with real signature checks and path-style addressing.
-	identities := fmt.Sprintf(`{"identities":[{"name":"registry","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]}]}`,
-		credentials.AccessKey, credentials.SecretKey)
+	// The mirrors have a key of their own, which opens their bucket only.
+	mirrorKeys := s3.Credentials{AccessKey: "regtestmirrors", SecretKey: "regtest-mirror-key-not-in-any-config"}
+	identities := fmt.Sprintf(`{"identities":[{"name":"registry","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]},`+
+		`{"name":"mirrors","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Read:%[5]s","Write:%[5]s","List:%[5]s","Tagging:%[5]s"]}]}`,
+		credentials.AccessKey, credentials.SecretKey, mirrorKeys.AccessKey, mirrorKeys.SecretKey, integrationMirrorBucket)
 	d.pull(storeImage)
 	storeAddress := d.start("s3", 8333, "-v", writeFileIn(t, work, "s3.json", identities)+":/etc/seaweedfs/s3.json:ro", storeImage,
 		"server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=64", "-volume.max=40")
 	store := &s3.Client{}
 	eventually(t, "create the bucket", 90*time.Second, func() error {
-		err := store.CreateBucket(context.Background(), "http://"+storeAddress, objectstorage.Region, credentials, integrationBucket)
-		if s3.IsCode(err, s3.BucketAlreadyOwnedByYou) || s3.IsCode(err, s3.BucketAlreadyExists) {
-			return nil
+		for _, bucket := range []string{integrationBucket, integrationMirrorBucket} {
+			err := store.CreateBucket(context.Background(), "http://"+storeAddress, objectstorage.Region, credentials, bucket)
+			if err != nil && !s3.IsCode(err, s3.BucketAlreadyOwnedByYou) && !s3.IsCode(err, s3.BucketAlreadyExists) {
+				return err
+			}
 		}
-		return err
+		return nil
 	})
-	i.store = func(prefix string) []string {
-		t.Helper()
-		var keys []string
-		next := ""
-		for {
-			page, err := store.ListObjectsV2(context.Background(), "http://"+storeAddress, objectstorage.Region, credentials, integrationBucket, prefix, next)
-			if err != nil {
-				t.Fatal(err)
+	listing := func(bucket string) func(string) []string {
+		return func(prefix string) []string {
+			t.Helper()
+			var keys []string
+			next := ""
+			for {
+				page, err := store.ListObjectsV2(context.Background(), "http://"+storeAddress, objectstorage.Region, credentials, bucket, prefix, next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, object := range page.Objects {
+					keys = append(keys, object.Key)
+				}
+				if !page.Truncated {
+					return keys
+				}
+				next = page.NextToken
 			}
-			for _, object := range page.Objects {
-				keys = append(keys, object.Key)
-			}
-			if !page.Truncated {
-				return keys
-			}
-			next = page.NextToken
 		}
 	}
+	i.store, i.mirrorStore = listing(integrationBucket), listing(integrationMirrorBucket)
 
 	i.purge = func(prefix string) {
 		t.Helper()
@@ -431,9 +471,7 @@ func newIntegration(t *testing.T) *integration {
 	}
 
 	// The shipped configuration, with only the addresses of this test changed.
-	objects := rendered(t, builtAddon(t), map[string]string{
-		hostSetting: integrationHost, "registry.cache-upstream": integrationUpstream, "registry.cache-ttl": "1h",
-	})
+	objects := rendered(t, builtAddon(t), map[string]string{hostSetting: integrationHost})
 	containers, _, _ := unstructured.NestedSlice(named(t, objects, "Deployment", "registry").Object, "spec", "template", "spec", "containers")
 	registryImage := containers[0].(map[string]any)["image"].(string)
 
@@ -453,14 +491,46 @@ func newIntegration(t *testing.T) *integration {
 		t.Fatalf("fill the upstream: %v", err)
 	}
 
+	// The second upstream wants a login.
+	i.private.username, i.private.password = "puller", "upstream-password"
+	hash, err := bcrypt.GenerateFromPassword([]byte(i.private.password), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	htpasswd := writeFileIn(t, work, "htpasswd", i.private.username+":"+string(hash)+"\n")
+	i.private.address = d.start("upstream-private", 5000, "-v", htpasswd+":/auth/htpasswd:ro", "-e", "REGISTRY_AUTH=htpasswd",
+		"-e", "REGISTRY_AUTH_HTPASSWD_REALM=upstream", "-e", "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd", registryImage)
+	eventually(t, "private upstream registry", 60*time.Second, func() error {
+		resp, err := http.Get("http://" + i.private.address + "/v2/")
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		return nil
+	})
+	if _, err := release.SeedVerifiedOCI(t.Context(), string(i.images), mustDigest(t, i.private.address+"/team/secret@"+i.index.String()), http.DefaultTransport,
+		release.SeedOptions{}); err == nil {
+		t.Fatal("the private upstream takes a push without a login")
+	}
+	layered, err := i.images.ImageIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	private, err := layered.ImageIndex(i.index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.WriteIndex(mustDigest(t, i.private.address+"/team/secret@"+i.index.String()), private,
+		remote.WithAuth(&authn.Basic{Username: i.private.username, Password: i.private.password}), remote.WithContext(t.Context())); err != nil {
+		t.Fatalf("fill the private upstream: %v", err)
+	}
+
 	trust := writeFileIn(t, work, JWKSFile, string(jwks))
 	configured := func(configMap string) string {
 		raw, _, _ := unstructured.NestedString(named(t, objects, "ConfigMap", configMap).Object, "data", "config.yml")
 		for from, to := range map[string]string{
 			"https://" + integrationHost + "/token": i.realm,
 			objectstorage.Endpoint:                  "http://s3:8333",
-			integrationUpstream:                     "http://upstream:5000",
-			"ttl: 1h":                               "ttl: " + integrationCacheTTL,
 		} {
 			raw = strings.ReplaceAll(raw, from, to)
 		}
@@ -492,23 +562,80 @@ func newIntegration(t *testing.T) *integration {
 		return address
 	}
 	direct := &url.URL{Scheme: "http", Host: start("registry", "registry")}
+	i.answer = make(chan struct{})
+	i.hook = newHook(t, func(_ int64, _ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/held" {
+			<-i.answer
+		}
+	})
+	// The receiver is on the loopback address, which the rule of a cluster
+	// refuses.
+	mirrors := map[string]*url.URL{}
+	webhooks := &Webhooks{Cluster: i.cluster, Events: record.NewFakeRecorder(100), Roots: i.hook.roots(), Reach: func(netip.Addr) bool { return true }}
 	gate := NewGate(CountIn(GateConfig{
 		Upstream: direct, JWKSFile: trust, Realm: i.realm,
-		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster), Blocked: WritesBlocked(i.cluster),
+		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster), Blocked: WritesBlocked(i.cluster), Notify: webhooks.Notify,
 		Tokens: &tokenserver.Handler{
 			Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
-			Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
+			Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Name: Service},
 		},
+		Mirror:        (&Directory{Reader: i.cluster}).Mirror,
+		MirrorURL:     func(name string) *url.URL { return mirrors[name] },
+		HostsPassword: func(context.Context) (string, error) { return integrationHostsSecret, nil },
 	}, i.cluster, &s3.Client{}, "http://"+storeAddress, integrationBucket))
 	reads := httputil.NewSingleHostReverseProxy(direct)
 	route = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != tokenserver.Path && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if r.URL.Path != tokenserver.Path && !strings.HasPrefix(r.URL.Path, mirrorPaths) && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			reads.ServeHTTP(w, r)
 			return
 		}
 		gate.ServeHTTP(w, r)
 	})
-	i.hosted, i.cache = listener.Addr().String(), start("registry-cache", "registry-cache")
+	i.hosted = listener.Addr().String()
+	// Each mirror runs as its Deployment does, with its own configuration.
+	login := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "private-login"}, Data: map[string][]byte{
+		"username": []byte(i.private.username), "password": []byte(i.private.password),
+	}}
+	secrets := map[string]map[string][]byte{
+		MirrorStoreIdentity: {StoreAccessKey: []byte(mirrorKeys.AccessKey), StoreSecretKey: []byte(mirrorKeys.SecretKey)},
+		login.Name:          login.Data,
+	}
+	for mirrorName, upstreamName := range map[string]string{"public": "upstream", "private": "upstream-private"} {
+		in := mirrorInput{Mirror: i.mirrors[mirrorName], Image: registryImage, Bucket: integrationMirrorBucket}
+		if mirrorName == "private" {
+			in.Login = login
+		}
+		shipped, err := mirrorObjects(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := shipped[1].(*corev1.ConfigMap).Data["config.yml"]
+		config = strings.ReplaceAll(config, objectstorage.Endpoint, "http://s3:8333")
+		config = strings.ReplaceAll(config, in.Mirror.Spec.URL, "http://"+upstreamName+":5000")
+		args := append(slices.Clone(hardened), "-v", writeFileIn(t, work, mirrorName+".yml", config)+":/etc/registry/config/config.yml:ro")
+		container := shipped[3].(*appsv1.Deployment).Spec.Template.Spec.Containers[0]
+		for _, variable := range container.Env {
+			value := variable.Value
+			if ref := variable.ValueFrom; ref != nil {
+				value = string(secrets[ref.SecretKeyRef.Name][ref.SecretKeyRef.Key])
+			}
+			args = append(args, "-e", variable.Name+"="+value)
+		}
+		args = append(args, "--entrypoint", container.Command[0], container.Image)
+		address := d.start("mirror-"+mirrorName, 5000, append(args, container.Args...)...)
+		eventually(t, "mirror "+mirrorName, 60*time.Second, func() error {
+			resp, err := http.Get("http://" + address + "/v2/")
+			if err != nil {
+				return err
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return fmt.Errorf("HTTP %d", resp.StatusCode)
+			}
+			return nil
+		})
+		mirrors[mirrorName] = &url.URL{Scheme: "http", Host: address}
+	}
 	i.bucket = inventory.Bucket{S3: store, Endpoint: "http://" + storeAddress, Region: objectstorage.Region, Name: integrationBucket, Credentials: credentials}
 	i.readOnly = func() string {
 		// The variable is the one of the patch of the Deployment.
@@ -534,7 +661,7 @@ func newIntegration(t *testing.T) *integration {
 	return i
 }
 
-func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
+func TestIntegrationDistributionWithTokensSeedsAndMirrors(t *testing.T) {
 	i := newIntegration(t)
 	acme, globex := "acme/images", "globex/images"
 	manifest := "/manifests/" + i.index.String()
@@ -647,9 +774,16 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 	})
 
 	t.Run("the registry trusts only its own service and keys", func(t *testing.T) {
-		wrongAudience, _ := i.bearer(CacheService, ciUser, ciPassword, scope(acme+"/app", "pull"))
-		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, wrongAudience, accept, nil); status != http.StatusUnauthorized {
-			t.Fatalf("a cache token on the hosted registry: HTTP %d", status)
+		other, err := token.NewIssuer(TokenIssuer, "another-service", i.signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		audience, err := other.Issue("subject", "another-service", []string{scope(acme+"/app", "pull")}, func(string) (string, error) { return token.PermissionPull, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, audience.Token, accept, nil); status != http.StatusUnauthorized {
+			t.Fatalf("a token of another service: HTTP %d", status)
 		}
 		sign := func(issuerName string, key ed25519.PrivateKey) string {
 			issuer, err := token.NewIssuer(issuerName, Service, key)
@@ -786,42 +920,85 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		}
 	})
 
-	t.Run("the cache pulls through, evicts, and leaves seeded images alone", func(t *testing.T) {
-		if status, _, _ := i.call(http.MethodGet, i.cache, "/v2/library/app"+manifest, "", accept, nil); status != http.StatusUnauthorized {
-			t.Fatalf("anonymous cache pull: HTTP %d", status)
+	hosts := map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte(MirrorHostsUser+":"+integrationHostsSecret)), "Accept": string(types.OCIImageIndex)}
+	blobKey := func(prefix string, digest v1.Hash) string {
+		return prefix + "docker/registry/v2/blobs/sha256/" + digest.Hex[:2] + "/" + digest.Hex + "/data"
+	}
+
+	t.Run("a mirror pulls through for who may read and takes no write", func(t *testing.T) {
+		public, private := "/v2/mirrors/public/library/app", "/v2/mirrors/private/team/secret"
+		if status, _, _ := i.call(http.MethodGet, i.hosted, public+manifest, "", accept, nil); status != http.StatusUnauthorized {
+			t.Fatalf("anonymous pull through a mirror: HTTP %d", status)
 		}
-		cached, status := i.bearer(CacheService, readerUser, readerPassword, scope("library/app", "pull,push"))
+		reader, status := i.bearer(Service, readerUser, readerPassword, scope("mirrors/public/library/app", "pull,push"))
 		if status != http.StatusOK {
-			t.Fatalf("cache token: HTTP %d", status)
+			t.Fatalf("token: HTTP %d", status)
 		}
-		status, _, raw := i.call(http.MethodGet, i.cache, "/v2/library/app"+manifest, cached, accept, nil)
-		if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.index {
-			t.Fatalf("pull-through manifest: HTTP %d", status)
+		for name, login := range map[string]struct {
+			bearer  string
+			headers map[string]string
+		}{"a robot": {reader, accept}, "a Host": {"", hosts}} {
+			status, _, raw := i.call(http.MethodGet, i.hosted, public+manifest, login.bearer, login.headers, nil)
+			if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.index {
+				t.Fatalf("%s pulls the manifest: HTTP %d", name, status)
+			}
+			status, _, raw = i.call(http.MethodGet, i.hosted, public+"/blobs/"+i.blob.String(), login.bearer, login.headers, nil)
+			if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.blob {
+				t.Fatalf("%s pulls the blob: HTTP %d", name, status)
+			}
 		}
-		status, _, raw = i.call(http.MethodGet, i.cache, "/v2/library/app/blobs/"+i.blob.String(), cached, nil, nil)
-		if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.blob {
-			t.Fatalf("pull-through blob: HTTP %d", status)
+		for _, method := range []string{http.MethodPost, http.MethodDelete} {
+			if status, _, _ := i.call(method, i.hosted, public+"/blobs/uploads/", "", hosts, nil); status != http.StatusMethodNotAllowed {
+				t.Fatalf("%s to a mirror: HTTP %d", method, status)
+			}
 		}
-		if status, _, _ := i.call(http.MethodPost, i.cache, "/v2/library/app/blobs/uploads/", cached, nil, nil); status < 400 {
-			t.Fatalf("a push to the cache: HTTP %d", status)
+
+		// The login of the upstream opens it for the administrator only.
+		for name, refused := range map[string]func() (int, http.Header, []byte){
+			"a Host": func() (int, http.Header, []byte) {
+				return i.call(http.MethodGet, i.hosted, private+manifest, "", hosts, nil)
+			},
+			"a robot": func() (int, http.Header, []byte) {
+				robot, _ := i.bearer(Service, ciUser, ciPassword, scope("mirrors/private/team/secret", "pull"))
+				return i.call(http.MethodGet, i.hosted, private+manifest, robot, accept, nil)
+			},
+		} {
+			if status, _, _ := refused(); status != http.StatusForbidden && status != http.StatusUnauthorized {
+				t.Fatalf("%s pulls through the mirror with a login: HTTP %d", name, status)
+			}
 		}
-		// The same digest now exists under both roots.
-		cacheKey := "cache/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/" + i.blob.Hex + "/data"
-		hostedKey := "hosted/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/" + i.blob.Hex + "/data"
+		admin, status := i.bearer(Service, "root", "token-admin", scope("mirrors/private/team/secret", "pull"))
+		if status != http.StatusOK {
+			t.Fatalf("admin token: HTTP %d", status)
+		}
+		code, _, raw := i.call(http.MethodGet, i.hosted, private+manifest, admin, accept, nil)
+		if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); code != http.StatusOK || digest != i.index {
+			t.Fatalf("pull through the mirror with a login: HTTP %d", code)
+		}
+	})
+
+	t.Run("a mirror evicts and leaves seeded images alone", func(t *testing.T) {
+		cacheKey := blobKey("public/uid-public/", i.blob)
+		hostedKey := blobKey("hosted/", i.blob)
 		eventually(t, "the cached blob in the store", 30*time.Second, func() error {
-			if keys := i.store(cacheKey); len(keys) != 1 {
+			if keys := i.mirrorStore(cacheKey); len(keys) != 1 {
 				return fmt.Errorf("keys %v", keys)
 			}
 			return nil
 		})
 		for _, key := range i.store("") {
-			if !strings.HasPrefix(key, "hosted/") && !strings.HasPrefix(key, "cache/") {
-				t.Fatalf("an object outside the two roots: %s", key)
+			if !strings.HasPrefix(key, "hosted/") {
+				t.Fatalf("an object outside the hosted root: %s", key)
 			}
 		}
-		// The cache drops its copy after the TTL. The hosted copy stays.
+		for _, key := range i.mirrorStore("") {
+			if !strings.HasPrefix(key, "public/uid-public/") && !strings.HasPrefix(key, "private/uid-private/") {
+				t.Fatalf("an object outside the roots of the mirrors: %s", key)
+			}
+		}
+		// A mirror drops its copy after the TTL. The hosted copy stays.
 		eventually(t, "eviction of the cached blob", 90*time.Second, func() error {
-			if keys := i.store(cacheKey); len(keys) != 0 {
+			if keys := i.mirrorStore(cacheKey); len(keys) != 0 {
 				return fmt.Errorf("still cached: %v", keys)
 			}
 			return nil
@@ -830,7 +1007,7 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 			t.Fatalf("the eviction removed the seeded blob: %v", keys)
 		}
 		pull, _ := i.bearer(Service, readerUser, readerPassword, scope(acme+"/app", "pull"))
-		status, _, raw = i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app/blobs/"+i.blob.String(), pull, nil, nil)
+		status, _, raw := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app/blobs/"+i.blob.String(), pull, nil, nil)
 		if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.blob {
 			t.Fatalf("the seeded blob after the eviction: HTTP %d", status)
 		}
@@ -839,7 +1016,47 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		}
 	})
 
-	t.Run("the cache serves no blob that does not match its digest", func(t *testing.T) {
+	// Base images share layers. An eviction drops the bytes for every
+	// repository, while the other one still has its own entry.
+	t.Run("a mirror fetches again a layer that the eviction of another repository took", func(t *testing.T) {
+		layer, err := random.Layer(1<<20, types.OCILayer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := layer.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/library/shared-a", "/library/shared-b"} {
+			repository, err := name.NewRepository(i.upstream+path, name.StrictValidation, name.Insecure)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := remote.WriteLayer(repository, layer, remote.WithContext(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pull := func(repository string) {
+			t.Helper()
+			status, _, raw := i.call(http.MethodGet, i.hosted, "/v2/mirrors/public/library/"+repository+"/blobs/"+digest.String(), "", hosts, nil)
+			if got, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || got != digest {
+				t.Fatalf("pull from %s: HTTP %d, %d bytes", repository, status, len(raw))
+			}
+		}
+		pull("shared-a")
+		// The entry of the second repository outlives the one of the first.
+		time.Sleep(integrationMirrorTTL / 2)
+		pull("shared-b")
+		eventually(t, "eviction of the shared blob", integrationMirrorTTL, func() error {
+			if keys := i.mirrorStore(blobKey("public/uid-public/", digest)); len(keys) != 0 {
+				return fmt.Errorf("still cached: %v", keys)
+			}
+			return nil
+		})
+		pull("shared-b")
+	})
+
+	t.Run("a mirror serves no blob that does not match its digest", func(t *testing.T) {
 		layer, err := random.Layer(1<<20, types.OCILayer)
 		if err != nil {
 			t.Fatal(err)
@@ -858,16 +1075,12 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		// Same size, other content.
 		data := "/var/lib/registry/docker/registry/v2/blobs/sha256/" + digest.Hex[:2] + "/" + digest.Hex + "/data"
 		i.docker.run("exec", i.upstreamContainer, "sh", "-c", "printf tampered | dd of="+data+" conv=notrunc")
-		cached, status := i.bearer(CacheService, readerUser, readerPassword, scope("library/tampered", "pull"))
-		if status != http.StatusOK {
-			t.Fatalf("cache token: HTTP %d", status)
-		}
-		status, _, raw := i.call(http.MethodGet, i.cache, "/v2/library/tampered/blobs/"+digest.String(), cached, nil, nil)
+		status, _, raw := i.call(http.MethodGet, i.hosted, "/v2/mirrors/public/library/tampered/blobs/"+digest.String(), "", hosts, nil)
 		if status == http.StatusOK || bytes.Contains(raw, []byte("tampered\x00")) || len(raw) > 4096 {
-			t.Fatalf("the cache served a tampered blob: HTTP %d, %d bytes", status, len(raw))
+			t.Fatalf("the mirror served a tampered blob: HTTP %d, %d bytes", status, len(raw))
 		}
-		if keys := i.store("cache/docker/registry/v2/blobs/sha256/" + digest.Hex[:2] + "/" + digest.Hex + "/"); len(keys) != 0 {
-			t.Fatalf("the cache kept a tampered blob: %v", keys)
+		if keys := i.mirrorStore(blobKey("public/uid-public/", digest)); len(keys) != 0 {
+			t.Fatalf("the mirror kept a tampered blob: %v", keys)
 		}
 	})
 
@@ -1089,6 +1302,7 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 	t.Run("a garbage collection frees only blobs that no manifest names", i.collectsGarbage)
 	t.Run("a push over the storage limit of the project is refused", i.holdsTheStorageLimit)
 	t.Run("retention removes what the rules say and nothing that is needed", i.appliesRetention)
+	t.Run("a push and a deletion reach the webhook, which holds neither up", i.sendsWebhooks)
 }
 
 // Retention runs through the gate against the real registry, on what docker
@@ -1144,6 +1358,10 @@ func (i *integration) appliesRetention(t *testing.T) {
 	signature := image()
 	signatureTag := "sha256-" + describe(signed).Digest.Hex + ".sig"
 	must(remote.Write(at(":"+signatureTag), signature, login...))
+	// The signature of an image that stays.
+	sharedSignature := image()
+	sharedSignatureTag := "sha256-" + describe(shared).Digest.Hex + ".sig"
+	must(remote.Write(at(":"+sharedSignatureTag), sharedSignature, login...))
 	// The client keeps the list of referrers in a tag, as this registry has
 	// no referrers API.
 	attached := mutate.Subject(image(), describe(listed)).(v1.Image)
@@ -1198,8 +1416,12 @@ func (i *integration) appliesRetention(t *testing.T) {
 		r.Spec.Retention = &registryv1.RegistryRetention{KeepLastN: &keep, TagPattern: "v*", Schedule: "off"}
 	})
 	planned := reconcile().NextRetention
-	gone := []string{"app:v1", "app:v2", "app:v3", "app:v4",
-		"app@" + digestOf(multi), "app@" + digestOf(children[0]), "app@" + digestOf(children[1]), "app@" + digestOf(ofIndex)}
+	listTag := "sha256-" + describe(listed).Digest.Hex
+	list, err := remote.Head(at(":"+listTag), login...)
+	must(err)
+	gone := []string{"app:v1", "app:v2", "app:v3", "app:v4", "app:" + signatureTag, "app:" + listTag,
+		"app@" + digestOf(multi), "app@" + digestOf(children[0]), "app@" + digestOf(children[1]), "app@" + digestOf(ofIndex),
+		"app@" + digestOf(signed), "app@" + digestOf(signature), "app@" + digestOf(listed), "app@" + digestOf(attached), "app@" + list.Digest.String()}
 	slices.Sort(gone)
 	sorted := func(names []string) []string {
 		names = slices.Clone(names)
@@ -1209,18 +1431,33 @@ func (i *integration) appliesRetention(t *testing.T) {
 	if planned == nil || !slices.Equal(sorted(planned.Remove), gone) {
 		t.Fatalf("plan %+v, want %q", planned, gone)
 	}
-	change(func(r *registryv1.Registry) { r.Annotations = map[string]string{AnnotationRetention: "1"} })
+	change(func(r *registryv1.Registry) {
+		r.Annotations = map[string]string{AnnotationRetention: "1"}
+		r.Spec.Webhook = &registryv1.RegistryWebhook{URL: i.hook.server.URL}
+	})
 	status := reconcile()
 	if status.LastRetention == nil || !slices.Equal(sorted(status.LastRetention.Removed), gone) || status.LastRetention.Incomplete {
 		t.Fatalf("status %+v, conditions %+v", status.LastRetention, status.Conditions)
 	}
+	// What the rules remove is a deletion like any other.
+	events, _ := arrived(t, i.hook, len(gone))
+	var told []string
+	for _, event := range events {
+		if event.Action != actionDelete || event.Host != i.hosted {
+			t.Fatalf("event %+v", event)
+		}
+		told = append(told, strings.TrimPrefix(event.image(), path+"/"))
+	}
+	if !slices.Equal(sorted(told), gone) {
+		t.Fatalf("told of %q, want %q", told, gone)
+	}
 
-	for _, tag := range []string{":v1", ":v2", ":v3", ":v4"} {
+	for _, tag := range []string{":v1", ":v2", ":v3", ":v4", ":" + signatureTag, ":" + listTag} {
 		if _, err := remote.Head(at(tag), login...); err == nil {
 			t.Fatalf("the tag %s is left", tag)
 		}
 	}
-	for _, removed := range []partial.Describable{multi, children[0], children[1], ofIndex} {
+	for _, removed := range []partial.Describable{multi, children[0], children[1], ofIndex, signed, signature, listed, attached} {
 		if _, err := remote.Head(at("@"+digestOf(removed)), login...); err == nil {
 			t.Fatalf("the manifest %s is left", digestOf(removed))
 		}
@@ -1244,9 +1481,7 @@ func (i *integration) appliesRetention(t *testing.T) {
 	}
 	readWhole(":stable", shared)
 	readWhole(":v9", newest)
-	readWhole(":"+signatureTag, signature)
-	readWhole("@"+digestOf(signed), signed)
-	readWhole("@"+digestOf(listed), listed)
+	readWhole(":"+sharedSignatureTag, sharedSignature)
 	readWhole("@"+digestOf(ofShared), ofShared)
 
 	// What this registry does with a deletion by digest is why pushes wait.
@@ -1261,6 +1496,55 @@ func (i *integration) appliesRetention(t *testing.T) {
 		if _, err := remote.Head(at(tag), login...); err == nil {
 			t.Fatalf("the tag %s is left after the deletion of its manifest", tag)
 		}
+	}
+}
+
+func (i *integration) sendsWebhooks(t *testing.T) {
+	const path = "hooli/images"
+	user, password := RobotUsername("hooli", "owner"), i.password("hooli", "owner")
+	login := []remote.Option{remote.WithContext(t.Context()), remote.WithAuth(&authn.Basic{Username: user, Password: password})}
+	var live registryv1.Registry
+	if err := i.cluster.Get(t.Context(), ktypes.NamespacedName{Namespace: "hooli", Name: "images"}, &live); err != nil {
+		t.Fatal(err)
+	}
+	live.Spec.Retention = nil
+	live.Spec.Webhook = &registryv1.RegistryWebhook{URL: i.hook.server.URL + "/held"}
+	if err := i.cluster.Update(t.Context(), &live); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := i.hook.events()
+	image, err := random.Image(4<<10, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := image.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagged, err := name.ParseReference(i.hosted+"/"+path+"/hooked:v1", name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	answer := func() { once.Do(func() { close(i.answer) }) }
+	t.Cleanup(answer)
+	// The receiver answers no call until both writes are done.
+	if err := remote.Write(tagged, image, login...); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Delete(tagged.Context().Digest(digest.String()), login...); err != nil {
+		t.Fatal(err)
+	}
+	arrived(t, i.hook, len(before)+1)
+	answer()
+	events, _ := arrived(t, i.hook, len(before)+2)
+	var told []string
+	for _, event := range events[len(before):] {
+		told = append(told, strings.Join([]string{event.Action, event.Repository, event.Tag, event.Digest}, " "))
+	}
+	want := []string{"push " + path + "/hooked v1 " + digest.String(), "delete " + path + "/hooked  " + digest.String()}
+	if !slices.Equal(told, want) {
+		t.Fatalf("told %q, want %q", told, want)
 	}
 }
 
@@ -1503,6 +1787,28 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 		}
 	}
 	bearer, _ := i.bearer(Service, user, password, "repository:"+repository+":pull,push,delete")
+	collect := func() {
+		t.Helper()
+		// The store gives whole seconds. The addon blocks pushes for longer than
+		// that before and after a collection.
+		nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
+		nextSecond()
+		started := time.Now().Truncate(time.Second)
+		if out, err := i.collect(); err != nil {
+			t.Fatalf("garbage-collect: %v\n%s", err, out)
+		}
+		nextSecond()
+		// What the operator writes when the Job has succeeded.
+		ended, err := json.Marshal(struct {
+			Collected time.Time `json:"collected"`
+		}{started})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mergeState(t.Context(), i.cluster, map[string]any{collectionKey: string(ended)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	limit("1Mi")
 	// One layer that is larger than what is left.
@@ -1527,9 +1833,14 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	}
 
 	// Layers that each fit and do not fit together: the status is behind, so
-	// the gate counts again when an upload ends.
-	refused(remote.Write(reference(":many"), image(3, 400<<10), login...), "the upload does not fit the storage limit of the project (registryStorage)")
+	// the gate counts again when an upload ends. One after the other, two of
+	// them stay; at once, how many stay depends on which ends first.
+	refused(remote.Write(reference(":many"), image(3, 400<<10), append(slices.Clone(login), remote.WithJobs(1))...), "the upload does not fit the storage limit of the project (registryStorage)")
 	noTag(":many")
+	collect()
+	if used := value(read().UsedBytes); used != 0 {
+		t.Fatalf("the refused push left %d after a collection", used)
+	}
 
 	// A layer that no manifest names counts all the same.
 	loose, err := random.Layer(800<<10, types.OCILayer)
@@ -1562,28 +1873,6 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 
 	// Garbage collection frees what the refused pushes left, although their
 	// links stay.
-	collect := func() {
-		t.Helper()
-		// The store gives whole seconds. The addon blocks pushes for longer than
-		// that before and after a collection.
-		nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
-		nextSecond()
-		started := time.Now().Truncate(time.Second)
-		if out, err := i.collect(); err != nil {
-			t.Fatalf("garbage-collect: %v\n%s", err, out)
-		}
-		nextSecond()
-		// What the operator writes when the Job has succeeded.
-		ended, err := json.Marshal(struct {
-			Collected time.Time `json:"collected"`
-		}{started})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := mergeState(t.Context(), i.cluster, map[string]any{collectionKey: string(ended)}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	collect()
 	if used := value(read().UsedBytes); used != 0 {
 		t.Fatalf("used after the collection %d", used)
@@ -1775,4 +2064,13 @@ func signedFor(t *testing.T, key ed25519.PrivateKey, issued time.Time) string {
 		t.Fatal(err)
 	}
 	return signed
+}
+
+func mustDigest(t *testing.T, reference string) name.Digest {
+	t.Helper()
+	digest, err := name.NewDigest(reference, name.StrictValidation, name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
 }

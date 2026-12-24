@@ -64,7 +64,7 @@ class TenantBackupTargetTest(unittest.TestCase):
     def test_the_exit_trap_restores_on_success_and_failure(self):
         harness = (ROOT / "hack/e2e-tenant.sh").read_text()
         dump = harness[harness.index("dump() {"):harness.index("trap dump EXIT")]
-        self.assertEqual(dump.count("backup_target_restore"), 3)
+        self.assertEqual(dump.count("backup_target_restore"), 4)
         self.assertLess(dump.index("backup_target_restore"), dump.index('rm -rf "$workdir" || true'))
 
 

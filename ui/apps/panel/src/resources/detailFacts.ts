@@ -121,6 +121,12 @@ const L = {
   lastRemoval: msg({ id: "detail.field.lastRemoval", message: "Last removal" }),
   removedCount: msg({ id: "detail.field.removedCount", message: "Number removed" }),
   removed: msg({ id: "detail.field.removed", message: "Removed by it" }),
+  webhook: msg({ id: "detail.field.webhook", message: "Webhook" }),
+  webhookState: msg({ id: "detail.field.webhookState", message: "Webhook state" }),
+  webhookActive: msg({ id: "webhook.state.active", message: "Active" }),
+  webhookURLInvalid: msg({ id: "webhook.state.urlInvalid", message: "Invalid URL" }),
+  webhookSecretMissing: msg({ id: "webhook.state.secretMissing", message: "Secret missing" }),
+  webhookInactive: msg({ id: "webhook.state.inactive", message: "Not active" }),
 };
 
 type Scalar = string | number | boolean;
@@ -248,6 +254,12 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
       list(L.removed, "status.lastRetention.removed"),
     ];
   };
+  const webhookFacts = () => {
+    if (!text(obj, "spec.webhook.url")) return [];
+    const condition = listAt(obj, "status.conditions").find((entry) => text(entry, "type") === "WebhookReady");
+    const state = { Ready: L.webhookActive, URLInvalid: L.webhookURLInvalid, SecretMissing: L.webhookSecretMissing }[text(condition, "reason")];
+    return [field(L.webhook, "spec.webhook.url", copy), fact(L.webhookState, state ?? L.webhookInactive)];
+  };
   const targetPaths: Record<string, string> = { VirtualMachine: "vms", Container: "containers", LoadBalancer: "load-balancers" };
 
   switch (plural) {
@@ -358,7 +370,7 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
         bytes(L.usage, "status.usedBytes"), valueAt(obj, "spec.quotaGB") === undefined ? fact(L.quota, L.unlimited) : gi(L.quota, "spec.quotaGB"),
         field(L.repositories, "status.repositoryCount"), field(L.tags, "status.tagCount"), field(L.untagged, "status.untaggedCount"),
         list(L.newestTags, "status.repositories", repositoryTags), date(L.lastScan, "status.lastScanTime"),
-        ...retentionFacts()];
+        ...retentionFacts(), ...webhookFacts()];
     case "registrycredentials":
       return [ref(L.registry, "spec.registryRef.name", "registries"), field(L.username, "status.username", copy), field(L.permission, "spec.permission")];
     default:

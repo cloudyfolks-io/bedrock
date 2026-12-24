@@ -20,7 +20,6 @@ const (
 	MethodRecovery          = "recovery"
 	MethodLDAP              = "ldap"
 	MethodOIDC              = "oidc"
-	MethodSAxess            = "saxess"
 	// SubjectToken starts the user name of an API token with grants:
 	// bedrock:token:<uid of the APIToken>.
 	SubjectToken = "token:"

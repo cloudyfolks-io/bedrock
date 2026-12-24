@@ -16,7 +16,7 @@ const (
 	// digest. Every authenticated identity may pull from it.
 	SeedNamespace = token.SeedNamespace
 
-	// mirrorsNamespace is kept free for the paths of registry mirrors.
+	// mirrorsNamespace holds the paths of the registry mirrors.
 	mirrorsNamespace = "mirrors"
 
 	// repositoriesPrefix is where the hosted Distribution keeps repositories in
@@ -27,9 +27,8 @@ const (
 	// robot+<namespace>+<name>. Neither name can hold a plus sign.
 	RobotPrefix = "robot+"
 
-	TokenIssuer  = "bedrock-registry-token"
-	Service      = "bedrock-registry"
-	CacheService = "bedrock-registry-cache"
+	TokenIssuer = "bedrock-registry-token"
+	Service     = "bedrock-registry"
 
 	KeysSecret    = "registry-token-keys"
 	KeyCurrent    = "current"

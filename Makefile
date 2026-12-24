@@ -16,7 +16,7 @@ BUNDLE_ARCH ?= amd64
 K0S_VERSION ?=
 
 .PHONY: plugin-binaries
-.PHONY: build test lint generate crds envtest-assets e2e-kind e2e-init e2e-bundle e2e-authn e2e-tenant controller-gen release crane bundle binaries rbac local-ci ui
+.PHONY: build test lint generate crds envtest-assets regen e2e-kind e2e-init e2e-bundle e2e-authn e2e-tenant controller-gen release crane bundle binaries rbac local-ci ui
 
 ui:
 ifeq ($(UI_PREBUILT),1)
@@ -69,6 +69,9 @@ generate: controller-gen
 
 crds: controller-gen
 	$(CONTROLLER_GEN) crd paths=./api/... output:crd:artifacts:config=manifests/00-crds
+
+regen:
+	hack/regen.sh
 
 envtest-assets:
 	@test -x $(ENVTEST) || $(GO) install sigs.k8s.io/controller-runtime/tools/setup-envtest@$(ENVTEST_VERSION)

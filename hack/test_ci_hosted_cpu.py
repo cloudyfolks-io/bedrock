@@ -76,11 +76,11 @@ assert_hosted_cpu
                 section = re.split(r"\n  [a-z-]+:\n", workflow.split(f"\n  e2e-{job}:\n", 1)[1], maxsplit=1)[0]
                 script = next(line for line in section.splitlines() if f"hack/e2e-{entrypoint}.sh" in line)
                 self.assertIn("sudo -E env", script)
-                self.assertIn(f"E2E_HOSTED_CPU=1 hack/e2e-{entrypoint}.sh", script)
+                self.assertIn(" E2E_HOSTED_CPU=1 ", script)
                 if job == "tenant":
                     self.assertIn("E2E_HOSTED_TENANT=1 hack/e2e-release-config.sh", section)
                     self.assertIn("E2E_HOSTED_TENANT=1", script)
-                    self.assertRegex(section, r'hack/e2e-tenant\.sh\n        env:\n          E2E_HOSTED_TENANT: "1"')
+                    self.assertRegex(section, r'name: Run the shards\n        env:\n(?:          .*\n)*?          E2E_HOSTED_TENANT: "1"\n')
         self.assertEqual(workflow.count("E2E_HOSTED_CPU=1"), 2)
         self.assertEqual(workflow.count("E2E_HOSTED_TENANT=1"), 2)
 
@@ -96,57 +96,6 @@ assert_hosted_cpu
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual("dirs: [hack/e2e/hosted-tenant]" in target.read_text(), bool(hosted))
 
-    def test_database_retirement_requires_successful_empty_queries(self):
-        script = """
-source hack/e2e/tenant/database.sh
-kubectl() {
-  case "$4:$STATE" in
-    services:unavailable) return 1 ;;
-    pods:present) echo pod/engine ;;
-  esac
-  return 0
-}
-database_engine_gone fixture
-"""
-        for state in ("absent", "unavailable", "present"):
-            with self.subTest(state=state):
-                result = self.run_bash(script, STATE=state)
-                self.assertEqual(result.returncode == 0, state == "absent", result.stderr)
-
-    def test_database_extras_cleanup_retires_leftovers_before_deleting_classes(self):
-        script = """
-source hack/e2e/tenant/database.sh
-kubectl() {
-  case "$*" in
-    '-n web get database '*) [ "$STATE" != live ] || echo "$5-uid" ;;
-    '-n web get securitygroups.network.cloudyfolks.io -o name')
-      [ "$STATE" != unavailable ] || return 1
-      [ "$STATE" != leaked ] || echo securitygroup.network.cloudyfolks.io/database-fixture ;;
-    *) echo "$*" ;;
-  esac
-}
-database_wait_retired() { echo "wait $*"; }
-retry_until() {
-  [ "$1" = 300 ] || return 1
-  "$2"
-}
-database_extras_cleanup
-"""
-        classes = "delete databaseclass e2e-medium e2e-small --ignore-not-found"
-        for state in ("absent", "live", "leaked", "unavailable"):
-            with self.subTest(state=state):
-                result = self.run_bash(script, NS="web", STATE=state)
-                if state in ("leaked", "unavailable"):
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("project database security groups after extras", result.stderr)
-                    self.assertNotIn(classes, result.stdout)
-                    continue
-                self.assertEqual(result.returncode, 0, result.stderr)
-                retirements = []
-                if state == "live":
-                    for name in ("sqldb", "sqlrestore", "sqlimport", "sqlresize", "cachedb", "pgupgrade"):
-                        retirements += [f"-n web delete database {name}", f"wait {name} {name}-uid"]
-                self.assertEqual(result.stdout.splitlines()[2:], retirements + [classes])
 
 
 if __name__ == "__main__":

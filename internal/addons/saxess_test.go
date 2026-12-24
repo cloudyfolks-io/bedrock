@@ -45,7 +45,6 @@ func TestSAxessCheck(t *testing.T) {
 		"the API host":                  {map[string]string{"saxess.host": "api.cloud.example.com"}, "HostNotAllowed"},
 		"the upload host":               {map[string]string{"saxess.host": "upload.cloud.example.com"}, "HostNotAllowed"},
 		"the registry host":             {map[string]string{"registry.host": "r.example.com", "saxess.host": "r.example.com"}, "HostNotAllowed"},
-		"the cache host":                {map[string]string{"registry.cache-host": "c.example.com", "saxess.host": "c.example.com"}, "HostNotAllowed"},
 		"the object storage host":       {map[string]string{"objectstorage.public-host": "s3.example.com", "saxess.host": "s3.example.com"}, "HostNotAllowed"},
 		"a bucket name of the store":    {map[string]string{"objectstorage.public-aliases": "a.example.com, s3.example.com", "saxess.host": "x.s3.example.com"}, "HostNotAllowed"},
 		"the default below the store":   {map[string]string{"objectstorage.public-host": "saxess.cloud.example.com"}, "HostNotAllowed"},

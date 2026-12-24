@@ -112,7 +112,7 @@ Costs of this layout:
 
 Bond `bond0` must carry no address itself in this layout.
 
-What S1-B must Round S1-C verified the one-bond layout live on the simulated fabric: three
+Round S1-C verified the one-bond layout live on the simulated fabric: three
 controllers installed with `managementInterface: bond0.10`, the second and
 third host joining through the VIP; no management loss when Fabric put
 `bond0` into `br-<name>` (0.2-0.3 s gaps after a reboot); `ovs-ovn` and
@@ -125,7 +125,9 @@ tenant suite; upgrades with live VMs; and a 150 s outage of the whole fabric
 recovered without a manual step. A kernel check on the lab (Ubuntu 24.04
 kernel, Fabric OVS) showed the mechanism before: the host VLAN answered with
 its parent in OVS and out of it, while an internal port tagged with the same
-VLAN got no reply as long as the kernel VLAN device existed.t and provider interfaces
+VLAN got no reply as long as the kernel VLAN device existed.
+
+### Management and provider interfaces
 
 Fabric takes a provider interface into an OVS bridge. `bedrock init` refuses
 a management interface that would go with it:

@@ -1,12 +1,18 @@
 allowLoopDevices: true
+# The subchart of Rook v1.21.5 still has the tag v1.1.0 in its values. Rook's
+# own manifests run the ceph-csi-operator of its version.
+ceph-csi-operator:
+  controllerManager:
+    manager:
+      image:
+        tag: v1.1.1
 crds:
   enabled: true
 csi:
   installCsiOperator: true
   # Rendered into rook-csi-operator-image-set-configmap. Without it the
-  # ceph-csi-operator uses its built-in v3.18.1, which fails a second
-  # DeleteVolume of a deleted RBD volume with "image ID is empty" (fixed in
-  # v3.18.2). Keep in step with extraImages in release/components.yaml and
+  # ceph-csi-operator uses its built-in ceph-csi image, not the one of the
+  # bundle. Keep in step with extraImages in release/components.yaml and
   # the bedrock.cloudyfolks.io/cephcsi-image annotation in rook-csi.yaml.
   cephcsi:
     repository: quay.io/cephcsi/cephcsi

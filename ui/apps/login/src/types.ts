@@ -1,6 +1,5 @@
 export type ChallengeType =
   | "username"
-  | "saxess"
   | "factor"
   | "password"
   | "totp"
@@ -47,7 +46,6 @@ export interface Challenge {
   type: ChallengeType;
   csrf?: string;
   username?: string;
-  saxess?: boolean;
   signInMethods?: FactorChoice[];
   factor?: FactorChallenge;
   factors?: FactorChoice[];

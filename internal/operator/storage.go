@@ -88,10 +88,13 @@ func rookPending() Rendered {
 }
 
 func withPoolCondition(conditions []metav1.Condition, pools poolState) []metav1.Condition {
-	if pools.Condition == nil {
-		return conditions
+	conditions = slices.Clone(conditions)
+	for _, condition := range []*metav1.Condition{pools.Condition, pools.Replicas} {
+		if condition != nil {
+			conditions = append(conditions, *condition)
+		}
 	}
-	return append(slices.Clone(conditions), *pools.Condition)
+	return conditions
 }
 
 func storageObjects(replicas int, hosts []platformv1.Host, dnsNames []string, sizing cephSizing, pools poolState) []*unstructured.Unstructured {

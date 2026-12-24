@@ -166,6 +166,7 @@ spike_check() {
 
 objectstorage_iam_spike() {
   local failed=0
+  wait_jsonpath 600 Ready -n rook-ceph get cephobjectstore bedrock-rgw -o jsonpath='{.status.phase}'
   record_namespace "$spike_namespace"
   kubectl create namespace "$spike_namespace" --dry-run=client -o yaml | kubectl apply -f -
   spike_check account-and-users spike_account_and_users || failed=1

@@ -2220,3 +2220,21 @@ msgstr "Could not refresh metrics. Showing previous samples."
 
 msgid "registry.quota.gib"
 msgstr "{size} GiB"
+
+msgid "detail.field.webhook"
+msgstr "Webhook"
+
+msgid "detail.field.webhookState"
+msgstr "Webhook state"
+
+msgid "webhook.state.active"
+msgstr "Active"
+
+msgid "webhook.state.urlInvalid"
+msgstr "Invalid URL"
+
+msgid "webhook.state.secretMissing"
+msgstr "Secret missing"
+
+msgid "webhook.state.inactive"
+msgstr "Not active"

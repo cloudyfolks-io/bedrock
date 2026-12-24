@@ -64,10 +64,10 @@ func chartVersion(t *testing.T, chart string) string {
 
 func TestRookComponentMatchesTheVendoredChartAndItsImages(t *testing.T) {
 	rook := rookPart(t, "rook")
-	if rook.Version != "1.21.0" || chartVersion(t, rook.Chart) != rook.Version {
+	if rook.Version != "1.21.5" || chartVersion(t, rook.Chart) != rook.Version {
 		t.Errorf("rook version %q, chart %q", rook.Version, chartVersion(t, rook.Chart))
 	}
-	if rook.Image != "quay.io/ceph/ceph:v20.2.4" {
+	if rook.Image != "ghcr.io/cloudyfolks-io/ceph:v20.2.4-bedrock.1" {
 		t.Errorf("ceph image %q", rook.Image)
 	}
 	want := []string{
@@ -85,8 +85,19 @@ func TestRookComponentMatchesTheVendoredChartAndItsImages(t *testing.T) {
 
 func TestRookCSIComponentMatchesTheVendoredChart(t *testing.T) {
 	csi := rookPart(t, "rook-csi")
-	if csi.Version != "1.1.0" || chartVersion(t, csi.Chart) != csi.Version {
+	if csi.Version != "1.1.1" || chartVersion(t, csi.Chart) != csi.Version {
 		t.Errorf("rook-csi version %q, chart %q", csi.Version, chartVersion(t, csi.Chart))
+	}
+}
+
+// The chart of the addon brings the images of both operators. They are those
+// that deploy/examples/images.txt of Rook v1.21.5 lists.
+func TestRookChartBringsTheOperatorImagesOfItsVersion(t *testing.T) {
+	bundle, _ := buildReal(t, "crds", "rook-ceph")
+	for _, image := range []string{"docker.io/rook/ceph:v1.21.5", "quay.io/cephcsi/ceph-csi-operator:v1.1.1"} {
+		if !slices.Contains(bundle.Images, image) {
+			t.Errorf("no image %s in %v", image, bundle.Images)
+		}
 	}
 }
 
@@ -94,7 +105,7 @@ func TestRookCSIComponentMatchesTheVendoredChart(t *testing.T) {
 // ConfigMap that Rook renders from release/values/rook.yaml (what the
 // ceph-csi-operator runs), the image list of the bundle (what an offline
 // install has), and the annotation on the node plugin defaults of the
-// OperatorConfig. ceph-csi-operator v1.1.0 does not watch the ConfigMap, so
+// OperatorConfig. ceph-csi-operator v1.1.1 does not watch the ConfigMap, so
 // only the changed OperatorConfig makes an upgrade roll both Drivers onto a
 // new image.
 func TestRookRendersTheBundledCephCSIImageAndRollsTheDriversOnAChange(t *testing.T) {

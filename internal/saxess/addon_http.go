@@ -82,7 +82,7 @@ func NewFactorHandler(b *Backend, publicURL string) http.Handler {
 	return mux
 }
 
-// The QR code holds the invite in the form of `bedrock authn saxess invite`.
+// The QR code holds the invite as JSON with its token, payload and expiry.
 func enrolmentDisplay(invite EnrollmentInvite, publicURL string) (factor.Display, error) {
 	encoded, err := json.Marshal(invite)
 	if err != nil {
