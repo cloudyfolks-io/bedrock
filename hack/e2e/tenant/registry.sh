@@ -58,6 +58,35 @@ registry_port_is_closed() {
   kubectl -n default delete pod "$pod" --wait=false
 }
 
+registry_collected() {
+  [[ $(kubectl get addon registry -o jsonpath='{.status.conditions[?(@.type=="GarbageCollection")].message}') == "run $1 freed "[1-9]* ]]
+}
+
+# Nothing names the blobs of a deleted Registry, so a collection frees them.
+registry_collects_garbage() {
+  local run
+  run=e2e-$(date +%s)
+  kubectl annotate addon registry bedrock.cloudyfolks.io/run-garbage-collection="$run" --overwrite
+  retry_until 900 registry_collected "$run"
+}
+
+# The login of the RegistryCredential ci of the Registry $1, for crane.
+registry_login() {
+  kubectl -n "$NS" apply -f - <<CREDENTIAL
+apiVersion: registry.cloudyfolks.io/v1alpha1
+kind: RegistryCredential
+metadata:
+  name: ci
+spec:
+  registryRef:
+    name: $1
+  permission: pushPull
+CREDENTIAL
+  wait_condition 300 registrycredential ci Ready True -n "$NS"
+  mkdir -p "$workdir/registry-login"
+  kubectl -n "$NS" get secret ci-docker -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d >"$workdir/registry-login/config.json"
+}
+
 registry_push_and_pull() {
   # A run that fails leaves its images in the bucket, so each run needs a name of its own.
   local name path image
@@ -68,25 +97,14 @@ kind: Registry
 metadata:
   name: $name
 spec: {}
----
-apiVersion: registry.cloudyfolks.io/v1alpha1
-kind: RegistryCredential
-metadata:
-  name: ci
-spec:
-  registryRef:
-    name: $name
-  permission: pushPull
 REGISTRY
   wait_condition 300 registry "$name" Ready True -n "$NS"
-  wait_condition 300 registrycredential ci Ready True -n "$NS"
   expect_equal "$(registry_host)" "$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.host}')" "registry host"
   path=$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.path}')
   expect_equal "$NS/$name" "$path" "registry path"
   expect_equal no "$(as_user dana -n bedrock-registry auth can-i get secrets)" "owner reads registry secrets"
   image=$(registry_host)/$path/$registry_repository:latest
-  mkdir -p "$workdir/registry-login"
-  kubectl -n "$NS" get secret ci-docker -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d >"$workdir/registry-login/config.json"
+  registry_login "$name"
   retry_until 300 registry_crane push "$cache/busybox.tar" "$image"
   registry_crane pull "$image" "$workdir/registry-pulled.tar"
   test -s "$workdir/registry-pulled.tar"
@@ -113,6 +131,12 @@ spec: {}
 REGISTRY
   wait_condition 300 registry "$name" Ready True -n "$NS"
   wait_jsonpath 120 0 -n "$NS" get registry "$name" -o jsonpath='{.status.repositoryCount}'
+  registry_collects_garbage
+  registry_login "$name"
+  retry_until 120 registry_crane push "$cache/busybox.tar" "$image"
+  kubectl -n "$NS" delete registrycredential ci --wait=true
+  wait_gone 300 secret ci-docker -n "$NS"
+  kubectl -n "$NS" patch registry "$name" --type merge -p '{"spec":{"forceDestroy":true}}'
   kubectl -n "$NS" delete registry "$name" --wait=false
   wait_gone 420 registry "$name" -n "$NS"
 }

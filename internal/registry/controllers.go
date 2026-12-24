@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -63,6 +64,7 @@ const (
 	reasonScanFailed        = "ScanFailed"
 	reasonNotEmpty          = "NotEmpty"
 	reasonDeleting          = "Deleting"
+	reasonCollecting        = "GarbageCollection"
 	credentialRequeue       = 10 * time.Minute
 	// A scan holds one of the few workers, and a path can hold any number of
 	// tags. What a scan has read is kept, so the next one goes further.
@@ -93,6 +95,11 @@ type RegistryReconciler struct {
 	Now      func() time.Time
 	// ScanTimeout ends a scan; zero means thirty seconds.
 	ScanTimeout time.Duration
+	// State reads where the garbage collection is, without a cache; nil means
+	// Client.
+	State client.Reader
+	// Exclusive keeps the collector from starting while a purge runs.
+	Exclusive *sync.RWMutex
 
 	scanner inventory.Scanner
 }
@@ -104,19 +111,23 @@ func (r *RegistryReconciler) now() time.Time {
 	return time.Now()
 }
 
-// store is the bucket of the registry. It is not found while the keys do not
-// exist.
 func (r *RegistryReconciler) store(ctx context.Context) (inventory.Bucket, bool, error) {
-	values, err := settings.Effective(ctx, r.Client)
+	return hostedStore(ctx, r.Client, r.S3, r.Endpoint)
+}
+
+// hostedStore is the bucket of the registry. It is not found while the keys do
+// not exist.
+func hostedStore(ctx context.Context, c client.Reader, objects *s3.Client, endpoint string) (inventory.Bucket, bool, error) {
+	values, err := settings.Effective(ctx, c)
 	if err != nil {
 		return inventory.Bucket{}, false, err
 	}
 	var identity corev1.Secret
-	if err := r.Client.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity); err != nil {
 		return inventory.Bucket{}, false, client.IgnoreNotFound(err)
 	}
 	keys := s3.Credentials{AccessKey: string(identity.Data[StoreAccessKey]), SecretKey: string(identity.Data[StoreSecretKey])}
-	return inventory.Bucket{S3: r.S3, Endpoint: r.Endpoint, Region: objectstorage.Region, Name: values[bucketSetting], Credentials: keys}, true, nil
+	return inventory.Bucket{S3: objects, Endpoint: endpoint, Region: objectstorage.Region, Name: values[bucketSetting], Credentials: keys}, true, nil
 }
 
 func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -307,6 +318,18 @@ func (r *RegistryReconciler) purge(ctx context.Context, registry *registryv1.Reg
 	}
 	if left := registry.DeletionTimestamp.Add(tokenDrain).Sub(r.now()); left > 0 {
 		return wait{reasonDeleting, "the images are deleted when the tokens of the registry have expired", left}, nil
+	}
+	// The collector reads the repositories that this removes.
+	if r.Exclusive != nil {
+		r.Exclusive.RLock()
+		defer r.Exclusive.RUnlock()
+	}
+	state, err := readCollection(ctx, cmp.Or[client.Reader](r.State, r.Client))
+	if err != nil {
+		return wait{}, err
+	}
+	if state.Phase != phaseIdle {
+		return wait{reasonCollecting, "the images are deleted when the garbage collection has ended", pendingRequeue}, nil
 	}
 	if err := r.S3.DeletePrefix(ctx, r.Endpoint, objectstorage.Region, bucket.Credentials, bucket.Name, tree); err != nil {
 		return unavailable(err)

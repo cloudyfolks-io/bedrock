@@ -29,7 +29,7 @@ It applies them again every few minutes and after a change of a Deployment.
 A field that Bedrock sets and that someone changes by hand goes back to the value of Bedrock.
 A field that someone adds by hand stays.
 During a platform upgrade they stay as they are until the cluster runs the new release.
-Turning the addon off deletes them. The bucket, the keys and the namespace stay.
+Turning the addon off deletes them. The bucket, the keys and the namespace stay. While a [garbage collection](#garbage-collection) runs, they go after it.
 A stopped operator leaves the registry running.
 
 The routes of `registry.host` send `GET` and `HEAD` on `/v2/` to the hosted registry, so a pull does not pass the gate.
@@ -43,7 +43,8 @@ It refuses:
 - a token that does not grant the write to a path under a project namespace. So only a writer learns whether a path has a `Registry`,
 - a write with a token to a path that no `Registry` owns. A deleted Registry owns none. The path `seed` needs none,
 - a path that it does not know,
-- the delete of a blob. Delete the manifest instead.
+- the delete of a blob. Delete the manifest instead,
+- every write while a [garbage collection](#garbage-collection) runs.
 
 The NetworkPolicy admits only the gate, Traefik and the hosts to port 5000 of the hosted registry, so no pod writes around the gate.
 It does not guard the cache, which takes no write.
@@ -76,6 +77,7 @@ The preflight of the addon waits for these:
 | `registry.cache-upstream` | empty | `https` URL of the one upstream registry of the cache. Empty means no cache. |
 | `registry.cache-host` | empty | DNS name of the cache. Empty keeps the cache inside the cluster. |
 | `registry.cache-ttl` | `168h` | Time after which the cache drops a cached image. At least `1h`. |
+| `registry.gc-schedule` | `0 3 * * *` | Cron schedule, five fields, UTC, of the [garbage collection](#garbage-collection). `never` turns the schedule off. An empty value means the default. |
 
 Bedrock makes the namespace, the object store user `bedrock-registry`, the bucket, the token keys and the HTTP secret of the registry.
 The addon is `Ready` only when the Deployments of the registry are.
@@ -91,7 +93,7 @@ The condition `RuntimeReady` of the Addon shows this work:
 | `BucketNotOwned` | The bucket exists and another identity owns it. Bedrock never changes the owner. |
 | `MissingCRD` | Rook, cert-manager or Traefik is not installed. |
 | `InvalidSettings` | A Setting of the addon has a wrong value. |
-| `RotationPending` | A key rotation waits for the registries to load the new keys. |
+| `RotationPending` | A key rotation waits for the registries to load the new keys, or for a garbage collection to end. |
 
 The registry reaches the object store at its address inside the cluster, over plain HTTP.
 The S3 key is in a Secret of the namespace `bedrock-registry` and reaches the registry as environment variables.
@@ -213,6 +215,7 @@ A [suspended project](#suspended-projects) keeps its images. Only a deletion rem
 |---|---|
 | `NotEmpty` | The Registry holds images. Set `forceDestroy`. |
 | `Deleting` | Bedrock waits until the tokens have expired. |
+| `GarbageCollection` | Bedrock waits until the [garbage collection](#garbage-collection) has ended. |
 | `StorePending` | The object store does not answer. Bedrock tries again, and the Registry stays. |
 
 A `RegistryCredential` is a robot login for one Registry.
@@ -319,6 +322,58 @@ Use the bucket of the Setting `registry.bucket`.
 A new Registry with this name gets the path on its next check, within a minute. The registry needs no restart.
 This removes the repositories. Their blobs stay in the bucket until garbage collection.
 
+## Garbage collection
+
+Deleting a manifest, a Registry or an upload leaves blobs in the bucket.
+The garbage collection removes the blobs that no manifest names.
+It never removes a manifest. So an image without a tag stays, and a [seeded image](#seed-images-without-upstream-access) pulls as before.
+
+It starts at the time of the Setting `registry.gc-schedule`. To start it at once, give the Addon a new value of the annotation:
+
+```sh
+kubectl annotate addon registry bedrock.cloudyfolks.io/run-garbage-collection="$(date +%s)" --overwrite
+```
+
+A changed schedule starts its first collection at its next time. The Setting refuses a schedule that never fires, such as the 30th of February.
+
+Each value starts one collection. Without a blob to remove, nothing happens and pushes go on.
+A new collection does not start during a platform upgrade or while the hosted registry is not ready. It starts after that.
+
+Distribution removes blobs safely only while it takes no write. So a collection runs in these steps:
+
+1. The gate refuses every write. `docker push` shows: `the registry removes unused blobs and takes no push now; try again in a few minutes`.
+2. The hosted registry rolls its Pods to read-only.
+3. A Job `registry-gc` runs `registry garbage-collect`.
+4. When no Pod of the Job is left, the hosted registry rolls back, and the gate takes writes again.
+
+Pulls go on the whole time. The cache is not part of it.
+A push that runs when a collection starts fails. Push again after it.
+
+The condition `GarbageCollection` of the Addon shows where it is:
+
+| Reason | Meaning |
+|---|---|
+| `Idle` | No collection runs. The message says what the last one did, for example `run 17 freed 12 blobs of 48000000 bytes`. |
+| `Draining` | Writes are refused. The registry turns read-only. |
+| `Collecting` | The Job runs. |
+| `Restoring` | The registry takes writes again soon. |
+| `Failed` | The last collection failed. The message says why. Writes work. |
+
+While the addon is off, the condition does not show `Failed`. The message of `Idle` says how the last collection ended.
+
+Every step has an end:
+
+- A registry that is not read-only after ten minutes ends the collection with `Failed`.
+- The Job has one hour. It runs the collector at most twice.
+- A registry that has not rolled back after ten minutes takes writes all the same.
+
+One case needs an administrator. A Pod of the Job on a dead host can still run.
+Writes stay refused until the host is [fenced](maintenance.md#host-fencing) or [removed](runbooks/remove-host.md), because a collector beside new pushes removes their blobs.
+The alert [BedrockRegistryGarbageCollectionStuck](alerts.md#bedrockregistrygarbagecollectionstuck) fires after two hours.
+
+While a collection runs, these wait for its end: the removal of the images of a deleted Registry, a [rotation of the token key](#rotate-the-token-key) and turning the addon off.
+A restart of the operator loses nothing. It goes on with the step that the ConfigMap `registry-state` names. While no operator runs, a collection does not move on, and writes stay refused.
+
 ## Pull-through cache
 
 Set the upstream to turn the cache on:
@@ -382,14 +437,15 @@ kubectl annotate addon registry bedrock.cloudyfolks.io/rotate-registry-token-key
 ```
 
 Each new value of the annotation rotates once: `next` becomes `current`, and Bedrock makes a new `next`.
-Bedrock waits until every registry Pod runs with the published keys. Until then the reason is `RotationPending`.
+Bedrock waits until every registry Pod runs with the published keys, and until no [garbage collection](#garbage-collection) runs. Until then the reason is `RotationPending`.
 The gate reads the new key without a restart.
 
 ## Limits
 
 - No quota, retention or webhook. See `SpecSupported`.
 - A project with very many tags or blobs makes each read of its Registry slow: the operator lists the whole path each time.
-- No garbage collection. A deleted manifest frees no space. To free it, turn the add-on off and run `registry garbage-collect` by hand against the bucket. Bedrock starts a registry again that is stopped in another way.
+- A garbage collection refuses every push while it runs. Choose a quiet time for `registry.gc-schedule`.
+- A manifest without a tag stays, with its layers. Delete it to free them.
 - No limit on failed logins in the gate. Limit them at the edge.
 - The NetworkPolicy guards only the hosted registry. The cache and the gate accept connections from every pod.
 - One upstream per cache.
@@ -398,7 +454,7 @@ The gate reads the new key without a restart.
 
 ## Test against a real registry
 
-The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It needs Docker.
+The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It runs a garbage collection as the addon does, and pushes with `docker` while writes are refused. It needs Docker.
 CI runs it on every change to the code.
 
 ```sh

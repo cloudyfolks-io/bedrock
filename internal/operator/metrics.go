@@ -10,6 +10,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -19,6 +20,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/clusters"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
+	"github.com/cloudyfolks-io/bedrock/internal/registry"
 )
 
 const metricsAddress = ":8080"
@@ -140,6 +142,17 @@ func hostSamples(hosts []platformv1.Host) []sample {
 	return append(samples, sample{controllersDesc, float64(controllers), nil})
 }
 
+// addonSamples exports the condition of an add-on that an alert reads.
+func addonSamples(list []platformv1.Addon) []sample {
+	var samples []sample
+	for _, addon := range list {
+		if found := meta.FindStatusCondition(addon.Status.Conditions, registry.ConditionGarbageCollection); found != nil {
+			samples = append(samples, conditionSamples("Addon", addon.Name, []metav1.Condition{*found})...)
+		}
+	}
+	return samples
+}
+
 // maintenancePhaseStart is when the current maintenance phase began.
 func maintenancePhaseStart(status platformv1.HostMaintenanceStatus) time.Time {
 	switch {
@@ -192,6 +205,10 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 	var hosts platformv1.HostList
 	if c.reader.List(ctx, &hosts) == nil {
 		samples = append(samples, hostSamples(hosts.Items)...)
+	}
+	var addons platformv1.AddonList
+	if c.reader.List(ctx, &addons) == nil {
+		samples = append(samples, addonSamples(addons.Items)...)
 	}
 	var nodes corev1.NodeList
 	if c.reader.List(ctx, &nodes) == nil {

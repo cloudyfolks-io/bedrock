@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -66,6 +67,14 @@ type PlatformReconciler struct {
 	Release string
 	// Image is the Distribution image; GateImage is the image of Bedrock.
 	Image, GateImage string
+	// State reads the garbage collection, its Job and the pods, without a
+	// cache; nil means Client.
+	State client.Reader
+	Now   func() time.Time
+	// Exclusive keeps the collector from starting while a purge runs.
+	Exclusive *sync.RWMutex
+	// Collected gets the blobs that are left after a garbage collection.
+	Collected func(map[string]int64)
 }
 
 func (r *PlatformReconciler) random() io.Reader {
@@ -99,17 +108,32 @@ func available(ctx context.Context, c client.Reader) (host, cacheHost string, ok
 func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
 	var addon platformv1.Addon
 	err := r.Client.Get(ctx, client.ObjectKey{Name: addons.Registry}, &addon)
-	if apierrors.IsNotFound(err) || (err == nil && !addon.Spec.Enabled) {
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	off := apierrors.IsNotFound(err) || !addon.Spec.Enabled
+	// Before the workloads: a store that does not answer must not stall it.
+	collection, again, err := r.collect(ctx, addon, off)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	collected := collection.condition(addon.Generation)
+	if off {
+		known := meta.FindStatusCondition(addon.Status.Conditions, ConditionRuntime) != nil
+		// The collector reads the store: the workloads go after it.
+		if collection.Phase != phaseIdle {
+			if known {
+				r.report(ctx, addon, *meta.FindStatusCondition(addon.Status.Conditions, ConditionRuntime), collected)
+			}
+			return ctrl.Result{RequeueAfter: again}, nil
+		}
 		if err := r.remove(ctx); err != nil {
 			return ctrl.Result{}, err
 		}
-		if meta.FindStatusCondition(addon.Status.Conditions, ConditionRuntime) != nil {
-			r.report(ctx, addon, metav1.Condition{Type: ConditionRuntime, Status: metav1.ConditionFalse, Reason: "Disabled", Message: "the add-on is off", ObservedGeneration: addon.Generation})
+		if known {
+			r.report(ctx, addon, metav1.Condition{Type: ConditionRuntime, Status: metav1.ConditionFalse, Reason: "Disabled", Message: "the add-on is off", ObservedGeneration: addon.Generation}, collected)
 		}
 		return ctrl.Result{RequeueAfter: steadyRequeue}, nil
-	}
-	if err != nil {
-		return ctrl.Result{}, err
 	}
 	condition := metav1.Condition{Type: ConditionRuntime, Status: metav1.ConditionTrue, Reason: "Ready", Message: "the registry runs, and its keys and bucket exist", ObservedGeneration: addon.Generation}
 	requeue := steadyRequeue
@@ -120,23 +144,36 @@ func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctr
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, reason, err.Error()
 		requeue = pendingRequeue
 	}
-	r.report(ctx, addon, condition)
-	return ctrl.Result{RequeueAfter: requeue}, nil
+	r.report(ctx, addon, condition, collected)
+	return ctrl.Result{RequeueAfter: min(requeue, again)}, nil
 }
 
-func (r *PlatformReconciler) report(ctx context.Context, addon platformv1.Addon, condition metav1.Condition) {
-	live := meta.FindStatusCondition(addon.Status.Conditions, ConditionRuntime)
-	if live == nil || live.Status != condition.Status || live.Reason != condition.Reason || live.Message != condition.Message || live.ObservedGeneration != condition.ObservedGeneration {
-		conditions := []metav1.Condition{}
+// report writes all conditions of the registry in one apply: a second one
+// would remove those of the first.
+func (r *PlatformReconciler) report(ctx context.Context, addon platformv1.Addon, reported ...metav1.Condition) {
+	changed := false
+	conditions := []metav1.Condition{}
+	for _, condition := range reported {
+		live := meta.FindStatusCondition(addon.Status.Conditions, condition.Type)
+		if live == nil || live.Status != condition.Status || live.Reason != condition.Reason || live.Message != condition.Message || live.ObservedGeneration != condition.ObservedGeneration {
+			changed = true
+		}
+		// The time of the last transition stays while the status does.
+		if live != nil {
+			conditions = append(conditions, *live)
+		}
 		commonv1.SetCondition(&conditions, condition)
-		status := &platformv1.Addon{
-			TypeMeta:   metav1.TypeMeta{APIVersion: platformv1.GroupVersion.String(), Kind: "Addon"},
-			ObjectMeta: metav1.ObjectMeta{Name: addon.Name},
-			Status:     platformv1.AddonStatus{CommonStatus: commonv1.CommonStatus{Conditions: conditions}},
-		}
-		if err := ssa.ApplyStatus(ctx, r.Client, status, fieldManager); err != nil {
-			logf.FromContext(ctx).Error(err, "write the registry runtime condition")
-		}
+	}
+	if !changed {
+		return
+	}
+	status := &platformv1.Addon{
+		TypeMeta:   metav1.TypeMeta{APIVersion: platformv1.GroupVersion.String(), Kind: "Addon"},
+		ObjectMeta: metav1.ObjectMeta{Name: addon.Name},
+		Status:     platformv1.AddonStatus{CommonStatus: commonv1.CommonStatus{Conditions: conditions}},
+	}
+	if err := ssa.ApplyStatus(ctx, r.Client, status, fieldManager); err != nil {
+		logf.FromContext(ctx).Error(err, "write the registry conditions")
 	}
 }
 
@@ -171,7 +208,7 @@ func (r *PlatformReconciler) converge(ctx context.Context, addon platformv1.Addo
 		return "", err
 	}
 	jwks, waits := r.ensureKeys(ctx, addon.Annotations[AnnotationRotate])
-	if waits != nil && !errors.Is(waits, errRotationWaits) {
+	if waits != nil && !errors.Is(waits, errRotationWaits) && !errors.Is(waits, errRotationCollection) {
 		return "", waits
 	}
 	pending, reason, err := r.ensureWorkloads(ctx, values, trustHash(jwks))
@@ -362,7 +399,10 @@ func trustOf(keys map[string][]byte) ([]byte, error) {
 	return token.JWKS(public...)
 }
 
-var errRotationWaits = errors.New("the key rotation waits until every registry has loaded the published keys")
+var (
+	errRotationWaits      = errors.New("the key rotation waits until every registry has loaded the published keys")
+	errRotationCollection = errors.New("the key rotation waits until the garbage collection has ended")
+)
 
 func trustHash(jwks []byte) string {
 	sum := sha256.Sum256(jwks)
@@ -387,6 +427,14 @@ func (r *PlatformReconciler) ensureKeys(ctx context.Context, requested string) (
 		}
 		if !rolled {
 			requested, waits = handled, errRotationWaits
+		}
+		// A rotation rolls the registries.
+		state, err := readCollection(ctx, r.reader())
+		if err != nil {
+			return nil, err
+		}
+		if state.Phase != phaseIdle {
+			requested, waits = handled, errRotationCollection
 		}
 	}
 	data, changed, err := rotateKeys(live.Data, handled, requested, r.random())
@@ -521,14 +569,16 @@ func componentImage(bundle release.Bundle) string {
 
 // SetupWithManager adds the controllers of the registry.
 func SetupWithManager(mgr ctrl.Manager, bundle release.Bundle) error {
+	exclusive := &sync.RWMutex{}
+	registries := &RegistryReconciler{Client: mgr.GetClient(), State: mgr.GetAPIReader(), Exclusive: exclusive, S3: &s3.Client{}, Endpoint: objectstorage.Endpoint}
 	runtime := &PlatformReconciler{
+		State: mgr.GetAPIReader(), Exclusive: exclusive, Collected: registries.scanner.Prune,
 		Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: objectstorage.Endpoint,
 		Release: bundle.Spec.Version, Image: componentImage(bundle), GateImage: bundle.Spec.Image,
 	}
 	if err := runtime.SetupWithManager(mgr); err != nil {
 		return err
 	}
-	registries := &RegistryReconciler{Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: objectstorage.Endpoint}
 	if err := registries.SetupWithManager(mgr); err != nil {
 		return err
 	}

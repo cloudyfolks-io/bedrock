@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -148,4 +149,58 @@ func writeFileIn(t *testing.T, dir, name, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestGateRefusesEveryWriteWhileWritesAreBlocked(t *testing.T) {
+	reached := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached++
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	t.Cleanup(upstream.Close)
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, broken := true, error(nil)
+	gate := httptest.NewServer(NewGate(GateConfig{
+		Upstream: target, Tokens: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }),
+		Blocked: func(context.Context) (bool, error) { return blocked, broken },
+	}))
+	t.Cleanup(gate.Close)
+	call := func(method, path string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, gate.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	want := `{"errors":[{"code":"DENIED","message":"` + writesBlockedMessage + `"}]}` + "\n"
+	for _, write := range [][2]string{
+		{http.MethodPost, "/v2/acme/images/app/blobs/uploads/"},
+		{http.MethodPut, "/v2/seed/app/manifests/v1"},
+		{http.MethodDelete, "/v2/acme/images/app/manifests/v1"},
+	} {
+		if status, body := call(write[0], write[1]); status != http.StatusForbidden || body != want || reached != 0 {
+			t.Errorf("%v: HTTP %d %q, registry reached %d times", write, status, body, reached)
+		}
+	}
+	if status, _ := call(http.MethodGet, "/token"); status != http.StatusTeapot {
+		t.Errorf("a login during the collection: HTTP %d", status)
+	}
+	broken = errors.New("no cache")
+	if status, _ := call(http.MethodPost, "/v2/acme/images/app/blobs/uploads/"); status != http.StatusServiceUnavailable || reached != 0 {
+		t.Errorf("an unknown state: HTTP %d, registry reached %d times", status, reached)
+	}
+	blocked, broken = false, nil
+	if status, _ := call(http.MethodPost, "/v2/acme/images/app/blobs/uploads/"); status != http.StatusAccepted || reached != 1 {
+		t.Errorf("after the collection: HTTP %d", status)
+	}
 }

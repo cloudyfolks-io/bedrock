@@ -22,8 +22,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
@@ -110,12 +108,9 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 	if err != nil {
 		return fail(stderr, err)
 	}
-	// The service may read Secrets in the registry namespace only.
 	objects, err := cluster.New(cfg, func(options *cluster.Options) {
 		options.Scheme = scheme
-		options.Cache.ByObject = map[client.Object]cache.ByObject{
-			&corev1.Secret{}: {Namespaces: map[string]cache.Config{registry.Namespace: {}}},
-		}
+		options.Cache.ByObject = registry.GateCache()
 	})
 	if err != nil {
 		return fail(stderr, err)
@@ -128,6 +123,7 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 		Upstream: target, JWKSFile: *jwksFile, Realm: *realm,
 		Tokens: &tokenserver.Handler{Auth: directory, Services: keys},
 		Owner:  directory.Owner, Written: registry.MarkWritten(objects.GetClient()),
+		Blocked: registry.WritesBlocked(objects.GetClient()),
 	}))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {

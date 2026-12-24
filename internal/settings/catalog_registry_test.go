@@ -14,6 +14,7 @@ func TestRegistryCatalogKeysAndDefaults(t *testing.T) {
 		"registry.cache-upstream": "",
 		"registry.cache-host":     "",
 		"registry.cache-ttl":      "168h",
+		"registry.gc-schedule":    "0 3 * * *",
 	}
 	for key, def := range want {
 		got, ok := Lookup(key)
@@ -58,6 +59,13 @@ func TestRegistrySettingsValidate(t *testing.T) {
 		{"registry.cache-upstream", "ghcr.io", false},
 		{"registry.cache-ttl", "1h", true},
 		{"registry.cache-ttl", "30m", false},
+		{"registry.gc-schedule", "", true},
+		{"registry.gc-schedule", "30 2 * * 0", true},
+		{"registry.gc-schedule", "nightly", false},
+		{"registry.gc-schedule", "never", true},
+		{"registry.gc-schedule", "0 0 29 2 *", true},
+		{"registry.gc-schedule", "0 0 30 2 *", false},
+		{"registry.gc-schedule", "0 3 31 4 *", false},
 	}
 	for _, c := range cases {
 		def, ok := Lookup(c.key)
