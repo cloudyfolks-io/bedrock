@@ -1,6 +1,7 @@
 package inventory_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -237,5 +238,39 @@ func TestHoldsImagesAsksForManifests(t *testing.T) {
 	bucket.Image("acme/images/app", config)
 	if !holds() {
 		t.Fatal("an image was not seen")
+	}
+}
+
+// The gate counts before it takes a manifest, without reading one.
+func TestStoredIsWhatAScanCounts(t *testing.T) {
+	bucket := inventorytest.New(t)
+	const repository = "acme/images/app"
+	config := bucket.Blob(repository, "config")
+	app := bucket.Image(repository, config, bucket.Blob(repository, "layer"))
+	bucket.Tag(repository, "v1", app)
+	bucket.Blob("acme/images/team/app", "layer")
+	orphan := bucket.Blob(repository, "no manifest names this")
+	bucket.Put(tree+"app/_uploads/0b6c/data", strings.Repeat("u", 100))
+	bucket.Image("acme/images-old/app", bucket.Blob("acme/images-old/app", "old"))
+
+	scanner := &inventory.Scanner{}
+	stored, err := scanner.Stored(t.Context(), location(bucket), tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := scan(t, &inventory.Scanner{}, bucket)
+	if !maps.Equal(stored, found.Blobs) || stored[orphan] != bucket.Size(orphan) || len(stored) != 4 {
+		t.Fatalf("stored %v, a scan finds %v", stored, found.Blobs)
+	}
+	before := len(bucket.Calls())
+	if _, err := scanner.Stored(t.Context(), location(bucket), tree); err != nil {
+		t.Fatal(err)
+	}
+	// Sizes are kept, so a second count only lists the path.
+	if calls := bucket.Calls()[before:]; len(calls) != 1 {
+		t.Fatalf("calls %q", calls)
+	}
+	if _, err := scanner.Stored(t.Context(), location(bucket), inventory.Repositories); err == nil {
+		t.Fatal("counted all repositories")
 	}
 }

@@ -286,14 +286,10 @@ func (s *Scanner) names(ctx context.Context, b Bucket, digest string) ([]string,
 	return named, nil
 }
 
-// Scan reads what the prefix holds. The prefix is Repositories, at least one
-// path component and a slash.
-func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory, error) {
-	if err := inRepositories(prefix); err != nil {
-		return Inventory{}, err
-	}
+// linksUnder has the links of each repository under the prefix.
+func (b Bucket) linksUnder(ctx context.Context, prefix string) (map[string]*links, error) {
 	found := map[string]*links{}
-	if err := b.each(ctx, prefix, func(object s3.Object) bool {
+	err := b.each(ctx, prefix, func(object s3.Object) bool {
 		repository, kind, value := parse(strings.TrimPrefix(object.Key, prefix))
 		if kind == "" || (kind != "tag" && !digestForm.MatchString(value)) {
 			return true
@@ -312,21 +308,58 @@ func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory,
 			held.tags[value] = object
 		}
 		return true
-	}); err != nil {
+	})
+	return found, err
+}
+
+func (s *Scanner) addSizes(ctx context.Context, b Bucket, held *links, sizes map[string]int64) error {
+	for _, linked := range []map[string]bool{held.layers, held.revisions} {
+		for digest := range linked {
+			size, err := s.size(ctx, b, digest)
+			if err != nil {
+				return err
+			}
+			sizes[digest] = size
+		}
+	}
+	return nil
+}
+
+// Stored is the real size of each digest that a repository under the prefix
+// links, as Inventory.Blobs of a scan, without reading a tag or a manifest.
+func (s *Scanner) Stored(ctx context.Context, b Bucket, prefix string) (map[string]int64, error) {
+	if err := inRepositories(prefix); err != nil {
+		return nil, err
+	}
+	found, err := b.linksUnder(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	sizes := map[string]int64{}
+	for _, held := range found {
+		if err := s.addSizes(ctx, b, held, sizes); err != nil {
+			return nil, err
+		}
+	}
+	return sizes, nil
+}
+
+// Scan reads what the prefix holds. The prefix is Repositories, at least one
+// path component and a slash.
+func (s *Scanner) Scan(ctx context.Context, b Bucket, prefix string) (Inventory, error) {
+	if err := inRepositories(prefix); err != nil {
+		return Inventory{}, err
+	}
+	found, err := b.linksUnder(ctx, prefix)
+	if err != nil {
 		return Inventory{}, err
 	}
 	s.keep(prefix, found)
 	inventory := Inventory{Blobs: map[string]int64{}}
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		held := found[name]
-		for _, linked := range []map[string]bool{held.layers, held.revisions} {
-			for digest := range linked {
-				size, err := s.size(ctx, b, digest)
-				if err != nil {
-					return Inventory{}, err
-				}
-				inventory.Blobs[digest] = size
-			}
+		if err := s.addSizes(ctx, b, held, inventory.Blobs); err != nil {
+			return Inventory{}, err
 		}
 		if len(held.revisions) == 0 {
 			continue
