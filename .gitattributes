@@ -1,0 +1,12 @@
+# The merge train sets the drivers with git -c, so nothing depends on the config of a developer.
+# Without them git merges these files as usual.
+#   merge.po.driver=python3 hack/po_merge.py %O %A %B
+#   merge.regen.driver=true
+# regen keeps one side. hack/regen.sh then writes the file again.
+*.po merge=po
+docs/**/*.md merge=union
+
+api/**/zz_generated.deepcopy.go merge=regen
+manifests/00-crds/* merge=regen
+manifests/90-bedrock/operator-rbac.yaml merge=regen
+go.sum merge=regen
