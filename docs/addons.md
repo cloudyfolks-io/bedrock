@@ -368,6 +368,9 @@ only second factor.** Such a user signs in with a recovery code or not at all.
 Disable keeps the namespace, the Secret `saxess/saxess-state` and the
 `FactorProvider`, so enabling it again brings the devices back.
 
+The [sAxess runbook](runbooks/saxess.md) says what to do when a phone or a card
+is lost, or the addon is compromised.
+
 ## Egress proxy
 
 Some upstream services are reachable only through an HTTP proxy.
