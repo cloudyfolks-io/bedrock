@@ -18,7 +18,10 @@ const (
 
 type ResolvedImage struct {
 	Namespace, DataSource string
-	SizeGi                int32
+	// CopyClaim is the claim that the disk copies byte for byte instead of
+	// cloning the DataSource, for an encrypted disk.
+	CopyClaim string
+	SizeGi    int32
 }
 
 type ImageError struct{ Reason, Message string }
@@ -99,11 +102,22 @@ func copyOf(in map[string]string) map[string]string {
 }
 
 func sourceRefOf(image ResolvedImage) map[string]any {
+	if image.CopyClaim != "" {
+		return map[string]any{"source": map[string]any{"pvc": map[string]any{"namespace": image.Namespace, "name": image.CopyClaim}}}
+	}
 	return map[string]any{"sourceRef": map[string]any{"kind": "DataSource", "name": image.DataSource, "namespace": image.Namespace}}
 }
 
 func blankSource() map[string]any {
 	return map[string]any{"source": map[string]any{"blank": map[string]any{}}}
+}
+
+func imageAnnotations(image *ResolvedImage) map[string]string {
+	annotations := map[string]string{annotationClaimAdoption: "true"}
+	if image != nil && image.CopyClaim != "" {
+		annotations[annotationUsePopulator] = "false"
+	}
+	return annotations
 }
 
 func RootClaim(vm computev1.VirtualMachine, labels map[string]string, image *ResolvedImage, class string) *unstructured.Unstructured {
@@ -115,7 +129,7 @@ func RootClaim(vm computev1.VirtualMachine, labels map[string]string, image *Res
 		Namespace:    vm.Namespace,
 		Name:         RootClaimName(vm.Name),
 		Labels:       labels,
-		Annotations:  map[string]string{annotationClaimAdoption: "true"},
+		Annotations:  imageAnnotations(image),
 		Owners:       []metav1.OwnerReference{OwnerRef(vm)},
 		SizeGi:       vm.Spec.RootDisk.SizeGi,
 		StorageClass: class,

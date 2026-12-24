@@ -21,14 +21,24 @@ const (
 	AdditionalCAConfigMap = "platform-additional-ca"
 	AdditionalCAKey       = "ca.crt"
 	RegistryCAConfigMap   = "bedrock-registry-ca"
-	AnnotationSourceHash  = "bedrock.cloudyfolks.io/source-hash"
-	AnnotationRegistryCA  = "bedrock.cloudyfolks.io/registry-ca"
-	AnnotationDigest      = "bedrock.cloudyfolks.io/digest"
-	AnnotationAttach      = "bedrock.cloudyfolks.io/attach"
-	AnnotationTarget      = "bedrock.cloudyfolks.io/target-image"
-	AttachReadOnly        = "read-only"
-	UploadTokenTTL        = 5 * time.Minute
+	// LabelCopySource marks the claim of a golden snapshot that CDI copies into
+	// encrypted disks.
+	LabelCopySource      = "bedrock.cloudyfolks.io/copy-source"
+	AnnotationSourceHash = "bedrock.cloudyfolks.io/source-hash"
+	AnnotationRegistryCA = "bedrock.cloudyfolks.io/registry-ca"
+	AnnotationDigest     = "bedrock.cloudyfolks.io/digest"
+	AnnotationAttach     = "bedrock.cloudyfolks.io/attach"
+	AnnotationTarget     = "bedrock.cloudyfolks.io/target-image"
+	AttachReadOnly       = "read-only"
+	UploadTokenTTL       = 5 * time.Minute
 )
+
+// CopySourceName is the claim restored from a golden snapshot. CDI takes a
+// clone between encrypted and plain only as a copy of all bytes, and would pick
+// any RBD class, also an encrypted one, for a claim that it makes itself.
+func CopySourceName(snapshot string) string {
+	return snapshot + "-source"
+}
 
 func ImportName(image string) string {
 	return image + "-import"

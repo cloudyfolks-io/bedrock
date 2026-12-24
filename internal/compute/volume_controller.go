@@ -103,7 +103,7 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 func (o volumeOutcome) unfinished() bool {
 	if o.Gate != nil {
-		return o.Gate.Reason == ReasonQuotaExceeded
+		return o.Gate.Reason == ReasonQuotaExceeded || o.Gate.Reason == ReasonSourceNotReady
 	}
 	return o.GrowthRefused != "" || o.Filling
 }
@@ -180,6 +180,12 @@ func (r *VolumeReconciler) converge(ctx context.Context, volume bedrockstoragev1
 	if err != nil || gate != nil {
 		return volumeOutcome{Gate: gate, AttachedTo: owner}, err
 	}
+	if source.Image != nil {
+		gate, err := r.encryptedImage(ctx, volume, class, source.Image)
+		if err != nil || gate != nil {
+			return volumeOutcome{Gate: gate, AttachedTo: owner}, err
+		}
+	}
 	claim, err := VolumeClaim(volume, labels, source, class)
 	if err != nil {
 		return volumeOutcome{Gate: gateOf(ReasonSourceNotReady, "%s", err.Error()), AttachedTo: owner}, nil
@@ -199,6 +205,21 @@ func (r *VolumeReconciler) converge(ctx context.Context, volume bedrockstoragev1
 	done, err := r.claimed(ctx, volume, labels, owner)
 	done.Type = volumeType
 	return done, err
+}
+
+// encryptedImage gives a new encrypted disk the source that it copies. A disk
+// that has its claim needs none.
+func (r *VolumeReconciler) encryptedImage(ctx context.Context, volume bedrockstoragev1.Volume, class string, image *ResolvedImage) (*Gate, error) {
+	if _, claimed, err := claimClass(ctx, r.Client, client.ObjectKeyFromObject(&volume)); err != nil || claimed {
+		return nil, err
+	}
+	copied, gate, err := encryptedCopy(ctx, r.Client, class, volume.Spec.SizeGi, *image)
+	// Only a change of the image wakes the volume, and the source claim is none.
+	if gate != nil && gate.Reason == ReasonImageNotReady {
+		gate.Reason = ReasonSourceNotReady
+	}
+	*image = copied
+	return gate, err
 }
 
 // typeOf is the VolumeType of the volume and the class of its claim. Both are
@@ -357,7 +378,8 @@ func (r *VolumeReconciler) cloneSource(ctx context.Context, volume bedrockstorag
 }
 
 // fullCopy makes CDI copy every byte when the volume goes to other pools than
-// its source, because a clone would keep its blocks in the pools of the source.
+// its source, or between plain and encrypted, because a clone would keep its
+// blocks in the pools and the encryption of the source.
 // CDI copies only a source that nothing writes.
 func (r *VolumeReconciler) fullCopy(ctx context.Context, volume bedrockstoragev1.Volume, source, class string, claim *unstructured.Unstructured) (*Gate, error) {
 	if _, claimed, err := claimClass(ctx, r.Client, client.ObjectKeyFromObject(&volume)); err != nil || claimed {
@@ -374,7 +396,7 @@ func (r *VolumeReconciler) fullCopy(ctx context.Context, volume bedrockstoragev1
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: class}, &to); client.IgnoreNotFound(err) != nil {
 		return nil, err
 	}
-	if from.Parameters["pool"] == to.Parameters["pool"] && from.Parameters["dataPool"] == to.Parameters["dataPool"] && to.Name != "" {
+	if to.Name != "" && sameDisks(from, to) {
 		return nil, nil
 	}
 	holders, err := listVolumeHolders(ctx, r.Client, volume.Namespace)
@@ -393,10 +415,29 @@ func (r *VolumeReconciler) fullCopy(ctx context.Context, volume bedrockstoragev1
 			return gateOf(ReasonSourceInUse, "the pod %q uses the volume %q, which must be detached to copy it to other pools", pod.Name, source), nil
 		}
 	}
+	if encryptedClass(to) && !encryptedClass(from) {
+		var original corev1.PersistentVolumeClaim
+		if err := r.Client.Get(ctx, client.ObjectKey{Namespace: volume.Namespace, Name: source}, &original); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		if gate := roomForHeader(volume.Spec.SizeGi, ceilGi(original.Spec.Resources.Requests.Storage().Value())); gate != nil {
+			return gate, nil
+		}
+	}
 	annotations := claim.GetAnnotations()
 	annotations[annotationUsePopulator] = "false"
 	claim.SetAnnotations(annotations)
 	return nil, nil
+}
+
+// sameDisks says whether a clone of a disk of from is a disk of to.
+func sameDisks(from, to storagev1.StorageClass) bool {
+	for _, parameter := range []string{"pool", "dataPool", "encrypted", "encryptionKMSID"} {
+		if from.Parameters[parameter] != to.Parameters[parameter] {
+			return false
+		}
+	}
+	return true
 }
 
 func mountsClaim(pod corev1.Pod, claim string) bool {
