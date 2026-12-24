@@ -72,6 +72,11 @@ func (s *Scanner) Prune(stored map[string]int64) {
 			delete(s.sizes, digest)
 		}
 	}
+	for digest := range s.manifests {
+		if _, ok := stored[digest]; !ok {
+			delete(s.manifests, digest)
+		}
+	}
 	for digest := range s.named {
 		if _, ok := stored[digest]; !ok {
 			delete(s.named, digest)

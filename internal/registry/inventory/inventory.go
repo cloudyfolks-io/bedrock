@@ -82,6 +82,8 @@ type Scanner struct {
 	mu    sync.Mutex
 	sizes map[string]int64
 	named map[string][]string
+	// manifests has what the retention rules read of each manifest.
+	manifests map[string]Manifest
 	// tags has the tag links that were read, per prefix and key.
 	tags map[string]map[string]tagLink
 }
