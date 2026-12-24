@@ -126,6 +126,21 @@ func TestVMShowsThatItsRootDiskCannotGrow(t *testing.T) {
 	vm := getVM(t, c, ns, "web-1")
 	vm.Spec.RootDisk.SizeGi = 80
 	must(t, c.Update(context.Background(), &vm))
+	const refused = `the quota of the project for the volume type "block" is too small: 40Gi more are requested and 40Gi of 40Gi are used`
 	reconcileVM(t, r, ns, "web-1")
-	requireQuotaMessage(t, readyOf(getVM(t, c, ns, "web-1")), metav1.ConditionFalse, `the quota of the project for the volume type "block" is too small: 40Gi more are requested and 40Gi of 40Gi are used`)
+	vm = getVM(t, c, ns, "web-1")
+	requireQuotaMessage(t, readyOf(vm), metav1.ConditionFalse, refused)
+	requireNetworkReady(t, vm)
+	setKubeVirtStatus(t, c, ns, "web-1", map[string]any{"printableStatus": "Running"})
+	reconcileVM(t, r, ns, "web-1")
+	vm = getVM(t, c, ns, "web-1")
+	requireQuotaMessage(t, readyOf(vm), metav1.ConditionTrue, refused)
+	requireNetworkReady(t, vm)
+}
+
+func requireNetworkReady(t *testing.T, vm computev1.VirtualMachine) {
+	t.Helper()
+	if network := condition(vm.Status.Conditions, ConditionNetworkReady); network == nil || network.Status != metav1.ConditionTrue {
+		t.Fatalf("NetworkReady %+v", network)
+	}
 }

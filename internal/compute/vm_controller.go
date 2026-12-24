@@ -241,7 +241,9 @@ func (r *VirtualMachineReconciler) apply(ctx context.Context, in RenderInput) (o
 	err = r.applyRendered(ctx, in, rendered)
 	var grown refusedGrowth
 	if errors.As(err, &grown) {
-		return outcome{Gate: gateOf(ReasonQuotaExceeded, "%s", grown.message), RequeueAfter: applyFailureRetry}, nil
+		gate := gateOf(ReasonQuotaExceeded, "%s", grown.message)
+		gate.KeepsReady = true
+		return outcome{Gate: gate, RequeueAfter: applyFailureRetry}, nil
 	}
 	if err == nil && in.PendingRootVolume != "" {
 		return outcome{Gate: gateOf(ReasonRootVolumeSwapPending, "the virtual machine boots from %q until it is stopped, then it boots from %q", in.RootVolume.Name, in.PendingRootVolume)}, nil
