@@ -88,10 +88,7 @@ func prepareComponentRollout(env rolloutEnv) func(context.Context, release.Group
 
 func componentHook(env rolloutEnv, cluster platformv1.Cluster) func(context.Context, release.Group) error {
 	return func(ctx context.Context, group release.Group) error {
-		switch group.Name {
-		case "kubevirt":
-			return waitForAddon(ctx, env, cluster, virtualizationAddon)
-		case "traefik":
+		if group.Name == "traefik" {
 			return waitForAddon(ctx, env, cluster, platformAddon)
 		}
 		return nil

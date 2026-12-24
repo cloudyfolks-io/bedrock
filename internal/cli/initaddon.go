@@ -15,23 +15,29 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-// The operator installs Rook as an addon after the core release, and init
-// returns only after that and after the storage.
-const rookInstallTimeout = 30 * time.Minute
+// The operator installs the required addons after the core release, and init
+// returns only after them and after the storage.
+const addonInstallTimeout = 30 * time.Minute
 
-// defaultRookImages are the images of the Rook version that a new
+var requiredAddons = []string{addons.Rook, addons.KubeVirt}
+
+// defaultAddonImages are the images of the addon version that a new
 // installation gets.
-func defaultRookImages(bundle release.Bundle) ([]string, error) {
-	listed := bundle.AddonVersions(addons.Rook)
+func defaultAddonImages(bundle release.Bundle, name string) ([]string, error) {
+	listed := bundle.AddonVersions(name)
 	if len(listed) == 0 {
 		return nil, nil
 	}
 	newest := listed[len(listed)-1]
+	images := release.ImagesOf([]release.Group{{Objects: bundle.Addons[name][newest.Version]}})
+	if name != addons.Rook {
+		return images, nil
+	}
 	rook, err := addons.RookPart(newest)
 	if err != nil {
 		return nil, err
 	}
-	return append(release.ImagesOf([]release.Group{{Objects: bundle.Addons[addons.Rook][newest.Version]}}), rook.Image), nil
+	return append(images, rook.Image), nil
 }
 
 // waitAddonVersion waits until the addon runs a version.

@@ -19,7 +19,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-func TestDefaultRookImagesAreThoseOfTheNewestVersion(t *testing.T) {
+func TestDefaultAddonImagesAreThoseOfTheNewestVersion(t *testing.T) {
 	version := func(line string) platformv1.ReleaseAddonVersion {
 		return platformv1.ReleaseAddonVersion{Version: line, Parts: []platformv1.ReleaseComponent{{Name: "rook", Version: line + ".0", Image: "example.test/ceph:" + line}}}
 	}
@@ -27,12 +27,24 @@ func TestDefaultRookImagesAreThoseOfTheNewestVersion(t *testing.T) {
 		return []*unstructured.Unstructured{{Object: map[string]any{"kind": "Deployment", "spec": map[string]any{"image": image}}}}
 	}
 	bundle := release.Bundle{
-		Spec:   platformv1.ReleaseSpec{Addons: []platformv1.ReleaseAddon{{Name: "rook-ceph", Versions: []platformv1.ReleaseAddonVersion{version("1.21"), version("1.22")}}}},
-		Addons: map[string]map[string][]*unstructured.Unstructured{"rook-ceph": {"1.21": objects("example.test/rook:1.21"), "1.22": objects("example.test/rook:1.22")}},
+		Spec: platformv1.ReleaseSpec{Addons: []platformv1.ReleaseAddon{
+			{Name: "rook-ceph", Versions: []platformv1.ReleaseAddonVersion{version("1.21"), version("1.22")}},
+			{Name: "kubevirt", Versions: []platformv1.ReleaseAddonVersion{{Version: "1.9"}}},
+		}},
+		Addons: map[string]map[string][]*unstructured.Unstructured{
+			"rook-ceph": {"1.21": objects("example.test/rook:1.21"), "1.22": objects("example.test/rook:1.22")},
+			"kubevirt":  {"1.9": objects("example.test/virt-operator:1.9")},
+		},
 	}
-	images, err := defaultRookImages(bundle)
-	if want := []string{"example.test/rook:1.22", "example.test/ceph:1.22"}; err != nil || !slices.Equal(images, want) {
-		t.Fatalf("images %v, %v, want %v", images, err, want)
+	for name, want := range map[string][]string{
+		"rook-ceph":  {"example.test/rook:1.22", "example.test/ceph:1.22"},
+		"kubevirt":   {"example.test/virt-operator:1.9"},
+		"monitoring": nil,
+	} {
+		images, err := defaultAddonImages(bundle, name)
+		if err != nil || !slices.Equal(images, want) {
+			t.Errorf("%s: images %v, %v, want %v", name, images, err, want)
+		}
 	}
 }
 
@@ -62,8 +74,8 @@ func TestWaitAddonVersionNamesWhatHoldsTheAddon(t *testing.T) {
 	}
 }
 
-// releaseWithRook is the test release with the addon rook-ceph.
-func releaseWithRook(t *testing.T) string {
+// releaseWithAddons is the test release with the addons rook-ceph and kubevirt.
+func releaseWithAddons(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, os.DirFS(filepath.Join("..", "release", "testdata", "good"))); err != nil {
@@ -74,7 +86,7 @@ func releaseWithRook(t *testing.T) string {
 		t.Fatal(err)
 	}
 	defer spec.Close()
-	if _, err := io.WriteString(spec, "addons:\n  - name: rook-ceph\n    versions:\n      - version: \"1.21\"\n        parts:\n          - name: rook\n            version: 1.21.0\n            image: example.test/ceph:v20\n"); err != nil {
+	if _, err := io.WriteString(spec, "addons:\n  - name: rook-ceph\n    versions:\n      - version: \"1.21\"\n        parts:\n          - name: rook\n            version: 1.21.0\n            image: example.test/ceph:v20\n  - name: kubevirt\n    versions:\n      - version: \"1.9\"\n        parts:\n          - name: kubevirt\n            version: v1.9.0\n"); err != nil {
 		t.Fatal(err)
 	}
 	version := filepath.Join(dir, "manifests", "addons", "rook-ceph", "1.21")
@@ -84,12 +96,19 @@ func releaseWithRook(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(version, "objects.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: rook\n  namespace: rook-ceph\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	virt := filepath.Join(dir, "manifests", "addons", "kubevirt", "1.9")
+	if err := os.MkdirAll(virt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(virt, "objects.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: kubevirt\n  namespace: kubevirt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
-func TestRunInitWaitsForTheRookAddon(t *testing.T) {
+func TestRunInitWaitsForTheRequiredAddons(t *testing.T) {
 	run := prepareInit(t)
-	run.args[slices.Index(run.args, "--release-dir")+1] = releaseWithRook(t)
+	run.args[slices.Index(run.args, "--release-dir")+1] = releaseWithAddons(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stored := make(chan struct{})
@@ -113,14 +132,23 @@ func TestRunInitWaitsForTheRookAddon(t *testing.T) {
 			return
 		}
 		time.Sleep(10 * testPause)
+		if err := setStorage(ctx, run.c, metav1.ConditionTrue, "Ready"); err != nil {
+			return
+		}
+		time.Sleep(10 * testPause)
+		virt := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "kubevirt"}, Spec: platformv1.AddonSpec{Enabled: true}}
+		if err := run.c.Create(ctx, virt); err != nil {
+			return
+		}
 		close(stored)
-		setStorage(ctx, run.c, metav1.ConditionTrue, "Ready")
+		virt.Status.Version = "1.9"
+		_ = run.c.Status().Update(ctx, virt)
 	}()
 	out := runPreparedInit(t, run)
 	select {
 	case <-stored:
 	default:
-		t.Fatalf("init returned before the storage was ready:\n%s", out)
+		t.Fatalf("init returned before the storage and the addons were ready:\n%s", out)
 	}
 }
 
