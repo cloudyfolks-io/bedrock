@@ -326,6 +326,39 @@ data:
             },
             "overrides": []
           }
+        },
+        {
+          "id": 17,
+          "title": "Requested volume bytes by volume type",
+          "type": "bargauge",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 25,
+            "w": 24,
+            "h": 8
+          },
+          "targets": [
+            {
+              "expr": "bedrock:project_volume_type_requested_bytes:sum",
+              "legendFormat": "{{tenant}}/{{project}} {{volume_type}}",
+              "instant": true,
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes"
+            },
+            "overrides": []
+          }
         }
       ]
     }

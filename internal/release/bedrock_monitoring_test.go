@@ -52,6 +52,7 @@ var meteringSeries = []string{
 	"bedrock:project_vm_vcpu:sum",
 	"bedrock:project_vm_memory_bytes:sum",
 	"bedrock:project_volume_requested_bytes:sum",
+	"bedrock:project_volume_type_requested_bytes:sum",
 	"bedrock:project_vm_cpu_usage_cores:rate5m",
 	"bedrock:project_vm_network_receive_bytes:rate5m",
 	"bedrock:project_vm_network_transmit_bytes:rate5m",
@@ -66,6 +67,7 @@ var sourceMetrics = []string{
 	"kubevirt_vmi_vcpu_seconds_total",
 	"kubevirt_vmi_memory_domain_bytes",
 	"kube_persistentvolumeclaim_resource_requests_storage_bytes",
+	"kube_persistentvolumeclaim_info",
 	"kubevirt_vmi_cpu_usage_seconds_total",
 	"kubevirt_vmi_network_receive_bytes_total",
 	"kubevirt_vmi_network_transmit_bytes_total",
@@ -117,8 +119,12 @@ func TestMeteringRulesAreProjectScoped(t *testing.T) {
 				t.Errorf("%s lacks %s", rule.record, part)
 			}
 		}
-		if !strings.HasSuffix(rule.expr, "by (tenant, project)") {
-			t.Errorf("%s does not end in a by (tenant, project) aggregation", rule.record)
+		aggregation := "by (tenant, project)"
+		if rule.record == "bedrock:project_volume_type_requested_bytes:sum" {
+			aggregation = "by (tenant, project, volume_type)"
+		}
+		if !strings.HasSuffix(rule.expr, aggregation) {
+			t.Errorf("%s does not end in a %s aggregation", rule.record, aggregation)
 		}
 	}
 }
