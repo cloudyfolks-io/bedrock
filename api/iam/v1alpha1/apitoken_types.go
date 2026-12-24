@@ -4,16 +4,34 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// One right of a token: a role in a project, named as in a ServiceAccount.
+type TokenGrant struct {
+	// The Project.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Project string `json:"project"`
+	// The role in the project: owner, editor, viewer or a custom role.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Role string `json:"role"`
+}
+
 // The settings of an API token.
+// +kubebuilder:validation:XValidation:rule="has(self.grants) == has(oldSelf.grants) && (!has(self.grants) || self.grants == oldSelf.grants)",message="grants is immutable"
 type APITokenSpec struct {
 	// The User that the token acts as.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="userRef is immutable"
 	UserRef string `json:"userRef"`
-	// What the token may be used for.
+	// The only rights of the token, one role for each project, and only while
+	// the user holds that role. A token without grants has every right of its
+	// user.
 	// +optional
-	// +listType=set
-	Scopes []string `json:"scopes,omitempty"`
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +listType=map
+	// +listMapKey=project
+	Grants []TokenGrant `json:"grants,omitempty"`
 	// When the token stops working.
 	// +optional
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`

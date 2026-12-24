@@ -61,7 +61,7 @@ func deviceRequest(name string, expiresAt metav1.Time) *iamv1.DeviceRequest {
 }
 
 func apiToken(name string, expiresAt *metav1.Time) *iamv1.APIToken {
-	return &iamv1.APIToken{ObjectMeta: objectMeta(name), Spec: iamv1.APITokenSpec{UserRef: "alice", Scopes: []string{"kubernetes"}, ExpiresAt: expiresAt}}
+	return &iamv1.APIToken{ObjectMeta: objectMeta(name), Spec: iamv1.APITokenSpec{UserRef: "alice", ExpiresAt: expiresAt}}
 }
 
 func credential(name, method string) *iamv1.Credential {

@@ -41,9 +41,14 @@ rules:
       - users/status
     verbs: [create, delete, get, list, patch, update, watch]
   # The client_credentials grant reads the account, its project and its role.
+  # An API token with grants reads its projects and their tenants.
   - apiGroups: [iam.cloudyfolks.io]
-    resources: [serviceaccounts, projects, roles]
+    resources: [serviceaccounts, projects, roles, tenants]
     verbs: [get]
+  # The account page offers the rights that a token can get.
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [projects, tenants, roles]
+    verbs: [list]
   - apiGroups: [iam.cloudyfolks.io]
     resources: [serviceaccounts/status]
     verbs: [patch]

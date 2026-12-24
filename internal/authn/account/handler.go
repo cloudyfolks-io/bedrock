@@ -109,6 +109,7 @@ func Handler(deps Deps) http.Handler {
 	mux.Handle("POST /api/v1/account/factors/{name}/confirm", withCSRF(deps, confirmFactor))
 	mux.Handle("DELETE /api/v1/account/factors/{name}", withCSRF(deps, removeFactor))
 	mux.Handle("POST /api/v1/account/recovery-codes", withCSRF(deps, newRecoveryCodes))
+	mux.Handle("GET /api/v1/account/grants", withSession(deps, listGrants))
 	mux.Handle("GET /api/v1/account/tokens", withSession(deps, listTokens))
 	mux.Handle("POST /api/v1/account/tokens", withCSRF(deps, createToken))
 	mux.Handle("DELETE /api/v1/account/tokens/{id}", withCSRF(deps, revokeToken))

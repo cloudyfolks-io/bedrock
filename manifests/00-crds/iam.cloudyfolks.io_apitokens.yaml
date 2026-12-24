@@ -59,12 +59,36 @@ spec:
                 description: When the token stops working.
                 format: date-time
                 type: string
-              scopes:
-                description: What the token may be used for.
+              grants:
+                description: |-
+                  The only rights of the token, one role for each project, and only while
+                  the user holds that role. A token without grants has every right of its
+                  user.
                 items:
-                  type: string
+                  description: 'One right of a token: a role in a project, named as
+                    in a ServiceAccount.'
+                  properties:
+                    project:
+                      description: The Project.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    role:
+                      description: 'The role in the project: owner, editor, viewer
+                        or a custom role.'
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - project
+                  - role
+                  type: object
+                maxItems: 16
+                minItems: 1
                 type: array
-                x-kubernetes-list-type: set
+                x-kubernetes-list-map-keys:
+                - project
+                x-kubernetes-list-type: map
               userRef:
                 description: The User that the token acts as.
                 minLength: 1
@@ -75,6 +99,10 @@ spec:
             required:
             - userRef
             type: object
+            x-kubernetes-validations:
+            - message: grants is immutable
+              rule: has(self.grants) == has(oldSelf.grants) && (!has(self.grants)
+                || self.grants == oldSelf.grants)
           status:
             description: The state of an API token.
             properties:

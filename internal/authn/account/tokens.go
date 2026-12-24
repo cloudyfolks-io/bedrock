@@ -19,20 +19,20 @@ import (
 const maxDescription = 256
 
 type tokenBody struct {
-	Description string       `json:"description"`
-	Scopes      []string     `json:"scopes"`
-	ExpiresAt   *metav1.Time `json:"expiresAt"`
+	Description string             `json:"description"`
+	Grants      []iamv1.TokenGrant `json:"grants"`
+	ExpiresAt   *metav1.Time       `json:"expiresAt"`
 }
 
 type tokenView struct {
-	ID          string       `json:"id"`
-	Description string       `json:"description"`
-	Scopes      []string     `json:"scopes"`
-	ExpiresAt   *metav1.Time `json:"expiresAt"`
-	LastUsed    *metav1.Time `json:"lastUsed"`
+	ID          string             `json:"id"`
+	Description string             `json:"description"`
+	Grants      []iamv1.TokenGrant `json:"grants"`
+	ExpiresAt   *metav1.Time       `json:"expiresAt"`
+	LastUsed    *metav1.Time       `json:"lastUsed"`
 }
 
-func NewToken(user string, description string, scopes []string, expiresAt *metav1.Time, token string) iamv1.APIToken {
+func NewToken(user string, description string, grants []iamv1.TokenGrant, expiresAt *metav1.Time, token string) iamv1.APIToken {
 	name := secret.SHA256Hex(token)
 	return iamv1.APIToken{
 		ObjectMeta: metav1.ObjectMeta{
@@ -42,7 +42,7 @@ func NewToken(user string, description string, scopes []string, expiresAt *metav
 		},
 		Spec: iamv1.APITokenSpec{
 			UserRef:     user,
-			Scopes:      slices.Clone(scopes),
+			Grants:      slices.Clone(grants),
 			ExpiresAt:   copyTime(expiresAt),
 			Description: description,
 		},
@@ -55,8 +55,7 @@ func createToken(w http.ResponseWriter, r *http.Request, deps Deps, who caller) 
 		httpjson.WriteDecodeError(w, err)
 		return
 	}
-	// Nothing enforces scopes yet, so refuse them rather than store a false limit.
-	if utf8.RuneCountInString(body.Description) > maxDescription || len(body.Scopes) > 0 {
+	if utf8.RuneCountInString(body.Description) > maxDescription || !validGrants(body.Grants) {
 		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -64,12 +63,23 @@ func createToken(w http.ResponseWriter, r *http.Request, deps Deps, who caller) 
 		httpjson.WriteError(w, http.StatusBadRequest, "invalid_expiry")
 		return
 	}
+	if len(body.Grants) > 0 {
+		held, err := holdsGrants(r.Context(), deps, who.user.Name, body.Grants)
+		if err != nil {
+			internal(w, r, err)
+			return
+		}
+		if !held {
+			httpjson.WriteError(w, http.StatusBadRequest, "grant_not_held")
+			return
+		}
+	}
 	token, err := secret.NewAPIToken(deps.Random)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	object := NewToken(who.user.Name, body.Description, body.Scopes, body.ExpiresAt, token)
+	object := NewToken(who.user.Name, body.Description, body.Grants, body.ExpiresAt, token)
 	if err := deps.Client.Create(r.Context(), &object, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 		internal(w, r, err)
 		return
@@ -115,7 +125,7 @@ func viewTokens(tokens []iamv1.APIToken) []tokenView {
 		views = append(views, tokenView{
 			ID:          token.Name,
 			Description: token.Spec.Description,
-			Scopes:      append([]string{}, token.Spec.Scopes...),
+			Grants:      append([]iamv1.TokenGrant{}, token.Spec.Grants...),
 			ExpiresAt:   token.Spec.ExpiresAt,
 			LastUsed:    token.Status.LastUsed,
 		})
