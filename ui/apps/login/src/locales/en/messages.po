@@ -346,6 +346,39 @@ msgstr "Revoke"
 msgid "account.tokens.empty"
 msgstr "No tokens yet"
 
+msgid "account.tokens.accessLabel"
+msgstr "Access"
+
+msgid "account.tokens.access.all"
+msgstr "All my rights"
+
+msgid "account.tokens.access.limited"
+msgstr "Only chosen projects"
+
+msgid "account.tokens.projectLabel"
+msgstr "Project"
+
+msgid "account.tokens.roleLabel"
+msgstr "Role"
+
+msgid "account.tokens.role.owner"
+msgstr "Owner"
+
+msgid "account.tokens.role.editor"
+msgstr "Editor"
+
+msgid "account.tokens.role.viewer"
+msgstr "Viewer"
+
+msgid "account.tokens.addProject"
+msgstr "Add project"
+
+msgid "account.tokens.removeProject"
+msgstr "Remove project"
+
+msgid "account.tokens.error.grant_not_held"
+msgstr "You do not have that role in that project."
+
 msgid "account.sessions.title"
 msgstr "Sessions"
 

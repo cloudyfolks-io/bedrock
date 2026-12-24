@@ -110,10 +110,21 @@ export interface Account {
   csrf: string;
 }
 
+export interface TokenGrant {
+  project: string;
+  role: string;
+}
+
+export interface ProjectChoice {
+  name: string;
+  displayName: string;
+  roles: string[];
+}
+
 export interface TokenInfo {
   id: string;
   description: string;
-  scopes: string[];
+  grants: TokenGrant[];
   expiresAt: string | null;
   lastUsed: string | null;
 }

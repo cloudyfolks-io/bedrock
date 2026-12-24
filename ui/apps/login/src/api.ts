@@ -1,4 +1,4 @@
-import type { Account, AddedFactor, Answer, Challenge, Proof, SessionInfo, TokenInfo } from "./types";
+import type { Account, AddedFactor, Answer, Challenge, Proof, ProjectChoice, SessionInfo, TokenGrant, TokenInfo } from "./types";
 
 export class ApiError extends Error {
   readonly code: string;
@@ -106,13 +106,17 @@ export function listTokens(): Promise<TokenInfo[]> {
   return get<TokenInfo[]>("/api/v1/account/tokens");
 }
 
+export function listGrants(): Promise<{ projects: ProjectChoice[] }> {
+  return get<{ projects: ProjectChoice[] }>("/api/v1/account/grants");
+}
+
 export function createToken(
   description: string,
-  scopes: string[],
+  grants: TokenGrant[],
   expiresAt: string | null,
   csrf: string,
 ): Promise<{ id: string; token: string }> {
-  return post("/api/v1/account/tokens", { description, scopes, expiresAt }, csrf);
+  return post("/api/v1/account/tokens", { description, grants, expiresAt }, csrf);
 }
 
 export function revokeToken(id: string, csrf: string): Promise<void> {

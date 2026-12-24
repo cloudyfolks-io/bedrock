@@ -6,6 +6,7 @@ const catalog: Record<string, MessageDescriptor> = {
   rate_limited: { id: "login.error.rate_limited", message: "Too many attempts. Wait a moment and try again." },
   invalid_code: { id: "login.error.invalid_code", message: "That code is not correct." },
   provider_error: { id: "login.error.provider_error", message: "The identity provider could not complete sign-in." },
+  grant_not_held: { id: "account.tokens.error.grant_not_held", message: "You do not have that role in that project." },
   disabled: { id: "login.error.disabled", message: "This account is disabled." },
   denied: { id: "login.error.denied", message: "The sign-in was denied. Start it again from the application." },
   expired: { id: "login.error.expired", message: "The sign-in expired. Start it again from the application." },
