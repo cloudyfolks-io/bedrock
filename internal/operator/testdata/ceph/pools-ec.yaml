@@ -1,0 +1,27 @@
+- apiVersion: ceph.rook.io/v1
+  kind: CephBlockPool
+  metadata:
+    name: bedrock-class-ssd
+    namespace: rook-ceph
+    labels:
+      bedrock.cloudyfolks.io/volume-pool: "true"
+  spec:
+    failureDomain: host
+    replicated:
+      size: 3
+      requireSafeReplicaSize: true
+    deviceClass: ssd
+    enableCrushUpdates: true
+- apiVersion: ceph.rook.io/v1
+  kind: CephBlockPool
+  metadata:
+    name: bedrock-ec-2-2-ssd
+    namespace: rook-ceph
+    labels:
+      bedrock.cloudyfolks.io/volume-pool: "true"
+  spec:
+    failureDomain: host
+    erasureCoded:
+      dataChunks: 2
+      codingChunks: 2
+    deviceClass: ssd
