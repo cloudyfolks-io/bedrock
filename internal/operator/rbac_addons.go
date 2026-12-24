@@ -18,6 +18,8 @@ func addonsRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{"admissionregistration.k8s.io"}, Resources: []string{"mutatingwebhookconfigurations", "validatingwebhookconfigurations"}, Verbs: standardVerbs()},
 		{APIGroups: []string{"apps"}, Resources: []string{"daemonsets", "statefulsets"}, Verbs: standardVerbs()},
 		{APIGroups: []string{"csi.ceph.io"}, Resources: []string{"drivers", "operatorconfigs"}, Verbs: standardVerbs()},
+		{APIGroups: []string{"aaq.kubevirt.io"}, Resources: []string{"aaqs"}, Verbs: standardVerbs()},
+		{APIGroups: []string{"scheduling.k8s.io"}, Resources: []string{"priorityclasses"}, Verbs: standardVerbs()},
 		{APIGroups: []string{"batch"}, Resources: []string{"cronjobs"}, Verbs: standardVerbs()},
 		{APIGroups: []string{"policy"}, Resources: []string{"poddisruptionbudgets"}, Verbs: standardVerbs()},
 		{APIGroups: []string{"traefik.io"}, Resources: []string{"ingressroutes", "middlewares", "serverstransports"}, Verbs: standardVerbs()},
