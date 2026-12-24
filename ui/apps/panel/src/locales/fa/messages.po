@@ -2065,6 +2065,9 @@ msgstr "{resource}: سقف {limit} (مصرف گزارش نشده است)"
 msgid "tenantDetail.quota.storage"
 msgstr "ذخیره‌سازی"
 
+msgid "tenantDetail.quota.storageOfType"
+msgstr "فضای ذخیره‌سازی نوع {volumeType}"
+
 msgid "tenantDetail.quota.usage"
 msgstr "{resource}: {usedDisplay} از {limit}"
 

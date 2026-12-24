@@ -51,29 +51,46 @@ function QuotaRows({ tenant }: { tenant: KubeObject }) {
   const { locale } = useLocale();
   const quota = (tenant.spec?.quota ?? {}) as Record<string, unknown>;
   const usage = (tenant.status?.usage ?? {}) as Record<string, unknown>;
-  const keys = quotaKeys.filter((key) => quota[key] !== undefined);
-  if (keys.length === 0) {
+  const typeLimits = (quota.storageByType ?? {}) as Record<string, unknown>;
+  const typeUsage = (usage.storageByType ?? {}) as Record<string, unknown>;
+  const rows = [
+    ...quotaKeys.filter((key) => quota[key] !== undefined).map((key) => ({
+      id: key,
+      resource: i18n._(quotaLabels[key]),
+      bytes: key === "memory" || key === "storage" || key === "fileStorage",
+      limit: quota[key],
+      used: usage[key],
+    })),
+    ...Object.keys(typeLimits).sort().map((volumeType) => ({
+      id: `storageByType.${volumeType}`,
+      resource: t({ id: "tenantDetail.quota.storageOfType", message: `Storage of volume type ${volumeType}` }),
+      bytes: true,
+      limit: typeLimits[volumeType],
+      used: typeUsage[volumeType],
+    })),
+  ];
+  if (rows.length === 0) {
     return <p className={`${styles.sectionBody} ${styles.help}`}>{t({ id: "tenantDetail.noQuota", message: "No quota is set." })}</p>;
   }
-  function formatAmount(key: keyof typeof quotaLabels, value: number, raw: unknown): string {
+  function formatAmount(bytes: boolean, value: number, raw: unknown): string {
     if (!Number.isFinite(value)) return typeof raw === "string" ? raw : "—";
-    if (key !== "memory" && key !== "storage" && key !== "fileStorage") return formatNumber(value, locale);
+    if (!bytes) return formatNumber(value, locale);
     const [number = "", unit = "B"] = formatBytes(value, locale).split(" ");
     return i18n._({ ...quotaBytes, values: { number, unit } });
   }
   return (
     <ul className={styles.quota} role="list">
-      {keys.map((key) => {
-        const used = amount(usage[key]);
-        const max = amount(quota[key]);
-        const resource = i18n._(quotaLabels[key]);
-        const limit = formatAmount(key, max, quota[key]);
-        const usedDisplay = formatAmount(key, used, usage[key]);
-        const label = usage[key] === undefined
+      {rows.map((row) => {
+        const used = amount(row.used);
+        const max = amount(row.limit);
+        const resource = row.resource;
+        const limit = formatAmount(row.bytes, max, row.limit);
+        const usedDisplay = formatAmount(row.bytes, used, row.used);
+        const label = row.used === undefined
           ? t({ id: "tenantDetail.quota.noUsage", message: `${resource}: ${limit} limit (usage not reported)` })
           : t({ id: "tenantDetail.quota.usage", message: `${resource}: ${usedDisplay} / ${limit}` });
         return (
-          <li key={key} className={styles.sectionBody}>
+          <li key={row.id} className={styles.sectionBody}>
             {Number.isFinite(used) && Number.isFinite(max) && max > 0
               ? <Progress label={label} value={Math.min(used, max)} max={max} />
               : label}

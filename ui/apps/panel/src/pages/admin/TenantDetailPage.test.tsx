@@ -60,6 +60,16 @@ describe("TenantDetailPage", () => {
     expect(await screen.findByRole("progressbar", { name })).toBeTruthy();
   });
 
+  it.each([
+    ["en", "Storage of volume type fast: 256 GiB / 1 TiB"],
+    ["fa", /^فضای ذخیره‌سازی نوع fast: ۲۵۶/],
+    ["ar", /^تخزين النوع fast: /],
+  ] as const)("shows the ceiling of each volume type (%s)", async (locale, name) => {
+    render({ ...acme, spec: { ...acme.spec, quota: { storageByType: { fast: "1Ti" } } }, status: { usage: { storageByType: { fast: "256Gi" } } } }, locale);
+    expect(await screen.findByRole("progressbar", { name })).toBeTruthy();
+    expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+  });
+
   it("shows an explicit empty state when the tenant has no projects", async () => {
     render(beta);
     expect(await screen.findByText("No projects in this tenant.")).toBeTruthy();
@@ -77,8 +87,10 @@ describe("TenantDetailPage", () => {
     const user = userEvent.setup();
     render();
     await user.click(await screen.findByRole("button", { name: "Edit web" }));
-    expect(await screen.findByRole("button", { name: "Add item" }, { timeout: 15000 })).toBeTruthy();
+    // The members list and the volume type limits both offer a new item.
+    expect(await screen.findAllByRole("button", { name: "Add item" }, { timeout: 15000 })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Remove item 2" })).toBeTruthy();
+    expect(screen.getByText("storageByType")).toBeTruthy();
   });
 
   it("creates a project with the tenant preset and locked", async () => {

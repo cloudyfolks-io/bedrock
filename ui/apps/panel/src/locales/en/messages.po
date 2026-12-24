@@ -2065,6 +2065,9 @@ msgstr "{resource}: {limit} limit (usage not reported)"
 msgid "tenantDetail.quota.storage"
 msgstr "Storage"
 
+msgid "tenantDetail.quota.storageOfType"
+msgstr "Storage of volume type {volumeType}"
+
 msgid "tenantDetail.quota.usage"
 msgstr "{resource}: {usedDisplay} / {limit}"
 

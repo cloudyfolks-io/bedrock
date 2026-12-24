@@ -2065,6 +2065,9 @@ msgstr "{resource}: الحد {limit} (بيانات الاستخدام غير م�
 msgid "tenantDetail.quota.storage"
 msgstr "التخزين"
 
+msgid "tenantDetail.quota.storageOfType"
+msgstr "تخزين النوع {volumeType}"
+
 msgid "tenantDetail.quota.usage"
 msgstr "{resource}: {usedDisplay} من {limit}"
 
