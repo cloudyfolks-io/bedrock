@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -201,6 +202,7 @@ func TestSuspendedTenantCoversItsProjectsAndOwners(t *testing.T) {
 	ctx := context.Background()
 	alice := actingAs(t, cfg, "bedrock:alice")
 	bob := actingAs(t, cfg, "bedrock:bob")
+	mustCreate(t, admin, tenantWith("other", "10.104.0.0/16"))
 	waitFor(t, func() bool { return bob.Create(ctx, configMap("acme-shop", "kept")) == nil })
 	waitFor(t, func() bool { return alice.Create(ctx, projectFor("early", "acme")) == nil })
 
@@ -237,6 +239,18 @@ func TestSuspendedTenantCoversItsProjectsAndOwners(t *testing.T) {
 			t.Errorf("on behalf %s: %v", name, err)
 		}
 	}
+	for name, born := range map[string]client.Object{"project": projectFor("born", "acme"), "network": networkFor("acme-born", "acme")} {
+		refused := eventuallyForbidden(t, denyCreate(admin, acting, born))
+		if !strings.Contains(refused.Error(), "the tenant is suspended") {
+			t.Errorf("on behalf creates a %s: %v", name, refused)
+		}
+		if err := denyCreate(admin, root, born)(); err != nil {
+			t.Errorf("admin creates a %s under a suspended tenant: %v", name, err)
+		}
+	}
+	waitFor(t, func() bool {
+		return acting.Create(ctx, projectFor("elsewhere", "other"), client.DryRunAll) == nil
+	})
 	if err := patch(t, root, early.DeepCopy(), `{"spec":{"displayName":"Early"}}`); err != nil {
 		t.Errorf("admin changes a project of a suspended tenant: %v", err)
 	}
