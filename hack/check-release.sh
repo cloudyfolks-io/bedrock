@@ -32,6 +32,7 @@ grep -q 'kind: Driver' "$rook/01-rook-csi.yaml"
 test "$(grep -c 'snapshotPolicy: volumeSnapshot' "$rook/01-rook-csi.yaml")" -eq 2
 grep -q 'name: virt-operator' "$dir/manifests/addons/kubevirt/1.9/00-kubevirt.yaml"
 grep -q 'name: cdi-operator' "$dir/manifests/addons/kubevirt/1.9/00-kubevirt.yaml"
+grep -q '^kind: AAQ$' "$dir/manifests/addons/kubevirt/1.9/01-aaq.yaml"
 grep -q 'name: kubevirts.kubevirt.io' "$dir/manifests/00-crds/kubevirt-crds.yaml"
 grep -q 'name: cdis.cdi.kubevirt.io' "$dir/manifests/00-crds/kubevirt-crds.yaml"
 grep -q 'quay.io/kubevirt/virt-launcher:v1.9.0' "$dir/images.txt"

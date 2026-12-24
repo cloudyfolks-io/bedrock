@@ -2,6 +2,7 @@ package addons
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -344,6 +345,21 @@ func TestTheCDIOperatorKeepsTwoReplicasWithThreeControllers(t *testing.T) {
 	}
 	if operator.Spec.Replicas == nil || *operator.Spec.Replicas != 2 {
 		t.Fatalf("replicas %v", operator.Spec.Replicas)
+	}
+}
+
+// A release that lost the AAQ object must not take it from the cluster.
+func TestAReleaseWithoutTheAAQObjectKeepsIt(t *testing.T) {
+	r, c := kubevirtFixture(t, kubevirtVersion("1.9"))
+	createAddon(t, c, KubeVirt, true, "")
+	installKubeVirt(t, r, c)
+	upgradeBedrock(t, r, c)
+	objects := r.Bundle.Addons[KubeVirt]["1.9"]
+	r.Bundle.Addons[KubeVirt]["1.9"] = slices.DeleteFunc(slices.Clone(objects), func(obj *unstructured.Unstructured) bool { return obj.GetKind() == "AAQ" })
+	runReconcile(t, r, KubeVirt)
+	aaq := virtualizationCRs()[2]
+	if !exists(c, aaq, aaq.GetNamespace(), aaq.GetName()) {
+		t.Fatal("the AAQ object was removed")
 	}
 }
 

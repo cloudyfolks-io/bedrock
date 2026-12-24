@@ -71,5 +71,7 @@ func groupRef(ref ObjectRef) ObjectRef {
 }
 
 func neverPrune(ref ObjectRef) bool {
-	return ref.Kind == "Namespace" || ref.Kind == "CustomResourceDefinition"
+	// The deletion of the AAQ object uninstalls AAQ, which holds the quotas.
+	aaq := ref.Kind == "AAQ" && groupRef(ref).APIVersion == "aaq.kubevirt.io"
+	return aaq || ref.Kind == "Namespace" || ref.Kind == "CustomResourceDefinition"
 }
