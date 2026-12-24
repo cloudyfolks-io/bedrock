@@ -106,6 +106,21 @@ const L = {
   objects: msg({ id: "detail.field.objects", message: "Objects" }),
   finishedAt: msg({ id: "detail.field.finishedAt", message: "Finished at" }),
   unlimited: msg({ id: "registry.quota.unlimited", message: "Unlimited" }),
+  keepLastN: msg({ id: "detail.field.keepLastN", message: "Newest tags to keep" }),
+  retainDays: msg({ id: "detail.field.retainDays", message: "Days to keep tags" }),
+  tagPattern: msg({ id: "detail.field.tagPattern", message: "Tags of the rules" }),
+  untaggedImages: msg({ id: "detail.field.untaggedImages", message: "Images without a tag" }),
+  untaggedKept: msg({ id: "retention.untagged.kept", message: "Kept" }),
+  untaggedRemoved: msg({ id: "retention.untagged.removed", message: "Removed" }),
+  hourly: msg({ id: "retention.schedule.hourly", message: "Hourly" }),
+  daily: msg({ id: "retention.schedule.daily", message: "Daily" }),
+  onRequest: msg({ id: "retention.schedule.off", message: "On request" }),
+  nextCleanup: msg({ id: "detail.field.nextCleanup", message: "Next cleanup" }),
+  toBeRemovedCount: msg({ id: "detail.field.toBeRemovedCount", message: "Number to be removed" }),
+  toBeRemoved: msg({ id: "detail.field.toBeRemoved", message: "To be removed" }),
+  lastRemoval: msg({ id: "detail.field.lastRemoval", message: "Last removal" }),
+  removedCount: msg({ id: "detail.field.removedCount", message: "Number removed" }),
+  removed: msg({ id: "detail.field.removed", message: "Removed by it" }),
 };
 
 type Scalar = string | number | boolean;
@@ -180,6 +195,11 @@ function listener(entry: unknown) {
   return [front, targets.join(", ")].filter(Boolean).join(" · ");
 }
 
+function sum(object: unknown, ...paths: string[]): number | undefined {
+  const values = paths.map((path) => valueAt(object, path)).filter((value) => typeof value === "number");
+  return values.length > 0 ? values.reduce((total, value) => total + value, 0) : undefined;
+}
+
 function repositoryTags(entry: unknown): string {
   const { name, tags = [] } = entry as { name: string; tags?: { name: string }[] };
   return tags.length === 0 ? name : `${name}: ${tags.map((tag) => tag.name).join(", ")}`;
@@ -212,6 +232,19 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
     bytes(L.size, "status.sizeBytes"), field(L.image, "spec.source.registry.image", copy),
     field(L.source, "spec.source.http.url", copy), ref(L.volume, "spec.source.volumeRef.name", "volumes"),
   ];
+  const retentionFacts = () => {
+    const rules = valueAt(obj, "spec.retention") !== undefined;
+    const schedule = { hourly: L.hourly, off: L.onRequest }[text(obj, "spec.retention.schedule")] ?? L.daily;
+    return [
+      field(L.keepLastN, "spec.retention.keepLastN"), field(L.retainDays, "spec.retention.retainDays"), field(L.tagPattern, "spec.retention.tagPattern"),
+      fact(L.untaggedImages, rules ? (valueAt(obj, "spec.retention.retainUntagged") === true ? L.untaggedKept : L.untaggedRemoved) : undefined),
+      fact(L.schedule, rules ? schedule : undefined),
+      date(L.nextCleanup, "status.nextRetention.time"), fact(L.toBeRemovedCount, sum(obj, "status.nextRetention.tags", "status.nextRetention.manifests")),
+      list(L.toBeRemoved, "status.nextRetention.remove"),
+      date(L.lastRemoval, "status.lastRetention.time"), fact(L.removedCount, sum(obj, "status.lastRetention.removedTags", "status.lastRetention.removedManifests")),
+      list(L.removed, "status.lastRetention.removed"),
+    ];
+  };
   const targetPaths: Record<string, string> = { VirtualMachine: "vms", Container: "containers", LoadBalancer: "load-balancers" };
 
   switch (plural) {
@@ -321,7 +354,8 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
       return [field(L.host, "status.host", copy), field(L.path, "status.path", copy),
         bytes(L.usage, "status.usedBytes"), valueAt(obj, "spec.quotaGB") === undefined ? fact(L.quota, L.unlimited) : gi(L.quota, "spec.quotaGB"),
         field(L.repositories, "status.repositoryCount"), field(L.tags, "status.tagCount"), field(L.untagged, "status.untaggedCount"),
-        list(L.newestTags, "status.repositories", repositoryTags), date(L.lastScan, "status.lastScanTime")];
+        list(L.newestTags, "status.repositories", repositoryTags), date(L.lastScan, "status.lastScanTime"),
+        ...retentionFacts()];
     case "registrycredentials":
       return [ref(L.registry, "spec.registryRef.name", "registries"), field(L.username, "status.username", copy), field(L.permission, "spec.permission")];
     default:

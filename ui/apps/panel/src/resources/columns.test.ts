@@ -162,5 +162,27 @@ describe("registry contents", () => {
     expect(facts).toContainEqual(["detail.field.untagged", [1]]);
     expect(facts).toContainEqual(["detail.field.newestTags", ["app: v2, v1", "base"]]);
     expect(facts.find(([id]) => id === "detail.field.lastScan")?.[1]).toHaveLength(1);
+    expect(facts.find(([id]) => id === "detail.field.untaggedImages")?.[1]).toEqual([]);
+  });
+
+  it("shows the retention rules, what goes next and what went last", () => {
+    const retained = {
+      ...registry,
+      spec: { retention: { keepLastN: 5, tagPattern: "dev-*" } },
+      status: {
+        nextRetention: { time: "2026-10-02T10:00:00Z", tags: 1, manifests: 0, remove: ["app:dev-1"] },
+        lastRetention: { time: "2026-10-01T10:00:00Z", removedTags: 2, removedManifests: 1, removed: ["app:dev-0"] },
+      },
+    } as unknown as KubeObject;
+    const facts = detailFacts("registries", retained, "en").map((fact) => [fact.label.id, fact.values.map((entry) => (typeof entry.value === "object" ? entry.value.id : entry.value))]);
+    expect(facts).toContainEqual(["detail.field.keepLastN", [5]]);
+    expect(facts).toContainEqual(["detail.field.retainDays", []]);
+    expect(facts).toContainEqual(["detail.field.tagPattern", ["dev-*"]]);
+    expect(facts).toContainEqual(["detail.field.untaggedImages", ["retention.untagged.removed"]]);
+    expect(facts).toContainEqual(["col.schedule", ["retention.schedule.daily"]]);
+    expect(facts).toContainEqual(["detail.field.toBeRemovedCount", [1]]);
+    expect(facts).toContainEqual(["detail.field.toBeRemoved", ["app:dev-1"]]);
+    expect(facts).toContainEqual(["detail.field.removedCount", [3]]);
+    expect(facts).toContainEqual(["detail.field.removed", ["app:dev-0"]]);
   });
 });

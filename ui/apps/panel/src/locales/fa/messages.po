@@ -1675,6 +1675,51 @@ msgstr "مسیر"
 msgid "detail.field.newestTags"
 msgstr "تازه‌ترین برچسب‌ها"
 
+msgid "detail.field.keepLastN"
+msgstr "تعداد برچسب‌های تازه‌ای که می‌مانند"
+
+msgid "detail.field.retainDays"
+msgstr "روزهای نگهداری برچسب‌ها"
+
+msgid "detail.field.tagPattern"
+msgstr "برچسب‌های مشمول قواعد"
+
+msgid "detail.field.untaggedImages"
+msgstr "ایمیج‌های بدون برچسب"
+
+msgid "retention.untagged.kept"
+msgstr "نگه داشته می‌شوند"
+
+msgid "retention.untagged.removed"
+msgstr "حذف می‌شوند"
+
+msgid "retention.schedule.hourly"
+msgstr "ساعتی"
+
+msgid "retention.schedule.daily"
+msgstr "روزانه"
+
+msgid "retention.schedule.off"
+msgstr "به درخواست"
+
+msgid "detail.field.nextCleanup"
+msgstr "پاک‌سازی بعدی"
+
+msgid "detail.field.toBeRemovedCount"
+msgstr "تعداد موارد حذف‌شدنی"
+
+msgid "detail.field.toBeRemoved"
+msgstr "حذف می‌شود"
+
+msgid "detail.field.lastRemoval"
+msgstr "آخرین حذف"
+
+msgid "detail.field.removedCount"
+msgstr "تعداد موارد حذف‌شده"
+
+msgid "detail.field.removed"
+msgstr "موارد حذف‌شده"
+
 msgid "detail.field.untagged"
 msgstr "مانیفست‌های بدون برچسب"
 

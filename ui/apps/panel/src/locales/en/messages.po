@@ -1753,6 +1753,51 @@ msgstr "Path"
 msgid "detail.field.newestTags"
 msgstr "Newest tags"
 
+msgid "detail.field.keepLastN"
+msgstr "Newest tags to keep"
+
+msgid "detail.field.retainDays"
+msgstr "Days to keep tags"
+
+msgid "detail.field.tagPattern"
+msgstr "Tags of the rules"
+
+msgid "detail.field.untaggedImages"
+msgstr "Images without a tag"
+
+msgid "retention.untagged.kept"
+msgstr "Kept"
+
+msgid "retention.untagged.removed"
+msgstr "Removed"
+
+msgid "retention.schedule.hourly"
+msgstr "Hourly"
+
+msgid "retention.schedule.daily"
+msgstr "Daily"
+
+msgid "retention.schedule.off"
+msgstr "On request"
+
+msgid "detail.field.nextCleanup"
+msgstr "Next cleanup"
+
+msgid "detail.field.toBeRemovedCount"
+msgstr "Number to be removed"
+
+msgid "detail.field.toBeRemoved"
+msgstr "To be removed"
+
+msgid "detail.field.lastRemoval"
+msgstr "Last removal"
+
+msgid "detail.field.removedCount"
+msgstr "Number removed"
+
+msgid "detail.field.removed"
+msgstr "Removed by it"
+
 msgid "detail.field.untagged"
 msgstr "Untagged manifests"
 

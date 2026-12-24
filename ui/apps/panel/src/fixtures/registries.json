@@ -51,6 +51,17 @@
           }
         ],
         "lastScanTime": "2026-10-01T10:00:00Z",
+        "nextRetention": {
+          "time": "2026-10-02T10:00:00Z",
+          "tags": 0,
+          "manifests": 0
+        },
+        "lastRetention": {
+          "time": "2026-10-01T10:00:00Z",
+          "removedTags": 1,
+          "removedManifests": 0,
+          "removed": ["app:v0"]
+        },
         "conditions": [
           {
             "type": "Ready",
