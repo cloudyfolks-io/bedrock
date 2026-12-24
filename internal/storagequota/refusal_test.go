@@ -23,7 +23,7 @@ func TestSentenceNamesTheVolumeType(t *testing.T) {
 	for message, want := range map[string]string{
 		refusedFast: `the quota of the project for the volume type "fast" is too small: 10Gi more are requested and 5Gi of 12Gi are used`,
 		`exceeded quota: q, requested: block.storageclass.storage.k8s.io/requests.storage=1Gi, used: block.storageclass.storage.k8s.io/requests.storage=0, limited: block.storageclass.storage.k8s.io/requests.storage=0`: `the quota of the project for the volume type "block" is too small: 1Gi more are requested and 0 of 0 are used`,
-		`exceeded quota: q, requested: requests.storage=2Gi, used: requests.storage=9Gi, limited: requests.storage=10Gi`:                                                                                            `the storage quota of the project is too small: 2Gi more are requested and 9Gi of 10Gi are used`,
+		`exceeded quota: q, requested: requests.storage=2Gi, used: requests.storage=9Gi, limited: requests.storage=10Gi`:                                                                                                  `the storage quota of the project is too small: 2Gi more are requested and 9Gi of 10Gi are used`,
 	} {
 		if got, ok := Sentence(message); !ok || got != want {
 			t.Errorf("Sentence(%q) = %q, %v", message, got, ok)
