@@ -35,7 +35,7 @@ jobs:
           fail() { printf '%s\n' "$1" >&2; exit 1; }
           [[ $GITHUB_REPOSITORY == cloudyfolks-io/bedrock && $GITHUB_REF == refs/heads/main ]] ||
             fail 'Run this workflow on main of cloudyfolks-io/bedrock.'
-          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$ ]] ||
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$ && $VERSION != *.lock ]] ||
             fail 'The version must be a prerelease, such as v1.0.0-rc.6.'
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" |
             jq -e --arg ref "refs/tags/$VERSION" 'all(.[]; .ref != $ref)' >/dev/null ||

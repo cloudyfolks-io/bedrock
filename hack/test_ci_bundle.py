@@ -106,7 +106,7 @@ class RequestTest(ShellTest):
         self.assertEqual(self.check(self.answers(event="schedule")).returncode, 0)
 
     def test_refuses_a_version_that_is_not_a_prerelease(self):
-        for version in ["v1.0.0", "1.0.0-rc.1", "v1.0-rc.1", "v1.0.0-rc.1;id", "v1.0.0-rc..1", "v1.0.0-rc.1\nx", ""]:
+        for version in ["v1.0.0", "1.0.0-rc.1", "v1.0-rc.1", "v1.0.0-rc.1;id", "v1.0.0-rc..1", "v1.0.0-rc.1\nx", "v1.0.0-a.lock", ""]:
             with self.subTest(version=version):
                 self.assertNotEqual(self.check(VERSION=version).returncode, 0)
                 self.assertEqual(self.calls(), [])
