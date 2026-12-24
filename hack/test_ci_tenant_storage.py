@@ -100,11 +100,13 @@ class TenantStorageTest(unittest.TestCase):
         self.assertIn("volumeMounts:", text)
         steps = (ROOT / "hack/e2e/tenant/storage.sh").read_text()
         step = steps[steps.index("\nstorage_osd_restart() {"):]
+        scale = "kubectl -n rook-ceph scale deployment -l app=rook-ceph-osd --replicas="
         order = [
+            f"  restore_record osds {scale}1",
             "wait --for=condition=Ready pod/volumes",
-            "--replicas=0",
+            f"\n  {scale}0",
             "/proc/sys/vm/drop_caches",
-            "--replicas=1",
+            f"\n  {scale}1",
             "rollout status",
             "storage_osd_restart_write\n  kubectl delete namespace",
         ]
