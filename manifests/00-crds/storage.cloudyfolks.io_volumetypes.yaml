@@ -94,6 +94,43 @@ spec:
                 - codingChunks
                 - dataChunks
                 type: object
+              limits:
+                description: |-
+                  The most that one VirtualMachine or pod of a project reads from and
+                  writes to one disk of the type. A change reaches running workloads.
+                properties:
+                  readBytesPerSecond:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Bytes read per second.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  readIOPS:
+                    description: Read operations per second.
+                    format: int64
+                    minimum: 100
+                    type: integer
+                  writeBytesPerSecond:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Bytes written per second.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  writeIOPS:
+                    description: Write operations per second.
+                    format: int64
+                    minimum: 100
+                    type: integer
+                type: object
+                x-kubernetes-validations:
+                - message: readBytesPerSecond must be at least 1Mi
+                  rule: '!has(self.readBytesPerSecond) || quantity(string(self.readBytesPerSecond)).compareTo(quantity(''1Mi''))
+                    >= 0'
+                - message: writeBytesPerSecond must be at least 1Mi
+                  rule: '!has(self.writeBytesPerSecond) || quantity(string(self.writeBytesPerSecond)).compareTo(quantity(''1Mi''))
+                    >= 0'
             type: object
           status:
             description: The observed state of the volume type.

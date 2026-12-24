@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -225,6 +226,38 @@ func TestOperatorRoleCoversVolumeTypes(t *testing.T) {
 			if !allows(role, resource[0], resource[1], verb) {
 				t.Errorf("missing %s on %v", verb, resource)
 			}
+		}
+	}
+}
+
+func TestVolumeTypeLimitsHaveFloorsAndCanChange(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx := context.Background()
+	quantity := func(value string) *resource.Quantity { q := resource.MustParse(value); return &q }
+	for name, limits := range map[string]bedrockstoragev1.VolumeLimits{
+		"few-reads":   {ReadIOPS: ptr.To(int64(99))},
+		"few-writes":  {WriteIOPS: ptr.To(int64(0))},
+		"slow-reads":  {ReadBytesPerSecond: quantity("1023Ki")},
+		"slow-writes": {WriteBytesPerSecond: quantity("1M")},
+	} {
+		err := c.Create(ctx, &bedrockstoragev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: bedrockstoragev1.VolumeTypeSpec{Limits: &limits}})
+		if !apierrors.IsInvalid(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	createObjects(t, c, &bedrockstoragev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: "limited"}})
+	for _, limits := range []*bedrockstoragev1.VolumeLimits{
+		{ReadIOPS: ptr.To(int64(100)), WriteIOPS: ptr.To(int64(100)), ReadBytesPerSecond: quantity("1Mi"), WriteBytesPerSecond: quantity("2097152")},
+		{ReadIOPS: ptr.To(int64(5000))},
+		nil,
+	} {
+		var volumeType bedrockstoragev1.VolumeType
+		if err := c.Get(ctx, client.ObjectKey{Name: "limited"}, &volumeType); err != nil {
+			t.Fatal(err)
+		}
+		volumeType.Spec.Limits = limits
+		if err := c.Update(ctx, &volumeType); err != nil {
+			t.Fatalf("%+v: %v", limits, err)
 		}
 	}
 }

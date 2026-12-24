@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -50,6 +51,31 @@ type VolumeTypeSpec struct {
 	// Encrypts the data of every volume of the type. It cannot be changed.
 	// +optional
 	Encryption *VolumeEncryption `json:"encryption,omitempty"`
+	// The most that one VirtualMachine or pod of a project reads from and
+	// writes to one disk of the type. A change reaches running workloads.
+	// +optional
+	Limits *VolumeLimits `json:"limits,omitempty"`
+}
+
+// The most that a workload gets of one disk. A value that is not set is not
+// limited.
+// +kubebuilder:validation:XValidation:rule="!has(self.readBytesPerSecond) || quantity(string(self.readBytesPerSecond)).compareTo(quantity('1Mi')) >= 0",message="readBytesPerSecond must be at least 1Mi"
+// +kubebuilder:validation:XValidation:rule="!has(self.writeBytesPerSecond) || quantity(string(self.writeBytesPerSecond)).compareTo(quantity('1Mi')) >= 0",message="writeBytesPerSecond must be at least 1Mi"
+type VolumeLimits struct {
+	// Read operations per second.
+	// +kubebuilder:validation:Minimum=100
+	// +optional
+	ReadIOPS *int64 `json:"readIOPS,omitempty"`
+	// Write operations per second.
+	// +kubebuilder:validation:Minimum=100
+	// +optional
+	WriteIOPS *int64 `json:"writeIOPS,omitempty"`
+	// Bytes read per second.
+	// +optional
+	ReadBytesPerSecond *resource.Quantity `json:"readBytesPerSecond,omitempty"`
+	// Bytes written per second.
+	// +optional
+	WriteBytesPerSecond *resource.Quantity `json:"writeBytesPerSecond,omitempty"`
 }
 
 // How the volumes of a type are encrypted.
