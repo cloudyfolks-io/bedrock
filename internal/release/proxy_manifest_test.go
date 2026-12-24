@@ -220,7 +220,12 @@ func TestProxyBaseRoleHoldsNoAuthnKindsAndNoBroadWrites(t *testing.T) {
 			}
 		}
 	}
-	for _, resource := range []string{"hosts", "clusters", "clusterconfigs", "addons", "tenants"} {
+	// An open connection of an API token with grants needs the owners of one
+	// tenant, and nothing more of it.
+	if !allows(base, groupOf("tenants"), "tenants", "get") || allows(base, groupOf("tenants"), "tenants", "list") || allows(base, groupOf("tenants"), "tenants", "patch") {
+		t.Error("the base role must allow only get on tenants")
+	}
+	for _, resource := range []string{"hosts", "clusters", "clusterconfigs", "addons"} {
 		for _, verb := range []string{"get", "list", "patch"} {
 			if allows(base, groupOf(resource), resource, verb) {
 				t.Errorf("the base role allows %s on %s", verb, resource)
