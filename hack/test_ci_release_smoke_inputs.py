@@ -384,6 +384,22 @@ class SmokeInputsTest(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
 
 
+class LauncherThreadTest(unittest.TestCase):
+    """The kernel lists a joined thread until it has ended."""
+
+    def check(self, *listings):
+        listdir = patch.object(inputs.os, "listdir", side_effect=[*listings, *[listings[-1]] * 100_000])
+        with patch.object(inputs.sys, "platform", "linux"), patch.object(inputs, "THREAD_EXIT_SECONDS", 0.05), listdir:
+            inputs.require_single_threaded_launcher()
+
+    def test_a_thread_that_is_ending_is_waited_out(self):
+        self.check(["1", "2"], ["1", "2"], ["1"])
+
+    def test_a_thread_that_stays_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "single-threaded main launcher"):
+            self.check(["1", "2"])
+
+
 class FabricPinTest(unittest.TestCase):
     def test_smoke_fabric_ref_matches_the_release_values(self):
         # A Fabric pin bump must move the smoke binding with the rendered release.
