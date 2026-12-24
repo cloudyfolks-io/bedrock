@@ -350,7 +350,9 @@ The blobs stay in the bucket until [garbage collection](#garbage-collection).
 kubectl -n acme-prod get registry images -o jsonpath='{.status.nextRetention}{"\n"}'
 ```
 
-New and changed rules wait one interval of their schedule before the first cleanup. To run a cleanup at once, give the Registry a new value of the annotation:
+The numbers and names are a preview only when `previewed` is `true`. A preview that fails leaves the last one in place.
+
+New and changed rules wait one interval of their schedule before the first cleanup. A scheduled cleanup runs only after a preview was written. If its time comes and none was, the operator writes the preview and waits one more interval. To run a cleanup at once, give the Registry a new value of the annotation:
 
 ```sh
 kubectl -n acme-prod annotate registry images bedrock.cloudyfolks.io/run-retention="$(date +%s)" --overwrite
@@ -493,6 +495,8 @@ A project seeds its own images into its own Registry with a `pushPull` credentia
 
 The command does not move tags. Pull a seeded image by digest.
 
+[Retention rules](#retention-rules) of a `Registry` remove an image that no tag names. To keep images that you seed by digest, set `retainUntagged: true` or give each a tag. The path `seed` has no `Registry`, so no rule applies there.
+
 ## Free a path by hand
 
 A new Registry gets `PathNotEmpty` when the bucket still holds images under its path.
@@ -610,8 +614,8 @@ They share the bucket and use different roots: `hosted/` and `cache/`.
 
 Distribution evicts only in proxy mode, and only what its own scheduler recorded under its own root.
 The hosted registry does not run in proxy mode. It has no scheduler and no TTL.
-So an image that was pushed or seeded stays until someone with the `manage` permission deletes it.
-The cache cannot reach it, and no cache Setting can change this.
+So nothing in the cache or in a TTL evicts a hosted image, and no cache Setting can change this.
+A hosted image goes when someone with the `manage` permission deletes it, or by the [retention rules](#retention-rules) of its `Registry`.
 
 Bedrock does not use one registry with a list of pinned images.
 Distribution has no such list. An eviction that depends on a list fails open when the list is wrong.
@@ -635,7 +639,7 @@ The gate reads the new key without a restart.
 
 ## Limits
 
-- No retention or webhook. See `SpecSupported`.
+- No webhook. See `SpecSupported`.
 - Pushes to two Registries of one project that run at the same time can pass the [limit of the project](#storage-limits).
 - Unfinished uploads count against no storage limit.
 - A project with very many tags or blobs makes each read of its Registry slow: the operator lists the whole path each time.
