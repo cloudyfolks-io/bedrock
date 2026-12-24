@@ -17,6 +17,8 @@ The administrator upgrades Bedrock node by node: controllers first, one at a tim
   ```
 
   `Available` is `True`, `Progressing` and `Degraded` are `False`. Every Node is `Ready` and not cordoned. No Host shows `Fencing` or `Maintenance`. Every Host shows the same `Version` and `K0s`. Ceph is `HEALTH_OK`.
+
+  `kubectl get addons rook-ceph` shows the Rook version that runs. The new release must list it (see [Versions](addons.md#versions)).
 - Take a control plane snapshot and copy it out of `/var/lib/bedrock/backups`. It is the only way back, and the controllers keep only the newest 7 [etcd snapshots](backup.md#etcd-snapshots), in that directory and in `backup.target`, so later snapshots push it out. No command takes one at once. To get a fresh one, note the Setting `backup.etcd-schedule`, set it to a time a few minutes ahead (cron, UTC), wait for the new file in `/var/lib/bedrock/backups` of each controller, and set the old value again:
 
   ```sh
@@ -222,6 +224,8 @@ From the start of a newer operator until its release is recorded, these wait:
 - The automatic grant of a k0s certificate renewal.
 - A Host that asks for maintenance: the request is refused with the message "a release is being applied" and is checked again.
 - An encryption-at-rest rotation: one that is requested starts after the release is recorded, and one that already runs does not advance until then.
+
+Rook is such an addon. A release does not change its minor version: that is the act of an administrator, with `spec.version` (see [Rook Ceph](addons.md#rook-ceph)). A patch release of Rook or Ceph arrives in the patch roll. The CephCluster keeps its Ceph image until Rook has rolled.
 
 After the release is recorded, each installed addon gets it in a patch roll. The roll of an addon waits until every Host runs the new release and its k0s version, and no Host is in maintenance. Until then the addon keeps running as it is, and `kubectl get addon <name> -o yaml` shows the reason in the condition `VersionCurrent` (see [Rolls](addons.md#rolls)).
 

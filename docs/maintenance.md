@@ -308,7 +308,7 @@ outage. It refuses when:
 - another host is in maintenance (any phase, also `Leaving`): one host at
   a time;
 - an addon that blocks host maintenance rolls out, for less than one hour
-  (see [Rolls](addons.md#rolls)). No addon of this release does;
+  (see [Rolls](addons.md#rolls)). [`rook-ceph`](addons.md#rook-ceph) does;
 - another Node is not `Ready` or is cordoned, another host is fenced (any
   phase of `status.fencing`), or `bedrock node remove` removes another
   host;
