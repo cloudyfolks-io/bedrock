@@ -330,14 +330,14 @@ The agent of each host sets them with `io.max` of cgroup v2, on the cgroup of th
 The device of an encrypted disk is its LUKS mapping.
 KubeVirt has no setting for this, and the QoS of Ceph CSI needs a restart of the pod and does not reach the disks of a VM that are attached while it runs.
 
-- The limits apply in the namespaces of projects and tenants: to the root disk and the attached disks of a VM, and to the pods that mount a claim of the type. The pods of the platform are not limited.
+- The limits apply in the namespaces of projects and tenants: to the root disk and the attached disks of a VM, and to the pods that use a claim of the type, except Kata pods. The pods of the platform are not limited.
 - Each limit is per disk and per VM or pod. Two disks of a VM each get the limit. A disk that two VMs share gives each of them the limit.
 - A claim of the class `block` takes the limits of the type `block`, also when Bedrock or an operator made it: CD-ROM disks, the disks of managed databases and of cluster workers.
 - The pods that copy data into a new disk in a project are limited too, so a limit makes such a copy slower.
 - A change reaches running VMs and pods within seconds. No restart is needed.
 - A VM or pod that starts, or a VM that migrates, is unlimited for a short moment. While the agent of a host does not run, new VMs and pods on it stay unlimited and the others keep their limits.
 - Reads and writes through the page cache count too. The writes of the journal of a filesystem volume do not.
-- A Kata pod is not limited: Kata does its disk I/O outside the cgroup of the pod.
+- A Kata pod is not limited: Kata does its disk I/O outside the cgroup of the pod. Containers with a volume are Kata pods by default, and so are the etcd pods of a highly available managed cluster, whose disks are of the type `block`.
 - File shares and buckets have no limits.
 
 A disk that the agent cannot limit stays unlimited. Nothing is stopped or refused.
@@ -346,6 +346,7 @@ The condition `IOLimitsApplied` of the Host says so:
 | Reason | Status | Meaning |
 | --- | --- | --- |
 | `Applied` | `True` | Every limit of the host is set. |
+| `KataNotLimited` | `True` | Every other limit is set. The message names the Kata pods that have a disk of a limited type. |
 | `IOControllerUnavailable` | `False` | cgroup v2 of the host has no io controller. No disk of the host is limited. |
 | `ApplyFailed` | `False` | The message names the pods whose disks are not limited, and why. |
 

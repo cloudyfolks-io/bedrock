@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -155,6 +156,7 @@ func (h *ioHost) pod(name string, change func(*corev1.Pod), claims ...string) (t
 	}
 	for _, claim := range claims {
 		pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{Name: claim, VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim}}})
+		pod.Spec.Containers[0].VolumeMounts = append(pod.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: claim, MountPath: "/" + claim})
 	}
 	if change != nil {
 		change(pod)
@@ -278,7 +280,7 @@ func TestIOLimitsOfAHotplugDiskReachTheVirtLauncher(t *testing.T) {
 	h.claim("data", "hotplug", nil)
 	disk := h.rbd(0, "csi-vol-data")
 	launcher, launcherDir := h.pod("virt-launcher-vm", nil)
-	_, attachmentDir := h.pod("hp-volume-x", func(pod *corev1.Pod) {
+	attachment, attachmentDir := h.pod("hp-volume-x", func(pod *corev1.Pod) {
 		pod.Labels = map[string]string{"kubevirt.io": "hotplug-disk"}
 		pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: "virt-launcher-vm", UID: launcher, Controller: ptr.To(true)}}
 	}, "data")
@@ -286,8 +288,64 @@ func TestIOLimitsOfAHotplugDiskReachTheVirtLauncher(t *testing.T) {
 
 	requireApplied(t, h.apply())
 	h.requireIOMax(launcherDir, want)
-	// A pod that only claims to be a hotplug pod stays limited itself.
+	// The pod may be one that a tenant made, so it stays limited itself.
 	h.requireIOMax(attachmentDir, want)
+
+	// A project editor may change the labels of a pod.
+	var pod corev1.Pod
+	key := client.ObjectKey{Namespace: h.namespace, Name: "hp-volume-x"}
+	if err := k8sClient.Get(context.Background(), key, &pod); err != nil {
+		t.Fatal(err)
+	}
+	pod.Labels = nil
+	if err := k8sClient.Update(context.Background(), &pod); err != nil {
+		t.Fatal(err)
+	}
+	requireApplied(t, h.apply())
+	h.requireIOMax(launcherDir, want)
+
+	// An ended attachment pod leaves the disk mapped, also for a new agent.
+	pod.Status.Phase = corev1.PodFailed
+	if err := k8sClient.Status().Update(context.Background(), &pod); err != nil {
+		t.Fatal(err)
+	}
+	h.deps.IOLimits = &IOLimits{Write: h.writeIOMax}
+	requireApplied(t, h.apply())
+	h.requireIOMax(launcherDir, want)
+
+	if err := k8sClient.Delete(context.Background(), &pod); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Get(context.Background(), key, &pod); !apierrors.IsNotFound(err) {
+		t.Fatalf("the pod %s is still there: %v", attachment, err)
+	}
+	requireApplied(t, h.apply())
+	h.requireIOMax(launcherDir, want)
+
+	// A detached disk is unmapped, and its line goes.
+	if err := os.RemoveAll(filepath.Join(h.root, "sys/bus/rbd/devices/0")); err != nil {
+		t.Fatal(err)
+	}
+	requireApplied(t, h.apply())
+	h.requireIOMax(launcherDir, map[string]host.IOMax{})
+}
+
+func TestIOLimitsTakeOnlyTheClaimsThatAContainerUses(t *testing.T) {
+	h := newIOHost(t, "io-unused", true)
+	h.volumeType("unused", readIOPS(300))
+	h.claim("data", "unused", nil)
+	h.claim("raw", "unused", nil)
+	h.claim("spare", "unused", nil)
+	data := h.rbd(0, "csi-vol-data")
+	raw := h.rbd(1, "csi-vol-raw")
+	_, dir := h.pod("app", func(pod *corev1.Pod) {
+		pod.Spec.InitContainers = []corev1.Container{{Name: "init", Image: "c", VolumeMounts: pod.Spec.Containers[0].VolumeMounts[:1]}}
+		pod.Spec.Containers[0].VolumeMounts = nil
+		pod.Spec.Containers[0].VolumeDevices = []corev1.VolumeDevice{{Name: "raw", DevicePath: "/dev/raw"}}
+	}, "data", "raw", "spare")
+
+	requireApplied(t, h.apply())
+	h.requireIOMax(dir, map[string]host.IOMax{data: {ReadIOPS: 300}, raw: {ReadIOPS: 300}})
 }
 
 func TestIOLimitsAreNotSetOutsideTenantNamespaces(t *testing.T) {
@@ -340,7 +398,19 @@ func TestIOLimitsOfAKataPodAreReportedAsNotSet(t *testing.T) {
 	}
 	h.pod("db", func(pod *corev1.Pod) { pod.Spec.RuntimeClassName = ptr.To("kata") }, "data")
 
-	requireNotApplied(t, h.apply(), "ApplyFailed", "Kata pods are not limited")
+	cond := h.apply()
+	if cond.Status != metav1.ConditionTrue || cond.Reason != "KataNotLimited" || !strings.Contains(cond.Message, h.namespace+"/db") {
+		t.Fatalf("condition %+v", cond)
+	}
+
+	// A real failure is not hidden behind the Kata pods.
+	h.claim("lost", "kata-type", nil)
+	h.pod("unmapped", nil, "lost")
+	cond = h.apply()
+	requireNotApplied(t, cond, "ApplyFailed", h.namespace+"/unmapped")
+	if strings.Contains(cond.Message, h.namespace+"/db") {
+		t.Fatalf("condition %+v", cond)
+	}
 }
 
 func TestIOLimitsEnableTheControllerOfASliceThatHasNone(t *testing.T) {

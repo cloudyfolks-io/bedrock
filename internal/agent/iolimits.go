@@ -30,12 +30,7 @@ const (
 	// ioLimitPause keeps a burst of events of the pods to one pass.
 	ioLimitPause     = time.Second
 	ioSystemdTimeout = 10 * time.Second
-	ioFailuresShown  = 5
-
-	// The pod that KubeVirt makes to attach a disk to a running VM. QEMU in
-	// the virt-launcher pod that owns it does the I/O of the disk.
-	hotplugPodLabel = "kubevirt.io"
-	hotplugPodValue = "hotplug-disk"
+	ioPodsShown      = 5
 )
 
 // IOLimits is what the agent keeps of the disk limits between its passes.
@@ -48,6 +43,10 @@ type IOLimits struct {
 
 	// The fields below belong to the one goroutine that applies.
 	claims map[claimKey]claimDisk
+	// attached are the disks that other pods brought to a pod. A pod keeps
+	// their limits while they are mapped, also when the pod that brought one
+	// is gone.
+	attached map[types.UID]map[claimDisk]bool
 	// accounted are the pods whose slice systemd knows to use the io controller.
 	accounted map[types.UID]bool
 }
@@ -198,10 +197,13 @@ func ApplyIOLimits(ctx context.Context, c client.Client, deps Deps) error {
 	if err != nil {
 		return err
 	}
-	var failures []string
+	var failures, kataPods []string
+	// A pod that starts or ends has its disks and its cgroup only in part.
+	settled := func(pod corev1.Pod) bool {
+		return pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil
+	}
 	fail := func(pod corev1.Pod, format string, args ...any) {
-		// A pod that starts or ends has its disks and its cgroup only in part.
-		if pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp == nil {
+		if settled(pod) {
 			failures = append(failures, pod.Namespace+"/"+pod.Name+": "+fmt.Sprintf(format, args...))
 		}
 	}
@@ -222,20 +224,29 @@ func ApplyIOLimits(ctx context.Context, c client.Client, deps Deps) error {
 		if err := state.applyPod(ctx, deps, uid, *wanted[uid]); err != nil {
 			fail(pods[uid], "%v", err)
 		}
-		if kata(pods[uid]) && len(wanted[uid].limits) > 0 {
-			fail(pods[uid], "Kata pods are not limited: their disk I/O is not in the cgroup of the pod")
+		if kata(pods[uid]) && len(wanted[uid].limits) > 0 && settled(pods[uid]) {
+			kataPods = append(kataPods, pods[uid].Namespace+"/"+pods[uid].Name)
 		}
 	}
-	if len(failures) == 0 {
+	switch {
+	case len(failures) > 0:
+		verdict(metav1.ConditionFalse, "ApplyFailed", someOf(failures, "; "))
+	case len(kataPods) > 0:
+		// Lasts as long as the pod runs and nothing clears it, so it does not
+		// count as a failure.
+		verdict(metav1.ConditionTrue, "KataNotLimited", "Kata pods are not limited, their disk I/O is not in the cgroup of the pod: "+someOf(kataPods, ", "))
+	default:
 		verdict(metav1.ConditionTrue, "Applied", "")
-		return nil
 	}
-	slices.Sort(failures)
-	if more := len(failures) - ioFailuresShown; more > 0 {
-		failures = append(failures[:ioFailuresShown], fmt.Sprintf("and %d more", more))
-	}
-	verdict(metav1.ConditionFalse, "ApplyFailed", strings.Join(failures, "; "))
 	return nil
+}
+
+func someOf(entries []string, separator string) string {
+	slices.Sort(entries)
+	if more := len(entries) - ioPodsShown; more > 0 {
+		entries = append(entries[:ioPodsShown], fmt.Sprintf("and %d more", more))
+	}
+	return strings.Join(entries, separator)
 }
 
 func ioMaxOf(limits *storagev1.VolumeLimits) host.IOMax {
@@ -259,7 +270,8 @@ func ioMaxOf(limits *storagev1.VolumeLimits) host.IOMax {
 }
 
 // tenantPods are the pods of this host in the namespaces of tenants that have
-// not ended. The pods of the platform are never limited.
+// not ended, and the ended ones that a pod controls: a disk that such a pod
+// attached can still be in use. The pods of the platform are never limited.
 func tenantPods(ctx context.Context, c client.Client, node string) (map[types.UID]corev1.Pod, error) {
 	var namespaces corev1.NamespaceList
 	if err := c.List(ctx, &namespaces, client.HasLabels{commonv1.LabelTenant}); err != nil {
@@ -275,11 +287,15 @@ func tenantPods(ctx context.Context, c client.Client, node string) (map[types.UI
 	}
 	pods := map[types.UID]corev1.Pod{}
 	for _, pod := range list.Items {
-		if tenant[pod.Namespace] && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+		if tenant[pod.Namespace] && (!ended(pod) || podOwner(pod) != "") {
 			pods[pod.UID] = pod
 		}
 	}
 	return pods, nil
+}
+
+func ended(pod corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
 // wantedLimits adds to wanted the limits of every disk, per device.
@@ -288,13 +304,31 @@ func (l *IOLimits) wantedLimits(ctx context.Context, c client.Client, root strin
 	if err != nil {
 		return err
 	}
+	mapped := func(disk claimDisk) (string, bool) {
+		index := slices.IndexFunc(images, func(i host.RBDImage) bool {
+			return i.Image == disk.image && i.Pool == disk.pool && (i.Encrypted || !disk.encrypted)
+		})
+		if index < 0 {
+			return "", false
+		}
+		return images[index].Device, true
+	}
+	if l.attached == nil {
+		l.attached = map[types.UID]map[claimDisk]bool{}
+	}
 	claims := map[claimKey]claimDisk{}
 	for uid, pod := range pods {
-		// A hotplug pod is limited itself too: a tenant can give a pod of its
-		// own the label and the owner of one.
-		targets := []types.UID{uid}
-		if owner := hotplugOwner(pod); owner != "" && pods[owner].Namespace == pod.Namespace {
+		// A pod that another pod controls is limited itself too: a tenant can
+		// make a pod of its own with such an owner.
+		var targets []types.UID
+		if !ended(pod) {
+			targets = []types.UID{uid}
+		}
+		owner := podOwner(pod)
+		if owner != "" && pods[owner].Namespace == pod.Namespace {
 			targets = append(targets, owner)
+		} else {
+			owner = ""
 		}
 		for _, name := range claimsOf(pod) {
 			key := claimKey{uid, name}
@@ -310,38 +344,78 @@ func (l *IOLimits) wantedLimits(ctx context.Context, c client.Client, root strin
 				}
 			}
 			claims[key] = disk
+			if owner != "" && disk.image != "" {
+				if l.attached[owner] == nil {
+					l.attached[owner] = map[claimDisk]bool{}
+				}
+				l.attached[owner][disk] = true
+			}
 			max, limited := limits[disk.volumeType]
 			if !limited {
 				continue
 			}
-			index := slices.IndexFunc(images, func(i host.RBDImage) bool {
-				return i.Image == disk.image && i.Pool == disk.pool && (i.Encrypted || !disk.encrypted)
-			})
-			if index < 0 {
+			device, found := mapped(disk)
+			if !found {
 				fail(pod, "the disk of claim %s is not mapped as an RBD device", name)
 				continue
 			}
 			for _, target := range targets {
-				wanted[target].limits[images[index].Device] = max
+				wanted[target].limits[device] = max
 			}
 		}
 	}
 	l.claims = claims
+	for owner, disks := range l.attached {
+		if _, found := pods[owner]; !found {
+			delete(l.attached, owner)
+			continue
+		}
+		for disk := range disks {
+			device, found := mapped(disk)
+			if !found {
+				delete(disks, disk)
+			} else if max, limited := limits[disk.volumeType]; limited {
+				wanted[owner].limits[device] = max
+			}
+		}
+	}
 	return nil
 }
 
-func hotplugOwner(pod corev1.Pod) types.UID {
+// podOwner is the pod that controls this one. KubeVirt attaches a disk to a
+// running VM with a pod that the virt-launcher pod controls, and QEMU there
+// does the I/O. A user cannot change an owner but can change labels, so no
+// label counts.
+func podOwner(pod corev1.Pod) types.UID {
 	owner := metav1.GetControllerOf(&pod)
-	if pod.Labels[hotplugPodLabel] != hotplugPodValue || owner == nil || owner.Kind != "Pod" {
+	if owner == nil || owner.Kind != "Pod" {
 		return ""
 	}
 	return owner.UID
 }
 
+// claimsOf are the claims that a container of the pod uses: kubelet maps no
+// other.
 func claimsOf(pod corev1.Pod) []string {
+	used := map[string]bool{}
+	use := func(mounts []corev1.VolumeMount, devices []corev1.VolumeDevice) {
+		for _, mount := range mounts {
+			used[mount.Name] = true
+		}
+		for _, device := range devices {
+			used[device.Name] = true
+		}
+	}
+	for _, c := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
+		use(c.VolumeMounts, c.VolumeDevices)
+	}
+	for _, c := range pod.Spec.EphemeralContainers {
+		use(c.VolumeMounts, c.VolumeDevices)
+	}
 	var names []string
 	for _, volume := range pod.Spec.Volumes {
 		switch {
+		case !used[volume.Name]:
 		case volume.PersistentVolumeClaim != nil:
 			names = append(names, volume.PersistentVolumeClaim.ClaimName)
 		case volume.Ephemeral != nil:
