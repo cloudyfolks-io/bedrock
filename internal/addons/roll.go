@@ -151,7 +151,7 @@ func (r *Reconciler) gate(ctx context.Context, def Definition, health bool) (str
 		}
 		for _, other := range addons.Items {
 			peer, known := findDefinition(r.definitions(), other.Name)
-			if other.Name != def.Name && known && peer.Required && peer.BlocksMaintenance && rolling(other.Status) && !stalled(other.Status, time.Now()) {
+			if other.Name != def.Name && known && peer.Required && peer.BlocksMaintenance && r.holds(def, peer, other.Status) {
 				return reasonWaitingForAddon, "waiting for the addon " + other.Name, nil
 			}
 		}
@@ -166,6 +166,19 @@ func (r *Reconciler) gate(ctx context.Context, def Definition, health bool) (str
 		}
 	}
 	return "", "", nil
+}
+
+// holds says whether a roll of def waits for the addon peer: while the peer
+// rolls, and until this release is applied to a peer that goes first.
+func (r *Reconciler) holds(def, peer Definition, status platformv1.AddonStatus) bool {
+	older := status.ReleaseVersion != r.Bundle.Spec.Version
+	if rolling(status) && !stalled(status, time.Now()) {
+		// A peer that goes after def applies nothing of a roll that an older
+		// release started while it waits, so def must not wait for it.
+		return !(older && slices.Contains(peer.After, def.Name))
+	}
+	listed := slices.Contains(versionNames(r.Bundle.AddonVersions(peer.Name)), currentVersion(status))
+	return older && listed && slices.Contains(def.After, peer.Name)
 }
 
 func maintainedHosts(hosts []platformv1.Host) []string {

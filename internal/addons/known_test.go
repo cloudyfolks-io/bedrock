@@ -7,7 +7,7 @@ import (
 
 func TestKnownAddons(t *testing.T) {
 	known := Known()
-	if len(known) != 9 || known[0].Name != "kata" || known[1].Name != "loki" || known[2].Name != "clusters" || known[3].Name != "cnpg" || known[4].Name != "registry" || known[5].Name != "percona-ps" || known[6].Name != "descheduler" || known[7].Name != "saxess" || known[8].Name != "rook-ceph" {
+	if len(known) != 10 || known[0].Name != "kata" || known[1].Name != "loki" || known[2].Name != "clusters" || known[3].Name != "cnpg" || known[4].Name != "registry" || known[5].Name != "percona-ps" || known[6].Name != "descheduler" || known[7].Name != "saxess" || known[8].Name != "rook-ceph" || known[9].Name != "kubevirt" {
 		t.Fatalf("known %+v", known)
 	}
 	if known[0].EnabledSetting != "kata.enabled" || len(known[0].Values) != 0 || known[0].Preflight == nil || known[0].Vars != nil {

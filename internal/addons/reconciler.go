@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -303,6 +304,9 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, 
 	if def.Adjust != nil {
 		rendered = def.Adjust(input.settings, rendered)
 	}
+	if rendered, err = r.setControlReplicas(ctx, rendered); err != nil {
+		return outcome{ready: notReady("ApplyFailed", "control replicas: "+err.Error())}
+	}
 	previous, err := readInventory(ctx, r.Client, def.Name)
 	if err != nil {
 		return outcome{ready: notReady("ApplyFailed", "inventory: "+err.Error())}
@@ -344,6 +348,21 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, 
 	}
 	result.done = result.ready.Status == metav1.ConditionTrue
 	return result
+}
+
+// setControlReplicas gives the control components the count that the operator
+// scales them to, so the two do not undo each other.
+func (r *Reconciler) setControlReplicas(ctx context.Context, objects []*unstructured.Unstructured) ([]*unstructured.Unstructured, error) {
+	if !slices.ContainsFunc(objects, release.IsControlComponent) {
+		return objects, nil
+	}
+	controllers, err := release.ControlPlaneNodes(ctx, r.Client)
+	if err != nil || controllers == 0 {
+		return objects, err
+	}
+	vars := map[string]string{release.VarControlReplicas: strconv.Itoa(release.ControlReplicas(controllers))}
+	bundle := release.SetControlReplicas(release.Bundle{Groups: []release.Group{{Objects: objects}}}, vars)
+	return bundle.Groups[0].Objects, nil
 }
 
 // converge asks, after the workloads are ready, what the addon still waits

@@ -12,6 +12,7 @@ const (
 	Descheduler             = "descheduler"
 	SAxess                  = "saxess"
 	Rook                    = "rook-ceph"
+	KubeVirt                = "kubevirt"
 	ConditionPreflight      = "Preflight"
 	ConditionVersionCurrent = "VersionCurrent"
 	LabelKVM                = "bedrock.cloudyfolks.io/kvm"
