@@ -106,6 +106,7 @@ const groupLabels: Record<string, MessageDescriptor> = {
   cnpg: msg({ id: "settings.group.cnpg", message: "PostgreSQL operator" }),
   "percona-ps": msg({ id: "settings.group.perconaPs", message: "MySQL operator" }),
   registry: msg({ id: "settings.group.registry", message: "Container registry" }),
+  saxess: msg({ id: "settings.group.saxess", message: "sAxess" }),
   build: msg({ id: "settings.group.build", message: "Builds" }),
   backup: msg({ id: "settings.group.backup", message: "Backups" }),
   audit: msg({ id: "settings.group.audit", message: "Audit logging" }),

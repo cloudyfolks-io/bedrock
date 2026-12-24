@@ -376,17 +376,21 @@ An add-on can confirm a sign-in outside Bedrock, such as with a phone. A
 apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: FactorProvider
 metadata:
-  name: phone
+  name: saxess
   namespace: bedrock-system
 spec:
-  displayName: Phone approval
+  displayName: sAxess Pro
   service:
-    namespace: phone
-    name: phone
+    namespace: saxess
+    name: saxess
     port: 8443
   uses: [sign-in]
   groups: [bedrock-admins]
 ```
+
+This connects the [sAxess add-on](addons.md#saxess). With `uses: [sign-in]`,
+the members of the groups sign in with the phone instead of a password. Add
+`second-factor` to `uses` to also offer it after a password.
 
 **Warning: with the use `sign-in`, whoever controls the add-on can sign
 in as every enrolled user of these groups, without a password.** This
@@ -445,7 +449,7 @@ To stop every use of an add-on, delete its `FactorProvider`. Sessions and
 tokens that a sign-in already made stay. To remove the method from one user,
 run `kubectl -n bedrock-system delete credential <user>-<provider>`.
 
-Bedrock ships no add-on.
+Bedrock ships one add-on, [`saxess`](addons.md#saxess). It is off by default.
 
 ### Add and remove an outside method
 

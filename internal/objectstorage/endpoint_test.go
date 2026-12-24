@@ -176,6 +176,7 @@ func TestParseRulesRefusesAHostThatCoversAnotherBedrockHost(t *testing.T) {
 		{"objectstorage.public-host": "example.test", "registry.cache-host": "mirror.example.test"},
 		{"objectstorage.public-host": "example.test", "platform.host": "example.test"},
 		{"objectstorage.public-host": "example.test", "platform.host": "platform.example.test"},
+		{"objectstorage.public-host": "example.test", "saxess.host": "phone.example.test"},
 	}
 	for _, values := range cases {
 		if _, err := ParseRules(values); err == nil {

@@ -29,6 +29,7 @@ providers:
       - cdi
       - rook-ceph
       - bedrock-registry
+      - saxess
   kubernetesIngress:
     namespaces:
       - traefik
@@ -36,6 +37,7 @@ providers:
       - cdi
       - rook-ceph
       - bedrock-registry
+      - saxess
     publishedService:
       enabled: true
 tlsStore:

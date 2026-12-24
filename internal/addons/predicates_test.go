@@ -50,7 +50,7 @@ func TestSettingEventsPassOnlyForTheSettingsTheAddonsRead(t *testing.T) {
 	setting := func(name, value string) *platformv1.Setting {
 		return &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.SettingSpec{Value: value}}
 	}
-	for _, name := range []string{"loki.retention-days", "kata.enabled", "loki.enabled"} {
+	for _, name := range []string{"loki.retention-days", "kata.enabled", "loki.enabled", "saxess.enabled", "saxess.host", "platform.host", "platform.tls-mode", "objectstorage.public-host", "objectstorage.public-aliases"} {
 		if !settingValueChanged(setting(name, "1"), setting(name, "2")) {
 			t.Errorf("%s change ignored", name)
 		}

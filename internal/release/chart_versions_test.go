@@ -45,8 +45,8 @@ func TestEveryReleaseAddonIsVersionedByItsUpstreamMinorLine(t *testing.T) {
 	}
 	bundle, _ := buildRealConfig(t, cfg)
 	for _, component := range cfg.Components {
-		// build installs nothing. registry is on or off, without a version choice.
-		if !component.Addon || component.Name == "build" || component.Name == "registry" {
+		// build installs nothing. registry and saxess are on or off, without a version choice.
+		if !component.Addon || component.Name == "build" || component.Name == "registry" || component.Name == "saxess" {
 			continue
 		}
 		if len(component.Versions) == 0 {

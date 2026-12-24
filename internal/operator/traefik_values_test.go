@@ -73,6 +73,7 @@ func TestTraefikReadsOnlyTheNamespacesOfBedrockRoutes(t *testing.T) {
 		uploadIngressRoute("example.com").GetNamespace(),
 		objectstorage.StoreNamespace,
 		addons.RegistryNamespace,
+		addons.SAxessNamespace,
 	}
 	for name, got := range map[string][]string{"kubernetesCRD": values.Providers.KubernetesCRD.Namespaces, "kubernetesIngress": values.Providers.KubernetesIngress.Namespaces} {
 		for _, namespace := range routed {

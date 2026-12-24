@@ -2,14 +2,15 @@
 
 An addon is an optional part of Bedrock. An admin turns an addon on or off
 with an `Addon` object. This page describes the core addons `kata`, `loki`,
-`clusters`, `descheduler` and `registry`, the API server audit log, monitoring and metering.
+`clusters`, `descheduler`, `registry` and `saxess`, the API server audit log, monitoring and metering.
 Core releases exclude managed databases. The sections for `cnpg` and
 `percona-ps` apply only to legacy releases.
 
 ## Addons
 
 The `Addon` kind has no namespace. The name of the object is the name of
-the addon. The core release provides `kata`, `loki`, `clusters`, `descheduler` and `registry`.
+the addon. The core release provides `kata`, `loki`, `clusters`, `descheduler`, `registry`
+and `saxess`.
 
 List the addons:
 
@@ -29,13 +30,14 @@ Turn an addon off:
 kubectl patch addon loki --type merge -p '{"spec":{"enabled":false}}'
 ```
 
-The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled`, `descheduler.enabled` and `registry.enabled` set the first state of the
+The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled`, `descheduler.enabled`,
+`registry.enabled` and `saxess.enabled` set the first state of the
 `Addon` objects when Bedrock creates them. After that, only the `Addon`
 object counts. A change of the Setting does not change a live addon.
 Bedrock never changes `spec.enabled` by itself.
 
 Bedrock applies the addon objects in a namespace. `kata` and `descheduler` use
-`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. Bedrock records the objects of
+`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. `saxess` uses `saxess`. Bedrock records the objects of
 each addon in the ConfigMap `bedrock-system/bedrock-addon-<name>-inventory`.
 Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
@@ -43,8 +45,8 @@ Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
 The addons `kata`, `loki`, `clusters` and `descheduler` have versions. A
 version is the minor line of the upstream release, for example `3.7` for
-Loki 3.7. Patch releases arrive with the Bedrock release. The addon
-`registry` and the legacy addons have no versions.
+Loki 3.7. Patch releases arrive with the Bedrock release. The addons
+`registry` and `saxess` and the legacy addons have no versions.
 
 A release carries one version of each of these addons:
 
@@ -156,6 +158,7 @@ An addon can have values. Put them in `spec.values` as flat keys.
 | `loki` | `persistence.storage-class` | `block` | A DNS-1123 subdomain. |
 | `clusters` | none | | |
 | `descheduler` | none | | |
+| `saxess` | none | | |
 
 An unknown key is an error. The condition `Ready` then shows the reason
 `InvalidValues`. Bedrock changes nothing until you fix the values.
@@ -178,7 +181,8 @@ when the operator starts, with the first state from the Settings.
 
 ### Conditions
 
-The `Addon` has the condition `Ready`. The addons `kata` and `descheduler` also have `Preflight`. An
+The `Addon` has the condition `Ready`. The addons `kata`, `descheduler`, `registry` and `saxess` also
+have `Preflight`. An
 addon with versions also has [`VersionCurrent`](#versions). The
 field `status.observedGeneration` shows the last generation that Bedrock
 read.
@@ -206,6 +210,9 @@ read.
 | `NoKVM` | `False` | No workload host has `/dev/kvm`. |
 | `WaitingForHosts` | `Unknown` | A workload host did not report yet. |
 | `EvictionStrategyNotLiveMigrate` | `False` | The `descheduler` addon needs the Setting `virt.eviction-strategy` set to `LiveMigrate`. |
+| `HostNotSet` | `Unknown` | The `registry` addon waits for `registry.host`, the `saxess` addon for `platform.host`. |
+| `CertManagerNotReady` | `Unknown` | The `registry` and `saxess` addons wait for cert-manager. |
+| `HostNotAllowed` | `Unknown` | The address of the `saxess` addon is not a DNS name, is taken or is too long. See [sAxess](#saxess). |
 
 ## Kata
 
@@ -308,6 +315,61 @@ cert-manager (`CertManagerNotReady`).
 
 See [Registry](registry.md) for the Settings, the logins, the seed command,
 the cache and the key rotation.
+
+## sAxess
+
+The addon `saxess` lets users approve a sign-in with the sAxess Pro app on a
+phone. It runs `bedrock saxess serve` from the Bedrock image, two replicas, in
+the namespace `saxess`. The addon is off by default. The Setting
+`saxess.enabled` sets the first state.
+
+The app reaches the addon at `saxess.<platform.host>`. The Setting
+`saxess.host` gives it another DNS name. Bedrock refuses a value that is not a
+DNS name in lower case without a trailing dot, scheme, path or port. It also
+refuses a name that it serves itself, such as `sso.<platform.host>` or a name
+of the registry or of the object store, and a name whose URL is longer than 128
+characters. The preflight then shows `HostNotAllowed`, and the addon goes on as
+before.
+
+Turn it on:
+
+1. Publish the DNS record of the address. It points at the same address as the
+   platform.
+2. `kubectl patch addon saxess --type merge -p '{"spec":{"enabled":true}}'`
+3. Apply a `FactorProvider`, as in
+   [Sign-in with an outside method](authn.md#sign-in-with-an-outside-method).
+   Without it, nothing changes at sign-in.
+
+The certificate of the address follows `platform.tls-mode`. `LetsEncrypt` asks
+Let's Encrypt for it. `SelfSigned` signs it with `bedrock-ca`, so the phone
+must trust that CA. With `Custom` the platform certificate serves the address
+and must cover it.
+
+Only four paths of the app are public: `/api/employees/devices/register`,
+`/api/employees/get-details`, `/api/employees/get-requests` and
+`/api/auth/send_consent`. The factor API stays inside the cluster.
+
+The addon keeps its devices in the Secret `saxess/saxess-state`, which it
+creates itself. It reads no other Secret.
+
+A user adds a device on the account page. An administrator then checks the card
+address with the user and approves the device:
+
+```
+kubectl -n saxess exec deploy/saxess -- /bedrock saxess devices
+kubectl -n saxess exec deploy/saxess -- /bedrock saxess approve <device-id> --public-key <address>
+```
+
+The user then confirms on the account page. To remove a lost device:
+
+```
+kubectl -n saxess exec deploy/saxess -- /bedrock saxess revoke <device-id>
+```
+
+**Warning: turning the addon off locks out every user who has sAxess as the
+only second factor.** Such a user signs in with a recovery code or not at all.
+Disable keeps the namespace, the Secret `saxess/saxess-state` and the
+`FactorProvider`, so enabling it again brings the devices back.
 
 ## Egress proxy
 

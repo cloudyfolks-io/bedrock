@@ -1906,6 +1906,9 @@ msgstr "دسترسی به پلتفرم"
 msgid "settings.group.registry"
 msgstr "رجیستری کانتینر"
 
+msgid "settings.group.saxess"
+msgstr "sAxess"
+
 msgid "settings.group.storage"
 msgstr "ذخیره‌سازی"
 

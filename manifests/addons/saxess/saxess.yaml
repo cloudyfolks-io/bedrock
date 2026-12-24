@@ -1,0 +1,274 @@
+# The sAxess add-on: the process "bedrock saxess serve". The namespace has no
+# hyphen, so no project namespace, <tenant>-<project>, can ever be it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: saxess
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: saxess
+  namespace: saxess
+---
+# The state Secret is the only one that the add-on reads. It creates it, so no
+# apply resets it and no disable deletes it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: saxess
+  namespace: saxess
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [saxess-state]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: saxess
+  namespace: saxess
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: saxess
+subjects:
+  - kind: ServiceAccount
+    name: saxess
+    namespace: saxess
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: saxess-tls
+  namespace: saxess
+spec:
+  secretName: saxess-tls
+  commonName: saxess.saxess.svc
+  dnsNames:
+    - saxess.saxess.svc
+    - saxess.saxess.svc.cluster.local
+  usages:
+    - digital signature
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: bedrock-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: saxess
+  namespace: saxess
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: saxess
+  template:
+    metadata:
+      labels:
+        app: saxess
+    spec:
+      serviceAccountName: saxess
+      priorityClassName: system-cluster-critical
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: saxess
+      containers:
+        - name: saxess
+          image: ghcr.io/cloudyfolks-io/bedrock:dev
+          args: ["saxess", "serve", "--public-url=https://${BEDROCK_SAXESS_HOST}"]
+          ports:
+            - name: factor
+              containerPort: 8443
+              protocol: TCP
+            - name: mobile
+              containerPort: 8444
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+      volumes:
+        - name: tls
+          secret:
+            secretName: saxess-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: saxess
+  namespace: saxess
+spec:
+  selector:
+    app: saxess
+  ports:
+    - name: factor
+      port: 8443
+      targetPort: factor
+    - name: mobile
+      port: 8444
+      targetPort: mobile
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: saxess
+  namespace: saxess
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: saxess
+---
+# The mobile paths limit per client by the address that Traefik adds, so only
+# Traefik reaches them. The ACME solver pod has another label.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: saxess
+  namespace: saxess
+spec:
+  podSelector:
+    matchLabels:
+      app: saxess
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: bedrock-system
+          podSelector:
+            matchLabels:
+              app: bedrock-authn
+      ports:
+        - protocol: TCP
+          port: 8443
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: traefik
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - protocol: TCP
+          port: 8444
+    # The probes of the kubelet.
+    - ports:
+        - protocol: TCP
+          port: 8081
+---
+# In the TLS mode Custom, Bedrock leaves this out and the route uses the
+# platform certificate.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: saxess-public
+  namespace: saxess
+spec:
+  secretName: saxess-public-tls
+  dnsNames:
+    - ${BEDROCK_SAXESS_HOST}
+  privateKey:
+    rotationPolicy: Always
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: ${BEDROCK_SAXESS_ISSUER}
+---
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: saxess
+  namespace: saxess
+spec:
+  serverName: saxess.saxess.svc
+  rootCAs:
+    - secret: saxess-tls
+---
+# The add-on answers on a trusted certificate next to the sign-in page. These
+# headers keep its answers from acting as a page of the platform.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: saxess-headers
+  namespace: saxess
+spec:
+  headers:
+    contentSecurityPolicy: "default-src 'none'; sandbox"
+    contentTypeNosniff: true
+    customResponseHeaders:
+      Set-Cookie: ""
+      Location: ""
+      Refresh: ""
+      Clear-Site-Data: ""
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: saxess
+  namespace: saxess
+spec:
+  entryPoints: [websecure]
+  routes:
+    # The paths of the sAxess Pro app and no other. The factor API has no route.
+    - match: Host(`${BEDROCK_SAXESS_HOST}`) && (Path(`/api/employees/devices/register`) || Path(`/api/employees/get-details`) || Path(`/api/employees/get-requests`) || Path(`/api/auth/send_consent`))
+      kind: Rule
+      middlewares:
+        - name: saxess-headers
+      services:
+        - name: saxess
+          port: 8444
+          scheme: https
+          serversTransport: saxess
+  tls:
+    secretName: saxess-public-tls

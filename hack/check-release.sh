@@ -74,6 +74,8 @@ grep -q 'ROOK_CEPH_ALLOW_LOOP_DEVICES: "true"' "$dir/manifests/40-rook/rook.yaml
 test -d "$dir/manifests/addons/kata"
 test -d "$dir/manifests/addons/loki"
 test -d "$dir/manifests/addons/clusters"
+grep -q 'kind: IngressRoute' "$dir/manifests/addons/saxess/saxess.yaml"
+grep -q 'kind: NetworkPolicy' "$dir/manifests/addons/saxess/saxess.yaml"
 grep -q 'name: k0smotron-controller-manager' "$dir/manifests/addons/clusters/"*/00-clusters.yaml
 grep -q 'name: clusters.k0smotron.io' "$dir/manifests/00-crds/clusters-crds.yaml"
 grep -q 'quay.io/k0sproject/k0smotron:v2.1.0' "$dir/images.txt"

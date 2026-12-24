@@ -1909,6 +1909,9 @@ msgstr "Platform access"
 msgid "settings.group.registry"
 msgstr "Container registry"
 
+msgid "settings.group.saxess"
+msgstr "sAxess"
+
 msgid "settings.group.storage"
 msgstr "Storage"
 

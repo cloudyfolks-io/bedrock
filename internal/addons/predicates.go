@@ -36,6 +36,7 @@ func hostPreflightInputsChanged(oldHost, newHost *platformv1.Host) bool {
 
 func readSettings() []string {
 	names := append([]string{retentionSetting, evictionStrategySetting}, registryInputSettings...)
+	names = append(names, saxessInputSettings...)
 	for _, def := range Known() {
 		names = append(names, def.EnabledSetting)
 	}

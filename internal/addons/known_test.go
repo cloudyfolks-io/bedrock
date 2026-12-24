@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-func TestKnownAddonsAreKataLokiClustersCNPGRegistryPerconaAndDescheduler(t *testing.T) {
+func TestKnownAddonsAreKataLokiClustersCNPGRegistryPerconaDeschedulerAndSAxess(t *testing.T) {
 	known := Known()
-	if len(known) != 7 || known[0].Name != "kata" || known[1].Name != "loki" || known[2].Name != "clusters" || known[3].Name != "cnpg" || known[4].Name != "registry" || known[5].Name != "percona-ps" || known[6].Name != "descheduler" {
+	if len(known) != 8 || known[0].Name != "kata" || known[1].Name != "loki" || known[2].Name != "clusters" || known[3].Name != "cnpg" || known[4].Name != "registry" || known[5].Name != "percona-ps" || known[6].Name != "descheduler" || known[7].Name != "saxess" {
 		t.Fatalf("known %+v", known)
 	}
 	if known[0].EnabledSetting != "kata.enabled" || len(known[0].Values) != 0 || known[0].Preflight == nil || known[0].Vars != nil {
@@ -23,6 +23,10 @@ func TestKnownAddonsAreKataLokiClustersCNPGRegistryPerconaAndDescheduler(t *test
 	}
 	if defaults["persistence.size"] != "20Gi" || defaults["persistence.storage-class"] != "block" || len(defaults) != 2 {
 		t.Errorf("defaults %v", defaults)
+	}
+	saxess := known[7]
+	if saxess.EnabledSetting != "saxess.enabled" || len(saxess.Values) != 0 || saxess.Vars == nil || saxess.Check == nil || saxess.Adjust == nil {
+		t.Errorf("saxess %+v", saxess)
 	}
 	cnpg := known[3]
 	if cnpg.EnabledSetting != "cnpg.enabled" || len(cnpg.Values) != 0 || cnpg.Vars != nil {

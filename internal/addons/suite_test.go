@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	testBundle = buildBundle(built)
-	env := testenv.New(testenv.Options{CRDPaths: append(testenv.CRDPaths(), monitoringCRDPaths()...)})
+	env := testenv.New(testenv.Options{CRDPaths: append(append(testenv.CRDPaths(), monitoringCRDPaths()...), traefikCRDPaths()...)})
 	cfg, err := env.Start()
 	if err != nil {
 		panic(err)
@@ -68,12 +68,17 @@ func monitoringCRDPaths() []string {
 	return []string{filepath.Join(dir, "crd-servicemonitors.yaml"), filepath.Join(dir, "crd-prometheusrules.yaml")}
 }
 
+func traefikCRDPaths() []string {
+	dir := filepath.Join("..", "..", "charts", "traefik", "crds")
+	return []string{filepath.Join(dir, "traefik.io_ingressroutes.yaml"), filepath.Join(dir, "traefik.io_middlewares.yaml"), filepath.Join(dir, "traefik.io_serverstransports.yaml")}
+}
+
 func buildBundle(out string) release.Bundle {
 	cfg, err := release.LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
 	if err != nil {
 		panic(err)
 	}
-	cfg.Components = componentsNamed(cfg.Components, Kata, Loki)
+	cfg.Components = componentsNamed(cfg.Components, Kata, Loki, SAxess)
 	opts := release.BuildOptions{Version: "v9.9.9", Image: "ghcr.io/cloudyfolks-io/bedrock:v9.9.9", Out: out, Helm: "helm", Root: filepath.Join("..", ".."), CacheDir: out}
 	if err := release.Build(cfg, opts); err != nil {
 		panic(err)
