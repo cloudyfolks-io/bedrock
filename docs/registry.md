@@ -114,8 +114,8 @@ With `bedrock-ca`, Bedrock hands its CA to everything in the cluster that reache
 | [Builds](builds.md) | The CA is in the ConfigMap of the Build. BuildKit and the buildpacks phases read it. |
 | [Images](images.md) with a registry source on `registry.host` | The ConfigMap `bedrock-registry-ca` in the namespace of the Image, for the import pods of CDI. |
 
-The operator writes the list to the Secret `bedrock-host-registries` in `bedrock-system`. A node can read this one Secret.
-With Let's Encrypt the list is empty: the certificate is public.
+The operator writes the list, with the [mirrors of the Hosts](#hosts-pull-through-the-mirrors), to the Secret `bedrock-host-registries` in `bedrock-system`. A node can read this one Secret.
+With Let's Encrypt the list holds no CA: the certificate is public.
 The operator reads the certificate again every few minutes, so a new or renewed CA arrives with that delay.
 A directory `certs.d/<registry.host>` that you wrote yourself stays. The Host reports it in the message of the step `containerdMirrors`, or of the condition `ManagementApplied` when management is off. See [registry configuration on the hosts](install-datacenter.md#registry-configuration-on-the-hosts).
 
@@ -701,12 +701,36 @@ The condition `Ready` of a mirror shows its state.
 | `MissingCRD` | Rook is not installed. |
 | `ApplyFailed` | The API server refused an object of the mirror. |
 
+### Hosts pull through the mirrors
+
+containerd on every Host pulls an image of `spec.upstream` through the mirror. No image reference changes.
+This holds for a mirror that is `Ready` and open to all, see [who may pull](#who-may-pull).
+
+The agent writes `/etc/k0s/containerd.d/certs.d/<upstream>/hosts.toml`. containerd asks, in this order:
+
+1. the mirror,
+2. `spec.registry.mirror` of the `Cluster`, when it is set,
+3. the upstream itself.
+
+It goes on to the next one when a request fails, so a pull does not depend on the mirror.
+A mirror that holds a request, for example while it fetches a large layer, is left after 30 seconds. The mirror goes on with the download.
+The pull secret of a Pod does not reach the mirror, only the registry that asks for it.
+
+The file holds the password with which the Hosts pull, and only root reads it.
+containerd reads it at the next pull. Nothing restarts.
+A mirror that is deleted or not `Ready` leaves the Hosts.
+
+A Host with a hand-written `certs.d/_default` gets no mirror, because a directory of one registry goes before `_default`.
+A hand-written `certs.d/<upstream>` stays. The Host reports both, see [registry configuration on the hosts](install-datacenter.md#registry-configuration-on-the-hosts).
+
+Builds and image imports do not use the mirrors.
+
 ### Who may pull
 
 | Mirror | Who may pull |
 |---|---|
-| Without a login, or with `spec.shared: true` | Every login of the registry. |
-| With a login and without `spec.shared` | A user who may update the RegistryMirror. No robot. |
+| Without a login, or with `spec.shared: true` | Every login of the registry, and every Host. So every Container can run its images, without a pull secret. |
+| With a login and without `spec.shared` | A user who may update the RegistryMirror. No robot and no Host. |
 
 Nobody can push to a mirror. A pull passes the gate, which checks the login.
 

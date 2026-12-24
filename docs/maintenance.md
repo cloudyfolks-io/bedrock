@@ -180,7 +180,7 @@ the runtime of Bedrock needs:
 | `modules` | `/etc/modules-load.d/bedrock.conf`, and the modules loaded. |
 | `sysctls` | `/etc/sysctl.d/90-bedrock.conf`, and the values set. |
 | `tenantLegs` | The tenant leg guard of `spec.tenantLegs` of the `Cluster` (see [Host guard](network.md#host-guard)). |
-| `containerdMirrors` | The mirror of `spec.registry.mirror` of the `Cluster`, and the CA of the hosted registry. |
+| `containerdMirrors` | The mirror of `spec.registry.mirror` of the `Cluster`, the CA of the hosted registry and the [registry mirrors](registry.md#hosts-pull-through-the-mirrors). |
 | `containerdDevices` | The device ownership setting of containerd. |
 | `containerdAppArmor` | The AppArmor profile of containerd. |
 | `lvmFilter` | The LVM filter for guest volumes. |
