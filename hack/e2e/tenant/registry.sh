@@ -101,6 +101,12 @@ registry_retention() {
   registry_crane pull "$repository:newer" "$workdir/registry-pulled.tar"
 }
 
+# A webhook whose host resolves into the service network is never called: the
+# deletions of the cleanup that follows end in a Warning Event.
+registry_webhook_stays_outside() {
+  wait_jsonpath 300 Warning -n "$NS" get events --field-selector "reason=WebhookFailed,involvedObject.name=$1" -o jsonpath='{.items[0].type}'
+}
+
 registry_push_and_pull() {
   # A run that fails leaves its images in the bucket, so each run needs a name of its own.
   local name path image
@@ -130,7 +136,10 @@ REGISTRY
   kubectl patch project "$PROJECT" --type merge -p '{"spec":{"quota":{"registryStorage":null}}}'
   registry_writes_pass_the_gate "$path/$registry_repository"
   registry_port_is_closed
+  kubectl -n "$NS" patch registry "$name" --type merge -p '{"spec":{"webhook":{"url":"https://kubernetes.default.svc/hooks"}}}'
+  wait_condition 300 registry "$name" WebhookReady True -n "$NS"
   registry_retention "$name" "$image"
+  registry_webhook_stays_outside "$name"
   kubectl -n "$NS" delete registrycredential ci --wait=true
   wait_gone 300 secret ci-docker -n "$NS"
   # The cleanup removed the tag latest, so only a tag that is there shows a refused login.
