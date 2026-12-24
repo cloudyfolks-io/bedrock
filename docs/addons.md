@@ -2,9 +2,9 @@
 
 An addon is a part of Bedrock that an `Addon` object controls. An admin
 turns an optional addon on or off with that object. The addons
-[`rook-ceph`](#rook-ceph) and [`kubevirt`](#kubevirt) are part of the platform
-and are always on. This page describes these and the core addons `kata`, `loki`,
-`clusters`, `descheduler`, `registry` and `saxess`, the API server audit log, monitoring and metering.
+[`rook-ceph`](#rook-ceph), [`kubevirt`](#kubevirt) and
+[`monitoring`](#monitoring) are part of the platform and are always on. This page describes these and the core addons `kata`, `loki`,
+`clusters`, `descheduler`, `registry` and `saxess`, the API server audit log and metering.
 Core releases exclude managed databases. The sections for `cnpg` and
 `percona-ps` apply only to legacy releases.
 
@@ -12,7 +12,7 @@ Core releases exclude managed databases. The sections for `cnpg` and
 
 The `Addon` kind has no namespace. The name of the object is the name of
 the addon. The core release provides `kata`, `loki`, `clusters`, `descheduler`, `registry`,
-`saxess`, `rook-ceph` and `kubevirt`.
+`saxess`, `rook-ceph`, `kubevirt` and `monitoring`.
 
 List the addons:
 
@@ -37,19 +37,20 @@ The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled`, `descheduler.en
 `Addon` objects when Bedrock creates them. After that, only the `Addon`
 object counts. A change of the Setting does not change a live addon.
 Bedrock never changes `spec.enabled` by itself.
-`rook-ceph` and `kubevirt` have no Setting and cannot be turned off.
+`rook-ceph`, `kubevirt` and `monitoring` have no Setting and cannot be turned off.
 
 Bedrock applies the addon objects in a namespace. `kata` and `descheduler` use
-`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. `saxess` uses `saxess`. `rook-ceph` uses `rook-ceph`. `kubevirt` uses `kubevirt`, `cdi` and `aaq`. Bedrock records the objects of
+`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. `saxess` uses `saxess`. `rook-ceph` uses `rook-ceph`. `kubevirt` uses `kubevirt`, `cdi` and `aaq`. `monitoring` uses `monitoring` and `kube-system`. Bedrock records the objects of
 each addon in the ConfigMap `bedrock-system/bedrock-addon-<name>-inventory`.
 Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
 ### Versions
 
-The addons `kata`, `loki`, `clusters`, `descheduler`, `rook-ceph` and
-`kubevirt` have versions. A
+The addons `kata`, `loki`, `clusters`, `descheduler`, `rook-ceph`,
+`kubevirt` and `monitoring` have versions. A
 version is the minor line of the upstream release, for example `3.7` for
-Loki 3.7. Patch releases arrive with the Bedrock release. The addons
+Loki 3.7. The version of `monitoring` is the line of the
+`kube-prometheus-stack` chart. Patch releases arrive with the Bedrock release. The addons
 `registry` and `saxess` and the legacy addons have no versions.
 
 A release carries one version of each of these addons:
@@ -62,6 +63,7 @@ A release carries one version of each of these addons:
 | `descheduler` | `0.35` |
 | `rook-ceph` | `1.21` |
 | `kubevirt` | `1.9` |
+| `monitoring` | `92.1` |
 
 `status.version` is the installed version. A version counts as installed only
 after all its workloads were ready. `status.targetVersion` is the version that
@@ -124,7 +126,8 @@ Bedrock reads the Hosts again after it records a roll other than a first install
 If a maintenance was asked for in between, it removes the record and waits.
 
 In this release [`rook-ceph`](#rook-ceph) and [`kubevirt`](#kubevirt) have a
-health check and block host maintenance.
+health check and block host maintenance. [`monitoring`](#monitoring) has
+neither: it holds back no other addon and no maintenance.
 
 ### Version condition
 
@@ -144,7 +147,7 @@ wanted one. An addon without versions has it only while a patch roll waits.
 | `SkippedVersion` | `False` | The installed version cannot move to `spec.version` directly. |
 | `ChangeInProgress` | `False` | `spec.version` changed while a roll runs. |
 | `UnknownVersion` | `False` | The release has no version `spec.version`. Bedrock keeps the installed version. With none installed, it installs nothing. An addon without versions ignores `spec.version` and is applied. |
-| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. `rook-ceph` and `kubevirt` cannot be turned off: install a Bedrock release that lists the installed version. |
+| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. `rook-ceph`, `kubevirt` and `monitoring` cannot be turned off: install a Bedrock release that lists the installed version. |
 
 The file `release/components.yaml` lists the versions, one to three for each
 addon. Each version has parts, and each part says what it installs.
@@ -166,6 +169,8 @@ An addon can have values. Put them in `spec.values` as flat keys.
 | `descheduler` | none | | |
 | `saxess` | none | | |
 | `rook-ceph` | none | | |
+| `kubevirt` | none | | |
+| `monitoring` | none | | |
 
 An unknown key is an error. The condition `Ready` then shows the reason
 `InvalidValues`. Bedrock changes nothing until you fix the values.
@@ -186,7 +191,8 @@ A running StatefulSet does not accept a new volume size. The condition
 `Addon` object goes away. Bedrock creates the known `Addon` objects again
 when the operator starts, with the first state from the Settings.
 
-`rook-ceph` cannot be deleted. The API server refuses the request.
+`rook-ceph`, `kubevirt` and `monitoring` cannot be deleted. The API server
+refuses the request.
 
 ## Rook Ceph
 
@@ -810,7 +816,30 @@ removed. A line of the log that is not JSON is not sent and is counted in
 
 ## Monitoring
 
-Bedrock installs `kube-prometheus-stack` in the namespace `monitoring`.
+The addon `monitoring` installs metrics-server in `kube-system` and
+`kube-prometheus-stack` in the namespace `monitoring`. Autoscaling reads
+metrics-server. Metering reads Prometheus. The version of the addon is the line
+of the `kube-prometheus-stack` chart.
+
+It is part of the platform. Bedrock creates it enabled, refuses to disable or
+delete it, and never removes its objects, also when a release does not have it.
+A roll keeps the stored series: each Prometheus replica keeps its volume claim,
+which the addon does not apply. The CustomResourceDefinitions of the Prometheus
+operator come with the core release, because core components ship
+ServiceMonitors.
+
+See the installed version:
+
+```
+kubectl get addons monitoring
+```
+
+On a new cluster Bedrock installs the addon after the core release. Nothing in
+the core waits for it, and `bedrock init` does not wait for it either. The
+version is installed when all workloads are ready and the StatefulSets of
+Prometheus and Alertmanager run the images of the release. On a cluster with no
+disks Prometheus has no volume, so the version stays empty.
+
 
 - Prometheus keeps data for 15 days on a volume claim of `50Gi` with the
   class `block`.
@@ -825,8 +854,9 @@ kubectl -n monitoring get secret bedrock-grafana-admin \
   -o jsonpath='{.data.admin-password}' | base64 -d
 ```
 
-Bedrock creates this Secret once with a random password. It never changes
-the password afterwards. Open Grafana:
+Bedrock creates this Secret once with a random password, before the addon
+installs Grafana. It never changes the password afterwards. No roll removes the
+Secret. Open Grafana:
 
 ```
 kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
