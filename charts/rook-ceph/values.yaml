@@ -7,7 +7,7 @@ image:
   repository: docker.io/rook/ceph
   # -- Image tag
   # @default -- `v1.21.0-beta.0`
-  tag: v1.21.0
+  tag: v1.21.5
   # -- Image pull policy
   pullPolicy: IfNotPresent
 
@@ -94,6 +94,11 @@ csi:
   # -- When true, install the ceph-csi-operator subchart (see Chart.yaml `condition`).
   installCsiOperator: true
 
+  # -- When true, Rook creates the CephConnection and ClientProfile CRs consumed by the
+  # ceph-csi-operator. Set to false for clusters that use no CSI driver, such as object store
+  # only clusters, so the ceph-csi-operator and its CRDs are not required.
+  createCsiOperatorResources: true
+
   # CSI container images are managed by the ceph-csi-operator. Empty defaults
   # allow the operator to use its built-in images. Set the repository and tag
   # to override, values are rendered into the image configmap.
@@ -140,17 +145,6 @@ csi:
     repository: ""
     # -- CSIAddons sidecar image tag
     tag: ""
-
-  serviceMonitor:
-    # -- Enable ServiceMonitor for CSI metrics
-    enabled: false
-    # -- Namespace in which to deploy the ServiceMonitor
-    # @default -- the release namespace
-    namespace:
-    # -- Additional labels for the ServiceMonitor
-    labels: {}
-    # -- Interval at which metrics should be scraped
-    interval: 5s
 
 # -- Enable discovery daemon
 enableDiscoveryDaemon: false

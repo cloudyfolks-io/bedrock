@@ -519,7 +519,10 @@ func TestRookValues(t *testing.T) {
 	}
 	want := map[string]any{
 		"allowLoopDevices": true,
-		"crds":             map[string]any{"enabled": true},
+		"ceph-csi-operator": map[string]any{"controllerManager": map[string]any{"manager": map[string]any{
+			"image": map[string]any{"tag": "v1.1.1"},
+		}}},
+		"crds": map[string]any{"enabled": true},
 		"csi": map[string]any{
 			"installCsiOperator": true,
 			// ceph-csi v3.18.1 fails a second DeleteVolume (plan issue 18)
