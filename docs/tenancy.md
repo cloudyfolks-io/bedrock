@@ -64,6 +64,8 @@ The operator adds the prefix `bedrock:` to each name.
 The ref `User alice` becomes the Kubernetes user `bedrock:alice`.
 The ref `Group ops` becomes the Kubernetes group `bedrock:ops`.
 The prefix stops a name such as `system:masters` from binding a built-in group.
+A user name does not start with `token:`, and a group name does not start with `scope:`.
+These names belong to [API tokens with grants](authn.md#tokens-with-grants) and to [scope groups](#scope-groups).
 
 A project has three built-in roles. A member can also have a [custom role](#custom-roles).
 

@@ -6,6 +6,8 @@ const (
 )
 
 // A user or a group.
+// +kubebuilder:validation:XValidation:rule="self.kind != 'User' || !self.name.startsWith('token:')",message="a user name does not start with token:"
+// +kubebuilder:validation:XValidation:rule="self.kind != 'Group' || !self.name.startsWith('scope:')",message="a group does not start with scope:"
 type SubjectRef struct {
 	// User or Group.
 	// +kubebuilder:validation:Enum=User;Group
