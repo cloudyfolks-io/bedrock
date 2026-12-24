@@ -19,6 +19,7 @@ registry_login_refused() {
 }
 
 registry_enable() {
+  wait_jsonpath 600 Ready -n rook-ceph get cephobjectstore bedrock-rgw -o jsonpath='{.status.phase}'
   record_setting registry.host
   record_setting registry.replicas
   record_addon registry
@@ -265,4 +266,11 @@ registry_disable() {
   restore_run setting/registry.
   wait_gone 300 deployment registry -n bedrock-registry
   wait_gone 300 deployment registry-gate -n bedrock-registry
+}
+
+registry_dump() {
+  echo "--- registry"
+  kubectl -n bedrock-registry get pods,certificate,ingressroute -o wide || true
+  kubectl -n bedrock-registry logs deploy/registry --tail=150 || true
+  kubectl -n bedrock-registry logs deploy/registry-gate --tail=150 || true
 }

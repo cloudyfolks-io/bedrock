@@ -1431,3 +1431,9 @@ network_host_guard() {
     host_guard_checks
   )
 }
+
+network_dump() {
+  echo "--- ovn nat and load balancers"
+  ovn_nbctl lr-nat-list "$TENANT" 2>&1 || true
+  ovn_nbctl list Load_Balancer 2>&1 || true
+}

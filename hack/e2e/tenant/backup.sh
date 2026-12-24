@@ -96,7 +96,7 @@ BACKUP
   retry_until 120 listing_has "$id"
   sleep 60
   expect_equal 1 "$(kubectl -n velero get backups.velero.io -l bedrock.cloudyfolks.io/name=once -o name | wc -l)" "velero backups of once"
-  echo "$id" >"$workdir/backup-id"
+  echo "$id" >"${E2E_DATA_DIR:-$workdir}/backup-id"
 }
 
 restore_hold_count() {
@@ -106,7 +106,7 @@ restore_hold_count() {
 
 backup_restore_replace() {
   local id before after
-  id=$(cat "$workdir/backup-id")
+  id=$(cat "${E2E_DATA_DIR:-$workdir}/backup-id")
   before=$(kubectl -n "$NS" get datavolume vm1-root -o jsonpath='{.metadata.uid}')
   kubectl -n "$NS" apply -f - <<RESTORE
 apiVersion: storage.cloudyfolks.io/v1alpha1
@@ -165,4 +165,15 @@ RESTORE
   expect_equal "$restore" "$(kubectl -n "$NS" get pvc vm1-root -o jsonpath='{.metadata.labels.velero\.io/restore-name}')" "restore name on the root claim"
   expect_equal "" "$(kubectl -n "$NS" get virtualmachines.compute.cloudyfolks.io vm1 -o jsonpath='{.metadata.annotations.bedrock\.cloudyfolks\.io/restore-hold}')" "restore hold on vm1"
   expect_equal 0 "$(restore_hold_count)" "restore holds"
+}
+
+backup_dump() {
+  echo "--- velero"
+  kubectl -n velero get pods,backups,restores,schedules,backupstoragelocations -o wide || true
+  kubectl -n velero logs deploy/velero --tail=300 || true
+  kubectl -n velero logs daemonset/node-agent --tail=100 --all-containers || true
+  echo "--- seaweedfs"
+  kubectl -n "$S3_NS" get pods,jobs -o wide || true
+  kubectl -n "$S3_NS" logs deploy/seaweedfs --tail=200 || true
+  kubectl -n "$S3_NS" logs job/make-bucket --tail=50 || true
 }

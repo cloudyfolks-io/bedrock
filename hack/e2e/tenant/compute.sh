@@ -1,12 +1,15 @@
 compute_prepare() {
-  ssh-keygen -q -t ed25519 -N '' -f "$workdir/k1"
+  local key=${E2E_DATA_DIR:-$workdir}/k1
+  mkdir -p "${key%/*}"
+  rm -f "$key" "$key.pub"
+  ssh-keygen -q -t ed25519 -N '' -f "$key"
   kubectl -n "$NS" apply -f - <<KEY
 apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: SSHKey
 metadata:
   name: k1
 spec:
-  publicKey: $(cut -d' ' -f1,2 "$workdir/k1.pub")
+  publicKey: $(cut -d' ' -f1,2 "$key.pub")
 KEY
   wait_reason 60 sshkey k1 Ready Valid -n "$NS"
   kubectl get virtualmachineclusterinstancetype u1.nano
@@ -71,7 +74,7 @@ spec:
 VM
   wait_jsonpath 300 Succeeded -n "$NS" get datavolume vm1-root -o jsonpath='{.status.phase}'
   kubectl -n "$NS" get secret vm1-cloudinit
-  expect_contains "$(kubectl -n "$NS" get secret vm1-cloudinit -o jsonpath='{.data.userdata}' | base64 -d)" "$(cut -d' ' -f2 "$workdir/k1.pub")" "cloud-init carries the SSH key"
+  expect_contains "$(kubectl -n "$NS" get secret vm1-cloudinit -o jsonpath='{.data.userdata}' | base64 -d)" "$(cut -d' ' -f2 "${E2E_DATA_DIR:-$workdir}/k1.pub")" "cloud-init carries the SSH key"
   expect_equal '{"default":true,"networkName":"acme-web/default"}' "$(kubectl -n "$NS" get virtualmachines.kubevirt.io vm1 -o jsonpath='{.spec.template.spec.networks[0].multus}' | jq -cS .)" "multus network"
   expect_equal "" "$(kubectl -n "$NS" get virtualmachines.kubevirt.io vm1 -o jsonpath='{.spec.template.spec.networks[?(@.pod)]}')" "no pod network"
   expect_equal "" "$(kubectl -n "$NS" get virtualmachines.kubevirt.io vm1 -o jsonpath='{.spec.template.spec.nodeName}')" "no node name"
