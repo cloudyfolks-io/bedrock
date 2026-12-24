@@ -6,6 +6,9 @@ dir=${1:-dist/release}
 test -f "$dir/release.yaml"
 test -f "$dir/images.txt"
 "$(dirname "$0")/check-release-pins.sh" "$dir"
+# hack/use-fabric.sh pins a development image of Fabric. Only builds of CI and of a branch may carry it.
+! grep -rqE '/fabric:dev-' "$dir/images.txt" "$dir/manifests" || grep -qxE 'version: (dev|ci)' "$dir/release.yaml" ||
+  { echo "a release must not carry a development image of Fabric: pin a release of Fabric" >&2; exit 1; }
 for group in 00-crds 10-kube-vip 20-fabric 22-coredns 25-multus 40-snapshots 55-velero 60-cert-manager 65-traefik 86-tenancy 88-proxy 90-bedrock 92-catalog; do
   test -d "$dir/manifests/$group"
 done

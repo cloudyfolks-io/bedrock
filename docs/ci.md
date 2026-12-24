@@ -102,3 +102,18 @@ again, and it refuses while commands run. `/root/release-cache` starts empty.
 
 A build server holds no secrets of ours and is never a GitHub runner: the
 repository is public, and a runner would run the code of a fork.
+## A branch that needs a commit of Fabric
+
+Run the workflow `dev-image.yaml` of Fabric for the commit. It pushes
+`ghcr.io/cloudyfolks-io/fabric:dev-<commit>`. Then run
+`hack/use-fabric.sh <full commit sha>`. It copies the chart of that commit into
+`charts/fabric`, applies `hack/fabric-chart.patch` and pins the image by digest.
+Run `hack/regen.sh` on the build server and commit the result.
+
+`hack/fabric-chart.patch` holds what Bedrock adds to the chart. When you change
+`charts/fabric` by hand, change the patch too. The script refuses to replace a
+chart that differs from the pinned Fabric commit plus the patch.
+
+A release never carries such an image: `hack/check-release.sh` refuses it unless
+the version of the release is `dev` or `ci`. Pin a release of Fabric before you
+make a release of Bedrock.
