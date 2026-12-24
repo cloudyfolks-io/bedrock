@@ -1456,6 +1456,9 @@ msgstr "از حروف کوچک، ارقام و خط تیره استفاده کن
 msgid "wizard.error.rootDisk"
 msgstr "اندازه دیسک ریشه را به گیبی‌بایت وارد کنید"
 
+msgid "wizard.error.rootDiskEncrypted"
+msgstr "دیسک ریشه رمزگذاری‌شده باید دست‌کم ۱ گیبی‌بایت بزرگ‌تر از تصویر باشد"
+
 msgid "wizard.error.rootDiskSmall"
 msgstr "دیسک ریشه از تصویر کوچک‌تر است"
 

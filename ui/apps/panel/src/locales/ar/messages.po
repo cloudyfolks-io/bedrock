@@ -1456,6 +1456,9 @@ msgstr "استخدم أحرفًا صغيرة وأرقامًا وشرطات. اب
 msgid "wizard.error.rootDisk"
 msgstr "أدخل حجم القرص الجذري بـ GiB"
 
+msgid "wizard.error.rootDiskEncrypted"
+msgstr "يجب أن يكون القرص الجذري المشفّر أكبر من الصورة بمقدار 1 GiB على الأقل"
+
 msgid "wizard.error.rootDiskSmall"
 msgstr "القرص الجذري أصغر من الصورة"
 

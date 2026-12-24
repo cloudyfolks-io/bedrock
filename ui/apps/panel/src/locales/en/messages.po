@@ -1537,6 +1537,9 @@ msgstr "Use lowercase letters, digits and hyphens. Start and end with a letter o
 msgid "wizard.error.rootDisk"
 msgstr "Enter a root disk size in GiB"
 
+msgid "wizard.error.rootDiskEncrypted"
+msgstr "An encrypted root disk must be at least 1 GiB larger than the image"
+
 msgid "wizard.error.rootDiskSmall"
 msgstr "The root disk is smaller than the image"
 

@@ -59,6 +59,16 @@ describe("steps", () => {
     expect(diskStepProblems("access", { ...values, userData: "#cloud-config\n" }, environment)).toEqual([]);
   });
 
+  it("a disk of an encrypted type that copies an image is larger than the image", () => {
+    const encrypted = { ...environment, encryptedTypes: ["secure"] };
+    const size = environment.images.find((image) => image.name === values.imageName && image.scope === values.imageScope)?.sizeGi ?? 0;
+    const fields = (rootDiskGi: number, volumeType: string) => diskStepProblems("disks", { ...values, rootDiskGi, volumeType }, encrypted).map((problem) => problem.field);
+    expect(size).toBeGreaterThan(0);
+    expect(fields(size, "secure")).toEqual(["rootDiskGi"]);
+    expect(fields(size + 1, "secure")).toEqual([]);
+    expect(fields(size, "block")).toEqual([]);
+  });
+
   it("an ISO step is complete only when its fields validate", () => {
     const iso: IsoValues = { name: "win", isoName: "iso", extraCdroms: [], osPreference: "", instanceType: "u1.large", customSize: false, cores: null, memoryMiB: null, rootDiskGi: 60, volumeType: "", firmware: { uefi: true, secureBoot: false, tpm: false }, subnetRef: "default", securityGroups: [], running: false };
     expect(isoStepProblems("iso", { ...iso, isoName: "" }, environment)).toHaveLength(1);
