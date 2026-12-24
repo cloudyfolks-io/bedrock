@@ -79,15 +79,9 @@ func whileAllowed(parent context.Context, every time.Duration, check openAccess,
 
 // accessLeft reviews the access of user again, to each of attributes. It does
 // not ask with the token. The token of a sign-in expires after an hour while the
-// right stays. For an API token the API server answers 401 when the token is
-// revoked and also when authn is away, so the proxy reads the APIToken itself.
+// right stays.
 func accessLeft(privileged client.Client, token string, user User, attributes ...authorizationv1.ResourceAttributes) openAccess {
 	return func(ctx context.Context) (bool, error) {
-		if secret.IsAPIToken(token) {
-			if holds, err := apiTokenHolds(ctx, privileged, token, user.Name); err != nil || !holds {
-				return false, err
-			}
-		}
 		groups, mayUse, err := currentGroups(ctx, privileged, token, user)
 		if err != nil || !mayUse {
 			return false, err
@@ -98,20 +92,6 @@ func accessLeft(privileged client.Client, token string, user User, attributes ..
 		}
 		return suspensionAllows(ctx, privileged, user.Name, groups, false, attributes)
 	}
-}
-
-// apiTokenHolds says whether the token of user is neither revoked nor expired.
-func apiTokenHolds(ctx context.Context, reader client.Reader, token, user string) (bool, error) {
-	var stored iamv1.APIToken
-	err := reader.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: secret.SHA256Hex(token)}, &stored)
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	expires := stored.Spec.ExpiresAt
-	return iamv1.AuthnPrefix+stored.Spec.UserRef == user && (expires == nil || time.Now().Before(expires.Time)), nil
 }
 
 // impersonatedAccessLeft is accessLeft for a caller that acts as another user:
@@ -166,8 +146,12 @@ func userMay(ctx context.Context, privileged client.Client, user string, groups 
 
 // currentGroups returns the groups that a new sign-in of user would have, and
 // false for a User that is disabled, gone or cut off by its identity provider,
-// and for a ServiceAccount that no longer takes the secret of token.
+// for a ServiceAccount that no longer takes the secret of token and for an API
+// token that is revoked or expired.
 func currentGroups(ctx context.Context, reader client.Reader, token string, user User) ([]string, bool, error) {
+	if secret.IsAPIToken(token) {
+		return apiTokenGroups(ctx, reader, token, user)
+	}
 	if account, found := strings.CutPrefix(user.Name, iamv1.AuthnPrefix+iamv1.SubjectServiceAccount); found {
 		return serviceAccountGroups(ctx, reader, token, account, user.Groups)
 	}
@@ -191,6 +175,27 @@ func currentGroups(ctx context.Context, reader client.Reader, token string, user
 		return nil, false, err
 	}
 	return withBedrockGroups(user.Groups, policy.EffectiveGroups(stored, groups.Items)), true, nil
+}
+
+// apiTokenGroups is currentGroups for an API token. The API server answers 401
+// when a token is revoked and also when authn is away, so the proxy reads the
+// APIToken itself. It gives the groups that the webhook of authn would give now,
+// which for a token with grants are those of the grants that its user holds.
+func apiTokenGroups(ctx context.Context, reader client.Reader, token string, user User) ([]string, bool, error) {
+	var stored iamv1.APIToken
+	err := reader.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: secret.SHA256Hex(token)}, &stored)
+	if apierrors.IsNotFound(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	identity, ok, err := policy.TokenIdentity(ctx, reader, stored, time.Now())
+	if err != nil || !ok || identity.Username != user.Name {
+		return nil, false, err
+	}
+	others := slices.DeleteFunc(slices.Clone(user.Groups), func(group string) bool { return strings.HasPrefix(group, iamv1.AuthnPrefix) })
+	return append(others, identity.Groups...), true, nil
 }
 
 // withBedrockGroups replaces the Bedrock groups among groups.
