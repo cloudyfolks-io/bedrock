@@ -233,13 +233,16 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
     field(L.source, "spec.source.http.url", copy), ref(L.volume, "spec.source.volumeRef.name", "volumes"),
   ];
   const retentionFacts = () => {
-    const rules = valueAt(obj, "spec.retention") !== undefined;
+    // Without keepLastN or retainDays, or with a bad pattern, nothing is removed.
+    const rules = (valueAt(obj, "spec.retention.keepLastN") !== undefined || valueAt(obj, "spec.retention.retainDays") !== undefined) &&
+      !listAt(obj, "status.conditions").some((condition) => text(condition, "reason") === "InvalidTagPattern");
+    const previewed = valueAt(obj, "status.nextRetention.previewed") === true;
     const schedule = { hourly: L.hourly, off: L.onRequest }[text(obj, "spec.retention.schedule")] ?? L.daily;
     return [
       field(L.keepLastN, "spec.retention.keepLastN"), field(L.retainDays, "spec.retention.retainDays"), field(L.tagPattern, "spec.retention.tagPattern"),
       fact(L.untaggedImages, rules ? (valueAt(obj, "spec.retention.retainUntagged") === true ? L.untaggedKept : L.untaggedRemoved) : undefined),
       fact(L.schedule, rules ? schedule : undefined),
-      date(L.nextCleanup, "status.nextRetention.time"), fact(L.toBeRemovedCount, sum(obj, "status.nextRetention.tags", "status.nextRetention.manifests")),
+      date(L.nextCleanup, "status.nextRetention.time"), fact(L.toBeRemovedCount, previewed ? sum(obj, "status.nextRetention.tags", "status.nextRetention.manifests") : undefined),
       list(L.toBeRemoved, "status.nextRetention.remove"),
       date(L.lastRemoval, "status.lastRetention.time"), fact(L.removedCount, sum(obj, "status.lastRetention.removedTags", "status.lastRetention.removedManifests")),
       list(L.removed, "status.lastRetention.removed"),
