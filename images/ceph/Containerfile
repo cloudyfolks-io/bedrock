@@ -1,4 +1,4 @@
-# The official Ceph image with one change to ceph-volume. README.md says why.
+# The official Ceph image with a fix for the start of an OSD. README.md says why.
 ARG CEPH=quay.io/ceph/ceph:v20.2.4@sha256:6bb1c8a42fbc0bf87938946990b65174466997bc11c31eb5a323225a779fd8f9
 
 FROM --platform=$BUILDPLATFORM ${CEPH} AS ceph
@@ -6,12 +6,13 @@ FROM --platform=$BUILDPLATFORM ${CEPH} AS ceph
 # For its git; the Ceph image has nothing that applies a patch.
 FROM --platform=$BUILDPLATFORM golang:1.27@sha256:a9a48511c94092783cd3f8021dc1588e1a8c38c7a1a1365dc14014785c9da7bc AS patched
 COPY --from=ceph /usr/lib/python3.9/site-packages/ceph_volume /site-packages/ceph_volume
-COPY ceph-volume-network-devices.patch /
-RUN cd /site-packages && git apply -p3 --verbose /ceph-volume-network-devices.patch
+COPY *.patch /patches/
+RUN cd /site-packages && git apply -p3 --verbose /patches/*.patch
 
 FROM ${CEPH}
 LABEL org.opencontainers.image.source=https://github.com/cloudyfolks-io/bedrock \
-      org.opencontainers.image.description="Ceph with a ceph-volume that does not read network block devices"
+      org.opencontainers.image.description="Ceph whose OSDs do not wait for their own volumes when they start"
+COPY lvmlocal.conf /etc/lvm/lvmlocal.conf
 COPY --from=patched /site-packages/ceph_volume/devices/raw/list.py /usr/lib/python3.9/site-packages/ceph_volume/devices/raw/list.py
 COPY --from=patched /site-packages/ceph_volume/objectstore/raw.py /usr/lib/python3.9/site-packages/ceph_volume/objectstore/raw.py
 COPY --from=patched /site-packages/ceph_volume/util/disk.py /usr/lib/python3.9/site-packages/ceph_volume/util/disk.py

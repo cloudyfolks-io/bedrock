@@ -1,0 +1,99 @@
+ceph-volume: don't probe devices that stand on an rbd or nbd device
+
+The change of 0001 looks at the name of a device. A read also waits when the
+device is a partition of an rbd device, a device mapper device on it (an
+encrypted volume of ceph-csi), or a loop device on it. A kubelet makes such a
+loop device for every raw block volume, and so for the disks of virtual machines.
+
+--- a/src/ceph-volume/ceph_volume/util/disk.py
++++ b/src/ceph-volume/ceph_volume/util/disk.py
+@@ -1,8 +1,10 @@
+ import errno
++import fcntl
+ import logging
+ import os
+ import re
+ import stat
++import struct
+ import time
+ import json
+ from ceph_volume import process, allow_loop_devices
+@@ -486,12 +488,75 @@
+ def is_network_block_device(dev):
+     """
+     Boolean to determine if a given device is backed by the network, like
+-    /dev/rbd0 or /dev/nbd0. Reading from them can block for as long as the
+-    remote side is unavailable, so they must not be probed.
++    /dev/rbd0 or /dev/nbd0, or stands on such a device: a partition, a device
++    mapper device or a loop device. Reading from them can block for as long as
++    the remote side is unavailable, so they must not be probed.
+     """
+-    return os.path.basename(dev).startswith(('rbd', 'nbd'))
++    seen: List[str] = []
++    todo = [_kernel_name(dev)]
++    while todo:
++        name = todo.pop()
++        if name.startswith(('rbd', 'nbd')):
++            return True
++        if name not in seen:
++            seen.append(name)
++            todo.extend(lower_devices(name))
++    return False
+ 
+ 
++def _kernel_name(dev: str) -> str:
++    """
++    Kernel name of a device node, which can have another name (/dev/mapper/...)
++    """
++    try:
++        return _sysfs_name(os.stat(dev).st_rdev) or os.path.basename(dev)
++    except OSError:
++        return os.path.basename(dev)
++
++
++def _sysfs_name(number: int) -> str:
++    path = f'/sys/dev/block/{os.major(number)}:{os.minor(number)}'
++    return os.path.basename(os.path.realpath(path)) if os.path.exists(path) else ''
++
++
++def lower_devices(name: str) -> List[str]:
++    """
++    Kernel names of the devices that a block device stands on. This reads
++    nothing from the device.
++    """
++    path = os.path.realpath(f'/sys/class/block/{name}')
++    if os.path.exists(f'{path}/partition'):
++        return [os.path.basename(os.path.dirname(path))]
++    if os.path.exists(f'{path}/loop'):
++        return _loop_lower_devices(name)
++    try:
++        return os.listdir(f'{path}/slaves')
++    except OSError:
++        return []
++
++
++def _loop_lower_devices(name: str) -> List[str]:
++    """
++    sysfs has only the path of the backing file, and that can be a device node
++    with any name, as for the raw block volumes of a kubelet.
++    """
++    LOOP_GET_STATUS64 = 0x4C05
++    try:
++        fd = os.open(f'/dev/{name}', os.O_RDONLY | os.O_NONBLOCK)
++        try:
++            info = fcntl.ioctl(fd, LOOP_GET_STATUS64, bytes(232))
++        finally:
++            os.close(fd)
++    except OSError as e:
++        logger.warning(f'cannot tell what /dev/{name} stands on: {e}')
++        return []
++    # lo_device has the file system of the backing file, and lo_rdevice the
++    # backing file itself when it is a device
++    device, _, rdevice = struct.unpack_from('=QQQ', info)
++    lower = [_sysfs_name(number) for number in (rdevice, device)]
++    return [lower_name for lower_name in lower if lower_name]
++
++
+ class BaseFloatUnit(float):
+     """
+     Base class to support float representations of size values. Suffix is

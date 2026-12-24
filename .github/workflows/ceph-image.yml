@@ -20,8 +20,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A change without a new version would build, pass and publish nothing.
+      - name: Refuse a change of a published version
+        if: github.event_name == 'pull_request'
+        run: |
+          image=ghcr.io/cloudyfolks-io/ceph:$(cat images/ceph/VERSION)
+          if out=$(docker manifest inspect "$image" 2>&1); then
+            echo "$image is already published; change images/ceph/VERSION" >&2
+            exit 1
+          fi
+          grep -q 'manifest unknown' <<<"$out" || { echo "$out" >&2; exit 1; }
       - run: docker build -t ceph-image:check -f images/ceph/Containerfile images/ceph
       - run: docker run --rm -i --network none --entrypoint python3 ceph-image:check - < images/ceph/check.py
+      - name: Check it with real devices that stand on each other
+        run: |
+          truncate -s 64M "$RUNNER_TEMP/disk"
+          file=$(sudo losetup -f --show "$RUNNER_TEMP/disk")
+          loop=$(sudo losetup -f --show "$file")
+          echo "0 32768 linear $loop 0" | sudo dmsetup create ceph-image-check
+          mapper=$(readlink -f /dev/mapper/ceph-image-check)
+          docker run --rm -i --privileged -v /dev:/dev --network none --entrypoint python3 ceph-image:check - \
+            "${loop##*/}=${file##*/}" "${mapper##*/}=${loop##*/}" < images/ceph/check.py
   publish:
     needs: check
     if: github.ref == 'refs/heads/main'
@@ -50,7 +69,7 @@ jobs:
             echo "$IMAGE:$tag is already published; change images/ceph/VERSION to publish another one"
             exit 0
           fi
-          grep -qE 'manifest unknown|name unknown|not found' <<<"$out" || { echo "$out" >&2; exit 1; }
+          grep -q 'manifest unknown' <<<"$out" || { echo "$out" >&2; exit 1; }
           echo "free=$tag" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.tag.outputs.free
