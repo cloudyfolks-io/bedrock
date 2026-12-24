@@ -202,6 +202,10 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			requeue = min(requeue, retryRequeue)
 		}
 	} else {
+		// A header that the tenant withdraws meanwhile must not stay.
+		if err := r.dropWebhookSecret(ctx, registry.UID); err != nil {
+			return ctrl.Result{}, err
+		}
 		if registry.Spec.Retention != nil {
 			retention = &metav1.Condition{Type: ConditionRetentionReady, Status: metav1.ConditionFalse, Reason: ready.Reason,
 				Message: "nothing is removed while the registry is not ready", ObservedGeneration: registry.Generation}

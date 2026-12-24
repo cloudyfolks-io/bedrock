@@ -400,6 +400,7 @@ spec:
 
 `authHeaderSecretRef` is optional. It names a key of a Secret in the same namespace. Its value goes into the `Authorization` header of each call, for example `Bearer 0123456789`.
 Bedrock copies the value into the namespace `bedrock-registry`. A changed Secret takes effect within five minutes.
+The copy is removed while the Registry is not ready.
 Who may update the Registry can make it send any key of any Secret of the namespace to a URL.
 
 ### The call

@@ -527,6 +527,25 @@ func TestRegistryCopiesTheHeaderOfItsWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(metav1.ConditionTrue, reasonReady)
+	// What the tenant withdraws goes while the registry is not ready too.
+	ready := addon(true)
+	if err := cluster.Get(t.Context(), client.ObjectKeyFromObject(ready), ready); err != nil {
+		t.Fatal(err)
+	}
+	ready.Spec.Enabled = false
+	if err := cluster.Update(t.Context(), ready); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionFalse, reasonNotAvailable)
+	if _, ok := copied(); ok {
+		t.Fatal("a registry that is not ready keeps the copy")
+	}
+	ready.Spec.Enabled = true
+	if err := cluster.Update(t.Context(), ready); err != nil {
+		t.Fatal(err)
+	}
+	check(metav1.ConditionTrue, reasonReady)
+
 	// The Registry goes: the copy goes with it.
 	if err := cluster.Get(t.Context(), client.ObjectKeyFromObject(object), &live); err != nil {
 		t.Fatal(err)
