@@ -1456,6 +1456,9 @@ msgstr "استخدم أحرفًا صغيرة وأرقامًا وشرطات. اب
 msgid "wizard.error.rootDisk"
 msgstr "أدخل حجم القرص الجذري بـ GiB"
 
+msgid "wizard.error.rootDiskEncrypted"
+msgstr "يجب أن يكون القرص الجذري المشفّر أكبر من الصورة بمقدار 1 GiB على الأقل"
+
 msgid "wizard.error.rootDiskSmall"
 msgstr "القرص الجذري أصغر من الصورة"
 
@@ -2220,3 +2223,21 @@ msgstr "تعذّر تحديث المقاييس. تُعرض العينات الس
 
 msgid "registry.quota.gib"
 msgstr "{size} غيبي بايت"
+
+msgid "detail.field.webhook"
+msgstr "خطاف الويب (Webhook)"
+
+msgid "detail.field.webhookState"
+msgstr "حالة خطاف الويب"
+
+msgid "webhook.state.active"
+msgstr "نشط"
+
+msgid "webhook.state.urlInvalid"
+msgstr "عنوان URL غير صالح"
+
+msgid "webhook.state.secretMissing"
+msgstr "الـ Secret غير موجود"
+
+msgid "webhook.state.inactive"
+msgstr "غير نشط"

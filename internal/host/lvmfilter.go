@@ -12,14 +12,14 @@ import (
 const (
 	lvmFilterBegin = "# BEGIN bedrock: LVM ignores the Ceph RBD and NBD devices of the guests\n"
 	lvmFilterEnd   = "# END bedrock\n"
-	lvmFilterLine  = "\tglobal_filter = [ \"r|^/dev/rbd|\", \"r|^/dev/nbd|\" ]\n"
+	lvmFilterLine  = "\tglobal_filter = [ \"r|^/dev/rbd|\", \"r|^/dev/nbd|\", \"r|^/dev/mapper/luks-rbd-|\" ]\n"
 	lvmFilterBlock = lvmFilterBegin + "devices {\n" + lvmFilterLine + "}\n" + lvmFilterEnd
 	// lvmFilterInline goes into a devices section that the operator wrote.
 	lvmFilterInline = lvmFilterBegin + lvmFilterLine + lvmFilterEnd
 )
 
-// EnsureLVMFilter keeps the LVM tools of the host off the RBD and NBD devices
-// that the CSI driver maps for guest volumes. Without the filter the host
+// EnsureLVMFilter keeps the LVM tools of the host off the RBD and NBD devices,
+// and the LUKS mappings on them, that the CSI driver makes for guest volumes. Without the filter the host
 // scans and auto-activates the LVM volumes of the guests, and lvm2-monitor
 // hangs the shutdown when it reads an RBD device whose cluster is unreachable.
 // The filter goes to lvmlocal.conf: as its own devices section, or into the
@@ -35,7 +35,7 @@ func EnsureLVMFilter(root string) (string, error) {
 		return "", err
 	}
 	if lvmSets(main, "global_filter") {
-		return "lvm.conf sets devices/global_filter: add \"r|^/dev/rbd|\" and \"r|^/dev/nbd|\" to it", nil
+		return "lvm.conf sets devices/global_filter: add \"r|^/dev/rbd|\", \"r|^/dev/nbd|\" and \"r|^/dev/mapper/luks-rbd-|\" to it", nil
 	}
 	path := filepath.Join(dir, "lvmlocal.conf")
 	current, err := os.ReadFile(path)
@@ -44,13 +44,13 @@ func EnsureLVMFilter(root string) (string, error) {
 	}
 	rest := withoutLVMFilterBlock(current)
 	if lvmSets(rest, "global_filter") {
-		return "lvmlocal.conf sets devices/global_filter: add \"r|^/dev/rbd|\" and \"r|^/dev/nbd|\" to it", nil
+		return "lvmlocal.conf sets devices/global_filter: add \"r|^/dev/rbd|\", \"r|^/dev/nbd|\" and \"r|^/dev/mapper/luks-rbd-|\" to it", nil
 	}
 	var next string
 	if lvmSets(rest, "devices") {
 		merged, ok := intoDevicesSection(rest)
 		if !ok {
-			return "lvmlocal.conf has a devices section on one line: add global_filter = [ \"r|^/dev/rbd|\", \"r|^/dev/nbd|\" ] to it", nil
+			return "lvmlocal.conf has a devices section on one line: add global_filter = [ \"r|^/dev/rbd|\", \"r|^/dev/nbd|\", \"r|^/dev/mapper/luks-rbd-|\" ] to it", nil
 		}
 		next = merged
 	} else {

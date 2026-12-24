@@ -227,7 +227,8 @@ func retryFor(gate *Gate) time.Duration {
 	switch gate.Reason {
 	case ReasonInstanceTypeNotFound, ReasonPreferenceNotFound:
 		return catalogRetry
-	case ReasonWaitingForDefaultGroup, ReasonAddressInUse:
+	// The source claim of an encrypted disk changes no image.
+	case ReasonWaitingForDefaultGroup, ReasonAddressInUse, ReasonImageNotReady:
 		return applyFailureRetry
 	}
 	return 0

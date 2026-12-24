@@ -27,6 +27,8 @@ func addonsRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterroles", "clusterrolebindings"}, Verbs: standardVerbs()},
 		{APIGroups: []string{"monitoring.coreos.com"}, Resources: []string{"servicemonitors", "prometheusrules"}, Verbs: standardVerbs()},
 		{APIGroups: []string{"node.k8s.io"}, Resources: []string{"runtimeclasses"}, Verbs: standardVerbs()},
+		{APIGroups: []string{"monitoring.coreos.com"}, Resources: []string{"alertmanagers", "podmonitors", "prometheuses"}, Verbs: standardVerbs()},
+		{APIGroups: []string{"apiregistration.k8s.io"}, Resources: []string{"apiservices"}, Verbs: standardVerbs()},
 		{APIGroups: []string{"monitoring.coreos.com"}, Resources: []string{"prometheusrules"}, Verbs: standardVerbs()},
 		{APIGroups: []string{platformv1.GroupVersion.Group}, Resources: []string{"addons", "addons/status", "addons/finalizers"}, Verbs: standardVerbs()},
 		{APIGroups: []string{databasev1.GroupVersion.Group}, Resources: []string{"databaseversions", "databaseclasses"}, Verbs: standardVerbs()},

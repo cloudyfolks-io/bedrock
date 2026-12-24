@@ -147,7 +147,7 @@ func TestRulesExpressionsHaveBalancedBrackets(t *testing.T) {
 
 func TestStackShipsTheScrapesTheAlertsNeed(t *testing.T) {
 	bundle, _ := buildStack(t)
-	objects := groupObjects(bundle, "kube-prometheus-stack")
+	objects := stackObjects(bundle)
 	for kind, names := range map[string][]string{
 		"ServiceMonitor": {"bedrock-fabric-pinger", "bedrock-fabric-frr"},
 		"PodMonitor":     {"bedrock-operator"},
@@ -266,7 +266,7 @@ func promtoolRuleTest(t *testing.T, name, casesFile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rule := objectNamed(groupObjects(bundle, "kube-prometheus-stack"), "PrometheusRule", name)
+	rule := objectNamed(stackObjects(bundle), "PrometheusRule", name)
 	if rule == nil {
 		t.Fatalf("the built stack has no PrometheusRule %s", name)
 	}

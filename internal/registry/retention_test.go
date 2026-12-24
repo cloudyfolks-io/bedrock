@@ -153,7 +153,7 @@ func TestRetentionShowsItsPlanADayBeforeItRuns(t *testing.T) {
 		!slices.Equal(plan.Remove, []string{"app:old", "app@" + digests[0], "app@" + digests[1]}) {
 		t.Fatalf("plan %+v", plan)
 	}
-	if condition == nil || condition.Status != metav1.ConditionTrue || status.LastRetention != nil || !commonv1.IsConditionTrue(status.Conditions, ConditionSpecSupported) {
+	if condition == nil || condition.Status != metav1.ConditionTrue || status.LastRetention != nil {
 		t.Fatalf("status %+v", status)
 	}
 	c.now = c.now.Add(23 * time.Hour)

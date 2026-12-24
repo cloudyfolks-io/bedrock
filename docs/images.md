@@ -119,6 +119,12 @@ spec:
       name: web-root
 ```
 
+An encrypted volume cannot be the source. The Image reports `EncryptedSource`,
+because an image is not encrypted.
+
+While a [volume type encrypts](storage.md#encrypted-volume-types), each image
+also has a claim `<snapshot>-source` that encrypted disks copy.
+
 If you change the source, Bedrock imports the disk again.
 The old golden copy stays as an older version.
 

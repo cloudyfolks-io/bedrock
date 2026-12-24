@@ -22,10 +22,16 @@ type World struct {
 	DataVolumes    []unstructured.Unstructured
 	Claims         []corev1.PersistentVolumeClaim
 	Prev           computev1.ImageStatus
+
+	// Encrypting is set while a volume type encrypts.
+	Encrypting      bool
+	SourceEncrypted bool
 }
 
 type Plan struct {
-	Apply   []*unstructured.Unstructured
+	Apply []*unstructured.Unstructured
+	// Create holds objects that are made once. A refusal does not fail the image.
+	Create  []*unstructured.Unstructured
 	Delete  []*unstructured.Unstructured
 	Result  Result
 	Requeue time.Duration
@@ -33,6 +39,7 @@ type Plan struct {
 
 func Decide(s Subject, w World, now time.Time) Plan {
 	plan := decideByMode(s, w)
+	copySources(s, w, &plan)
 	plan.Result = keepPrevious(plan.Result, w.Prev)
 	if plan.Requeue == 0 {
 		plan.Requeue = requeueOf(plan.Result.Phase)

@@ -11,12 +11,14 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 	"github.com/cloudyfolks-io/bedrock/internal/kinds"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -93,12 +95,16 @@ func SetupWithManager(mgr ctrl.Manager) error {
 func setupControllers(mgr ctrl.Manager) error {
 	images := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("image").For(&computev1.Image{})).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(platformSettings())).
+		Watches(&storagev1.VolumeType{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(copySourceDeleted())).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(registriesSecret()))
 	if err := images.Complete(&ImageReconciler{Client: mgr.GetClient(), Events: mgr.GetAPIReader(), Now: time.Now}); err != nil {
 		return err
 	}
 	clusterImages := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("clusterimage").For(&computev1.ClusterImage{})).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(platformSettings())).
+		Watches(&storagev1.VolumeType{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(copySourceDeleted())).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(registriesSecret()))
 	return clusterImages.Complete(&ClusterImageReconciler{Client: mgr.GetClient(), Now: time.Now})
 }
@@ -107,6 +113,17 @@ func platformSettings() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return obj.GetName() == settingAdditionalCA || obj.GetName() == settingPlatformHost || obj.GetName() == settingRegistryHost
 	})
+}
+
+// copySourceDeleted matches the loss of a source claim, which its image makes
+// again.
+func copySourceDeleted() predicate.Predicate {
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return e.Object.GetLabels()[LabelCopySource] == "true" },
+	}
 }
 
 // registriesSecret matches the list of registries to trust. The operator

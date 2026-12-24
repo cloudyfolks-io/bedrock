@@ -223,6 +223,11 @@ its stored backups.
   has no UID label: it belongs to the object of its name only if it was
   created after that object.
 
+A backup of an [encrypted disk](storage.md#encrypted-volume-types) reads the
+decrypted data. The backup repository keeps it under the repository password,
+not under the volume key. A restore writes the data into a new disk of the same
+type, under the volume key of the cluster that restores.
+
 ## Backups stay when the VM is deleted
 
 A backup outlives its VM. If you delete the Bedrock `VirtualMachine`, Bedrock
@@ -508,6 +513,8 @@ tools. Read [Sealed archives](#sealed-archives) before you rely on a copy.
    the `bedrock` binary and the bundle.
 2. Get the admin identity (`admin.key`) and a copy of
    `/etc/bedrock/encryption/encryption.yaml` from your off-cluster vault.
+   With encrypted volumes, get your export of the
+   [volume key](secrets-at-rest.md#the-volume-key) too.
 3. List the bucket and pick the newest archive of the host you want:
    `<prefix>/etcd/<host>/etcd-<stamp>.tar.gz.age`. Use any S3 client with
    the keys of the target.

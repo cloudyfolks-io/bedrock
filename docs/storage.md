@@ -54,6 +54,7 @@ Watch the stages with `kubectl get cluster.platform.cloudyfolks.io cluster -o js
 ## LVM on the hosts
 
 The CSI driver maps the RBD image of each VM volume on the host of the VM, as `/dev/rbdN`.
+For an encrypted volume it opens a LUKS mapping `/dev/mapper/luks-rbd-<volume>` on that device.
 The host sees the partitions and the LVM volumes of the guest on this device.
 Without a filter, the LVM tools of the host scan these devices, and udev activates the volume groups of the guests on the host.
 When the host loses the Ceph cluster with a device still mapped (after `k0s reset`, or when the network stops first), I/O to the device waits forever.
@@ -63,7 +64,7 @@ Bedrock therefore keeps the LVM of every host off these devices with this filter
 
 ```
 devices {
-	global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]
+	global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|", "r|^/dev/mapper/luks-rbd-|" ]
 }
 ```
 
@@ -75,7 +76,7 @@ When `lvmlocal.conf` already has a `devices` section, the lines go into that sec
 The Ceph OSDs do not use LVM, and the filter does not hide the disks of the host.
 On a host without lvm2 the step does nothing (`Skipped` for the agent).
 When `lvm.conf` or `lvmlocal.conf` sets `global_filter`, Bedrock leaves the file alone: `init` and `join` print `skipped:` and the agent step is `Skipped`.
-Then add `"r|^/dev/rbd|"` and `"r|^/dev/nbd|"` to your filter yourself.
+Then add `"r|^/dev/rbd|"`, `"r|^/dev/nbd|"` and `"r|^/dev/mapper/luks-rbd-|"` to your filter yourself.
 
 ## Reset a host with guest volumes
 
@@ -93,7 +94,7 @@ sudo reboot
 
 `bedrock reset` does these steps, each with a timeout, and goes on when one step does not answer:
 
-1. While k0s and the Ceph monitors still run, it force-unmounts (`umount -f -l`) every CephFS mount of the host (type `ceph` or `fuse.ceph-fuse`: pod volumes and the staging mounts of Volumes hot-plugged into VMs), unmounts (`umount -l`) the mounts of `/dev/rbd*` and `/dev/nbd*`, detaches the loop devices that kubelet holds on them, force-unmaps each RBD device through `/sys/bus/rbd/remove_single_major` (or `/sys/bus/rbd/remove`), and stops the `rbd-nbd` server of each NBD device. Each call has `--device-timeout` (30 s).
+1. While k0s and the Ceph monitors still run, it force-unmounts (`umount -f -l`) every CephFS mount of the host (type `ceph` or `fuse.ceph-fuse`: pod volumes and the staging mounts of Volumes hot-plugged into VMs), unmounts (`umount -l`) the mounts of `/dev/rbd*`, `/dev/nbd*` and the LUKS mappings, detaches the loop devices that kubelet holds on them, removes the LUKS mappings of encrypted volumes (`dmsetup remove --force`), force-unmaps each RBD device through `/sys/bus/rbd/remove_single_major` (or `/sys/bus/rbd/remove`), and stops the `rbd-nbd` server of each NBD device. Each call has `--device-timeout` (30 s).
 2. It stops `bedrock-agent.service`, removes the units `bedrock-agent.service` and `bedrock-vip.service` and the API VIP address that `bedrock-vip.service` added, and runs `k0s stop`. Without this, the host would put the old API VIP on its interface at every boot when the VIP does not answer a ping.
 3. It disables the k0s unit (`k0scontroller.service` or `k0sworker.service`), so a reboot before `k0s reset` ends does not start the old cluster again, and releases the devices again, because kubelet can map a volume again until it stops.
 4. It runs `k0s reset --data-dir /var/lib/k0s --kubelet-root-dir /var/lib/kubelet` with `--k0s-timeout` (10 minutes). Without `--kubelet-root-dir`, `k0s reset` keeps `/var/lib/kubelet` and the kubelet serving certificate of the old cluster, and the API server of a new cluster refuses that kubelet for `kubectl logs`, `exec` and metrics.
@@ -290,15 +291,74 @@ A snapshot restores only into its own type.
 | `PoolNameTaken` | VolumeType | A pool with the name that the type needs exists and Bedrock did not make it. |
 | `PoolNotReady` | VolumeType | Rook still makes the pool, or Ceph is not healthy or cannot be read. |
 | `PoolNotEmpty` | VolumeType | The type is being deleted. Its pool holds data, or Rook has not deleted it yet. |
+| `KeyNotReady` | VolumeType | The Secret of the volume key has no passphrase or is being deleted. |
+| `KeyMissing` | VolumeType | The volume key is gone or is another key than before. See [The volume key](secrets-at-rest.md#the-volume-key). |
 | `InUse` | VolumeType | The type is being deleted and a PersistentVolume, a claim, a DataVolume, a snapshot or the Setting uses it. The message says which kind. The operator log names the object. |
 | `VolumeTypeNotFound` | Volume, VirtualMachine | The type does not exist. |
 | `VolumeTypeNotReady` | Volume, VirtualMachine | The type is not ready or is being deleted. |
 | `TypeMismatch` | Volume | `spec.type` differs from the type of the source snapshot. |
+| `TooSmallForEncryptedCopy` | Volume, VirtualMachine | An encrypted disk that copies an image or a plain volume needs at least 1 GiB more than its source. |
 | `QuotaExceeded` | Volume, VirtualMachine | The storage quota of the project refuses a claim of the disk. A disk that cannot grow keeps its size and stays ready. |
 
 A type holds back only a disk that has no claim yet. A disk that exists keeps working.
 
 A project and a tenant can limit the storage of each type, see [Volume type limits](tenancy.md#volume-type-limits).
+
+## Encrypted volume types
+
+A type with `encryption` keeps its disks encrypted in Ceph with LUKS2.
+
+```yaml
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: VolumeType
+metadata:
+  name: secure
+spec:
+  encryption:
+    key: Platform
+```
+
+`Platform` is the only value: one key of the platform protects all encrypted volumes.
+Each volume has its own random passphrase.
+Ceph keeps it in the metadata of the RBD image, encrypted with the platform key.
+The host of the VM opens the volume, so the guest sees plain data and the OSDs see only encrypted data.
+
+Bedrock makes the platform key when the first encrypted type needs it.
+A cluster that [adopts a Ceph cluster](runbooks/adopt-ceph.md) makes none: you create it.
+Export it at once: without it, the data of every encrypted volume is lost.
+See [The volume key](secrets-at-rest.md#the-volume-key).
+
+The `encryption` of a type cannot be added, changed or removed.
+The type `block` has no encryption.
+`encryption` works with `deviceClass` and `erasureCoded`.
+
+The LUKS header takes 16 MiB of each disk.
+The guest sees that much less than the size of the volume.
+So a disk that copies a plain source, an image or a volume, must be at least 1 GiB larger than the source.
+Such a copy writes every byte, also the empty ones.
+A clone or a snapshot restore inside one encrypted type needs no extra size and shares its blocks.
+A copy from an encrypted volume to a plain type copies every byte too.
+The source of a copy between plain and encrypted must be detached.
+
+A disk of an encrypted type that starts from an image needs a source claim of the image.
+While a type encrypts, Bedrock keeps one claim `<snapshot>-source` for the current golden snapshot of every image,
+in the namespace of the image. It has the size of the golden copy and counts in the storage quota and the
+metered storage of the project of the image.
+When the quota refuses it, the image stays usable for plain disks, and encrypted disks report
+`ImageNotReady` or `SourceNotReady` until there is room.
+Bedrock removes the claim of an older snapshot when no copy reads it, and all claims when no type encrypts.
+
+These are not encrypted:
+
+- Images, their golden snapshots and their source claims.
+- The memory of a VM, and the VM state that KubeVirt stores.
+- CD-ROM disks.
+- File shares and buckets.
+- Managed databases, clusters and the registry.
+- Claims that name no volume type.
+
+An Image cannot be made from an encrypted volume. It reports `EncryptedSource`.
+Expanding an encrypted disk works while its VM runs.
 
 ## Pools by device class and erasure coding
 
@@ -393,7 +453,7 @@ Pools that somebody else made are not changed. Give them a class yourself.
 A disk that starts from an image shares the blocks that it never writes with the image, in `bedrock-block`.
 So part of the data of a typed disk stays replicated on the class of `bedrock-block`.
 
-A Volume with `source.volumeRef` and a type of another layout copies every byte.
+A Volume with `source.volumeRef` and a type of another layout, or from plain to encrypted or back, copies every byte.
 The source must be detached; until then the Volume reports `SourceInUse`.
 An Image that you make from a Volume of a typed pool can keep blocks in that pool.
 The pool then stays and the deletion of the type reports `PoolNotEmpty` until the Image is gone.

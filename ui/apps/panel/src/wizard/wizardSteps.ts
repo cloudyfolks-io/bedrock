@@ -43,6 +43,7 @@ export interface StepEnvironment {
   vmNames: readonly string[];
   images: readonly WizardImage[];
   subnets: readonly string[];
+  encryptedTypes?: readonly string[];
 }
 
 const dnsLabel = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
@@ -57,6 +58,7 @@ const messages = {
   memory: msg({ id: "wizard.error.memory", message: "Enter at least 128 MiB of memory" }),
   rootDisk: msg({ id: "wizard.error.rootDisk", message: "Enter a root disk size in GiB" }),
   rootDiskSmall: msg({ id: "wizard.error.rootDiskSmall", message: "The root disk is smaller than the image" }),
+  rootDiskEncrypted: msg({ id: "wizard.error.rootDiskEncrypted", message: "An encrypted root disk must be at least 1 GiB larger than the image" }),
   subnet: msg({ id: "wizard.error.subnet", message: "Choose a subnet" }),
   userData: msg({ id: "wizard.error.userData", message: "Cloud-init data must start with #cloud-config or #!" }),
 };
@@ -136,7 +138,12 @@ export function diskStepProblems(step: DiskStep, values: DiskValues, environment
       return sizeProblems(values);
     case "disks": {
       const image = environment.images.find((candidate) => candidate.name === values.imageName && candidate.scope === values.imageScope);
-      return rootDiskProblems(values.rootDiskGi, image?.sizeGi ?? 1);
+      const problems = rootDiskProblems(values.rootDiskGi, image?.sizeGi ?? 1);
+      // The encryption header takes part of a disk that copies all of the image.
+      if (problems.length === 0 && image && values.rootDiskGi === image.sizeGi && environment.encryptedTypes?.includes(values.volumeType)) {
+        return [{ field: "rootDiskGi", message: messages.rootDiskEncrypted }];
+      }
+      return problems;
     }
     case "network":
       return subnetProblems(values.subnetRef);

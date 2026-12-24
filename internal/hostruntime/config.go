@@ -14,7 +14,9 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
-var baselineModules = []string{"overlay", "br_netfilter", "kvm", "vhost_net"}
+// ceph-csi opens encrypted volumes with dm_crypt from a container, which
+// cannot load it.
+var baselineModules = []string{"overlay", "br_netfilter", "kvm", "vhost_net", "dm_crypt"}
 
 var baselineSysctls = map[string]string{
 	"net.ipv4.ip_forward":                 "1",

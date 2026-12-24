@@ -24,6 +24,7 @@ func registryDefinitions() []Definition {
 		{"registry.cache-host", "", "DNS name of the pull-through cache. Empty keeps the cache inside the cluster.", domainName},
 		{"registry.cache-ttl", "168h", "Time after which the cache drops a cached image, at least 1h. Images in the registry itself are never dropped.", duration(time.Hour)},
 		{"registry.gc-schedule", "0 3 * * *", "Cron schedule, five fields, UTC, of the garbage collection of the registry. A push is refused while it runs. never turns the schedule off.", collectionSchedule},
+		{"registry.webhook-blocked-cidrs", "", "Comma list of IPv4 networks that the webhook of a Registry does not reach, besides the addresses that are not public and those of the platform.", cidrListValue},
 	}
 }
 

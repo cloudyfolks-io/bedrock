@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -46,6 +47,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ktypes "k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -168,6 +170,11 @@ type integration struct {
 	readOnly func() string
 	collect  func() (string, error)
 	bucket   inventory.Bucket
+
+	// hook receives the webhook calls of the gate. A call of /held stays
+	// open until answer is closed.
+	hook   *hook
+	answer chan struct{}
 
 	docker            docker
 	upstream          string
@@ -492,9 +499,18 @@ func newIntegration(t *testing.T) *integration {
 		return address
 	}
 	direct := &url.URL{Scheme: "http", Host: start("registry", "registry")}
+	i.answer = make(chan struct{})
+	i.hook = newHook(t, func(_ int64, _ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/held" {
+			<-i.answer
+		}
+	})
+	// The receiver is on the loopback address, which the rule of a cluster
+	// refuses.
+	webhooks := &Webhooks{Cluster: i.cluster, Events: record.NewFakeRecorder(100), Roots: i.hook.roots(), Reach: func(netip.Addr) bool { return true }}
 	gate := NewGate(CountIn(GateConfig{
 		Upstream: direct, JWKSFile: trust, Realm: i.realm,
-		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster), Blocked: WritesBlocked(i.cluster),
+		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster), Blocked: WritesBlocked(i.cluster), Notify: webhooks.Notify,
 		Tokens: &tokenserver.Handler{
 			Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
 			Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
@@ -1089,6 +1105,7 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 	t.Run("a garbage collection frees only blobs that no manifest names", i.collectsGarbage)
 	t.Run("a push over the storage limit of the project is refused", i.holdsTheStorageLimit)
 	t.Run("retention removes what the rules say and nothing that is needed", i.appliesRetention)
+	t.Run("a push and a deletion reach the webhook, which holds neither up", i.sendsWebhooks)
 }
 
 // Retention runs through the gate against the real registry, on what docker
@@ -1209,10 +1226,25 @@ func (i *integration) appliesRetention(t *testing.T) {
 	if planned == nil || !slices.Equal(sorted(planned.Remove), gone) {
 		t.Fatalf("plan %+v, want %q", planned, gone)
 	}
-	change(func(r *registryv1.Registry) { r.Annotations = map[string]string{AnnotationRetention: "1"} })
+	change(func(r *registryv1.Registry) {
+		r.Annotations = map[string]string{AnnotationRetention: "1"}
+		r.Spec.Webhook = &registryv1.RegistryWebhook{URL: i.hook.server.URL}
+	})
 	status := reconcile()
 	if status.LastRetention == nil || !slices.Equal(sorted(status.LastRetention.Removed), gone) || status.LastRetention.Incomplete {
 		t.Fatalf("status %+v, conditions %+v", status.LastRetention, status.Conditions)
+	}
+	// What the rules remove is a deletion like any other.
+	events, _ := arrived(t, i.hook, len(gone))
+	var told []string
+	for _, event := range events {
+		if event.Action != actionDelete || event.Host != i.hosted {
+			t.Fatalf("event %+v", event)
+		}
+		told = append(told, strings.TrimPrefix(event.image(), path+"/"))
+	}
+	if !slices.Equal(sorted(told), gone) {
+		t.Fatalf("told of %q, want %q", told, gone)
 	}
 
 	for _, tag := range []string{":v1", ":v2", ":v3", ":v4"} {
@@ -1261,6 +1293,55 @@ func (i *integration) appliesRetention(t *testing.T) {
 		if _, err := remote.Head(at(tag), login...); err == nil {
 			t.Fatalf("the tag %s is left after the deletion of its manifest", tag)
 		}
+	}
+}
+
+func (i *integration) sendsWebhooks(t *testing.T) {
+	const path = "hooli/images"
+	user, password := RobotUsername("hooli", "owner"), i.password("hooli", "owner")
+	login := []remote.Option{remote.WithContext(t.Context()), remote.WithAuth(&authn.Basic{Username: user, Password: password})}
+	var live registryv1.Registry
+	if err := i.cluster.Get(t.Context(), ktypes.NamespacedName{Namespace: "hooli", Name: "images"}, &live); err != nil {
+		t.Fatal(err)
+	}
+	live.Spec.Retention = nil
+	live.Spec.Webhook = &registryv1.RegistryWebhook{URL: i.hook.server.URL + "/held"}
+	if err := i.cluster.Update(t.Context(), &live); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := i.hook.events()
+	image, err := random.Image(4<<10, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := image.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagged, err := name.ParseReference(i.hosted+"/"+path+"/hooked:v1", name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	answer := func() { once.Do(func() { close(i.answer) }) }
+	t.Cleanup(answer)
+	// The receiver answers no call until both writes are done.
+	if err := remote.Write(tagged, image, login...); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Delete(tagged.Context().Digest(digest.String()), login...); err != nil {
+		t.Fatal(err)
+	}
+	arrived(t, i.hook, len(before)+1)
+	answer()
+	events, _ := arrived(t, i.hook, len(before)+2)
+	var told []string
+	for _, event := range events[len(before):] {
+		told = append(told, strings.Join([]string{event.Action, event.Repository, event.Tag, event.Digest}, " "))
+	}
+	want := []string{"push " + path + "/hooked v1 " + digest.String(), "delete " + path + "/hooked  " + digest.String()}
+	if !slices.Equal(told, want) {
+		t.Fatalf("told %q, want %q", told, want)
 	}
 }
 
@@ -1503,6 +1584,28 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 		}
 	}
 	bearer, _ := i.bearer(Service, user, password, "repository:"+repository+":pull,push,delete")
+	collect := func() {
+		t.Helper()
+		// The store gives whole seconds. The addon blocks pushes for longer than
+		// that before and after a collection.
+		nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
+		nextSecond()
+		started := time.Now().Truncate(time.Second)
+		if out, err := i.collect(); err != nil {
+			t.Fatalf("garbage-collect: %v\n%s", err, out)
+		}
+		nextSecond()
+		// What the operator writes when the Job has succeeded.
+		ended, err := json.Marshal(struct {
+			Collected time.Time `json:"collected"`
+		}{started})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mergeState(t.Context(), i.cluster, map[string]any{collectionKey: string(ended)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	limit("1Mi")
 	// One layer that is larger than what is left.
@@ -1527,9 +1630,14 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	}
 
 	// Layers that each fit and do not fit together: the status is behind, so
-	// the gate counts again when an upload ends.
-	refused(remote.Write(reference(":many"), image(3, 400<<10), login...), "the upload does not fit the storage limit of the project (registryStorage)")
+	// the gate counts again when an upload ends. One after the other, two of
+	// them stay; at once, how many stay depends on which ends first.
+	refused(remote.Write(reference(":many"), image(3, 400<<10), append(slices.Clone(login), remote.WithJobs(1))...), "the upload does not fit the storage limit of the project (registryStorage)")
 	noTag(":many")
+	collect()
+	if used := value(read().UsedBytes); used != 0 {
+		t.Fatalf("the refused push left %d after a collection", used)
+	}
 
 	// A layer that no manifest names counts all the same.
 	loose, err := random.Layer(800<<10, types.OCILayer)
@@ -1562,28 +1670,6 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 
 	// Garbage collection frees what the refused pushes left, although their
 	// links stay.
-	collect := func() {
-		t.Helper()
-		// The store gives whole seconds. The addon blocks pushes for longer than
-		// that before and after a collection.
-		nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
-		nextSecond()
-		started := time.Now().Truncate(time.Second)
-		if out, err := i.collect(); err != nil {
-			t.Fatalf("garbage-collect: %v\n%s", err, out)
-		}
-		nextSecond()
-		// What the operator writes when the Job has succeeded.
-		ended, err := json.Marshal(struct {
-			Collected time.Time `json:"collected"`
-		}{started})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := mergeState(t.Context(), i.cluster, map[string]any{collectionKey: string(ended)}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	collect()
 	if used := value(read().UsedBytes); used != 0 {
 		t.Fatalf("used after the collection %d", used)

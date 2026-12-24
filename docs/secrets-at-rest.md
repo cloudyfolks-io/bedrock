@@ -319,3 +319,166 @@ cannot change after install.
   while a node joins.
 - `rotate` is refused when the file has more than one key.
 - A rotation in the phase `RemovingKey` cannot revert.
+
+## The volume key
+
+One key protects the disks of all
+[encrypted volume types](storage.md#encrypted-volume-types). It is the field
+`encryptionPassphrase` of the Secret `rook-ceph/bedrock-volume-key`. The
+operator makes it from 32 random bytes when the first encrypted type needs it.
+A cluster with `spec.storage.adopt` is the exception. Its Ceph disks can need
+the key of an older cluster, so the operator makes no key. The encrypted types
+report `KeyMissing` until you [bring the key back](#bring-the-key-back) or
+[create the first key](#create-the-key-of-an-adopted-cluster).
+
+Without this key, the data of every encrypted volume is lost. Nobody can make
+it again. Bedrock never replaces it, never rotates it and never deletes it:
+
+- The Secret is immutable and has a finalizer.
+- An admission policy refuses to delete it or to remove the finalizer.
+- The ConfigMap `bedrock-system/bedrock-volume-key` records the SHA-256 of the
+  key. It does not hold the key.
+- When the Secret is gone, or holds another key, the encrypted types report
+  `KeyMissing`. The operator makes no new key.
+
+The etcd snapshots hold the Secret, encrypted with the
+[etcd key](#where-the-key-is). A restore of the control plane brings it back.
+That does not help when you lose all snapshots and keep only Ceph. Keep an
+export too.
+
+### Export the key
+
+Do this as soon as the first encrypted type is `Ready`.
+
+1. Write the key to a file that only you can read:
+
+   ```sh
+   umask 077
+   kubectl get secret -n rook-ceph bedrock-volume-key \
+     -o jsonpath='{.data.encryptionPassphrase}' | base64 -d > volume-key.txt
+   ```
+
+2. Check the file against the record. The two values must be equal:
+
+   ```sh
+   sha256sum volume-key.txt
+   kubectl get configmap -n bedrock-system bedrock-volume-key \
+     -o jsonpath='{.data.sha256}{"\n"}'
+   ```
+
+3. Copy the file to a secrets vault outside of this cluster. Store the output
+   of `sha256sum volume-key.txt` with it. Then delete the file. Do not add a
+   line break to the value.
+
+### Bring the key back
+
+Do this on a new cluster, for example one that
+[adopts the Ceph cluster](runbooks/adopt-ceph.md) of a lost one. Do it before
+you create the first encrypted volume type, and before you bring back a
+PersistentVolume of an encrypted volume. A new cluster that has no Secret and
+no encrypted volume makes a new key, and the new key does not open old disks.
+Only a cluster that adopts Ceph waits for you.
+
+A new cluster has no record of the key, so it accepts any value. Check the
+value before you create the Secret.
+
+1. Get `volume-key.txt` and its SHA-256 from your vault.
+2. Compare. The output must equal the stored SHA-256. If it does not, stop and
+   find the right file.
+
+   ```sh
+   sha256sum volume-key.txt
+   ```
+
+3. Create the Secret:
+
+   ```sh
+   kubectl create secret generic bedrock-volume-key -n rook-ceph \
+     --from-file=encryptionPassphrase=volume-key.txt
+   ```
+
+4. Delete the file.
+5. Create the encrypted volume types with the same names as before. The type
+   reports `Ready`, and the operator protects the Secret.
+6. Check that the record has the stored SHA-256:
+
+   ```sh
+   kubectl get configmap -n bedrock-system bedrock-volume-key \
+     -o jsonpath='{.data.sha256}{"\n"}'
+   ```
+
+### Create the key of an adopted cluster
+
+Do this only when the old cluster had no volume key, so that no disk of the
+adopted Ceph is encrypted with one. If it had one,
+[bring it back](#bring-the-key-back).
+
+```sh
+umask 077
+head -c 32 /dev/urandom | base64 -w0 > volume-key.txt
+kubectl create secret generic bedrock-volume-key -n rook-ceph \
+  --from-file=encryptionPassphrase=volume-key.txt
+rm volume-key.txt
+```
+
+The operator protects and records the Secret when an encrypted type exists.
+Then [export the key](#export-the-key).
+
+The passphrase of each volume is bound to its CSI volume handle. A
+PersistentVolume that you write for an old RBD image must keep the old
+`spec.csi.volumeHandle` and `spec.csi.volumeAttributes`.
+
+When the cluster has a wrong key and no volume uses it yet, remove it and
+then do the steps above. A wrong key is a new key of the operator, or a wrong
+value that you brought back. Never do this when a volume was made with the key
+that you remove. Check both:
+
+- No PersistentVolume has the volume attribute `encrypted: "true"`. This
+  command prints nothing:
+
+  ```sh
+  kubectl get pv -o jsonpath='{range .items[?(@.spec.csi.volumeAttributes.encrypted=="true")]}{.metadata.name}{"\n"}{end}'
+  ```
+
+- No RBD image was made with it. An encrypted image has the metadata
+  `rbd.csi.ceph.com/dek`. Define the `rbd` function of
+  [Run Ceph commands in the new cluster](runbooks/adopt-ceph.md#run-ceph-commands-in-the-new-cluster),
+  and run this for every RBD pool. It prints each encrypted image with its
+  creation time:
+
+  ```sh
+  pool=bedrock-block
+  for image in $(rbd ls "$pool"); do
+    rbd image-meta get "$pool/$image" rbd.csi.ceph.com/dek >/dev/null 2>&1 &&
+      echo "$image $(rbd info "$pool/$image" | grep create_timestamp)"
+  done
+  ```
+
+  Every printed image must be older than the Secret
+  (`kubectl get secret -n rook-ceph bedrock-volume-key -o jsonpath='{.metadata.creationTimestamp}'`).
+  Such an image was made with the key of an older cluster. If an image is
+  newer, do not remove the key.
+
+1. Delete the encrypted volume types.
+2. Let the policy `bedrock-volume-key` only record, and wait some seconds:
+
+   ```sh
+   kubectl patch validatingadmissionpolicybinding bedrock-volume-key \
+     --type=merge -p '{"spec":{"validationActions":["Audit"]}}'
+   ```
+
+3. Remove the finalizer, the Secret and the record:
+
+   ```sh
+   kubectl patch secret -n rook-ceph bedrock-volume-key --type=merge \
+     -p '{"metadata":{"finalizers":null}}'
+   kubectl delete secret -n rook-ceph bedrock-volume-key
+   kubectl delete configmap -n bedrock-system bedrock-volume-key
+   ```
+
+4. Turn the policy on again:
+
+   ```sh
+   kubectl patch validatingadmissionpolicybinding bedrock-volume-key \
+     --type=merge -p '{"spec":{"validationActions":["Deny"]}}'
+   ```

@@ -13,6 +13,7 @@ const (
 	SAxess                  = "saxess"
 	Rook                    = "rook-ceph"
 	KubeVirt                = "kubevirt"
+	Monitoring              = "monitoring"
 	ConditionPreflight      = "Preflight"
 	ConditionVersionCurrent = "VersionCurrent"
 	LabelKVM                = "bedrock.cloudyfolks.io/kvm"
