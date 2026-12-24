@@ -1,0 +1,38 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-volume-key
+  labels:
+    bedrock.cloudyfolks.io/component: bedrock
+spec:
+  # Without the key the data of every encrypted volume is lost. Only the key
+  # that the operator accepted carries the finalizer, so a wrong Secret of the
+  # same name can still be deleted.
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE, DELETE]
+        resources: [secrets]
+  matchConditions:
+    - name: volume-key
+      expression: >-
+        request.namespace == 'rook-ceph' && request.name == 'bedrock-volume-key' &&
+        has(oldObject.metadata.finalizers) && 'bedrock.cloudyfolks.io/volume-key' in oldObject.metadata.finalizers
+  validations:
+    - expression: >-
+        request.operation == 'UPDATE' && has(object.metadata.finalizers) &&
+        'bedrock.cloudyfolks.io/volume-key' in object.metadata.finalizers
+      message: the key protects the data of every encrypted volume and is never deleted; see docs/secrets-at-rest.md
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-volume-key
+  labels:
+    bedrock.cloudyfolks.io/component: bedrock
+spec:
+  policyName: bedrock-volume-key
+  validationActions: [Deny]

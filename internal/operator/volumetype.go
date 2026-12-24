@@ -78,6 +78,11 @@ func (r *VolumeTypeReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		if err != nil {
 			return reconcile.Result{}, fmt.Errorf("make the pools of volume type %s: %w", volumeType.Name, err)
 		}
+		if wait.Reason == "" && volumeType.Spec.Encryption != nil {
+			if wait, err = ensureVolumeKey(ctx, r.Client); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
 		if wait.Reason != "" {
 			return reconcile.Result{RequeueAfter: volumeTypeRetry}, r.writeStatus(ctx, volumeType, metav1.ConditionFalse, wait.Reason, wait.Message)
 		}
@@ -86,8 +91,9 @@ func (r *VolumeTypeReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 	}
 	var result reconcile.Result
-	if len(typePools(volumeType.Spec)) > 0 {
-		// The replicas follow the Setting when the hosts allow it.
+	// The replicas follow the Setting when the hosts allow it, and nothing
+	// tells that the volume key is gone.
+	if len(typePools(volumeType.Spec)) > 0 || volumeType.Spec.Encryption != nil {
 		result.RequeueAfter = volumePoolRecheck
 	}
 	return result, r.writeStatus(ctx, volumeType, metav1.ConditionTrue, "Ready", "the volume type is ready")
@@ -119,6 +125,10 @@ func typeClass(name string, spec bedrockstoragev1.VolumeTypeSpec, base storagev1
 		} else {
 			parameters["dataPool"] = pool.Name
 		}
+	}
+	if spec.Encryption != nil {
+		parameters["encrypted"] = "true"
+		parameters["encryptionKMSID"] = volumeKMSID
 	}
 	return openToTenants(storageClass(bedrockstoragev1.ClassOfType(name), base.Provisioner, string(corev1.PersistentVolumeReclaimDelete), false, parameters), true)
 }

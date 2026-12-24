@@ -34,6 +34,10 @@ drivers:
     enabled: true
     name: rook-ceph.rbd.csi.ceph.com
     snapshotPolicy: volumeSnapshot
+    # The KMS of encrypted volume types, the ConfigMap in extraDeploy.
+    encryption:
+      configMapRef:
+        name: bedrock-ceph-csi-kms
     controllerPlugin:
       replicas: 2
       affinity:
@@ -74,6 +78,23 @@ drivers:
 # maxUnavailable 1 with AlwaysAllow: a drain evicts one replica at a time and
 # never blocks on a replica that is not ready (docs/maintenance.md).
 extraDeploy:
+  # The KMS "metadata" of ceph-csi keeps the passphrase of each volume in the
+  # metadata of its image, encrypted with the platform key. The operator makes
+  # that Secret when the first encrypted volume type needs it.
+  - apiVersion: v1
+    kind: ConfigMap
+    metadata:
+      name: bedrock-ceph-csi-kms
+      namespace: rook-ceph
+    data:
+      config.json: |
+        {
+          "bedrock-platform": {
+            "encryptionKMSType": "metadata",
+            "secretName": "bedrock-volume-key",
+            "secretNamespace": "rook-ceph"
+          }
+        }
   - apiVersion: policy/v1
     kind: PodDisruptionBudget
     metadata:
