@@ -32,6 +32,9 @@ type Definition struct {
 	Preflight      func(hosts []platformv1.Host) Verdict
 	Check          func(Facts) Verdict
 	Vars           func(values, settings map[string]string) (map[string]string, error)
+	// Prepare makes, before the objects are applied, what they need and what
+	// must outlive them.
+	Prepare func(ctx context.Context, c client.Client) error
 	// Adjust changes the rendered objects for what the variables of the
 	// manifests cannot say.
 	Adjust func(settings map[string]string, objects []*unstructured.Unstructured) []*unstructured.Unstructured
@@ -57,7 +60,7 @@ type Definition struct {
 }
 
 func Known() []Definition {
-	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition(), rookDefinition(), kubevirtDefinition()}
+	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition(), rookDefinition(), kubevirtDefinition(), monitoringDefinition()}
 }
 
 func Lookup(name string) (Definition, bool) {

@@ -26,6 +26,7 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -183,6 +184,7 @@ type gathered struct {
 	values   map[string]string
 	settings map[string]string
 	hosts    []platformv1.Host
+	networks config.Networks
 }
 
 func (r *Reconciler) facts(ctx context.Context, settings map[string]string) (Facts, error) {
@@ -221,6 +223,7 @@ func (r *Reconciler) gather(ctx context.Context, addon platformv1.Addon, def Def
 		return input, err
 	}
 	input.decision.ClusterSettled = release.Settled(cluster, r.Bundle.Spec.Version)
+	input.networks = config.ClusterNetworksOf(cluster.Spec)
 	var err error
 	if input.settings, err = settingValues(ctx, r.Client); err != nil {
 		return input, err
@@ -290,12 +293,13 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, 
 	if !ok {
 		return outcome{ready: notReady("RenderFailed", "the release has no manifests for addon "+def.Name)}
 	}
-	vars := map[string]string{}
+	vars := release.WithNetworks(nil, input.networks)
 	if def.Vars != nil {
-		var err error
-		if vars, err = def.Vars(input.values, input.settings); err != nil {
+		own, err := def.Vars(input.values, input.settings)
+		if err != nil {
 			return outcome{ready: notReady("RenderFailed", err.Error())}
 		}
+		maps.Copy(vars, own)
 	}
 	rendered, err := Render(def.Name, objects, vars)
 	if err != nil {
@@ -310,6 +314,11 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, 
 	previous, err := readInventory(ctx, r.Client, def.Name)
 	if err != nil {
 		return outcome{ready: notReady("ApplyFailed", "inventory: "+err.Error())}
+	}
+	if def.Prepare != nil {
+		if err := def.Prepare(ctx, r.Client); err != nil {
+			return outcome{ready: notReady("ApplyFailed", err.Error())}
+		}
 	}
 	current := inventoryOf(rendered)
 	recorded := unionOf(previous, current)

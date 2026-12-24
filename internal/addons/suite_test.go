@@ -65,7 +65,11 @@ func TestMain(m *testing.M) {
 
 func monitoringCRDPaths() []string {
 	dir := filepath.Join("..", "..", "charts", "kube-prometheus-stack", "charts", "crds", "crds")
-	return []string{filepath.Join(dir, "crd-servicemonitors.yaml"), filepath.Join(dir, "crd-prometheusrules.yaml")}
+	var paths []string
+	for _, name := range []string{"servicemonitors", "podmonitors", "prometheusrules", "prometheuses", "alertmanagers"} {
+		paths = append(paths, filepath.Join(dir, "crd-"+name+".yaml"))
+	}
+	return paths
 }
 
 func traefikCRDPaths() []string {
@@ -78,7 +82,7 @@ func buildBundle(out string) release.Bundle {
 	if err != nil {
 		panic(err)
 	}
-	cfg.Components = componentsNamed(cfg.Components, Kata, Loki, SAxess)
+	cfg.Components = componentsNamed(cfg.Components, "crds", Kata, Loki, SAxess, Monitoring)
 	opts := release.BuildOptions{Version: "v9.9.9", Image: "ghcr.io/cloudyfolks-io/bedrock:v9.9.9", Out: out, Helm: "helm", Root: filepath.Join("..", ".."), CacheDir: out}
 	if err := release.Build(cfg, opts); err != nil {
 		panic(err)
