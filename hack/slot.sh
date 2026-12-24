@@ -41,7 +41,7 @@ again() { # again <command...>: repeats it for 45 minutes while no server answer
 # Servers are named by their position, so that no address gets into a log.
 host=
 prepare() {
-  local i state free disk most number full= rc
+  local i state free disk most number full='' rc
   host=
   for i in "${!hosts[@]}"; do
     state=$("${ssh[@]}" "${hosts[i]}" "bash -s -- probe $(printf %q "$top")" < "$run" 2>/dev/null) || continue

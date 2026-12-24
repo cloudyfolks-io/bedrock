@@ -208,5 +208,83 @@ class SlotTest(unittest.TestCase):
         self.assertEqual([old.exists(), recent.exists(), self.repo.exists()], [False, True, True])
 
 
+# What the fake curl serves, by the last part of the address.
+FAKE_CURL = """
+while [ $# -gt 0 ]; do
+  case $1 in -o) out=$2; shift ;; http*) url=$1 ;; esac
+  shift
+done
+echo "curl $url" >> "$FAKE_LOG"
+case $url in
+  *go.dev/dl/?mode=json*) body='[{"version":"go1.28rc1","stable":false,"files":[]},{"version":"go1.27.5","stable":true,"files":[{"filename":"go1.27.5.linux-amd64.tar.gz","sha256":"aa"}]},{"version":"go1.27.4","stable":true,"files":[]}]' ;;
+  *nodejs.org/dist/index.json) body='[{"version":"v26.1.0"},{"version":"v24.9.0"},{"version":"v24.8.0"}]' ;;
+  *SHASUMS256.txt) body='bb  node-v24.9.0-linux-x64.tar.xz' ;;
+  *.sha256sum) body='cc  helm.tar.gz' ;;
+  *) body=archive ;;
+esac
+if [ -n "${out:-}" ]; then echo "$body" > "$out"; else echo "$body"; fi
+"""
+
+# The fake tar installs the program of the archive, which then knows its version.
+FAKE_TAR = """
+while [ $# -gt 0 ]; do
+  case $1 in -C) to=$2; shift ;; *.tar.*) archive=$(basename "$1") ;; esac
+  shift
+done
+program() { mkdir -p "$(dirname "$1")"; printf '#!/usr/bin/env bash\n%s\n' "$2" > "$1"; chmod +x "$1"; }
+case $archive in
+  go*) program "$to/go/bin/go" 'case "$1 $2" in "env GOVERSION") echo go1.27.5 ;; *) echo "go $*" >> "$FAKE_LOG" ;; esac
+[ "$1" != install ] || { mkdir -p "$GOBIN"; printf "#!/bin/sh\\necho setup-envtest \\$* >> \\"$FAKE_LOG\\"\\n" > "$GOBIN/setup-envtest"; chmod +x "$GOBIN/setup-envtest"; }' ;;
+  node*) program "$to/bin/node" 'echo v24.9.0'
+    program "$to/bin/npm" 'echo "npm $*" >> "$FAKE_LOG"
+printf "#!/bin/sh\\necho 12.6.0\\n" > "$(dirname "$0")/pnpm"; chmod +x "$(dirname "$0")/pnpm"' ;;
+  helm*) program "$to/helm" 'echo v3.19.0' ;;
+esac
+"""
+
+
+class SetupTest(unittest.TestCase):
+    def test_installs_the_versions_of_the_repository_and_nothing_twice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            world = Path(temporary).resolve()
+            root, tools, log = world / "root", world / "tools", world / "log"
+            (root / "etc").mkdir(parents=True)
+            (root / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+            tool(tools, "curl", FAKE_CURL)
+            tool(tools, "tar", FAKE_TAR)
+            tool(tools, "uname", "echo x86_64")
+            tool(tools, "sha256sum", "cat >/dev/null")
+            for name in ("apt-get", "systemctl", "sysctl"):
+                tool(tools, name, f'echo "{name} $*" >> "$FAKE_LOG"')
+            # The programs of this machine must not count as installed.
+            for name in ("go", "node", "npm", "pnpm", "helm"):
+                tool(tools, name, "exit 127")
+            env = {**os.environ, "BUILD_ROOT": str(root), "FAKE_LOG": str(log),
+                   "PATH": f"{tools}:{os.environ['PATH']}"}
+
+            def setup():
+                log.write_text("")
+                result = subprocess.run([str(ROOT / "hack/buildserver/setup.sh")], cwd=world, env=env,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return log.read_text()
+
+            first = setup()
+            for expected in (
+                "docker.io", "qemu-system-x86", "nftables", "go1.27.5.linux-amd64.tar.gz",
+                "node-v24.9.0-linux-x64.tar.xz", "helm-v3.19.0-linux-amd64.tar.gz",
+                "npm install -g pnpm@12.6.0", "sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.24",
+                "setup-envtest use 1.36.x", "systemctl restart docker",
+            ):
+                self.assertIn(expected, first)
+            self.assertNotIn("k0s", first)
+            self.assertTrue((root / "root/release-cache").is_dir())
+            self.assertIn("/usr/local/go/bin", (root / "etc/profile.d/build.sh").read_text())
+
+            second = setup()
+            for again in (".tar.", "npm install", "restart docker"):
+                self.assertNotIn(again, second)
+
+
 if __name__ == "__main__":
     unittest.main()
