@@ -212,6 +212,10 @@ func TestAuthnEndToEnd(t *testing.T) {
 		testTokenGrants(t, e)
 	})
 
+	t.Run("the audit log names the customer of a service account", func(t *testing.T) {
+		testOnBehalfOf(t, e)
+	})
+
 	t.Run("an LDAP user is allowed in team-a and denied in default", func(t *testing.T) {
 		testLDAPUser(t, e)
 	})
