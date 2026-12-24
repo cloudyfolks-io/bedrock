@@ -136,6 +136,11 @@ is then no defence against an approval of another person's request.
    kubectl -n bedrock-system delete credential <user>-saxess
    ```
 
+   Without this `Credential` the user signs in with the password alone, also
+   with recovery codes left. To prevent that, require a second factor first:
+   `spec.requireSecondFactor` on a group of the user, or the Setting
+   `authn.require-second-factor`. The next sign-in then sets up TOTP.
+
 3. The user adds the new phone on the account page, as in step 2 above. With the
    `Credential` still there, the button is Add a device.
 
@@ -203,6 +208,14 @@ The attacker may have added a way back in during a sign-in:
   `serviceaccounts.iam.cloudyfolks.io`, `oauthclients`, `identityproviders`,
   `factorproviders` and role bindings. The
   [audit log](../addons.md#audit) shows the changes to the cluster.
+
+Without the `<user>-saxess` `Credential` the user signs in with the password
+alone, also with recovery codes left. LDAP and OIDC users still have their old
+password unless it was changed at the source. So require a second factor before
+you enable a user: set `spec.requireSecondFactor: true` on a group of the user,
+or set the Setting `authn.require-second-factor` to `true`. A user without TOTP
+then sets it up at the next sign-in. An OIDC user whose provider reports a second
+factor is not asked ([Second-factor policy](../authn.md#second-factor-policy)).
 
 Enable a user again when this is done:
 
