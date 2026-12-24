@@ -244,6 +244,17 @@ func TestTheVolumeKeyStays(t *testing.T) {
 	if err := c.Delete(ctx, key.DeepCopy()); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "docs/secrets-at-rest.md") {
 		t.Errorf("an admin deletes the volume key: %v", err)
 	}
+	// A request for a collection has no name.
+	if err := c.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(key.Namespace)); err == nil || !strings.Contains(err.Error(), "docs/secrets-at-rest.md") {
+		t.Errorf("an admin deletes every Secret of the namespace: %v", err)
+	}
+	createObjects(t, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: "other", Labels: map[string]string{"group": "others"}}})
+	if err := c.DeleteAllOf(ctx, &corev1.Secret{}, client.InNamespace(key.Namespace), client.MatchingLabels{"group": "others"}); err != nil {
+		t.Errorf("an admin deletes other Secrets of the namespace: %v", err)
+	}
+	if live := volumeKey(t, c); !live.DeletionTimestamp.IsZero() {
+		t.Error("the volume key is being deleted")
+	}
 	unprotected := key.DeepCopy()
 	unprotected.Finalizers = nil
 	if err := c.Update(ctx, unprotected); !apierrors.IsForbidden(err) {

@@ -18,7 +18,7 @@ spec:
   matchConditions:
     - name: volume-key
       expression: >-
-        request.namespace == 'rook-ceph' && request.name == 'bedrock-volume-key' &&
+        request.namespace == 'rook-ceph' && oldObject.metadata.name == 'bedrock-volume-key' &&
         has(oldObject.metadata.finalizers) && 'bedrock.cloudyfolks.io/volume-key' in oldObject.metadata.finalizers
   validations:
     - expression: >-
