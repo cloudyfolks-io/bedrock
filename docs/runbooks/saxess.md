@@ -3,7 +3,7 @@
 The end-to-end test proves the [sAxess add-on](../addons.md#saxess) with a fake
 phone and a software card key. It does not prove that the sAxess Pro app and a
 real card work with it. Run this once on a real installation and write down the
-results. The built-in sAxess sign-in stays until this run passes.
+results.
 
 The second part says what to do when a phone or a card is lost, or when the
 add-on is compromised.
