@@ -19,17 +19,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
-      # A change without a new version would build, pass and publish nothing.
-      - name: Refuse a change of a published version
+      # Such a change would build, pass and publish nothing.
+      - name: Refuse a change of the image without a new version
         if: github.event_name == 'pull_request'
         run: |
-          image=ghcr.io/cloudyfolks-io/ceph:$(cat images/ceph/VERSION)
-          if out=$(docker manifest inspect "$image" 2>&1); then
-            echo "$image is already published; change images/ceph/VERSION" >&2
+          # HEAD is the merge commit, and its first parent is the base branch.
+          if git diff --quiet HEAD^1 HEAD -- images/ceph/VERSION &&
+              ! git diff --quiet HEAD^1 HEAD -- images/ceph ':!images/ceph/README.md' ':!images/ceph/check.py'; then
+            echo "Change images/ceph/VERSION too: a published tag never changes." >&2
             exit 1
           fi
-          grep -q 'manifest unknown' <<<"$out" || { echo "$out" >&2; exit 1; }
       - run: docker build -t ceph-image:check -f images/ceph/Containerfile images/ceph
       - run: docker run --rm -i --network none --entrypoint python3 ceph-image:check - < images/ceph/check.py
       - name: Check it with real devices that stand on each other
@@ -64,12 +65,13 @@ jobs:
         run: |
           tag=$(cat images/ceph/VERSION)
           [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-bedrock\.[0-9]+$ ]]
-          # Any other error than an unknown tag must not look like a free tag.
+          # An outage must not look like a free tag. GitHub answers "denied" for a
+          # package that does not exist yet; the push uses the same token.
           if out=$(docker manifest inspect "$IMAGE:$tag" 2>&1); then
             echo "$IMAGE:$tag is already published; change images/ceph/VERSION to publish another one"
             exit 0
           fi
-          grep -q 'manifest unknown' <<<"$out" || { echo "$out" >&2; exit 1; }
+          grep -qE 'manifest unknown|denied' <<<"$out" || { echo "$out" >&2; exit 1; }
           echo "free=$tag" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         if: steps.tag.outputs.free
