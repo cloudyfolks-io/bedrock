@@ -11,6 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
@@ -65,6 +66,14 @@ func reconcileSubject(ctx context.Context, c client.Client, events client.Reader
 		failure := Result{Phase: computev1.ImagePhaseFailed, Reason: ReasonApplyFailed, Message: err.Error(), AdditionalCAConflict: conflict}
 		plan.Result = keepPrevious(failure, prev)
 		return plan, err
+	}
+	for _, obj := range plan.Create {
+		// The quota of the project can refuse the claim; the image stays usable
+		// for plain disks.
+		if err := c.Create(ctx, obj.DeepCopy()); client.IgnoreAlreadyExists(err) != nil {
+			ctrl.LoggerFrom(ctx).Error(err, "create the source claim of encrypted disks", "claim", obj.GetName())
+			plan.Requeue = cmp.Or(plan.Requeue, pruneRetry)
+		}
 	}
 	return plan, nil
 }

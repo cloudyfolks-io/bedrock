@@ -53,6 +53,9 @@ func Observe(ctx context.Context, c client.Reader, s Subject, prev computev1.Ima
 		if world.SourceClaim, err = getClaim(ctx, c, s.Namespace, ref.Name); err != nil {
 			return World{}, err
 		}
+		if world.SourceEncrypted, err = encryptedClaim(ctx, c, world.SourceClaim); err != nil {
+			return World{}, err
+		}
 	}
 	if world.Snapshots, err = observeSnapshots(ctx, c, s); err != nil {
 		return World{}, err
@@ -71,6 +74,9 @@ func Observe(ctx context.Context, c client.Reader, s Subject, prev computev1.Ima
 		return World{}, err
 	}
 	world.Claims = claims.Items
+	if world.Encrypting, err = encrypting(ctx, c); err != nil {
+		return World{}, err
+	}
 	return world, nil
 }
 

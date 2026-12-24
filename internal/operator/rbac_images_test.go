@@ -34,9 +34,14 @@ func TestOperatorRoleCoversImages(t *testing.T) {
 			}
 		}
 	}
+	for _, verb := range []string{"create", "delete"} {
+		if !allows(role, "", "persistentvolumeclaims", verb) {
+			t.Errorf("persistentvolumeclaims must allow %s", verb)
+		}
+	}
 	for _, rule := range imagesRules() {
-		if slices.Contains(rule.Resources, "persistentvolumeclaims") && slices.Contains(rule.Verbs, "delete") {
-			t.Error("claims are read only for the image controllers")
+		if slices.Contains(rule.Resources, "persistentvolumeclaims") && (slices.Contains(rule.Verbs, "patch") || slices.Contains(rule.Verbs, "update")) {
+			t.Error("the image controllers change no claim")
 		}
 	}
 }
