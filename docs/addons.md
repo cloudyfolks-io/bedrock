@@ -85,6 +85,9 @@ A release lists for each version the older versions that can move to it
 (`from`). A version moves only along this list. Bedrock refuses a downgrade and
 a skip, and keeps the installed version.
 
+`bedrock bundle install` refuses a release that leaves an installed version
+without a way to go on (see [Version rules](upgrade.md#version-rules)).
+
 ### Rolls
 
 A roll is the first install of an addon, a change of its version, or the apply

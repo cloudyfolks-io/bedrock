@@ -343,6 +343,7 @@ If a name changes in an area, change it in that file only.
 | `backup.sh` | The SeaweedFS target. A VM backup with one entry. A restore with `replace: true`. A restore of a missing backup. |
 | `panel.sh` | The panel at `console.<host>`, the redirect from the apex, the API host and the Go test for the login and the watch stream. |
 | `metering.sh` | `Project.status.usage` and `Tenant.status.usage`. The AAQ count of used VMs against the VMs in the project. The metering series in Prometheus with the labels `tenant` and `project`. The proxy route `/proxy/v1/metrics/range`, which returns points for the query `vm.cpu`. The serial console lines in Loki. |
+| `storage.sh` | All OSDs stop and start while a pod has a mounted and a raw volume, and both volumes take writes again. The parallel deletion of the volumes of a namespace together with its pods. |
 | `cascade.sh` | Delete the projects and the tenant. Check that every underlying object is gone. |
 
 The Go test binary `test/e2e/tenant` holds the checks that need a protocol client.
