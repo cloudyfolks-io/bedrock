@@ -76,6 +76,25 @@ export interface AccountMethod {
   lastUsed: string | null;
 }
 
+export interface AccountFactor {
+  name: string;
+  displayName: string;
+  enrolled: boolean;
+  pending: boolean;
+}
+
+export type ProofKind = "totp" | "password" | "session";
+
+export interface Proof {
+  password?: string;
+  code?: string;
+}
+
+export interface AddedFactor {
+  display: { text?: string; values?: { label: string; value: string }[]; qr?: string };
+  expiresAt: string;
+}
+
 export interface Account {
   user: {
     name: string;
@@ -86,6 +105,8 @@ export interface Account {
     groups: string[];
   };
   methods: AccountMethod[];
+  factors: AccountFactor[];
+  proof: ProofKind;
   csrf: string;
 }
 

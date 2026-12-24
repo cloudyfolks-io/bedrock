@@ -187,6 +187,10 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 		Random:   cfg.Random,
 		Clock:    cfg.Clock,
 		Limiter:  limiter,
+
+		FactorCertDir: cmp.Or(cfg.FactorCertDir, factor.CertDir),
+		FactorDial:    cfg.FactorDial,
+		Slot:          credentials.acquire,
 	}))))
 	mux := http.NewServeMux()
 	mountSAxessMobile(mux, cfg.SAxess, cfg.Clock)

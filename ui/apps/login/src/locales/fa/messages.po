@@ -244,6 +244,75 @@ msgstr "کد ۶ رقمی را وارد کنید"
 msgid "account.totp.verify"
 msgstr "تأیید"
 
+msgid "account.factor.enrolled"
+msgstr "فعال"
+
+msgid "account.factor.pending"
+msgstr "در انتظار تأیید"
+
+msgid "account.factor.notEnrolled"
+msgstr "تنظیم نشده"
+
+msgid "account.factor.add"
+msgstr "تنظیم"
+
+msgid "account.factor.addAnother"
+msgstr "افزودن دستگاه"
+
+msgid "account.factor.remove"
+msgstr "حذف"
+
+msgid "account.factor.confirm"
+msgstr "تأیید"
+
+msgid "account.factor.notApproved"
+msgstr "هنوز هیچ دستگاهی تأیید نشده است. پس از تأیید دوباره امتحان کنید."
+
+msgid "account.factor.code"
+msgstr "کد ۶ رقمی برنامه احراز هویت خود را وارد کنید"
+
+msgid "account.factor.password"
+msgstr "گذرواژه شما"
+
+msgid "account.factor.continue"
+msgstr "ادامه"
+
+msgid "account.factor.cancel"
+msgstr "انصراف"
+
+msgid "account.factor.message"
+msgstr "پیام از {displayName}"
+
+msgid "account.factor.copy"
+msgstr "رونوشت"
+
+msgid "account.factor.error.proof_required"
+msgstr "برای ادامه گذرواژه خود را وارد کنید."
+
+msgid "account.factor.error.sign_in_again"
+msgstr "از ورود شما بیش از ۵ دقیقه گذشته است. خارج شوید، دوباره وارد شوید و این کار را تکرار کنید."
+
+msgid "account.factor.error.invalid_credentials"
+msgstr "گذرواژه درست نیست."
+
+msgid "account.factor.error.factor_unavailable"
+msgstr "این روش اکنون در دسترس نیست. بعداً دوباره امتحان کنید."
+
+msgid "account.factor.error.email_required"
+msgstr "این روش به نشانی ایمیل نیاز دارد. از مدیر بخواهید آن را به حساب شما اضافه کند."
+
+msgid "account.factor.error.email_taken"
+msgstr "کاربر دیگری در این روش نشانی ایمیل شما را دارد. به مدیر اطلاع دهید."
+
+msgid "account.factor.error.enrolment_lost"
+msgstr "راه‌اندازی منقضی شده یا تغییر کرده است. روش را دوباره تنظیم کنید."
+
+msgid "account.factor.error.not_allowed"
+msgstr "شما نمی‌توانید از این روش استفاده کنید."
+
+msgid "account.factor.error.second_factor_required"
+msgstr "به عامل دوم نیاز دارید و اکنون عامل دوم دیگری کار نمی‌کند. نمی‌توانید این یکی را حذف کنید."
+
 msgid "account.recovery.title"
 msgstr "کدهای بازیابی"
 

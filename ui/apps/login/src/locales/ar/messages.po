@@ -244,6 +244,75 @@ msgstr "أدخل الرمز المكوّن من 6 أرقام"
 msgid "account.totp.verify"
 msgstr "تحقق"
 
+msgid "account.factor.enrolled"
+msgstr "مفعّل"
+
+msgid "account.factor.pending"
+msgstr "بانتظار التأكيد"
+
+msgid "account.factor.notEnrolled"
+msgstr "غير معدّ"
+
+msgid "account.factor.add"
+msgstr "إعداد"
+
+msgid "account.factor.addAnother"
+msgstr "إضافة جهاز"
+
+msgid "account.factor.remove"
+msgstr "إزالة"
+
+msgid "account.factor.confirm"
+msgstr "تأكيد"
+
+msgid "account.factor.notApproved"
+msgstr "لم تتم الموافقة على أي جهاز بعد. حاول مرة أخرى بعد الموافقة."
+
+msgid "account.factor.code"
+msgstr "أدخل الرمز المكوّن من 6 أرقام من تطبيق المصادقة"
+
+msgid "account.factor.password"
+msgstr "كلمة المرور"
+
+msgid "account.factor.continue"
+msgstr "متابعة"
+
+msgid "account.factor.cancel"
+msgstr "إلغاء"
+
+msgid "account.factor.message"
+msgstr "رسالة من {displayName}"
+
+msgid "account.factor.copy"
+msgstr "نسخ"
+
+msgid "account.factor.error.proof_required"
+msgstr "أدخل كلمة المرور للمتابعة."
+
+msgid "account.factor.error.sign_in_again"
+msgstr "مضى على تسجيل دخولك أكثر من 5 دقائق. سجّل الخروج ثم الدخول وأعد المحاولة."
+
+msgid "account.factor.error.invalid_credentials"
+msgstr "كلمة المرور غير صحيحة."
+
+msgid "account.factor.error.factor_unavailable"
+msgstr "هذه الطريقة غير متاحة الآن. حاول لاحقًا."
+
+msgid "account.factor.error.email_required"
+msgstr "تحتاج هذه الطريقة إلى عنوان بريد إلكتروني. اطلب من المسؤول إضافته إلى حسابك."
+
+msgid "account.factor.error.email_taken"
+msgstr "يوجد مستخدم آخر لهذه الطريقة بعنوان بريدك الإلكتروني. راجع المسؤول."
+
+msgid "account.factor.error.enrolment_lost"
+msgstr "انتهت صلاحية الإعداد أو تغيّر. أعد إعداد الطريقة."
+
+msgid "account.factor.error.not_allowed"
+msgstr "لا يمكنك استخدام هذه الطريقة."
+
+msgid "account.factor.error.second_factor_required"
+msgstr "تحتاج إلى عامل ثانٍ، ولا يعمل أي عامل آخر الآن. لا يمكنك إزالة هذا العامل."
+
 msgid "account.recovery.title"
 msgstr "رموز الاسترداد"
 

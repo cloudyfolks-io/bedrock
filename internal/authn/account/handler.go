@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/factor"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
@@ -39,6 +40,12 @@ type Deps struct {
 	Random   io.Reader
 	Clock    func() time.Time
 	Limiter  *methods.RateLimiter
+	// FactorCertDir and FactorDial reach the add-ons of factor providers.
+	FactorCertDir string
+	FactorDial    factor.Dialer
+	// Slot waits for one of the argon2 slots, for the routes that call an
+	// add-on or need a password only sometimes. Nil does not limit.
+	Slot func(context.Context) (func(), bool)
 }
 
 type caller struct {
@@ -67,7 +74,10 @@ type methodView struct {
 type accountView struct {
 	User    userView     `json:"user"`
 	Methods []methodView `json:"methods"`
-	CSRF    string       `json:"csrf"`
+	Factors []factorView `json:"factors"`
+	// Proof is what adding or removing a method asks for.
+	Proof string `json:"proof"`
+	CSRF  string `json:"csrf"`
 }
 
 type sessionView struct {
@@ -95,6 +105,9 @@ func Handler(deps Deps) http.Handler {
 	mux.Handle("POST /api/v1/account/totp", withCSRF(deps, beginTOTP))
 	mux.Handle("POST /api/v1/account/totp/verify", withCSRF(deps, verifyTOTP))
 	mux.Handle("DELETE /api/v1/account/totp", withCSRF(deps, removeTOTP))
+	mux.Handle("POST /api/v1/account/factors/{name}", withCSRF(deps, addFactor))
+	mux.Handle("POST /api/v1/account/factors/{name}/confirm", withCSRF(deps, confirmFactor))
+	mux.Handle("DELETE /api/v1/account/factors/{name}", withCSRF(deps, removeFactor))
 	mux.Handle("POST /api/v1/account/recovery-codes", withCSRF(deps, newRecoveryCodes))
 	mux.Handle("GET /api/v1/account/tokens", withSession(deps, listTokens))
 	mux.Handle("POST /api/v1/account/tokens", withCSRF(deps, createToken))
@@ -160,7 +173,17 @@ func show(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		internal(w, r, err)
 		return
 	}
-	httpjson.Write(w, http.StatusOK, accountView{User: viewUser(who.user, subject.Groups), Methods: viewMethods(credentials.Items), CSRF: csrfFor(who.cookie)})
+	factors, err := viewFactors(r.Context(), deps.Client, subject.Groups, credentials.Items)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	proof, err := proofKind(r.Context(), deps.Client, who.user, who.session)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, accountView{User: viewUser(who.user, subject.Groups), Methods: viewMethods(credentials.Items), Factors: factors, Proof: proof, CSRF: csrfFor(who.cookie)})
 }
 
 func changePassword(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
@@ -240,6 +263,17 @@ func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error
 }
 
 func beginTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
+	// Next to an outside second factor, a stolen session must not add TOTP.
+	outside, err := secondMethods(r.Context(), deps.Client, who.user.Name)
+	if err != nil {
+		internal(w, r, err)
+		return
+	}
+	if len(outside) > 0 && !prove(w, r, deps, who) {
+		return
+	}
+	// Looked at only now: the client can hold back the body of the proof, and
+	// TOTP that was set up meanwhile must not be deleted below.
 	enrolled, err := hasEnrolled(r.Context(), deps.Client, who.user.Name, iamv1.MethodTOTP)
 	if err != nil {
 		internal(w, r, err)
@@ -284,24 +318,29 @@ func verifyTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 }
 
 func removeTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
-	settings, err := deps.Settings(r.Context())
+	ctx, unlock, ok := lockRemovals(w, r, deps, who)
+	if !ok {
+		return
+	}
+	defer unlock()
+	settings, err := deps.Settings(ctx)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	groups, err := deps.Store.Groups(r.Context())
+	groups, err := deps.Store.Groups(ctx)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
-	outside, err := secondMethods(r.Context(), deps.Client, who.user.Name)
+	outside, err := secondMethods(ctx, deps.Client, who.user.Name)
 	if err != nil {
 		internal(w, r, err)
 		return
 	}
 	// An outside factor keeps a second factor required without any policy.
 	if len(outside) > 0 || policy.SecondFactorRequired(settings, who.user, groups, iamv1.OAuthClient{}) {
-		usable, err := store.UsableSecondFactors(r.Context(), deps.Client, who.user, policy.EffectiveGroups(who.user, groups), outside)
+		usable, err := store.UsableSecondFactors(ctx, deps.Client, who.user, policy.EffectiveGroups(who.user, groups), outside)
 		if err != nil {
 			internal(w, r, err)
 			return
@@ -317,7 +356,7 @@ func removeTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		removed = append(removed, iamv1.MethodRecovery)
 	}
 	for _, method := range removed {
-		if err := deleteCredential(r.Context(), deps.Client, who.user.Name, method); err != nil {
+		if err := deleteCredential(ctx, deps.Client, who.user.Name, method); err != nil {
 			internal(w, r, err)
 			return
 		}
@@ -468,6 +507,8 @@ func complete(r *http.Request, deps Deps, who caller, name string, given methods
 		return methods.Result{}, err
 	}
 	flow := methods.Flow{ClientIP: login.ClientIP(r), Now: deps.Clock()}
+	// The LDAP method reads the account from the sign-in.
+	flow.AuthRequest.Status.Login = iamv1.LoginState{Username: who.user.Spec.Username, Provider: who.user.Spec.Source}
 	if !deps.Limiter.Allow(login.AttemptKey(flow.ClientIP, who.user.Spec.Username), flow.Now) {
 		return methods.Result{Failure: methods.FailureRateLimited}, nil
 	}

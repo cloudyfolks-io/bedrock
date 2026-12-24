@@ -32,6 +32,21 @@ describe("TotpSection", () => {
   });
 
   for (const locale of locales) {
+    it(`asks for the password in ${locale} next to an outside factor`, async () => {
+      vi.mocked(api.beginTOTP)
+        .mockReset()
+        .mockRejectedValueOnce(new MockApiError("proof_required"))
+        .mockResolvedValueOnce({ otpauthURL: "otpauth://totp/x", secret: "SEED" });
+      vi.mocked(otpauthSVG).mockResolvedValue("<svg></svg>");
+      renderWithLocale(<TotpSection csrf="csrf-acct" methods={[]} onChanged={() => {}} onSessionExpired={() => {}} />, locale);
+      fireEvent.click(screen.getByText(expectedMessage(locale, "account.totp.enroll")));
+      const field = await screen.findByLabelText(expectedMessage(locale, "account.factor.password"));
+      fireEvent.change(field, { target: { value: "secret words" } });
+      fireEvent.click(screen.getByText(expectedMessage(locale, "account.factor.continue")));
+      expect(await screen.findByText("SEED")).not.toBeNull();
+      expect(api.beginTOTP).toHaveBeenLastCalledWith("csrf-acct", { password: "secret words" });
+    });
+
     it(`shows the removeBlocked message in ${locale} when the server refuses`, async () => {
       vi.mocked(api.removeTOTP).mockRejectedValue(new MockApiError("second_factor_required"));
       renderWithLocale(

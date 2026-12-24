@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { useLingui } from "@lingui/react/macro";
-import { Alert, Button, OtpField } from "@bedrock/design";
+import { Alert, Button, OtpField, TextField } from "@bedrock/design";
 import * as api from "../api";
 import { ApiError } from "../api";
-import { errorDescriptor } from "../errorMessages";
+import { factorErrorDescriptor } from "../errorMessages";
 import { otpauthSVG } from "../qr";
 import type { AccountMethod } from "../types";
 import { handleAccountError } from "./session";
@@ -22,14 +22,27 @@ export function TotpSection({ csrf, methods, onChanged, onSessionExpired }: Totp
   const [code, setCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [blocked, setBlocked] = useState(false);
+  const [askPassword, setAskPassword] = useState(false);
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const startEnroll = () => {
     setError(null);
     api
-      .beginTOTP(csrf)
-      .then((data) => otpauthSVG(data.otpauthURL).then((svg) => setEnrollment({ secret: data.secret, svg })))
-      .catch((thrown: unknown) => handleAccountError(thrown, onSessionExpired, setError));
+      .beginTOTP(csrf, askPassword ? { password } : undefined)
+      .then((data) => {
+        setAskPassword(false);
+        setPassword("");
+        return otpauthSVG(data.otpauthURL).then((svg) => setEnrollment({ secret: data.secret, svg }));
+      })
+      .catch((thrown: unknown) => {
+        // Next to an outside second factor, TOTP needs proof.
+        if (thrown instanceof ApiError && thrown.code === "proof_required") {
+          setAskPassword(true);
+          return;
+        }
+        handleAccountError(thrown, onSessionExpired, setError);
+      });
   };
 
   const verify = () => {
@@ -93,7 +106,7 @@ export function TotpSection({ csrf, methods, onChanged, onSessionExpired }: Totp
           {t({ id: "account.totp.removeBlocked", message: "You need a second factor, and no other one works now. You cannot remove this one." })}
         </Alert>
       ) : error ? (
-        <Alert tone="error">{t(errorDescriptor(error))}</Alert>
+        <Alert tone="error">{t(factorErrorDescriptor(error))}</Alert>
       ) : null}
       {enrolled ? (
         <Button variant="secondary" onClick={remove}>
@@ -116,6 +129,25 @@ export function TotpSection({ csrf, methods, onChanged, onSessionExpired }: Totp
           />
           <Button variant="primary" type="submit">
             {t({ id: "account.totp.verify", message: "Verify" })}
+          </Button>
+        </form>
+      ) : askPassword ? (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            startEnroll();
+          }}
+        >
+          <TextField
+            label={t({ id: "account.factor.password", message: "Your password" })}
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={setPassword}
+          />
+          <Button variant="primary" type="submit">
+            {t({ id: "account.factor.continue", message: "Continue" })}
           </Button>
         </form>
       ) : (

@@ -13,12 +13,14 @@ import (
 	"encoding/pem"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -54,6 +56,8 @@ type Addon struct {
 	calls      int
 	expiresAt  *metav1.Time
 	override   http.HandlerFunc
+	subjects   map[string]string
+	enrolments []factor.EnrolmentRequest
 }
 
 // Provider is a FactorProvider of the add-on that offers sign-in to the groups.
@@ -72,7 +76,7 @@ func Provider(name string, groups ...string) *iamv1.FactorProvider {
 func Start(t *testing.T) *Addon {
 	t.Helper()
 	ca, caKey := authority(t)
-	a := &Addon{CertDir: t.TempDir(), t: t}
+	a := &Addon{CertDir: t.TempDir(), t: t, subjects: map[string]string{}}
 	clientCert, clientKey := issue(t, ca, caKey, clientName, x509.ExtKeyUsageClientAuth)
 	for name, data := range map[string][]byte{
 		"tls.crt": clientCert, "tls.key": clientKey,
@@ -121,6 +125,10 @@ func (a *Addon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (a *Addon) Serve(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if rest, found := strings.CutPrefix(r.URL.Path, "/v1/subjects/"); found {
+		a.serveSubject(w, r, rest)
+		return
+	}
 	id := filepath.Base(r.URL.Path)
 	switch r.Method {
 	case http.MethodPut:
@@ -146,6 +154,56 @@ func (a *Addon) Serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (a *Addon) serveSubject(w http.ResponseWriter, r *http.Request, rest string) {
+	subject, action, _ := strings.Cut(rest, "/")
+	switch {
+	case r.Method == http.MethodPost && action == "enrolments":
+		var request factor.EnrolmentRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		a.enrolments = append(a.enrolments, request)
+		if a.subjects[subject] == "" {
+			a.subjects[subject] = factor.StatePending
+		}
+		_ = json.NewEncoder(w).Encode(factor.Enrolment{
+			ExpiresAt: metav1.NewTime(time.Now().Add(10 * time.Minute)),
+			Display:   factor.Display{Text: "Scan the code", Values: []factor.DisplayValue{{Label: "Token", Value: "abc"}}, QR: "addon:abc"},
+		})
+	case r.Method == http.MethodGet && action == "" && a.subjects[subject] != "":
+		_ = json.NewEncoder(w).Encode(factor.Status{Subject: subject, State: a.subjects[subject]})
+	case r.Method == http.MethodDelete && action == "":
+		delete(a.subjects, subject)
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// Approve makes every enrolled subject ready.
+func (a *Addon) Approve() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for subject := range a.subjects {
+		a.subjects[subject] = factor.StateReady
+	}
+}
+
+// Subjects returns the state of every subject that the add-on knows.
+func (a *Addon) Subjects() map[string]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.subjects)
+}
+
+// Enrolments returns every enrolment that the add-on was asked to start.
+func (a *Addon) Enrolments() []factor.EnrolmentRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]factor.EnrolmentRequest(nil), a.enrolments...)
 }
 
 // Answer replaces what the add-on does with a request. Nil restores it.

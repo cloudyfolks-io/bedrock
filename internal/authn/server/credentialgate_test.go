@@ -89,6 +89,21 @@ func TestCredentialGateLimitsInFlightChecks(t *testing.T) {
 	}
 }
 
+func TestCredentialGateSlotsForHandlers(t *testing.T) {
+	gate := newCredentialGate(1, 20*time.Millisecond)
+	release, ok := gate.acquire(t.Context())
+	if !ok {
+		t.Fatal("a free slot")
+	}
+	if _, ok := gate.acquire(t.Context()); ok {
+		t.Fatal("the only slot is taken")
+	}
+	release()
+	if _, ok := gate.acquire(t.Context()); !ok {
+		t.Fatal("a released slot")
+	}
+}
+
 func TestCredentialGateReleasesOnPanic(t *testing.T) {
 	gate := newCredentialGate(1, 50*time.Millisecond)
 	mux := http.NewServeMux()
@@ -163,6 +178,10 @@ func TestCredentialGateRoutePredicates(t *testing.T) {
 		{"account recovery codes wrong method", http.MethodGet, pathAccountRecoveryCodes, false, false},
 		{"account show", http.MethodGet, pathAccount, false, false},
 		{"account totp begin", http.MethodPost, pathAccount + "/totp", false, false},
+		// These call an add-on and take a slot themselves, for the password only.
+		{"account factor add", http.MethodPost, pathAccount + "/factors/sax", false, false},
+		{"account factor confirm", http.MethodPost, pathAccount + "/factors/sax/confirm", false, false},
+		{"account factor remove", http.MethodDelete, pathAccount + "/factors/sax", false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
