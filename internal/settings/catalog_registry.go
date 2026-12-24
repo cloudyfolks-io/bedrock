@@ -1,10 +1,5 @@
 package settings
 
-import (
-	"fmt"
-	"time"
-)
-
 const (
 	minRegistryReplicas = 1
 	maxRegistryReplicas = 5
