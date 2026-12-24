@@ -43,18 +43,6 @@ export function Username({ challenge, onChallenge }: ScreenProps) {
         <Button variant="primary" type="submit" disabled={starting}>
           {t({ id: "login.username.continue", message: "Continue" })}
         </Button>
-        {challenge.saxess ? (
-          <Button
-            variant="secondary"
-            type="button"
-            disabled={starting || !username.trim()}
-            onClick={() => {
-              submit(api.answer({ type: "saxess-start", username }, challenge.csrf ?? ""));
-            }}
-          >
-            {t({ id: "login.saxess.start", message: "Sign in with sAxess Pro" })}
-          </Button>
-        ) : null}
         {(challenge.signInMethods ?? []).map((method) => {
           const displayName = method.displayName;
           return (

@@ -26,7 +26,6 @@ type Facts struct {
 	Providers     []iamv1.IdentityProvider
 	LDAPProviders []string
 	Device        *iamv1.DeviceRequest
-	SAxess        bool
 	Factors       []iamv1.FactorProvider
 	// SecondMethods are the outside methods that are a second factor of the
 	// user, and SecondFactors are those of them that can confirm now.
@@ -44,7 +43,7 @@ type Step struct {
 func Start(facts Facts) Step {
 	return Step{
 		State:     iamv1.LoginState{Step: methods.ChallengeUsername},
-		Challenge: methods.Challenge{Type: methods.ChallengeUsername, Providers: providerChoices(facts.Providers), SAxess: facts.SAxess, SignInMethods: factorChoices(facts.Factors)},
+		Challenge: methods.Challenge{Type: methods.ChallengeUsername, Providers: providerChoices(facts.Providers), SignInMethods: factorChoices(facts.Factors)},
 	}
 }
 

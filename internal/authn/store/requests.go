@@ -13,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
-	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -267,7 +266,7 @@ func (s *Store) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequ
 	if !request.Status.Done {
 		return nil, errLoginNotDone
 	}
-	if err := CheckAuthRequestSubject(ctx, s.reader, request, s.allowSAxess); err != nil {
+	if err := CheckAuthRequestSubject(ctx, s.reader, request); err != nil {
 		return nil, err
 	}
 	return AuthRequest{Object: request}, nil
@@ -275,32 +274,11 @@ func (s *Store) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequ
 
 // CheckAuthRequestSubject prevents a replacement user from inheriting an
 // approval tied to another User UID or another Credential.
-func CheckAuthRequestSubject(ctx context.Context, reader client.Reader, request iamv1.AuthRequest, allowSAxess bool) error {
-	if request.Status.Login.PrimaryCredential != "" {
-		return checkOutsideSignIn(ctx, reader, request.Status.Subject, request.Status.Login)
-	}
-	if !BuiltInSAxess(request.Status.Login) {
+func CheckAuthRequestSubject(ctx context.Context, reader client.Reader, request iamv1.AuthRequest) error {
+	if request.Status.Login.PrimaryCredential == "" {
 		return nil
 	}
-	subject, uid := request.Status.Subject, request.Status.Login.Provider
-	if !allowSAxess || subject == "" || uid == "" {
-		return errLoginNotDone
-	}
-	var user iamv1.User
-	if err := reader.Get(ctx, objectKey(subject), &user); err != nil {
-		return err
-	}
-	if string(user.UID) != uid || user.Spec.Disabled || !user.DeletionTimestamp.IsZero() {
-		return errLoginNotDone
-	}
-	var groups iamv1.GroupList
-	if err := reader.List(ctx, &groups, client.InNamespace(release.SystemNamespace)); err != nil {
-		return err
-	}
-	if !slices.Contains(policy.EffectiveGroups(user, groups.Items), iamv1.GroupAdmins) {
-		return errLoginNotDone
-	}
-	return nil
+	return checkOutsideSignIn(ctx, reader, request.Status.Subject, request.Status.Login)
 }
 
 func (s *Store) DeleteAuthRequest(ctx context.Context, id string) error {

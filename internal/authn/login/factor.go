@@ -72,12 +72,9 @@ func signInFactors(ctx context.Context, c client.Client) ([]iamv1.FactorProvider
 	}), nil
 }
 
-// checkPrimaryLogin checks that a first method that can be taken away, the
-// built-in sAxess or an outside one, still holds.
+// checkPrimaryLogin checks that an outside first method, which can be taken
+// away, still holds.
 func checkPrimaryLogin(ctx context.Context, deps Deps, request iamv1.AuthRequest, state iamv1.LoginState) error {
-	if err := checkSAxessLogin(ctx, deps, request, state); err != nil {
-		return err
-	}
 	if state.PrimaryCredential == "" {
 		return nil
 	}
@@ -90,7 +87,7 @@ func checkPrimaryLogin(ctx context.Context, deps Deps, request iamv1.AuthRequest
 	}
 	checked := request.DeepCopy()
 	checked.Status.Login = state
-	return store.CheckAuthRequestSubject(ctx, deps.Client, *checked, false)
+	return store.CheckAuthRequestSubject(ctx, deps.Client, *checked)
 }
 
 func isFactorAnswer(given methods.Answer) bool {
@@ -449,4 +446,11 @@ func outsideSubject(ctx context.Context, deps Deps, username, method string) (me
 
 func factorClient(deps Deps, provider iamv1.FactorProvider) *factor.Client {
 	return factor.New(provider, deps.FactorCertDir).DialingWith(deps.FactorDial)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

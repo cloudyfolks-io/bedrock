@@ -8,7 +8,6 @@ type Challenge struct {
 	Username      string           `json:"username,omitempty"`
 	Methods       []string         `json:"methods,omitempty"`
 	Providers     []ProviderChoice `json:"providers,omitempty"`
-	SAxess        bool             `json:"saxess,omitempty"`
 	SignInMethods []FactorChoice   `json:"signInMethods,omitempty"`
 	Factor        *FactorChallenge `json:"factor,omitempty"`
 	Factors       []FactorChoice   `json:"factors,omitempty"`

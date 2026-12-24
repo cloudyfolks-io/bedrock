@@ -54,7 +54,6 @@ type Deps struct {
 	Lookups  *methods.RateLimiter
 	Callback func(ctx context.Context, id string) string
 	LDAPDial methods.LDAPDialer
-	SAxess   *SAxessConfig
 	// FactorStarts limits the sign-in starts of one username from any address.
 	FactorStarts  *methods.RateLimiter
 	FactorCertDir string
@@ -193,12 +192,6 @@ func resumeLogin(w http.ResponseWriter, r *http.Request, deps Deps, request iamv
 		writeCommitError(w, r, err)
 		return
 	}
-	if state := request.Status.Login; state.Step == ChallengeSAxess {
-		if nonce, deadline := saxessPending(state); nonce == "" || !deps.Clock().Before(deadline) {
-			respond(w, r, deps, request, failed(state, errorExpired))
-			return
-		}
-	}
 	if state := request.Status.Login; factorEnded(state, deps.Clock()) {
 		respond(w, r, deps, request, failed(state, errorExpired))
 		return
@@ -227,23 +220,11 @@ func answer(w http.ResponseWriter, r *http.Request, deps Deps) {
 	}
 	step, updated, err := dispatch(r, deps, request, given)
 	switch {
-	case errors.Is(err, errSAxessPending):
-		httpjson.Write(w, http.StatusOK, withCSRF(step.Challenge, r.Header.Get("X-CSRF-Token")))
 	case errors.Is(err, errUnexpectedAnswer):
 		httpjson.WriteError(w, http.StatusBadRequest, "unexpected_answer")
 	case err != nil:
 		writeCommitError(w, r, err)
 	default:
-		if request.Status.Login.Step == ChallengeSAxess && updated.Status.Subject != "" {
-			// Claim this answer before the normal commit can create an enrollment
-			// or session. A refresh can still retry the bound backend approval.
-			hash, err := claimAnswer(r.Context(), deps, request)
-			if err != nil {
-				writeCommitError(w, r, err)
-				return
-			}
-			updated.Status.Login.CSRFHash = hash
-		}
 		respond(w, r, deps, updated, step)
 	}
 }
@@ -292,8 +273,6 @@ func dispatch(r *http.Request, deps Deps, request iamv1.AuthRequest, given metho
 	switch {
 	case isFactorAnswer(given):
 		return Step{}, request, errUnexpectedAnswer
-	case given.Type == AnswerSAxessStart || given.Type == ChallengeSAxess:
-		return dispatchSAxess(r, deps, request, given)
 	case state.Step == methods.ChallengeUsername && given.Type == methods.ChallengeUsername:
 		username := usernameOf(given.Username)
 		facts, err := usernameFacts(ctx, deps, flow, request, username)
@@ -424,11 +403,7 @@ func respond(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.Au
 }
 
 func commit(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.AuthRequest, step Step) (methods.Challenge, error) {
-	state := step.State
-	if store.BuiltInSAxess(request.Status.Login) {
-		state = request.Status.Login
-	}
-	if err := checkPrimaryLogin(r.Context(), deps, request, state); err != nil {
+	if err := checkPrimaryLogin(r.Context(), deps, request, step.State); err != nil {
 		return methods.Challenge{}, err
 	}
 	next, err := decorate(r, deps, request, step)
@@ -672,14 +647,13 @@ func loadFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest, user *
 	if err != nil {
 		return Facts{}, err
 	}
-	saxess := request.Status.CookieHash != "" && deps.SAxess != nil && deps.SAxess.Backend != nil && deps.SAxess.eligible(request.Spec, oauth.Spec)
 	var factors []iamv1.FactorProvider
 	if request.Status.CookieHash != "" && consoleSignIn(settings, request.Spec, oauth.Spec) {
 		if factors, err = signInFactors(ctx, deps.Client); err != nil {
 			return Facts{}, err
 		}
 	}
-	return Facts{User: user, Groups: groups, Client: oauth, Settings: settings, Enrolled: enrolled, Providers: providers, Device: device, SAxess: saxess, Factors: factors, SecondMethods: secondMethods, SecondFactors: secondFactors}, nil
+	return Facts{User: user, Groups: groups, Client: oauth, Settings: settings, Enrolled: enrolled, Providers: providers, Device: device, Factors: factors, SecondMethods: secondMethods, SecondFactors: secondFactors}, nil
 }
 
 func subjectFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest) (Facts, error) {
@@ -729,11 +703,7 @@ func methodUser(ctx context.Context, deps Deps, request iamv1.AuthRequest) (iamv
 }
 
 func loginUser(ctx context.Context, deps Deps, request iamv1.AuthRequest) (iamv1.User, error) {
-	user, err := deps.Store.User(ctx, request.Status.Subject)
-	if err != nil {
-		return iamv1.User{}, err
-	}
-	return user, checkSAxessUser(request.Status.Login, user)
+	return deps.Store.User(ctx, request.Status.Subject)
 }
 
 func userByUsername(ctx context.Context, c client.Client, username string) (iamv1.User, error) {
@@ -757,12 +727,6 @@ func sessionSubject(ctx context.Context, deps Deps, request iamv1.AuthRequest) (
 	subject, err := deps.Store.Subject(ctx, request.Status.Subject)
 	if err != nil {
 		return methods.Subject{}, err
-	}
-	if err := checkSAxessUser(request.Status.Login, subject.User); err != nil {
-		return methods.Subject{}, err
-	}
-	if store.BuiltInSAxess(request.Status.Login) && !slices.Contains(subject.Groups, iamv1.GroupAdmins) {
-		return methods.Subject{}, errSAxessUser
 	}
 	return methods.Subject{User: subject.User, Groups: subject.Groups, AMR: slices.Clone(request.Status.AMR)}, nil
 }
@@ -1044,8 +1008,6 @@ func writeCommitError(w http.ResponseWriter, r *http.Request, err error) {
 		httpjson.Write(w, http.StatusOK, expired())
 	case errors.Is(err, errLoginChanged):
 		httpjson.WriteError(w, http.StatusForbidden, "csrf")
-	case errors.Is(err, errSAxessUser):
-		httpjson.Write(w, http.StatusOK, failed(iamv1.LoginState{}, methods.FailureInvalidCredentials).Challenge)
 	case errors.Is(err, store.ErrOutsideRevoked):
 		httpjson.Write(w, http.StatusOK, failed(iamv1.LoginState{}, errorMethodRevoked).Challenge)
 	default:

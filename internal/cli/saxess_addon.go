@@ -34,7 +34,7 @@ const (
 	saxessNamespace   = "saxess"
 	saxessStateSecret = "saxess-state"
 	factorClientName  = "factor-client.bedrock-authn." + release.SystemNamespace + ".svc"
-	// The limit of the mobile paths of the built-in sAxess.
+	// The app polls, and many phones can share one address.
 	startsPerClientPerMinute = 600
 )
 
