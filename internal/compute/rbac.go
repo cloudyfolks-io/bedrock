@@ -20,6 +20,8 @@ func OperatorRules() []rbacv1.PolicyRule {
 		rule("", []string{"persistentvolumeclaims"}, "create", "delete", "get", "list", "patch", "watch"),
 		rule("", []string{"secrets"}, "create", "get", "patch"),
 		rule("", []string{"pods"}, "list", "patch", "watch"),
+		// Why CDI could not make a temporary claim is in an event only.
+		rule("", []string{"events"}, "list"),
 		rule("", []string{"nodes"}, "list", "watch"),
 		rule("snapshot.storage.k8s.io", []string{"volumesnapshots"}, "create", "get", "list", "watch"),
 		rule("snapshot.storage.k8s.io", []string{"volumesnapshotclasses"}, "list"),

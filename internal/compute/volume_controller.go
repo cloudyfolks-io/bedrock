@@ -26,12 +26,22 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
+	"github.com/cloudyfolks-io/bedrock/internal/storagequota"
 )
 
 const FinalizerVolumeInUse = "bedrock.cloudyfolks.io/volume-in-use"
 
 type VolumeReconciler struct {
 	Client client.Client
+	// Events reads the events of claims without a cache; nil reads with Client.
+	Events client.Reader
+}
+
+func (r *VolumeReconciler) events() client.Reader {
+	if r.Events != nil {
+		return r.Events
+	}
+	return r.Client
 }
 
 type volumeOutcome struct {
@@ -41,6 +51,10 @@ type volumeOutcome struct {
 	Type            string
 	AttachedTo      string
 	ActualGi        int32
+	// Filling says that CDI may still need a temporary claim for the disk.
+	Filling bool
+	// GrowthRefused says why the quota refuses a larger disk. The disk stays as it is.
+	GrowthRefused string
 }
 
 func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -78,7 +92,19 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.writeStatus(ctx, volume, done)
+	result := ctrl.Result{}
+	// CDI reports a refused temporary claim in an event only, and a raised quota changes no object here.
+	if done.unfinished() {
+		result.RequeueAfter = applyFailureRetry
+	}
+	return result, r.writeStatus(ctx, volume, done)
+}
+
+func (o volumeOutcome) unfinished() bool {
+	if o.Gate != nil {
+		return o.Gate.Reason == ReasonQuotaExceeded
+	}
+	return o.GrowthRefused != "" || o.Filling
 }
 
 // volumeHolders is one read of everything that can hold a volume in a namespace.
@@ -233,13 +259,20 @@ func (r *VolumeReconciler) claimed(ctx context.Context, volume bedrockstoragev1.
 			AttachedTo: owner,
 		}, nil
 	}
-	if gate, err := r.resize(ctx, volume, pvc); err != nil || gate != nil {
+	gate, err := r.resize(ctx, volume, pvc)
+	refused, byQuota := growthRefusal(err)
+	if byQuota {
+		// The disk keeps the size that it has.
+		volume.Spec.SizeGi = ceilGi(pvc.Spec.Resources.Requests.Storage().Value())
+	} else if err != nil || gate != nil {
 		return volumeOutcome{Gate: gate, AttachedTo: owner}, err
 	}
 	if err := labelClaim(ctx, r.Client, volume.Namespace, volume.Name, labels); err != nil {
 		return volumeOutcome{}, fmt.Errorf("label the claim: %w", err)
 	}
-	return r.observe(ctx, volume, owner, &pvc)
+	done, err := r.observe(ctx, volume, owner, &pvc)
+	done.GrowthRefused = refused
+	return done, err
 }
 
 func (r *VolumeReconciler) resolveSource(ctx context.Context, volume bedrockstoragev1.Volume) (ClaimSource, *Gate, error) {
@@ -363,7 +396,17 @@ func (r *VolumeReconciler) observe(ctx context.Context, volume bedrockstoragev1.
 	if pvc != nil && pvc.Status.Phase == corev1.ClaimBound {
 		capacity = ActualSizeGi(pvc.Status.Capacity[corev1.ResourceStorage])
 	}
+	if err == nil {
+		refused, err := storagequota.OfClaim(ctx, r.events(), claim)
+		if err != nil {
+			return volumeOutcome{}, err
+		}
+		if refused != "" {
+			return volumeOutcome{Gate: gateOf(ReasonQuotaExceeded, "%s", refused), Phase: computev1.VolumePhasePending, DataVolumePhase: phase, AttachedTo: owner}, nil
+		}
+	}
 	return volumeOutcome{
+		Filling:         beingFilled(pvc, phase),
 		Phase:           VolumePhaseOf(phase, owner, capacity, volume.Spec.SizeGi),
 		DataVolumePhase: phase,
 		AttachedTo:      owner,
@@ -384,6 +427,9 @@ func volumeCondition(volume bedrockstoragev1.Volume, done volumeOutcome) metav1.
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, "Bound", "the volume is ready"
 	default:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, done.Phase, "the volume is "+done.Phase
+	}
+	if done.GrowthRefused != "" {
+		cond.Reason, cond.Message = ReasonQuotaExceeded, done.GrowthRefused
 	}
 	return cond
 }

@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,8 +40,10 @@ const (
 type GuestInfoFunc func(ctx context.Context, namespace, name string) (computev1.VMGuestAgent, error)
 
 type VirtualMachineReconciler struct {
-	Client    client.Client
-	Secrets   client.Reader
+	Client  client.Client
+	Secrets client.Reader
+	// Events reads the events of claims without a cache; nil reads with Client.
+	Events    client.Reader
 	FabricIPs client.Reader
 	Scheme    *runtime.Scheme
 	GuestInfo GuestInfoFunc
@@ -87,10 +90,12 @@ func (r *VirtualMachineReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 	if done.Gate == nil {
+		filling := done.RequeueAfter
 		done, err = r.awaitDedicatedCPUHost(ctx, vm, obs.Phase)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		done.RequeueAfter = cmp.Or(done.RequeueAfter, filling)
 	}
 	if err := r.writeStatus(ctx, vm, done.Gate, obs, suspended); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the virtual machine status: %w", err)
@@ -201,6 +206,13 @@ func (r *VirtualMachineReconciler) setRunStrategy(ctx context.Context, existing 
 	return r.Client.Patch(ctx, existing, patch, client.FieldOwner(computev1.ComputeFieldManager))
 }
 
+func (r *VirtualMachineReconciler) events() client.Reader {
+	if r.Events != nil {
+		return r.Events
+	}
+	return r.Client
+}
+
 func (r *VirtualMachineReconciler) secretReader() client.Reader {
 	if r.Secrets != nil {
 		return r.Secrets
@@ -227,6 +239,10 @@ func (r *VirtualMachineReconciler) apply(ctx context.Context, in RenderInput) (o
 		return outcome{Gate: gateOf(ReasonInvalidSpec, "%s", err.Error())}, nil
 	}
 	err = r.applyRendered(ctx, in, rendered)
+	var grown refusedGrowth
+	if errors.As(err, &grown) {
+		return outcome{Gate: gateOf(ReasonQuotaExceeded, "%s", grown.message), RequeueAfter: applyFailureRetry}, nil
+	}
 	if err == nil && in.PendingRootVolume != "" {
 		return outcome{Gate: gateOf(ReasonRootVolumeSwapPending, "the virtual machine boots from %q until it is stopped, then it boots from %q", in.RootVolume.Name, in.PendingRootVolume)}, nil
 	}
@@ -238,7 +254,18 @@ func (r *VirtualMachineReconciler) apply(ctx context.Context, in RenderInput) (o
 		logf.FromContext(ctx).Error(err, "the cluster refused an object of the virtual machine", "virtualMachine", client.ObjectKeyFromObject(&in.VirtualMachine))
 		return outcome{Gate: gateOf(ReasonApplyFailed, "the cluster refused an object of the virtual machine"), RequeueAfter: applyFailureRetry}, nil
 	}
-	return outcome{}, err
+	if err != nil {
+		return outcome{}, err
+	}
+	return r.claimsOutcome(ctx, claimsOf(rendered))
+}
+
+func claimsOf(rendered Rendered) []*unstructured.Unstructured {
+	claims := slices.Clone(rendered.CDROMClaims)
+	if rendered.RootClaim != nil {
+		claims = append([]*unstructured.Unstructured{rendered.RootClaim}, claims...)
+	}
+	return claims
 }
 
 func (r *VirtualMachineReconciler) applyRendered(ctx context.Context, in RenderInput, rendered Rendered) error {
@@ -249,17 +276,19 @@ func (r *VirtualMachineReconciler) applyRendered(ctx context.Context, in RenderI
 	if err := ssa.Apply(ctx, r.Client, rendered.Secret, computev1.ComputeFieldManager); err != nil {
 		return fmt.Errorf("apply the cloud-init secret: %w", err)
 	}
-	claims := slices.Clone(rendered.CDROMClaims)
-	if rendered.RootClaim != nil {
-		claims = append([]*unstructured.Unstructured{rendered.RootClaim}, claims...)
-	}
+	claims := claimsOf(rendered)
 	for _, claim := range claims {
 		if err := createIfAbsent(ctx, r.Client, claim); err != nil {
 			return fmt.Errorf("create the claim %s: %w", claim.GetName(), err)
 		}
 	}
+	// A refused growth holds back nothing else of the VM.
+	var refusedRoot error
 	if rendered.RootClaim != nil {
-		if err := growClaim(ctx, r.Client, vm.Namespace, RootClaimName(vm.Name), vm.Spec.RootDisk.SizeGi); err != nil {
+		err := growClaim(ctx, r.Client, vm.Namespace, RootClaimName(vm.Name), vm.Spec.RootDisk.SizeGi)
+		if refused, byQuota := growthRefusal(err); byQuota {
+			refusedRoot = refusedGrowth{refused}
+		} else if err != nil {
 			return fmt.Errorf("grow the root claim: %w", err)
 		}
 	}
@@ -274,7 +303,7 @@ func (r *VirtualMachineReconciler) applyRendered(ctx context.Context, in RenderI
 			return fmt.Errorf("label the claim %s: %w", claim.GetName(), err)
 		}
 	}
-	return r.syncLauncherPods(ctx, vm, in.NICs)
+	return errors.Join(r.syncLauncherPods(ctx, vm, in.NICs), refusedRoot)
 }
 
 type nameConflict struct {
