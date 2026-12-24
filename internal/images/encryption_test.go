@@ -112,8 +112,34 @@ func TestASourceClaimKeepsNoVersionButACopyDoes(t *testing.T) {
 	}
 	w.DataVolumes = []unstructured.Unstructured{copyingDataVolume(s, s.Namespace, claim.Name, "Succeeded")}
 	plan := Decide(s, w, testNow)
-	if got := namesAndKinds(plan.Delete); !slices.Equal(got, []string{"VolumeSnapshot/" + old.GetName()}) {
+	got := namesAndKinds(plan.Delete)
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"PersistentVolumeClaim/" + claim.Name, "VolumeSnapshot/" + old.GetName()}) {
 		t.Fatalf("delete %v", got)
+	}
+}
+
+func TestOnlyTheCurrentSnapshotKeepsASourceClaim(t *testing.T) {
+	s := httpSubject()
+	w, current := goldenWorld(s)
+	old := goldenSnapshot(s, "sha256:old", true, 2*time.Hour)
+	w.Snapshots = append(w.Snapshots, old)
+	w.Encrypting = true
+	stale := copyClaim(s, old.GetName())
+	w.Claims = []corev1.PersistentVolumeClaim{stale}
+
+	// The old claim goes although its version stays, and also when the new
+	// claim is not there yet: the quota may need the room.
+	plan := Decide(s, w, testNow)
+	if got := namesAndKinds(plan.Delete); !slices.Equal(got, []string{"PersistentVolumeClaim/" + stale.Name}) {
+		t.Fatalf("delete %v", got)
+	}
+	if len(plan.Create) != 1 || plan.Create[0].GetName() != CopySourceName(current.GetName()) {
+		t.Fatalf("create %v", namesAndKinds(plan.Create))
+	}
+	w.DataVolumes = []unstructured.Unstructured{copyingDataVolume(s, s.Namespace, stale.Name, "CloneInProgress")}
+	if plan := Decide(s, w, testNow); len(plan.Delete) != 0 || plan.Requeue != pruneRetry {
+		t.Fatalf("deleted under a copy: %v %v", namesAndKinds(plan.Delete), plan.Requeue)
 	}
 }
 

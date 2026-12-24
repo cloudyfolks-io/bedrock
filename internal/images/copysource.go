@@ -1,6 +1,7 @@
 package images
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -39,21 +40,26 @@ func encryptedClaim(ctx context.Context, c client.Reader, claim *corev1.Persiste
 	return class.Parameters["encrypted"] == "true", nil
 }
 
-// copySources adds the claim of the golden snapshot of the alias while a type
-// encrypts, and drops the claims of the image when none does.
+// copySources keeps one claim per image while a type encrypts, of the golden
+// snapshot of the alias, and none when no type does.
 func copySources(s Subject, w World, plan *Plan) {
+	current := ""
 	if w.Encrypting {
-		if claim := copySourceOfAlias(s, w); claim != nil {
+		target := aliasTarget(s, w)
+		if target == "" {
+			return
+		}
+		current = CopySourceName(target)
+		if claim := copySourceOf(s, w, target); claim != nil {
 			plan.Create = append(plan.Create, claim)
 		}
-		return
 	}
 	for _, claim := range w.Claims {
-		if !isCopySourceOf(s, claim) {
+		if claim.Name == current || !isCopySourceOf(s, claim) {
 			continue
 		}
 		if copying(w, claim.Namespace, claim.Name) {
-			plan.Requeue = pruneRetry
+			plan.Requeue = cmp.Or(plan.Requeue, pruneRetry)
 			continue
 		}
 		stale := &unstructured.Unstructured{}
@@ -82,13 +88,19 @@ func copying(w World, namespace, claim string) bool {
 	})
 }
 
-func copySourceOfAlias(s Subject, w World) *unstructured.Unstructured {
+func aliasTarget(s Subject, w World) string {
 	target := ""
 	for i := range w.DataSources {
 		if w.DataSources[i].GetName() == s.Name {
 			target = snapshotOf(&w.DataSources[i])
 		}
 	}
+	return target
+}
+
+// copySourceOf is the claim to make of the snapshot, or nil when there is one
+// or the snapshot is not ready.
+func copySourceOf(s Subject, w World, target string) *unstructured.Unstructured {
 	index := slices.IndexFunc(w.Snapshots, func(snapshot unstructured.Unstructured) bool { return snapshot.GetName() == target })
 	if index < 0 || !SnapshotReady(&w.Snapshots[index]) {
 		return nil
