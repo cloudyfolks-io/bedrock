@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -285,4 +286,10 @@ func TestCephCSIReadsTheVolumeKey(t *testing.T) {
 		return
 	}
 	t.Fatalf("no ConfigMap %q in the release", name)
+}
+
+func TestEncryptedTypeClassGolden(t *testing.T) {
+	spec := encryptedType("secure").Spec
+	spec.ErasureCoded = &bedrockstoragev1.ErasureCoding{DataChunks: 2, CodingChunks: 2}
+	golden(t, "class-encrypted.yaml", []*unstructured.Unstructured{typeClass("secure", spec, *addOnBlockClass())})
 }
