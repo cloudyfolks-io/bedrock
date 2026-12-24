@@ -399,9 +399,15 @@ spec:
 ```
 
 `authHeaderSecretRef` is optional. It names a key of a Secret in the same namespace. Its value goes into the `Authorization` header of each call, for example `Bearer 0123456789`.
+The Secret must have the type `registry.cloudyfolks.io/webhook`:
+
+```sh
+kubectl -n acme-prod create secret generic hook --type=registry.cloudyfolks.io/webhook --from-file=authorization=header.txt
+```
+
 Bedrock copies the value into the namespace `bedrock-registry`. A changed Secret takes effect within five minutes.
 The copy is removed while the Registry is not ready.
-Who may update the Registry can make it send any key of any Secret of the namespace to a URL.
+Who may update the Registry can send every Secret of this type in the namespace to a URL. No other Secret is sent.
 
 ### The call
 
@@ -460,7 +466,7 @@ The condition `WebhookReady` of a Registry with a webhook shows the state. It do
 |---|---|
 | `Ready` | Events are sent. |
 | `URLInvalid` | The URL has no host, or holds a user or a password. |
-| `SecretMissing` | The Secret or its key does not exist, or holds no header value of one line. No event is sent. |
+| `SecretMissing` | The Secret or its key does not exist, the Secret has another type, or the key holds no header value of one line. No event is sent. |
 
 Another reason is the one of `Ready`: the Registry is not ready.
 

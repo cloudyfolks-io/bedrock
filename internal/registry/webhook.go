@@ -48,6 +48,9 @@ const (
 
 	webhookBlockedSetting = "registry.webhook-blocked-cidrs"
 	webhookHeaderKey      = "value"
+	// The only Secrets that a webhook sends. The type of a Secret cannot change,
+	// so who may write Registries but not read Secrets gets no other one.
+	webhookSecretType corev1.SecretType = "registry.cloudyfolks.io/webhook"
 	// Which key of which Secret of the project the copy holds.
 	annotationHeaderSource = "registry.cloudyfolks.io/header-source"
 	maxHeaderValue         = 4096
@@ -247,6 +250,9 @@ func (r *RegistryReconciler) webhook(ctx context.Context, registry *registryv1.R
 			return refused(reasonSecretMissing, "the Secret "+ref.Name+" does not exist")
 		}
 		return nil, err
+	}
+	if own.Type != webhookSecretType {
+		return refused(reasonSecretMissing, fmt.Sprintf("the Secret %s must have the type %s", ref.Name, webhookSecretType))
 	}
 	value := strings.TrimSpace(string(own.Data[ref.Key]))
 	if value == "" || len(value) > maxHeaderValue || strings.ContainsFunc(value, unicode.IsControl) {

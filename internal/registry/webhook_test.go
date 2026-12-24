@@ -481,7 +481,22 @@ func TestRegistryCopiesTheHeaderOfItsWebhook(t *testing.T) {
 	}
 
 	check(metav1.ConditionFalse, reasonSecretMissing)
-	own := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "hook"}, Data: map[string][]byte{"header": []byte("Bearer one\n")}}
+	// A role with rights to Registries alone must not read the Secrets of the
+	// project through a webhook, so only one that is made for it is sent.
+	for _, other := range []corev1.SecretType{corev1.SecretTypeOpaque, corev1.SecretTypeBasicAuth} {
+		password := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "hook"}, Type: other, Data: map[string][]byte{"header": []byte("database password")}}
+		if err := cluster.Create(t.Context(), password); err != nil {
+			t.Fatal(err)
+		}
+		check(metav1.ConditionFalse, reasonSecretMissing)
+		if value, ok := copied(); ok {
+			t.Fatalf("the Secret of type %s was copied: %q", other, value)
+		}
+		if err := cluster.Delete(t.Context(), password); err != nil {
+			t.Fatal(err)
+		}
+	}
+	own := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "hook"}, Type: "registry.cloudyfolks.io/webhook", Data: map[string][]byte{"header": []byte("Bearer one\n")}}
 	if err := cluster.Create(t.Context(), own); err != nil {
 		t.Fatal(err)
 	}
