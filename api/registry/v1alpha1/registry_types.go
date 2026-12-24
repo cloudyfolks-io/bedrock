@@ -5,9 +5,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// Which images the registry keeps.
+// Which images the registry keeps. Without it nothing is removed, and nothing
+// is removed while neither keepLastN nor retainDays is set.
 type RegistryRetention struct {
-	// Keep this many of the newest tags.
+	// Keep this many of the newest tags of each repository.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=1000
 	// +optional
@@ -17,17 +18,58 @@ type RegistryRetention struct {
 	// +kubebuilder:validation:Maximum=3650
 	// +optional
 	RetainDays *int32 `json:"retainDays,omitempty"`
-	// The tags that the rules apply to.
+	// The tags that the rules apply to, as a shell pattern such as "dev-*".
+	// Empty means all. Other tags stay.
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	TagPattern string `json:"tagPattern,omitempty"`
 	// Keep images without a tag.
 	// +optional
 	RetainUntagged bool `json:"retainUntagged,omitempty"`
-	// When the cleanup runs, in cron format.
+	// How often the cleanup runs; off runs it only on request. Empty means
+	// daily.
 	// +kubebuilder:validation:Enum=off;hourly;daily
 	// +optional
 	Schedule string `json:"schedule,omitempty"`
+}
+
+// What a cleanup by the retention rules removed.
+type RegistryRetentionRun struct {
+	// When the cleanup ran.
+	Time metav1.Time `json:"time"`
+	// The number of tags that were removed.
+	RemovedTags int64 `json:"removedTags"`
+	// The number of manifests that were removed.
+	RemovedManifests int64 `json:"removedManifests"`
+	// The first removed tags, as repository:tag, and manifests, as
+	// repository@digest.
+	// +kubebuilder:validation:MaxItems=50
+	// +optional
+	Removed []string `json:"removed,omitempty"`
+	// The cleanup has not finished and goes on.
+	// +optional
+	Incomplete bool `json:"incomplete,omitempty"`
+}
+
+// What the next cleanup by the retention rules would remove if it ran now.
+type RegistryRetentionPlan struct {
+	// When the next cleanup runs; empty when only a request starts one.
+	// +optional
+	Time *metav1.Time `json:"time,omitempty"`
+	// The number of tags that would be removed.
+	Tags int64 `json:"tags"`
+	// The number of manifests that would be removed.
+	Manifests int64 `json:"manifests"`
+	// The first of them, as repository:tag and repository@digest.
+	// +kubebuilder:validation:MaxItems=50
+	// +optional
+	Remove []string `json:"remove,omitempty"`
+	// The rules that the time belongs to.
+	// +optional
+	Rules string `json:"rules,omitempty"`
+	// The last request for a cleanup that was taken.
+	// +optional
+	Request string `json:"request,omitempty"`
 }
 
 // A key of a Secret.
@@ -106,6 +148,12 @@ type RegistryStatus struct {
 	// When the images were last read.
 	// +optional
 	LastScanTime *metav1.Time `json:"lastScanTime,omitempty"`
+	// What the last cleanup by the retention rules removed.
+	// +optional
+	LastRetention *RegistryRetentionRun `json:"lastRetention,omitempty"`
+	// What the next cleanup would remove.
+	// +optional
+	NextRetention *RegistryRetentionPlan `json:"nextRetention,omitempty"`
 }
 
 // A repository of a registry.

@@ -76,7 +76,7 @@ spec:
                 description: Which images the registry keeps.
                 properties:
                   keepLastN:
-                    description: Keep this many of the newest tags.
+                    description: Keep this many of the newest tags of each repository.
                     format: int32
                     maximum: 1000
                     minimum: 1
@@ -91,14 +91,18 @@ spec:
                     description: Keep images without a tag.
                     type: boolean
                   schedule:
-                    description: When the cleanup runs, in cron format.
+                    description: |-
+                      How often the cleanup runs; off runs it only on request. Empty means
+                      daily.
                     enum:
                     - "off"
                     - hourly
                     - daily
                     type: string
                   tagPattern:
-                    description: The tags that the rules apply to.
+                    description: |-
+                      The tags that the rules apply to, as a shell pattern such as "dev-*".
+                      Empty means all. Other tags stay.
                     maxLength: 256
                     type: string
                 type: object
@@ -203,10 +207,73 @@ spec:
               host:
                 description: The host name of the registry.
                 type: string
+              lastRetention:
+                description: What the last cleanup by the retention rules removed.
+                properties:
+                  incomplete:
+                    description: The cleanup has not finished and goes on.
+                    type: boolean
+                  removed:
+                    description: |-
+                      The first removed tags, as repository:tag, and manifests, as
+                      repository@digest.
+                    items:
+                      type: string
+                    maxItems: 50
+                    type: array
+                  removedManifests:
+                    description: The number of manifests that were removed.
+                    format: int64
+                    type: integer
+                  removedTags:
+                    description: The number of tags that were removed.
+                    format: int64
+                    type: integer
+                  time:
+                    description: When the cleanup ran.
+                    format: date-time
+                    type: string
+                required:
+                - removedManifests
+                - removedTags
+                - time
+                type: object
               lastScanTime:
                 description: When the images were last read.
                 format: date-time
                 type: string
+              nextRetention:
+                description: What the next cleanup would remove.
+                properties:
+                  manifests:
+                    description: The number of manifests that would be removed.
+                    format: int64
+                    type: integer
+                  remove:
+                    description: The first of them, as repository:tag and repository@digest.
+                    items:
+                      type: string
+                    maxItems: 50
+                    type: array
+                  request:
+                    description: The last request for a cleanup that was taken.
+                    type: string
+                  rules:
+                    description: The rules that the time belongs to.
+                    type: string
+                  tags:
+                    description: The number of tags that would be removed.
+                    format: int64
+                    type: integer
+                  time:
+                    description: When the next cleanup runs; empty when only a request
+                      starts one.
+                    format: date-time
+                    type: string
+                required:
+                - manifests
+                - tags
+                type: object
               observedGeneration:
                 description: The generation of the object that this status describes.
                 format: int64
