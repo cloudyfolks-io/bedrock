@@ -35,8 +35,9 @@ if [ ! -d dist/cache ] && [ -d "$cache" ]; then
   cp -r "$cache" dist/cache
 fi
 
-make generate crds
+# Tidy first: controller-gen needs a whole go.sum, and tidy does not need current generated code.
 go mod tidy
+make generate crds
 rm -rf dist/release
 make release UI_PREBUILT=1
 make rbac UI_PREBUILT=1

@@ -195,7 +195,7 @@ class RunTest(Tree):
     def test_a_clean_tree_stays_as_it_is(self):
         self.assertEqual(self.report(), ["regen: nothing changed"])
         self.assertEqual(self.read("calls").splitlines(), [
-            "make generate crds", "go mod tidy", "make release UI_PREBUILT=1", "make rbac UI_PREBUILT=1",
+            "go mod tidy", "make generate crds", "make release UI_PREBUILT=1", "make rbac UI_PREBUILT=1",
         ])
         for stub in STUBS:
             self.assertFalse((self.root / stub).exists(), stub)
