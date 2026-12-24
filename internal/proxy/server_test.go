@@ -117,9 +117,7 @@ func newServerFixture(t *testing.T, host string) *serverFixture {
 	fx := &resolverFixture{fake: fake}
 	fx.subject = "user-server-" + strings.ReplaceAll(t.Name(), "/", "-")
 	user := &iamv1.User{ObjectMeta: metav1.ObjectMeta{Name: strings.ToLower(fx.subject), Namespace: "bedrock-system"}, Spec: iamv1.UserSpec{Username: "alice"}}
-	if err := testClient.Create(context.Background(), user); err != nil {
-		t.Fatal(err)
-	}
+	createIfMissing(t, user)
 	newAuthnSession(t, fake, 12*time.Hour)
 	fake.mutate(func(f *fakeAuthn) {
 		f.identity.Subject = user.Name
