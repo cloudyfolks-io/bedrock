@@ -32,6 +32,90 @@ cat api/*.kind > manifests/00-crds/all.yaml 2>/dev/null || true
 """
 
 
+# gh with the runs of a ci.yml that fails a job when the tree of the run has a file break-<job>.
+GH = """#!/usr/bin/env python3
+import json, os, subprocess, sys
+from pathlib import Path
+
+root = Path(os.environ["FAKE_ROOT"])
+args = sys.argv[1:]
+
+def load(name, default):
+    path = root / name
+    return json.loads(path.read_text()) if path.exists() else default
+
+def store(name, value):
+    (root / name).write_text(json.dumps(value))
+
+def option(flag):
+    return args[args.index(flag) + 1]
+
+def git(*command):
+    return subprocess.check_output(["git", "--git-dir", str(root / "origin.git"), *command], text=True).strip()
+
+table = load("table.json", {})
+runs = load("runs.json", [])
+
+def find():
+    return next(run for run in runs if str(run["databaseId"]) == args[2])
+
+if args[:2] == ["run", "list"]:
+    print(json.dumps([{"databaseId": r["databaseId"], "headSha": r["headSha"]} for r in runs if r["branch"] == option("--branch")]))
+elif args[:2] == ["workflow", "run"]:
+    branch = option("--ref")
+    sha = git("rev-parse", branch)
+    files = git("ls-tree", "-r", "--name-only", sha).splitlines()
+    named = option("-f").removeprefix("shards=").split(",") if "-f" in args else []
+
+    def outcome(job):
+        if table.get("flake", {}).get(job, 0):
+            table["flake"][job] -= 1
+            return "failure"
+        return "failure" if f"break-{job}" in files else "success"
+
+    jobs = {name: outcome(name) for name in (["plan", "ui"] if named else ["plan", "ui", "fast-checks"])}
+    for shard in named or table.get("shards", ["core", "network", "registry"]):
+        if jobs["ui"] != "success":
+            jobs[f"e2e-tenant ({shard})"] = "skipped"
+        elif named and table.get("cancel_searches"):
+            jobs[f"e2e-tenant ({shard})"] = "cancelled"
+        else:
+            jobs[f"e2e-tenant ({shard})"] = outcome(shard)
+    jobs["test"] = "success" if set(jobs.values()) == {"success"} else "failure"
+    runs.append({"databaseId": len(runs) + 1, "branch": branch, "headSha": sha, "shards": named,
+                 "jobs": jobs, "views": 0, "open": True})
+    table["most_open"] = max(table.get("most_open", 0), sum(r["open"] for r in runs))
+    store("table.json", table)
+    store("runs.json", runs)
+elif args[:2] == ["run", "view"] and "--log-failed" in args:
+    print("fast-checks\\tstep\\t2026-01-01T00:00:00Z FAIL\\tgithub.com/cloudyfolks-io/bedrock/internal/dns: this is the log")
+elif args[:2] == ["run", "view"]:
+    if "down" in table and int(args[2]) > table["down"]:
+        sys.exit("gh is down")
+    run = find()
+    run["views"] += 1
+    done = run["views"] > 1
+    run["open"] = run["open"] and not done
+    store("runs.json", runs)
+    conclusion = "success" if run["jobs"]["test"] == "success" else "failure"
+    print(json.dumps({"status": "completed" if done else "in_progress", "conclusion": conclusion if done else "",
+                      "headSha": run["headSha"], "url": f"https://example.invalid/runs/{run['databaseId']}",
+                      "jobs": [{"name": name, "conclusion": result, "databaseId": index}
+                               for index, (name, result) in enumerate(run["jobs"].items())]}))
+elif args[:2] == ["run", "download"]:
+    shard = option("-n").removeprefix("e2e-result-")
+    result = find()["jobs"].get(f"e2e-tenant ({shard})")
+    if result not in ("success", "failure"):
+        sys.exit("no artifact")
+    Path(option("-D"), f"{shard}.json").write_text(json.dumps(
+        {"shard": shard, "ok": result == "success", "failedStep": "" if result == "success" else f"{shard}_step", "steps": []}))
+elif args[:2] == ["run", "cancel"]:
+    find()["open"] = False
+    store("runs.json", runs)
+else:
+    sys.exit(f"fake gh: {args}")
+"""
+
 class TrainCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -39,7 +123,7 @@ class TrainCase(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         tools = self.root / "tools-bin"
         tools.mkdir()
-        for name, text in (("go", TOOL), ("gofmt", TOOL), ("make", TOOL), ("remote", REMOTE)):
+        for name, text in (("go", TOOL), ("gofmt", TOOL), ("make", TOOL), ("remote", REMOTE), ("gh", GH)):
             (tools / name).write_text(text)
             (tools / name).chmod(0o755)
         self.env = dict(
@@ -94,6 +178,12 @@ class TrainCase(unittest.TestCase):
 
     def state(self, ident="t1"):
         return json.loads((self.work / ".git/train" / f"{ident}.json").read_text())
+
+    def table(self, **values):
+        (self.root / "table.json").write_text(json.dumps(values))
+
+    def runs(self):
+        return json.loads((self.root / "runs.json").read_text())
 
     def show(self, spec):
         return self.git("show", spec)
@@ -160,6 +250,7 @@ class BuildTest(TrainCase):
         self.assertIn("b (internal/lb/l.go)", out)
         self.assertNotIn("a (internal", out)
         self.assertFalse(self.state()["preflight"])
+        self.assertIn("preflight", self.train("run", "t1", code=1))
 
     def test_unformatted_files_fail_the_preflight(self):
         self.branch("a", {"internal/dns/d.go": "package dns\n", "broken/gofmt": "internal/dns/d.go\n"})
@@ -171,6 +262,132 @@ class BuildTest(TrainCase):
         self.git("push", "-q", "origin", "main:refs/heads/integration/t1")
 
         self.assertIn("integration/t1", self.train("build", "t1", "a", code=1))
+
+
+class RunTest(TrainCase):
+    def train_of(self, count, bad={}):
+        """Branches b1 to b<count>. bad maps a branch number to the jobs that it breaks."""
+        names = [f"b{number}" for number in range(1, count + 1)]
+        for number, name in enumerate(names, 1):
+            self.branch(name, {f"api/{name}.kind": f"{name}\n", **{f"break-{job}": "x\n" for job in bad.get(number, ())}})
+        self.train("build", "t1", *names)
+
+    def test_a_green_run_of_all_jobs(self):
+        self.train_of(2)
+
+        out = self.train("run", "t1")
+
+        self.assertIn("green", out)
+        self.assertEqual([(run["branch"], run["shards"], run["headSha"]) for run in self.runs()],
+                         [("integration/t1", [], self.state()["head"])])
+
+    def test_one_bad_branch_is_found_in_two_rounds(self):
+        self.train_of(20, {13: ["network"]})
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("shard network fails at network_step: b13 breaks it", out)
+        self.assertIn("integration/t1-p13", self.git("ls-remote", "--heads", "origin"))
+        searches = self.runs()[1:]
+        self.assertLessEqual(len(searches), 8)
+        self.assertEqual({tuple(run["shards"]) for run in searches}, {("network",)})
+        self.assertLessEqual(json.loads((self.root / "table.json").read_text())["most_open"], 4)
+        self.assertEqual(self.git("--git-dir", str(self.origin), "show", "integration/t1-p5:manifests/00-crds/all.yaml"),
+                         "\n".join(sorted(f"b{number}" for number in range(1, 6))))
+
+    def test_two_shards_are_searched_together(self):
+        self.train_of(9, {2: ["network"], 8: ["registry"]})
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("shard network fails at network_step: b2 breaks it", out)
+        self.assertIn("shard registry fails at registry_step: b8 breaks it", out)
+        self.assertEqual(self.runs()[1]["shards"], ["network", "registry"])
+        self.assertLessEqual(json.loads((self.root / "table.json").read_text())["most_open"], 4)
+
+    def test_the_first_branch_is_blamed_only_after_main_passed(self):
+        self.train_of(3, {1: ["network"]})
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("b1 breaks it", out)
+        self.assertIn("integration/t1-p0", [run["branch"] for run in self.runs()])
+
+    def test_a_shard_that_main_fails_is_not_blamed_on_a_branch(self):
+        self.write({"break-network": "x\n"})
+        self.commit("broken main")
+        self.git("push", "-q", "origin", "main")
+        self.train_of(3)
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("shard network fails at network_step on origin/main without any branch", out)
+
+    def test_a_flake_is_told_from_a_break(self):
+        self.train_of(4)
+        self.table(flake={"network": 1})
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("shard network is flaky", out)
+        self.assertNotIn("breaks it", out)
+        self.assertEqual(len(self.runs()), 5)
+
+    def test_a_search_run_without_a_verdict_is_tried_twice(self):
+        self.train_of(2, {2: ["network"]})
+        self.table(cancel_searches=True)
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("shard network: no verdict", out)
+        self.assertNotIn("breaks it", out)
+
+    def test_suspects_of_a_shard_are_named_first(self):
+        self.branch("a", {"a.txt": "x\n", "break-network": "x\n"})
+        self.branch("b", {"internal/network/n.go": "package network\n"})
+        self.train("build", "t1", "a", "b")
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("suspects of network: b\n", out)
+
+    def test_a_failed_job_outside_the_shards_names_the_branch(self):
+        self.branch("a", {"a.txt": "x\n"})
+        self.branch("b", {"internal/dns/d.go": "package dns\n", "break-fast-checks": "x\n"})
+        self.train("build", "t1", "a", "b")
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("job fast-checks failed", out)
+        self.assertIn("this is the log", out)
+        self.assertIn("b (internal/dns/d.go)", out)
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_a_lost_session_goes_on_without_new_runs(self):
+        self.train_of(3, {2: ["network"]})
+        # gh stops to answer after the run of all jobs, while the search runs are in flight.
+        self.table(down=1)
+        self.train("run", "t1", code=1)
+        in_flight = len(self.runs())
+        self.assertGreater(in_flight, 1)
+        self.table()
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("b2 breaks it", out)
+        branches = [run["branch"] for run in self.runs()]
+        self.assertEqual(sorted(branches), ["integration/t1", "integration/t1", "integration/t1-p1", "integration/t1-p2"])
+        self.assertIn("b2 breaks it", self.train("run", "t1", code=1))
+        self.assertEqual(len(self.runs()), len(branches))
+
+    def test_no_run_when_main_has_moved(self):
+        self.train_of(1)
+        self.write({"other.txt": "x\n"})
+        self.commit("other")
+        self.git("push", "-q", "origin", "main")
+
+        self.assertIn("build again", self.train("run", "t1", code=1))
+        self.assertFalse((self.root / "runs.json").exists())
 
 
 if __name__ == "__main__":
