@@ -186,6 +186,7 @@ dump_api_group() { :; }
 dump_scheduling_failure() { :; }
 issue_tokens() { echo tokens >>"$CALLS"; }
 e2e_cleanup() { echo cleanup >>"$CALLS"; }
+wait_condition() { echo "wait $3 $4" >&2; }
 """
 FIXTURE_FILES = {
     "tenancy": "tenancy_users() { note; }\ntenancy_tenant() { note; }\ntenancy_projects() { note; }\n"
