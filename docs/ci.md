@@ -67,6 +67,10 @@ and `SHA256SUMS` with cosign, and publishes a GitHub prerelease with the bundle
 parts, the binaries and `SHA256SUMS`. The repository is public, so the
 prerelease is public.
 
+If publishing fails and there is no release, use "Re-run failed jobs" on the run
+within 7 days. A new run builds the image again. Once the image is pushed, the
+workflow refuses to move its tag, so a new run needs a new version.
+
 `bedrock bundle pull` accepts only the signature of `release.yml`. Check a
 bundle of this workflow by hand. Download all files of the release into one
 directory, then run:
