@@ -46,8 +46,11 @@ def rewrite(root):
             continue
         text = path.read_text(encoding="utf-8")
         values = {}
-        for key in pins(text):
+        for key, (start, end) in pins(text).items():
             values[key] = hashlib.sha256((root / key).read_bytes()).hexdigest()
+            if values[key] != text[start:end]:
+                name = path.relative_to(root)
+                print(f"regen: pin {key} in {name} {text[start:end][:8]} -> {values[key][:8]}")
         new = replace(text, values)
         if new != text:
             path.write_text(new, encoding="utf-8")

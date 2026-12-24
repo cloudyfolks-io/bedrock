@@ -202,8 +202,13 @@ class RunTest(Tree):
 
     def test_prints_the_files_that_it_changed(self):
         self.write("new-crd", "new\n")
+        old = sha256(self.root / "hack/a.sh")
         self.write("hack/a.sh", "echo changed\n")
-        self.assertEqual(self.report(), [f"regen: changed {PINS}", f"regen: changed {CRD}"])
+        new = sha256(self.root / "hack/a.sh")
+        self.assertEqual(self.report(), [
+            f"regen: pin hack/a.sh in {PINS} {old[:8]} -> {new[:8]}",
+            f"regen: changed {PINS}", f"regen: changed {CRD}",
+        ])
         self.assertIn(sha256(self.root / "hack/a.sh"), self.read(PINS))
 
     def test_keeps_a_built_panel(self):
