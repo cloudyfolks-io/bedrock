@@ -58,13 +58,18 @@ type layoutPool struct {
 type cephLayout struct {
 	// Problem is why the cluster must not change, "" when it is healthy.
 	Problem string
-	Pools   map[string]layoutPool
+	// Clean says whether every placement group is active+clean.
+	Clean bool
+	Pools map[string]layoutPool
 	// Hosts counts the hosts with a working OSD of a device class, and under
 	// "" the hosts with any working OSD.
-	Hosts      map[string]int
-	ClassBytes map[string]int64
-	UsedRaw    int64
-	Objects    map[string]int64
+	Hosts map[string]int
+	// HostBytes is the capacity of each of these hosts.
+	HostBytes map[string][]int64
+	UsedRaw   int64
+	// Stored is the data in all pools, one copy of it.
+	Stored  int64
+	Objects map[string]int64
 }
 
 // ruleClasses is the device class of each CRUSH rule that takes one.
@@ -99,7 +104,7 @@ func readCephLayout(ctx context.Context, run runFunc) (*cephLayout, error) {
 	if err != nil {
 		return nil, unreadable("ceph status", err)
 	}
-	facts := &cephLayout{Problem: cephStableProblem(report), Pools: map[string]layoutPool{}, Hosts: map[string]int{}, ClassBytes: map[string]int64{}, Objects: map[string]int64{}}
+	facts := &cephLayout{Problem: cephStableProblem(report), Clean: report.CleanPGs == report.PGs, Pools: map[string]layoutPool{}, Hosts: map[string]int{}, HostBytes: map[string][]int64{}, Objects: map[string]int64{}}
 	var tree struct {
 		Nodes []struct {
 			ID       int     `json:"id"`
@@ -119,18 +124,41 @@ func readCephLayout(ctx context.Context, run runFunc) (*cephLayout, error) {
 			working[node.ID] = node.Class
 		}
 	}
+	var devices struct {
+		Nodes []struct {
+			ID       int     `json:"id"`
+			KB       int64   `json:"kb"`
+			Reweight float64 `json:"reweight"`
+		} `json:"nodes"`
+	}
+	if err := readJSON(ctx, run, &devices, cephArgs("osd", "df", "-f", "json")); err != nil {
+		return nil, unreadable("ceph osd df", err)
+	}
+	capacity := map[int]int64{}
+	for _, osd := range devices.Nodes {
+		capacity[osd.ID] = int64(float64(osd.KB) * 1024 * osd.Reweight)
+	}
 	for _, node := range tree.Nodes {
 		if node.Type != "host" {
 			continue
 		}
-		classes := map[string]bool{}
+		classes := map[string]int64{}
 		for _, id := range node.Children {
-			if class, ok := working[id]; ok {
-				classes[""], classes[class] = true, true
+			class, ok := working[id]
+			if !ok {
+				continue
+			}
+			if capacity[id] <= 0 {
+				return nil, unreadable("ceph osd df", fmt.Errorf("no size of osd.%d", id))
+			}
+			classes[""] += capacity[id]
+			if class != "" {
+				classes[class] += capacity[id]
 			}
 		}
-		for class := range classes {
+		for class, bytes := range classes {
 			facts.Hosts[class]++
+			facts.HostBytes[class] = append(facts.HostBytes[class], bytes)
 		}
 	}
 	out, err = run(ctx, cephArgs("osd", "crush", "rule", "dump", "-f", "json"))
@@ -157,13 +185,11 @@ func readCephLayout(ctx context.Context, run runFunc) (*cephLayout, error) {
 		Stats struct {
 			UsedRaw int64 `json:"total_used_raw_bytes"`
 		} `json:"stats"`
-		ByClass map[string]struct {
-			Total int64 `json:"total_bytes"`
-		} `json:"stats_by_class"`
 		Pools []struct {
 			Name  string `json:"name"`
 			Stats struct {
 				Objects *int64 `json:"objects"`
+				Stored  *int64 `json:"stored"`
 			} `json:"stats"`
 		} `json:"pools"`
 	}
@@ -171,10 +197,11 @@ func readCephLayout(ctx context.Context, run runFunc) (*cephLayout, error) {
 		return nil, unreadable("ceph df", err)
 	}
 	facts.UsedRaw = usage.Stats.UsedRaw
-	for class, stats := range usage.ByClass {
-		facts.ClassBytes[class] = stats.Total
-	}
 	for _, pool := range usage.Pools {
+		if pool.Stats.Stored == nil {
+			return nil, unreadable("ceph df", fmt.Errorf("no stored bytes of pool %s", pool.Name))
+		}
+		facts.Stored += *pool.Stats.Stored
 		if pool.Stats.Objects != nil {
 			facts.Objects[pool.Name] = *pool.Stats.Objects
 		}
@@ -258,6 +285,60 @@ func appliedClass(class string, live map[string]livePool) bool {
 	return true
 }
 
+// canHold says whether size copies of data bytes, each on another host, stay
+// below the nearfull ratio on these hosts.
+func canHold(hosts []int64, data int64, size int) bool {
+	var fill int64
+	for _, bytes := range hosts {
+		fill += min(bytes/100*nearFullPercent, data)
+	}
+	return fill >= data*int64(size)
+}
+
+// unmovedPool is the first built-in pool that Ceph does not yet place on the
+// device class, "" when there is none. Rook names the pools.
+func unmovedPool(class string, live map[string]livePool, pools map[string]layoutPool) string {
+	names := map[string]string{
+		poolBlock:       blockPoolName,
+		poolMgr:         cephMgrPool,
+		poolFSMetadata:  filesystemName + "-metadata",
+		poolFSData:      filesystemName + "-data0",
+		poolRGWMetadata: ".rgw.root",
+		poolRGWData:     objectStoreName + ".rgw.buckets.data",
+	}
+	var builtIn []string
+	for key := range live {
+		builtIn = append(builtIn, names[key])
+	}
+	for name := range pools {
+		if strings.HasPrefix(name, objectStoreName+".rgw.") {
+			builtIn = append(builtIn, name)
+		}
+	}
+	slices.Sort(builtIn)
+	for _, name := range builtIn {
+		if pool, ok := pools[name]; !ok || pool.Class != class {
+			return name
+		}
+	}
+	return ""
+}
+
+// appliedCondition reports what Ceph did with pools that ask for the class.
+func appliedCondition(class string, live map[string]livePool, facts *cephLayout) *metav1.Condition {
+	if facts == nil {
+		return deviceClassCondition(metav1.ConditionFalse, "CephUnreadable", "cannot read Ceph, so it is not known where the pools are")
+	}
+	moving := "the pools move to the device class " + class
+	if name := unmovedPool(class, live, facts.Pools); name != "" {
+		return deviceClassCondition(metav1.ConditionFalse, "Applying", moving+": the pool "+name+" does not use it yet")
+	}
+	if !facts.Clean {
+		return deviceClassCondition(metav1.ConditionFalse, "Applying", moving+": PGs are not "+cephActiveClean)
+	}
+	return deviceClassCondition(metav1.ConditionTrue, "Applied", "the pools use the device class "+class)
+}
+
 // planDeviceClass decides whether the built-in pools get the device class of
 // the Setting now. facts is nil when Ceph could not be read.
 func planDeviceClass(setting string, adopted bool, replicas int, live map[string]livePool, facts *cephLayout) (string, *metav1.Condition) {
@@ -272,7 +353,7 @@ func planDeviceClass(setting string, adopted bool, replicas int, live map[string
 	case adopted:
 		return refuse("AdoptedCluster", "Bedrock does not move the pools of an adopted cluster")
 	case appliedClass(setting, live):
-		return "", deviceClassCondition(metav1.ConditionTrue, "Applied", "the pools use the device class "+setting)
+		return "", appliedCondition(setting, live, facts)
 	case facts == nil:
 		return refuse("CephUnreadable", "cannot read Ceph, the pools stay where they are")
 	case facts.Problem != "":
@@ -292,8 +373,11 @@ func planDeviceClass(setting string, adopted bool, replicas int, live map[string
 			return refuse("ErasureCodedPoolWithoutClass", "Ceph cannot move the erasure coded pool %s to a device class; delete its volume types first", name)
 		}
 	}
-	if facts.ClassBytes[setting]/100*nearFullPercent < facts.UsedRaw {
-		return refuse("NotEnoughCapacity", "the OSDs of the class %s cannot hold the %d bytes that are in use", setting, facts.UsedRaw)
+	// The used raw bytes count the overhead, and Stored counts a pool that is
+	// about to get more copies.
+	data := max(facts.Stored, facts.UsedRaw/int64(max(need, 1)))
+	if !canHold(facts.HostBytes[setting], data, need) {
+		return refuse("NotEnoughCapacity", "the hosts of the device class %s cannot hold %d copies of %d bytes below %d percent", setting, need, data, nearFullPercent)
 	}
 	return setting, deviceClassCondition(metav1.ConditionFalse, "Applying", "the pools move to the device class "+setting)
 }
@@ -377,7 +461,7 @@ func readPoolState(ctx context.Context, c client.Client, exec execFunc, in Addon
 		grows = grows || (pool.Class != "" && pool.Size < replicas)
 	}
 	var facts *cephLayout
-	if grows || (setting != "" && !adopted && !appliedClass(setting, live)) {
+	if grows || (setting != "" && !adopted) {
 		run, err := layoutRunner(ctx, c, exec)
 		if err == nil {
 			facts, err = readCephLayout(ctx, run)

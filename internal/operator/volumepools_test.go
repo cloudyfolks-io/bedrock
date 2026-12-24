@@ -12,6 +12,7 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -173,6 +174,7 @@ func TestVolumeTypeClassFollowsItsReadyPools(t *testing.T) {
 		t.Fatal("the data pool came before its metadata pool was ready")
 	}
 	poolReady(t, c, f, "bedrock-class-ssd", "ssd")
+	f.sizes = map[string]int{"bedrock-class-ssd": 3}
 	requireTypeReason(t, reconcileType(t, c, f, "cold"), "NotEnoughHosts")
 	f.classes = hostsOf("ssd", "ssd", "ssd", "ssd")
 	requireTypeReason(t, reconcileType(t, c, f, "cold"), "PoolNotReady")
@@ -192,6 +194,7 @@ func TestErasureCodedTypeWithoutClassKeepsItsHeadersInTheBlockPool(t *testing.T)
 	c := poolEnv(t)
 	createObjects(t, c, addOnBlockClass(), replicasSetting("3"), erasureType("cheap", ""))
 	f := healthyLayout(hostsOf("hdd", "hdd", "hdd", "hdd"), map[string]string{"bedrock-block": ""})
+	f.sizes = map[string]int{"bedrock-block": 3}
 	reconcileType(t, c, f, "cheap")
 	poolReady(t, c, f, "bedrock-ec-2-2", "")
 	requireTypeReason(t, reconcileType(t, c, f, "cheap"), "Ready")
@@ -247,6 +250,7 @@ func TestVolumeTypeDeletesOnlyEmptyPoolsThatNobodyUses(t *testing.T) {
 	createObjects(t, c, addOnBlockClass(), replicasSetting("3"), erasureType("cold", "ssd"),
 		&bedrockstoragev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: "quick"}, Spec: bedrockstoragev1.VolumeTypeSpec{DeviceClass: "ssd"}})
 	f := healthyLayout(hostsOf("ssd", "ssd", "ssd", "ssd"), map[string]string{"bedrock-block": "ssd"})
+	f.sizes = map[string]int{"bedrock-class-ssd": 3}
 	reconcileType(t, c, f, "cold")
 	poolReady(t, c, f, "bedrock-class-ssd", "ssd")
 	reconcileType(t, c, f, "cold")
@@ -297,6 +301,68 @@ func TestVolumeTypeDeletesOnlyEmptyPoolsThatNobodyUses(t *testing.T) {
 	delete(f.pools, "bedrock-class-ssd")
 	reconcileType(t, c, f, "quick")
 	requireNoObject(t, c, "quick", &bedrockstoragev1.VolumeType{})
+}
+
+func TestDeletedTypeInUseKeepsTheSharedPools(t *testing.T) {
+	c := poolEnv(t)
+	ctx := context.Background()
+	createObjects(t, c, addOnBlockClass(), replicasSetting("3"), erasureType("rev-a", ""), erasureType("rev-b", ""))
+	f := healthyLayout(hostsOf("hdd", "hdd", "hdd", "hdd"), map[string]string{"bedrock-block": ""})
+	f.sizes = map[string]int{"bedrock-block": 3}
+	reconcileType(t, c, f, "rev-a")
+	poolReady(t, c, f, "bedrock-ec-2-2", "")
+	f.erasure = map[string]bool{"bedrock-ec-2-2": true}
+	requireTypeReason(t, reconcileType(t, c, f, "rev-a"), "Ready")
+	requireTypeReason(t, reconcileType(t, c, f, "rev-b"), "Ready")
+
+	// A blank disk: it has no object in the data pool.
+	class := "vt-rev-b"
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "blank", Namespace: "default"},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			StorageClassName: &class,
+			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+		},
+	}
+	createObjects(t, c, claim)
+	for _, name := range []string{"rev-a", "rev-b"} {
+		if err := c.Delete(ctx, &bedrockstoragev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireTypeReason(t, reconcileType(t, c, f, "rev-b"), "InUse")
+	reconcileType(t, c, f, "rev-a")
+	if pool(t, c, "bedrock-ec-2-2") == nil {
+		t.Fatal("the pool of a type that a claim uses was deleted")
+	}
+	requireNoObject(t, c, "rev-a", &bedrockstoragev1.VolumeType{})
+}
+
+func TestErasureCodedTypeNeedsReplicatedHeaders(t *testing.T) {
+	c := poolEnv(t)
+	ctx := context.Background()
+	replicas := replicasSetting("1")
+	createObjects(t, c, addOnBlockClass(), replicas, erasureType("thin", ""), erasureType("quick", "nvme"))
+	f := healthyLayout(hostsOf("nvme", "nvme", "nvme", "nvme"), map[string]string{"bedrock-block": ""})
+	for _, name := range []string{"thin", "quick"} {
+		requireTypeReason(t, reconcileType(t, c, f, name), "NotEnoughReplicas")
+	}
+	if pool(t, c, "bedrock-class-nvme") != nil {
+		t.Fatal("a pool was made for a type that is refused")
+	}
+
+	replicas.Spec.Value = "3"
+	if err := c.Update(ctx, replicas); err != nil {
+		t.Fatal(err)
+	}
+	// Ceph has not raised the block pool yet.
+	requireTypeReason(t, reconcileType(t, c, f, "thin"), "NotEnoughReplicas")
+	if pool(t, c, "bedrock-ec-2-2") != nil {
+		t.Fatal("the data pool came before its headers had their replicas")
+	}
+	f.sizes = map[string]int{"bedrock-block": 3}
+	requireTypeReason(t, reconcileType(t, c, f, "thin"), "PoolNotReady")
 }
 
 func TestVolumeTypeLeavesAPoolOfSomebodyElseAlone(t *testing.T) {

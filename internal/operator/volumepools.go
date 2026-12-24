@@ -7,9 +7,11 @@ import (
 	"maps"
 	"slices"
 
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
@@ -71,10 +73,15 @@ const (
 	reasonDefaultDeviceClassRequired = "DefaultDeviceClassRequired"
 	reasonDeviceClassNotFound        = "DeviceClassNotFound"
 	reasonNotEnoughHosts             = "NotEnoughHosts"
+	reasonNotEnoughReplicas          = "NotEnoughReplicas"
 	reasonPoolNameTaken              = "PoolNameTaken"
 	reasonPoolNotReady               = "PoolNotReady"
 	reasonPoolNotEmpty               = "PoolNotEmpty"
 )
+
+// The headers of erasure coded images are in a replicated pool. Losing them
+// loses the images, so it has to survive as many hosts as the smallest layout.
+const minHeaderReplicas = 3
 
 // An empty RBD data pool holds only what rbd pool init wrote.
 var emptyDataPoolObjects = []string{"rbd_info", "rbd_trash"}
@@ -135,6 +142,9 @@ func (r *VolumeTypeReconciler) ensurePools(ctx context.Context, spec bedrockstor
 	if err != nil {
 		return poolWait{}, fmt.Errorf("storage.replicas: %w", err)
 	}
+	if spec.ErasureCoded != nil && replicas < minHeaderReplicas {
+		return poolHeld(reasonNotEnoughReplicas, "an erasure coded type needs %s %d or more: the image headers are in a replicated pool", storageReplicasKey, minHeaderReplicas), nil
+	}
 	var short poolWait
 	for _, pool := range pools {
 		live, err := r.livePoolObject(ctx, pool.Name)
@@ -186,6 +196,15 @@ func (r *VolumeTypeReconciler) createPool(ctx context.Context, pool volumePool, 
 	if layout.Hosts[class] < need {
 		return poolHeld(reasonNotEnoughHosts, "%d hosts can hold the pool %s, it needs %d", layout.Hosts[class], pool.Name, need), nil
 	}
+	if pool.Chunks != nil {
+		headers := blockPoolName
+		if pool.Class != "" {
+			headers = typePools(bedrockstoragev1.VolumeTypeSpec{DeviceClass: pool.Class})[0].Name
+		}
+		if size := layout.Pools[headers].Size; size < minHeaderReplicas {
+			return poolHeld(reasonNotEnoughReplicas, "the pool %s with the image headers has %d replicas, it needs %d", headers, size, minHeaderReplicas), nil
+		}
+	}
 	err := r.Client.Create(ctx, volumePoolObject(pool, class, replicas))
 	if client.IgnoreAlreadyExists(err) != nil {
 		return poolWait{}, err
@@ -223,10 +242,20 @@ func (r *VolumeTypeReconciler) releasePools(ctx context.Context, volumeType bedr
 	}
 	used := map[string]bool{}
 	for _, other := range types.Items {
-		if other.Name != volumeType.Name && other.DeletionTimestamp.IsZero() {
-			for _, pool := range typePools(other.Spec) {
-				used[pool.Name] = true
+		if other.Name == volumeType.Name {
+			continue
+		}
+		if !other.DeletionTimestamp.IsZero() {
+			held, err := r.holdsPools(ctx, other)
+			if err != nil {
+				return poolWait{}, err
 			}
+			if !held {
+				continue
+			}
+		}
+		for _, pool := range typePools(other.Spec) {
+			used[pool.Name] = true
 		}
 	}
 	for _, pool := range slices.Backward(typePools(volumeType.Spec)) {
@@ -263,6 +292,21 @@ func (r *VolumeTypeReconciler) releasePools(ctx context.Context, volumeType bedr
 		return poolHeld(reasonPoolNotEmpty, "Rook has not deleted the pool %s yet", pool.Name), nil
 	}
 	return poolWait{}, nil
+}
+
+// holdsPools says whether a deleted type still needs its pools: an image
+// without data, such as a blank disk, does not show in an erasure coded pool.
+// A type that has its class still releases the pools itself.
+func (r *VolumeTypeReconciler) holdsPools(ctx context.Context, volumeType bedrockstoragev1.VolumeType) (bool, error) {
+	if !controllerutil.ContainsFinalizer(&volumeType, finalizerVolumeTypeInUse) {
+		return false, nil
+	}
+	err := r.Client.Get(ctx, client.ObjectKey{Name: bedrockstoragev1.ClassOfType(volumeType.Name)}, &storagev1.StorageClass{})
+	if !apierrors.IsNotFound(err) {
+		return err == nil, err
+	}
+	kind, _, err := r.userOf(ctx, volumeType.Name)
+	return kind != "", err
 }
 
 // poolEmpty decides before Rook does: Rook looks for images in the pool

@@ -30,12 +30,30 @@ type layoutCeph struct {
 	objects map[string][]string
 	images  map[string]int
 	trash   map[string]int
-	bytes   map[string]int64
-	usedRaw int64
+	// Sizes are in KiB. bytes is the size of a class, which its hosts share
+	// evenly unless hostBytes names them.
+	bytes     map[string]int64
+	hostBytes map[string]int64
+	usedRaw   int64
+	stored    int64
+	unclean   bool
+}
+
+func (f *layoutCeph) sizeOfHost(host string) int64 {
+	if size, ok := f.hostBytes[host]; ok {
+		return size
+	}
+	var hosts int64
+	for _, class := range f.classes {
+		if class == f.classes[host] {
+			hosts++
+		}
+	}
+	return f.bytes[f.classes[host]] / hosts
 }
 
 func healthyLayout(classes map[string]string, pools map[string]string) *layoutCeph {
-	return &layoutCeph{health: "HEALTH_OK", classes: classes, pools: pools, bytes: map[string]int64{"ssd": 1000, "hdd": 1000}, usedRaw: 100}
+	return &layoutCeph{health: "HEALTH_OK", classes: classes, pools: pools, bytes: map[string]int64{"ssd": 1000, "hdd": 1000, "nvme": 1000}, usedRaw: 100}
 }
 
 func (f *layoutCeph) run(_ context.Context, command []string) ([]byte, error) {
@@ -45,12 +63,22 @@ func (f *layoutCeph) run(_ context.Context, command []string) ([]byte, error) {
 	line := strings.Join(command, " ")
 	switch {
 	case strings.HasPrefix(line, "ceph status"):
-		return []byte(fmt.Sprintf(`{"health":{"status":%q},"osdmap":{"num_up_osds":%d},"pgmap":{"num_pgs":1,"pgs_by_state":[{"state_name":"active+clean","count":1}]}}`, f.health, len(f.classes))), nil
+		state := "active+clean"
+		if f.unclean {
+			state = "active+remapped"
+		}
+		return []byte(fmt.Sprintf(`{"health":{"status":%q},"osdmap":{"num_up_osds":%d},"pgmap":{"num_pgs":1,"pgs_by_state":[{"state_name":%q,"count":1}]}}`, f.health, len(f.classes), state)), nil
 	case strings.HasPrefix(line, "ceph osd tree"):
 		var nodes []string
 		for i, host := range slices.Sorted(maps.Keys(f.classes)) {
 			nodes = append(nodes, fmt.Sprintf(`{"id":%d,"name":%q,"type":"host","children":[%d]}`, -(i+2), host, i),
 				fmt.Sprintf(`{"id":%d,"name":"osd.%d","type":"osd","device_class":%q,"status":"up","reweight":1}`, i, i, f.classes[host]))
+		}
+		return []byte(`{"nodes":[` + strings.Join(nodes, ",") + `]}`), nil
+	case strings.HasPrefix(line, "ceph osd df"):
+		var nodes []string
+		for i, host := range slices.Sorted(maps.Keys(f.classes)) {
+			nodes = append(nodes, fmt.Sprintf(`{"id":%d,"kb":%d,"reweight":1}`, i, f.sizeOfHost(host)))
 		}
 		return []byte(`{"nodes":[` + strings.Join(nodes, ",") + `]}`), nil
 	case strings.HasPrefix(line, "ceph osd pool ls detail"):
@@ -74,14 +102,15 @@ func (f *layoutCeph) run(_ context.Context, command []string) ([]byte, error) {
 		}
 		return []byte("[" + strings.Join(rules, ",") + "]"), nil
 	case strings.HasPrefix(line, "ceph df"):
-		var classes, pools []string
-		for class, total := range f.bytes {
-			classes = append(classes, fmt.Sprintf(`%q:{"total_bytes":%d}`, class, total))
+		var pools []string
+		for i, name := range slices.Sorted(maps.Keys(f.pools)) {
+			var stored int64
+			if i == 0 {
+				stored = f.stored * 1024
+			}
+			pools = append(pools, fmt.Sprintf(`{"name":%q,"stats":{"objects":%d,"stored":%d}}`, name, len(f.objects[name]), stored))
 		}
-		for name := range f.pools {
-			pools = append(pools, fmt.Sprintf(`{"name":%q,"stats":{"objects":%d}}`, name, len(f.objects[name])))
-		}
-		return []byte(fmt.Sprintf(`{"stats":{"total_used_raw_bytes":%d},"stats_by_class":{%s},"pools":[%s]}`, f.usedRaw, strings.Join(classes, ","), strings.Join(pools, ","))), nil
+		return []byte(fmt.Sprintf(`{"stats":{"total_used_raw_bytes":%d},"pools":[%s]}`, f.usedRaw*1024, strings.Join(pools, ","))), nil
 	case strings.HasPrefix(line, "rados ls"):
 		var objects []string
 		for _, name := range f.objects[command[3]] {
@@ -137,7 +166,20 @@ func TestDeviceClassIsAppliedOnlyWhenItsClassCanHoldTheData(t *testing.T) {
 	}{
 		{name: "no setting", ceph: func() *layoutCeph { return healthyLayout(ssd, blockOnly) }, live: live},
 		{name: "enough", setting: "ssd", ceph: func() *layoutCeph { return healthyLayout(ssd, blockOnly) }, live: live, apply: "ssd", reason: "Applying"},
-		{name: "applied", setting: "ssd", live: map[string]livePool{"block": {Class: "ssd", Size: 3}, "mgr": {Class: "ssd", Size: 3}}, apply: "", reason: "Applied"},
+		{name: "applied", setting: "ssd", live: classedLive(), ceph: func() *layoutCeph {
+			return healthyLayout(ssd, map[string]string{"bedrock-block": "ssd", ".mgr": "ssd"})
+		}, reason: "Applied"},
+		{name: "asked for but not moved", setting: "ssd", live: classedLive(), ceph: func() *layoutCeph { return healthyLayout(ssd, map[string]string{"bedrock-block": "", ".mgr": "ssd"}) }, reason: "Applying"},
+		{name: "asked for but a pool is missing", setting: "ssd", live: classedLive(), ceph: func() *layoutCeph { return healthyLayout(ssd, map[string]string{"bedrock-block": "ssd"}) }, reason: "Applying"},
+		{name: "asked for and data still moves", setting: "ssd", live: classedLive(), ceph: func() *layoutCeph {
+			f := healthyLayout(ssd, map[string]string{"bedrock-block": "ssd", ".mgr": "ssd"})
+			f.unclean = true
+			return f
+		}, reason: "Applying"},
+		{name: "asked for with a gateway pool left behind", setting: "ssd", live: classedLive(), ceph: func() *layoutCeph {
+			return healthyLayout(ssd, map[string]string{"bedrock-block": "ssd", ".mgr": "ssd", "bedrock-rgw.rgw.log": ""})
+		}, reason: "Applying"},
+		{name: "asked for and unreadable", setting: "ssd", live: classedLive(), reason: "CephUnreadable"},
 		{name: "cleared", live: map[string]livePool{"block": {Class: "ssd", Size: 3}}, reason: "Kept"},
 		{name: "adopted", setting: "ssd", adopted: true, live: live, ceph: func() *layoutCeph { return healthyLayout(ssd, blockOnly) }, reason: "AdoptedCluster"},
 		{name: "unreadable", setting: "ssd", live: live, reason: "CephUnreadable"},
@@ -159,6 +201,23 @@ func TestDeviceClassIsAppliedOnlyWhenItsClassCanHoldTheData(t *testing.T) {
 		{name: "too small", setting: "ssd", live: live, ceph: func() *layoutCeph {
 			f := healthyLayout(ssd, blockOnly)
 			f.usedRaw = 900
+			return f
+		}, reason: "NotEnoughCapacity"},
+		{name: "one small host", setting: "ssd", live: live, ceph: func() *layoutCeph {
+			f := healthyLayout(ssd, blockOnly)
+			f.hostBytes = map[string]int64{"a": 10000, "b": 10000, "c": 100}
+			f.usedRaw = 3000
+			return f
+		}, reason: "NotEnoughCapacity"},
+		{name: "one small host among enough others", setting: "ssd", live: live, ceph: func() *layoutCeph {
+			f := healthyLayout(map[string]string{"a": "ssd", "b": "ssd", "c": "ssd", "d": "ssd"}, blockOnly)
+			f.hostBytes = map[string]int64{"a": 10000, "b": 10000, "c": 10000, "d": 100}
+			f.usedRaw = 3000
+			return f
+		}, apply: "ssd", reason: "Applying"},
+		{name: "more replicas in the same step", setting: "ssd", live: map[string]livePool{"block": {Size: 1}}, ceph: func() *layoutCeph {
+			f := healthyLayout(ssd, blockOnly)
+			f.usedRaw, f.stored = 400, 400
 			return f
 		}, reason: "NotEnoughCapacity"},
 	}
@@ -207,6 +266,10 @@ func TestPoolSizeNeverShrinksAndGrowsOnlyWithHosts(t *testing.T) {
 			t.Errorf("%s: class %q size %d, want %q %d", tc.name, class, size, tc.class, tc.want)
 		}
 	}
+}
+
+func classedLive() map[string]livePool {
+	return map[string]livePool{"block": {Class: "ssd", Size: 3}, "mgr": {Class: "ssd", Size: 3}}
 }
 
 func golden(t *testing.T, file string, objects []*unstructured.Unstructured) {

@@ -286,6 +286,7 @@ A snapshot restores only into its own type.
 | `DefaultDeviceClassRequired` | VolumeType | Its pool would overlap other pools. Set `storage.device-class` and wait until it is applied. |
 | `DeviceClassNotFound` | VolumeType | No OSD that is up has the device class. |
 | `NotEnoughHosts` | VolumeType | The hosts of the device class are too few for the pool or its new replicas. |
+| `NotEnoughReplicas` | VolumeType | The type is erasure coded and `storage.replicas`, or the pool with its image headers, is below 3. |
 | `PoolNameTaken` | VolumeType | A pool with the name that the type needs exists and Bedrock did not make it. |
 | `PoolNotReady` | VolumeType | Rook still makes the pool, or Ceph is not healthy or cannot be read. |
 | `PoolNotEmpty` | VolumeType | The type is being deleted. Its pool holds data, or Rook has not deleted it yet. |
@@ -330,6 +331,7 @@ Each layout has its own pool, which all types of that layout share.
 | Both | `bedrock-class-<class>` | `bedrock-ec-<k>-<m>-<class>` |
 
 The failure domain is the host.
+An erasure coded type needs `storage.replicas` 3 or more, because its image headers and metadata are in a replicated pool.
 A replicated pool needs `storage.replicas` hosts with the class.
 An erasure coded pool needs `k+m` hosts with the class.
 Bedrock makes no pool before the hosts are there.
@@ -341,6 +343,7 @@ It never takes over or deletes a pool that it did not make.
 A pool never loses replicas. It gains replicas when its class has enough hosts.
 
 Deleting the last type of a layout deletes its pool, when the pool is empty.
+A deleted type that is still in use counts as a type of its layout.
 Bedrock checks this itself: an erasure coded pool may hold only the objects that `rbd pool init` writes, and a replicated pool no image, snapshot or image in the trash.
 Never delete a `CephBlockPool` of a volume type by hand.
 Rook looks for images in the pool itself, so it takes a full erasure coded pool for an empty one and deletes the data.
@@ -357,7 +360,8 @@ kubectl patch setting storage.device-class --type=merge -p '{"spec":{"value":"ss
 ```
 
 **Setting it moves data.** On a cluster with data this takes hours and slows the disks.
-Bedrock applies it only when the cluster is healthy, the class has enough hosts for every pool, and its OSDs can hold the data that is in use below 85 percent.
+Bedrock applies it only when the cluster is healthy, the class has enough hosts for every pool, and these hosts can hold every copy of the data below 85 percent.
+A small host limits what they hold, because each copy is on another host.
 An erasure coded pool cannot move to a class later.
 Set `storage.device-class` before you make the first erasure coded type, or delete such types first.
 The condition `StorageDeviceClass` of the Cluster shows where this stands.
@@ -365,8 +369,8 @@ The condition `StorageDeviceClass` of the Cluster shows where this stands.
 | Reason | Meaning |
 | --- | --- |
 | `NotSet` | The Setting is empty and the pools use all devices. |
-| `Applying` | Rook moves the pools to the class. |
-| `Applied` | Every pool of Bedrock uses the class. |
+| `Applying` | Rook and Ceph move the pools to the class. The message names what is missing. |
+| `Applied` | The CRUSH rule of every pool of Bedrock takes the class and every placement group is `active+clean`. |
 | `Kept` | The Setting is empty and the pools keep the class that they have. |
 | `AdoptedCluster` | Bedrock does not move the pools of an adopted cluster. |
 | `CephUnreadable`, `CephNotHealthy` | Bedrock waits and changes nothing. |
@@ -401,14 +405,18 @@ Disks are thin: a volume takes space only for the blocks that were written, and 
 Quotas count the requested size, so the sum of the quotas can be larger than the space.
 Deleted blocks are free again when the guest trims them.
 
-| Layout | Usable of the raw space of its class | Hosts | Host failures without data loss |
+| Layout | Usable of the raw space of its class | Hosts | Host failures without data loss, with `storage.replicas` 3 |
 | --- | --- | --- | --- |
 | 1 replica | 100 % | 1 | 0 |
 | 3 replicas | 33 % | 3 | 2 |
 | Erasure coded 2+2 | 50 % | 4 | 2 |
 | Erasure coded 4+2 | 67 % | 6 | 2 |
-| Erasure coded 6+3 | 67 % | 9 | 3 |
-| Erasure coded 8+4 | 67 % | 12 | 4 |
+| Erasure coded 6+3 | 67 % | 9 | 2 |
+| Erasure coded 8+4 | 67 % | 12 | 2 |
+
+The image headers limit what an erasure coded layout survives: it survives the smaller of `codingChunks` and `storage.replicas` minus 1 host failures.
+So 6+3 survives 3 failures with 4 replicas, and 8+4 survives 4 with 5.
+Lowering `storage.replicas` also lowers the replicas of a `bedrock-block` without a device class, and with it what the erasure coded disks with headers there survive.
 
 All pools of one class share its space.
 Plan to stay below 85 percent of it, where Ceph warns, and keep free space for the data of one failed host.
