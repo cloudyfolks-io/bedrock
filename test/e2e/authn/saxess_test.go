@@ -277,9 +277,9 @@ func requireOwnSecretOnly(t *testing.T) {
 	}
 }
 
-// requireClosedToPods connects to the add-on from a pod of a tenant, which
-// reaches none of its ports, and from a pod of the cluster network, which the
-// NetworkPolicy leaves only the health port.
+// requireClosedToPods connects to the add-on from a pod of the platform and from
+// a pod of a tenant. A pod that a tenant makes itself runs in the cluster network
+// too, so the NetworkPolicy leaves both only the health port.
 func requireClosedToPods(t *testing.T, e env) {
 	t.Helper()
 	var targets []string
@@ -306,7 +306,7 @@ func requireClosedToPods(t *testing.T, e env) {
 		}
 	}
 	if !slices.Equal(control, health) {
-		t.Fatalf("a pod of the cluster network reaches %v, want only the health port %v", control, health)
+		t.Fatalf("a pod of the platform reaches %v, want only the health port %v", control, health)
 	}
 
 	apply := func(manifest string) {
@@ -361,7 +361,7 @@ spec:
         limits: {cpu: 100m, memory: 64Mi}
 `)
 	kubectlDo(t, "-n", probeNamespace, "wait", "--for=condition=Ready", "pod/"+probePod, "--timeout=180s")
-	if reached := probe(probeNamespace, probePod); len(reached) != 0 {
-		t.Fatalf("a pod of a tenant reaches %v", reached)
+	if reached := probe(probeNamespace, probePod); !slices.Equal(reached, health) {
+		t.Fatalf("a pod of a tenant reaches %v, want only the health port %v", reached, health)
 	}
 }
