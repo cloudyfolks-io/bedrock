@@ -1,0 +1,30 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-platform-addons
+  labels:
+    bedrock.cloudyfolks.io/component: bedrock
+spec:
+  # rook-ceph is part of the platform. Its Addon records the Rook version that
+  # runs, so without the object a later release could move the storage on its
+  # own. The CRD refuses spec.enabled false.
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [platform.cloudyfolks.io]
+        apiVersions: [v1alpha1]
+        operations: [DELETE]
+        resources: [addons]
+  validations:
+    - expression: oldObject.metadata.name != 'rook-ceph'
+      message: rook-ceph is part of the platform and cannot be deleted
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-platform-addons
+  labels:
+    bedrock.cloudyfolks.io/component: bedrock
+spec:
+  policyName: bedrock-platform-addons
+  validationActions: [Deny]
