@@ -1358,6 +1358,10 @@ func (i *integration) appliesRetention(t *testing.T) {
 	signature := image()
 	signatureTag := "sha256-" + describe(signed).Digest.Hex + ".sig"
 	must(remote.Write(at(":"+signatureTag), signature, login...))
+	// The signature of an image that stays.
+	sharedSignature := image()
+	sharedSignatureTag := "sha256-" + describe(shared).Digest.Hex + ".sig"
+	must(remote.Write(at(":"+sharedSignatureTag), sharedSignature, login...))
 	// The client keeps the list of referrers in a tag, as this registry has
 	// no referrers API.
 	attached := mutate.Subject(image(), describe(listed)).(v1.Image)
@@ -1412,8 +1416,12 @@ func (i *integration) appliesRetention(t *testing.T) {
 		r.Spec.Retention = &registryv1.RegistryRetention{KeepLastN: &keep, TagPattern: "v*", Schedule: "off"}
 	})
 	planned := reconcile().NextRetention
-	gone := []string{"app:v1", "app:v2", "app:v3", "app:v4",
-		"app@" + digestOf(multi), "app@" + digestOf(children[0]), "app@" + digestOf(children[1]), "app@" + digestOf(ofIndex)}
+	listTag := "sha256-" + describe(listed).Digest.Hex
+	list, err := remote.Head(at(":"+listTag), login...)
+	must(err)
+	gone := []string{"app:v1", "app:v2", "app:v3", "app:v4", "app:" + signatureTag, "app:" + listTag,
+		"app@" + digestOf(multi), "app@" + digestOf(children[0]), "app@" + digestOf(children[1]), "app@" + digestOf(ofIndex),
+		"app@" + digestOf(signed), "app@" + digestOf(signature), "app@" + digestOf(listed), "app@" + digestOf(attached), "app@" + list.Digest.String()}
 	slices.Sort(gone)
 	sorted := func(names []string) []string {
 		names = slices.Clone(names)
@@ -1444,12 +1452,12 @@ func (i *integration) appliesRetention(t *testing.T) {
 		t.Fatalf("told of %q, want %q", told, gone)
 	}
 
-	for _, tag := range []string{":v1", ":v2", ":v3", ":v4"} {
+	for _, tag := range []string{":v1", ":v2", ":v3", ":v4", ":" + signatureTag, ":" + listTag} {
 		if _, err := remote.Head(at(tag), login...); err == nil {
 			t.Fatalf("the tag %s is left", tag)
 		}
 	}
-	for _, removed := range []partial.Describable{multi, children[0], children[1], ofIndex} {
+	for _, removed := range []partial.Describable{multi, children[0], children[1], ofIndex, signed, signature, listed, attached} {
 		if _, err := remote.Head(at("@"+digestOf(removed)), login...); err == nil {
 			t.Fatalf("the manifest %s is left", digestOf(removed))
 		}
@@ -1473,9 +1481,7 @@ func (i *integration) appliesRetention(t *testing.T) {
 	}
 	readWhole(":stable", shared)
 	readWhole(":v9", newest)
-	readWhole(":"+signatureTag, signature)
-	readWhole("@"+digestOf(signed), signed)
-	readWhole("@"+digestOf(listed), listed)
+	readWhole(":"+sharedSignatureTag, sharedSignature)
 	readWhole("@"+digestOf(ofShared), ofShared)
 
 	// What this registry does with a deletion by digest is why pushes wait.

@@ -331,11 +331,28 @@ A cleanup first removes tags. Then, unless `retainUntagged` is `true`, it remove
 - it was pushed less than 24 hours ago,
 - an image index that stays names it,
 - it refers to a manifest that stays (`subject`, for example a signature or a list of parts),
-- a tag such as `sha256-<digest>.sig` names its digest. The rules never remove a tag of this form.
+- a tag such as `sha256-<digest>.sig` attaches it to a manifest that stays, or to one that the repository does not hold,
+- a tag such as `sha256-<digest>.sig` attaches a manifest to it that was pushed less than 24 hours ago,
+- a workload of the project [names it by digest](#images-in-use).
 
-So a signed image stays, also without its own tags. In a repository with a manifest that cannot be read, only tags are removed.
+A tag of the form `sha256-<digest>`, with or without a suffix, attaches its manifest to the manifest of that digest. Signatures and attestations use it. The rules for tags never match it, and it does not keep the manifest of that digest. So a signed image goes like any other image, and its signature goes with it: a cleanup removes the image, then the `sha256-*` tags of it and their manifests. A cleanup that stops in between leaves at most a signature without its image, never an image without its signature. Such a signature stays. With `retainUntagged: true` all of them stay. A signature that is kept in another repository than its image stays.
 
-A Container or a build result that names a removed image by digest cannot pull it again.
+In a repository with a manifest that cannot be read, only the rules for tags apply.
+
+### Images in use
+
+A cleanup removes no manifest whose digest a workload of the namespace of the Registry names as `@sha256:`. These are the workloads:
+
+- a Pod,
+- a Deployment,
+- a [Container](containers.md),
+- a KubeVirt `VirtualMachine` with a `containerDisk`,
+- an [Image](images.md) with a registry source.
+
+While the operator cannot list them, the cleanup removes nothing, neither tags nor manifests. The condition has the reason `Failed`. With `retainUntagged: true` the operator does not list them.
+
+A build result, a workload of another namespace and a workload of a [Kubernetes cluster](clusters.md) keep nothing. A removed image that they name by digest cannot be pulled again.
+
 The blobs stay in the bucket until [garbage collection](#garbage-collection).
 
 ### See what goes first
