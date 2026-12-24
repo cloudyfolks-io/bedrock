@@ -13,6 +13,9 @@ msgstr "نسخه پشتیبان تغییر کرد. این پنجره را ببن
 msgid "backups.restore.target.changed"
 msgstr "مقصد تغییر کرد. برای جایگزینی ماشین فعلی، نام آن را دوباره تأیید کنید."
 
+msgid "diskLimits.title"
+msgstr "محدودیت دیسک، خواندن / نوشتن"
+
 msgid "wizard.volume.claimedByVm"
 msgstr "در پیکربندی ماشین مجازی {owner} استفاده شده است"
 

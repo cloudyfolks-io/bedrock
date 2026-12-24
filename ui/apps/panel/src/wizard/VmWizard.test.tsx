@@ -117,6 +117,18 @@ describe("VmWizard", () => {
     expect(await screen.findByRole("heading", { level: 2, name: "Disks" })).toBeTruthy();
   });
 
+  it("shows the limits of the chosen volume type in the review", async () => {
+    const user = userEvent.setup();
+    renderWizard(<VmWizard />, path, { api: { "GET /apis/storage.cloudyfolks.io/v1alpha1/volumetypes/fast": { body: { metadata: { name: "fast" }, spec: { limits: { readIOPS: 700 } } } } } });
+    await toDisks(user);
+    await user.type(await screen.findByRole("textbox", { name: "Volume type" }), "fast");
+    await next(user);
+    await next(user);
+    await next(user);
+    expect(await screen.findByText("700 IOPS")).toBeTruthy();
+    expect(screen.getByText("Disk limits, read / write")).toBeTruthy();
+  });
+
   it("TestReviewShowsTheObjectAndSubmits", async () => {
     const user = userEvent.setup();
     let resolve!: (reply: FakeReply) => void;

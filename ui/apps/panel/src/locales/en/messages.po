@@ -13,6 +13,9 @@ msgstr "The backup changed. Close this dialog and select the backup again."
 msgid "backups.restore.target.changed"
 msgstr "The target changed. Confirm the name again to replace the current machine."
 
+msgid "diskLimits.title"
+msgstr "Disk limits, read / write"
+
 msgid "wizard.volume.claimedByVm"
 msgstr "Referenced by VM {owner}"
 

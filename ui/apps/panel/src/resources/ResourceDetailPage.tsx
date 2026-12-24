@@ -19,6 +19,8 @@ import type { Locale } from "../i18n";
 import { useCurrentProjectName } from "../shell/context";
 import { useLiveObject } from "../stream/live";
 import { detailFacts, specificationJSON } from "./detailFacts";
+import { DiskLimits } from "./DiskLimits";
+import { textAt } from "./path";
 import { refOf, type ResourceDef } from "./registry";
 import { useActionRunner } from "./useActionRunner";
 import styles from "./resourceDetail.module.css";
@@ -101,6 +103,7 @@ function DetailFacts({ def, object, projectName }: { def: ResourceDef; object: K
               </div>
             );
           })}
+          {def.plural === "volumes" ? <DiskLimits type={textAt(object, "status.type")} /> : null}
         </dl>
       )}
     </section>

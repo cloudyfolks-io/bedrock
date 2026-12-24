@@ -13,6 +13,9 @@ msgstr "تغيرت النسخة الاحتياطية. أغلق هذه الناف
 msgid "backups.restore.target.changed"
 msgstr "تغيّر الهدف. أكّد الاسم مجددًا لاستبدال الجهاز الحالي."
 
+msgid "diskLimits.title"
+msgstr "حدود القرص، قراءة / كتابة"
+
 msgid "wizard.volume.claimedByVm"
 msgstr "مذكور في إعدادات الجهاز الافتراضي {owner}"
 
