@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -201,6 +202,7 @@ func TestSuspendedTenantCoversItsProjectsAndOwners(t *testing.T) {
 	ctx := context.Background()
 	alice := actingAs(t, cfg, "bedrock:alice")
 	bob := actingAs(t, cfg, "bedrock:bob")
+	mustCreate(t, admin, tenantWith("other", "10.104.0.0/16"))
 	waitFor(t, func() bool { return bob.Create(ctx, configMap("acme-shop", "kept")) == nil })
 	waitFor(t, func() bool { return alice.Create(ctx, projectFor("early", "acme")) == nil })
 
@@ -221,10 +223,15 @@ func TestSuspendedTenantCoversItsProjectsAndOwners(t *testing.T) {
 	projectReady(t, admin, "early", hasCondition(ConditionSuspended, metav1.ConditionTrue, ReasonTenantSuspended))
 	root := actingAs(t, cfg, "bedrock:root", "bedrock:bedrock-admins")
 	acting := actingForACustomer(t, cfg)
-	early := projectFor("early", "acme")
+	early, network, role := projectFor("early", "acme"), networkFor("acme-kept", "acme"), roleOf("acme-kept", "acme", policyRule("", "configmaps", "get"))
+	mustCreate(t, admin, network, role, roleOf("everyone", "", policyRule("", "configmaps", "get")))
 	for name, attempt := range map[string]func() error{
 		"changes a project": func() error { return patch(t, acting, early.DeepCopy(), `{"spec":{"displayName":"x"}}`) },
 		"deletes a project": func() error { return acting.Delete(ctx, early.DeepCopy()) },
+		"changes a network": func() error { return patch(t, acting, network.DeepCopy(), `{"spec":{"internetAccess":"Private"}}`) },
+		"deletes a network": func() error { return acting.Delete(ctx, network.DeepCopy()) },
+		"changes a role":    func() error { return patch(t, acting, role.DeepCopy(), `{"spec":{"description":"x"}}`) },
+		"deletes a role":    func() error { return acting.Delete(ctx, role.DeepCopy()) },
 		"resumes the tenant": func() error {
 			return patch(t, acting, tenantWith("acme", ""), `{"spec":{"suspended":false}}`)
 		},
@@ -237,8 +244,26 @@ func TestSuspendedTenantCoversItsProjectsAndOwners(t *testing.T) {
 			t.Errorf("on behalf %s: %v", name, err)
 		}
 	}
+	for name, born := range map[string]client.Object{"project": projectFor("born", "acme"), "network": networkFor("acme-born", "acme"), "role": roleOf("acme-born", "acme", policyRule("", "configmaps", "get"))} {
+		refused := eventuallyForbidden(t, denyCreate(admin, acting, born))
+		if !strings.Contains(refused.Error(), "the tenant is suspended") {
+			t.Errorf("on behalf creates a %s: %v", name, refused)
+		}
+		if err := denyCreate(admin, root, born)(); err != nil {
+			t.Errorf("admin creates a %s under a suspended tenant: %v", name, err)
+		}
+	}
+	waitFor(t, func() bool {
+		return acting.Create(ctx, projectFor("elsewhere", "other"), client.DryRunAll) == nil
+	})
 	if err := patch(t, root, early.DeepCopy(), `{"spec":{"displayName":"Early"}}`); err != nil {
 		t.Errorf("admin changes a project of a suspended tenant: %v", err)
+	}
+	if err := patch(t, root, network.DeepCopy(), `{"spec":{"internetAccess":"Private"}}`); err != nil {
+		t.Errorf("admin changes a network of a suspended tenant: %v", err)
+	}
+	if err := patch(t, acting, roleOf("everyone", ""), `{"spec":{"description":"x"}}`); err != nil {
+		t.Errorf("on behalf changes a role of no tenant: %v", err)
 	}
 	if err := patch(t, root, tenantWith("acme", ""), `{"spec":{"displayName":"Acme"}}`); err != nil {
 		t.Errorf("admin changes a suspended tenant: %v", err)

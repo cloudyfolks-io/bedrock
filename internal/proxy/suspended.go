@@ -2,8 +2,6 @@ package proxy
 
 import (
 	"context"
-	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 
@@ -58,15 +56,6 @@ func openWhileSuspended(attributes authorizationv1.ResourceAttributes) bool {
 }
 
 func actsOnBehalf(as rest.ImpersonationConfig) bool {
-	for key := range as.Extra {
-		if name, err := url.PathUnescape(key); err == nil && name == iamv1.ExtraOnBehalfOf {
-			return true
-		}
-	}
-	return false
-}
-
-// requestActsOnBehalf says whether the headers of a request name a customer.
-func requestActsOnBehalf(header http.Header) bool {
-	return actsOnBehalf(impersonationOf(header))
+	_, acts := onBehalfOf(as.Extra)
+	return acts
 }

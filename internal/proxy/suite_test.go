@@ -18,12 +18,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
 const tokenFileContent = `token-admin,admin,uid-admin,"system:masters"
 token-alice,bedrock:alice,uid-alice,"bedrock:ops"
 token-bob,bedrock:bob,uid-bob
+token-dave,bedrock:dave,uid-dave
 jwt.shaped.alice,bedrock:alice,uid-alice-jwt,"bedrock:ops"
 jwt.shaped.admin,kubectl-admin,uid-kubectl-admin,"system:masters"
 jwt.eyJiZWRyb2NrX3NlY3JldCI6ImFhYWFhYWFhYWFhYWFhYWEifQ.runner,bedrock:sa:forward-web:runner,uid-runner,"bedrock:scope:forward-web:viewer"
@@ -36,6 +38,7 @@ var (
 	testCfg    *rest.Config
 	testClient client.Client
 	tokenDir   string
+	auditLog   string
 )
 
 func TestMain(m *testing.M) {
@@ -70,6 +73,16 @@ func bootEnv() error {
 	}
 	testEnv = testenv.New(testenv.Options{CRDPaths: testenv.CRDPaths()})
 	testEnv.ControlPlane.GetAPIServer().Configure().Append("token-auth-file", tokenFile)
+	policy, err := audit.Policy("Metadata")
+	if err != nil {
+		return err
+	}
+	policyFile := filepath.Join(dir, "audit-policy.yaml")
+	if err := os.WriteFile(policyFile, policy, 0o600); err != nil {
+		return err
+	}
+	auditLog = filepath.Join(dir, "audit.log")
+	testEnv.ControlPlane.GetAPIServer().Configure().Append("audit-policy-file", policyFile).Append("audit-log-path", auditLog)
 	cfg, err := testEnv.Start()
 	if err != nil {
 		return err
