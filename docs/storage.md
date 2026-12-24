@@ -352,8 +352,8 @@ One more host lets it.
 
 Bedrock makes and deletes pools only while `ceph status` shows `HEALTH_OK` and every placement group is `active+clean`.
 It never takes over or deletes a pool that it did not make.
-A pool never loses replicas. It gains replicas when its class has enough hosts.
-A pool of a volume type also waits until those hosts can hold the new copies below the `nearfull` ratio.
+A pool never loses replicas.
+A pool that exists gains replicas when every placement group is `active+clean` and the hosts of its class, or all hosts for a pool without a class, are enough for them and can hold the copies below the `nearfull` ratio.
 
 Deleting the last type of a layout deletes its pool, when the pool is empty.
 A deleted type that is still in use counts as a type of its layout.
@@ -430,7 +430,15 @@ Deleted blocks are free again when the guest trims them.
 The image headers limit what an erasure coded layout survives: it survives the smaller of `codingChunks` and the replicas of the pool with its headers minus 1 host failures.
 So 6+3 survives 3 failures with 4 replicas, and 8+4 survives 4 with 5.
 Lowering `storage.replicas` lowers no pool. New pools get the lower number.
-The condition `StorageReplicas` of the Cluster is `False` with the reason `SettingLower` while a built-in pool has more replicas than the Setting.
+The condition `StorageReplicas` of the Cluster is `False` while a built-in pool has another number of replicas than the Setting.
+
+| Reason | Meaning |
+| --- | --- |
+| `SettingLower` | A pool has more replicas than the Setting. It keeps them. |
+| `NotEnoughHosts` | The hosts are too few for the replicas of the Setting. The pools keep theirs. |
+| `NotEnoughCapacity` | The hosts cannot hold the copies. The pools keep their replicas. |
+| `CephNotReady` | Placement groups are not `active+clean`. The pools keep their replicas until they are. |
+| `CephUnreadable` | Bedrock cannot read Ceph. The pools keep their replicas until it can. |
 
 All pools of one class share its space.
 Plan to stay below 85 percent of it, where Ceph warns, and keep free space for the data of one failed host.

@@ -37,6 +37,8 @@ type layoutCeph struct {
 	usedRaw   int64
 	stored    int64
 	unclean   bool
+	// poolStored is KiB of one pool; stored is that of the first one.
+	poolStored map[string]int64
 }
 
 func (f *layoutCeph) sizeOfHost(host string) int64 {
@@ -108,7 +110,10 @@ func (f *layoutCeph) run(_ context.Context, command []string) ([]byte, error) {
 			if i == 0 {
 				stored = f.stored * 1024
 			}
-			pools = append(pools, fmt.Sprintf(`{"name":%q,"stats":{"objects":%d,"stored":%d}}`, name, len(f.objects[name]), stored))
+			if kib, ok := f.poolStored[name]; ok {
+				stored = kib * 1024
+			}
+			pools = append(pools, fmt.Sprintf(`{"name":%q,"stats":{"objects":%d,"stored":%d,"bytes_used":%d}}`, name, len(f.objects[name]), stored, stored*int64(max(f.sizes[name], 1))))
 		}
 		return []byte(fmt.Sprintf(`{"stats":{"total_used_raw_bytes":%d},"pools":[%s]}`, f.usedRaw*1024, strings.Join(pools, ","))), nil
 	case strings.HasPrefix(line, "rados ls"):
@@ -252,12 +257,12 @@ func TestPoolSizeNeverShrinksAndGrowsOnlyWithHosts(t *testing.T) {
 		class string
 	}{
 		{"new pool", poolState{}, 3, ""},
-		{"no class grows", poolState{Live: map[string]livePool{"block": {Size: 1}}}, 3, ""},
+		{"no class grows", poolState{Live: map[string]livePool{"block": {Size: 1}}, Grow: map[string]bool{"": true}}, 3, ""},
+		{"no class keeps", poolState{Live: map[string]livePool{"block": {Size: 1}}}, 1, ""},
 		{"no class never shrinks", poolState{Live: map[string]livePool{"block": {Size: 4}}}, 4, ""},
 		{"with a class never shrinks", poolState{Live: classed(4)}, 4, "ssd"},
-		{"class with hosts grows", poolState{Live: classed(1), Hosts: map[string]int{"ssd": 3}}, 3, "ssd"},
-		{"class without hosts keeps", poolState{Live: classed(1), Hosts: map[string]int{"ssd": 2}}, 1, "ssd"},
-		{"class unreadable keeps", poolState{Live: classed(1)}, 1, "ssd"},
+		{"class grows", poolState{Live: classed(1), Grow: map[string]bool{"ssd": true}}, 3, "ssd"},
+		{"class keeps", poolState{Live: classed(1), Grow: map[string]bool{"hdd": true}}, 1, "ssd"},
 		{"applying", poolState{Apply: "ssd", Live: map[string]livePool{"block": {Size: 1}}}, 3, "ssd"},
 	}
 	for _, tc := range cases {
@@ -328,6 +333,21 @@ func TestRenderStorageWithDeviceClass(t *testing.T) {
 	for _, obj := range poolObjects(out.Objects) {
 		if strings.Contains(fmt.Sprint(obj.Object), "deviceClass") || obj.GetName() == mgrPoolName {
 			t.Fatalf("without the setting %s has %v", obj.GetName(), obj.Object["spec"])
+		}
+	}
+}
+
+func TestPoolGrowthCountsTheRawBytesOfErasureCodedPools(t *testing.T) {
+	f := healthyLayout(map[string]string{"a": "ssd", "b": "ssd", "c": "ssd"}, map[string]string{"bedrock-class-ssd": "ssd", "bedrock-ec-2-2-ssd": "ssd"})
+	f.erasure = map[string]bool{"bedrock-ec-2-2-ssd": true}
+	// The fake uses stored times size bytes: 2 is what 2+2 takes.
+	f.sizes = map[string]int{"bedrock-ec-2-2-ssd": 2}
+	f.bytes["ssd"] = 3000
+	f.stored = 100
+	for stored, want := range map[int64]bool{1000: true, 1200: false} {
+		f.poolStored = map[string]int64{"bedrock-ec-2-2-ssd": stored}
+		if got := readLayout(t, f).canGrow("ssd", 3); got != want {
+			t.Errorf("%d KiB of erasure coded data: %v, want %v", stored, got, want)
 		}
 	}
 }

@@ -552,3 +552,83 @@ func TestVolumeTypePoolGrowsOnlyWhenTheClassCanHoldTheData(t *testing.T) {
 		t.Fatalf("size %d", size())
 	}
 }
+
+func TestVolumeTypePoolGrowthCountsOnlyTheDataOfItsClass(t *testing.T) {
+	c := poolEnv(t)
+	ctx := context.Background()
+	replicas := replicasSetting("1")
+	createObjects(t, c, addOnBlockClass(), replicas, &bedrockstoragev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: "other"}, Spec: bedrockstoragev1.VolumeTypeSpec{DeviceClass: "ssd"}})
+	f := healthyLayout(hostsOf("ssd", "ssd", "ssd", "hdd", "hdd", "hdd"), map[string]string{"bedrock-block": "hdd"})
+	f.bytes["hdd"] = 1000000
+	reconcileType(t, c, f, "other")
+	poolReady(t, c, f, "bedrock-class-ssd", "ssd")
+	requireTypeReason(t, reconcileType(t, c, f, "other"), "Ready")
+
+	replicas.Spec.Value = "3"
+	if err := c.Update(ctx, replicas); err != nil {
+		t.Fatal(err)
+	}
+	f.stored, f.usedRaw = 5000, 5000
+	// Ceph warns about every pool with one copy.
+	f.health = "HEALTH_WARN"
+	requireTypeReason(t, reconcileType(t, c, f, "other"), "Ready")
+	if size, _, _ := unstructured.NestedInt64(pool(t, c, "bedrock-class-ssd").Object, "spec", "replicated", "size"); size != 3 {
+		t.Fatalf("size %d", size)
+	}
+}
+
+func TestBuiltInPoolsGainReplicasOnlyWhenTheHostsCanHoldThem(t *testing.T) {
+	c := poolEnv(t)
+	ctx := context.Background()
+	in := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1")
+	f := healthyLayout(hostsOf("ssd"), map[string]string{"bedrock-block": ""})
+	render := func() Rendered {
+		t.Helper()
+		state, err := readPoolState(ctx, c, cephExec(f), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Pools = state
+		out, err := RenderStorage(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	for _, obj := range poolObjects(render().Objects) {
+		if err := c.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in.Settings["storage.replicas"] = "3"
+	require := func(size, reason string) {
+		t.Helper()
+		out := render()
+		for _, obj := range poolObjects(out.Objects) {
+			if spec := fmt.Sprint(obj.Object["spec"]); !strings.Contains(spec, "size:"+size) {
+				t.Fatalf("%s: want size %s: %s", obj.GetName(), size, spec)
+			}
+		}
+		condition := meta.FindStatusCondition(out.Conditions, platformv1.ConditionStorageReplicas)
+		got := ""
+		if condition != nil {
+			got = condition.Reason
+		}
+		if got != reason {
+			t.Fatalf("condition %+v, want %q", condition, reason)
+		}
+	}
+	require("1", "NotEnoughHosts")
+	f.classes = hostsOf("ssd", "ssd", "ssd")
+	f.stored = 900
+	require("1", "NotEnoughCapacity")
+	f.stored = 100
+	f.unclean = true
+	require("1", "CephNotReady")
+	f.unclean = false
+	f.broken = true
+	require("1", "CephUnreadable")
+	f.broken = false
+	f.health = "HEALTH_WARN"
+	require("3", "")
+}
