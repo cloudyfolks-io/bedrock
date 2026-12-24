@@ -264,16 +264,12 @@ func TestCreateListRevokeToken(t *testing.T) {
 	cookie := loginAs(t, h, alice)
 	csrf := accountOf(t, h, cookie).CSRF
 	past := metav1.NewTime(time.Now().Add(-time.Hour))
-	expired := call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "old", "scopes": []string{}, "expiresAt": past})
+	expired := call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "old", "expiresAt": past})
 	if code := errorOf(t, expired, http.StatusBadRequest); code != "invalid_expiry" {
 		t.Fatalf("past expiry: %q", code)
 	}
 	expiry := metav1.NewTime(time.Now().Add(24 * time.Hour).Truncate(time.Second))
-	scoped := call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci", "scopes": []string{"kube"}, "expiresAt": expiry})
-	if code := errorOf(t, scoped, http.StatusBadRequest); code != "invalid_request" {
-		t.Fatalf("scopes are not enforced, so they must be refused: %q", code)
-	}
-	created := decode[map[string]string](t, call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci", "scopes": []string{}, "expiresAt": expiry}), http.StatusCreated)
+	created := decode[map[string]string](t, call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci", "expiresAt": expiry}), http.StatusCreated)
 	token, id := created["token"], created["id"]
 	if !secret.IsAPIToken(token) || id != secret.SHA256Hex(token) {
 		t.Fatalf("created %v", created)
@@ -286,7 +282,7 @@ func TestCreateListRevokeToken(t *testing.T) {
 		t.Fatalf("stored token %+v", stored)
 	}
 	listed := decode[[]tokenView](t, call(t, h, http.MethodGet, "/api/v1/account/tokens", cookie, "", nil), http.StatusOK)
-	if len(listed) != 1 || listed[0].ID != id || listed[0].Description != "ci" || len(listed[0].Scopes) != 0 || listed[0].LastUsed != nil {
+	if len(listed) != 1 || listed[0].ID != id || listed[0].Description != "ci" || len(listed[0].Grants) != 0 || listed[0].LastUsed != nil {
 		t.Fatalf("listed %+v", listed)
 	}
 	noContent(t, call(t, h, http.MethodDelete, "/api/v1/account/tokens/"+id, cookie, csrf, nil))
@@ -298,8 +294,8 @@ func TestCreateListRevokeToken(t *testing.T) {
 func TestNewToken(t *testing.T) {
 	token := "brk_" + "0123456789abcdefghijABCDEFGHIJ0123456789"
 	expiry := metav1.NewTime(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
-	scopes := []string{"kube"}
-	got := NewToken("alice", "ci", scopes, &expiry, token)
+	grants := []iamv1.TokenGrant{{Project: "web", Role: "viewer"}}
+	got := NewToken("alice", "ci", grants, &expiry, token)
 	name := secret.SHA256Hex(token)
 	if got.Name != name || got.Namespace != release.SystemNamespace || got.Spec.UserRef != "alice" || got.Spec.Description != "ci" {
 		t.Fatalf("token %+v", got)
@@ -307,8 +303,8 @@ func TestNewToken(t *testing.T) {
 	if got.Labels[commonv1.LabelKind] != "APIToken" || got.Labels[commonv1.LabelName] != name[:63] {
 		t.Fatalf("labels %v", got.Labels)
 	}
-	scopes[0] = "changed"
-	if got.Spec.Scopes[0] != "kube" || got.Spec.ExpiresAt == &expiry || !got.Spec.ExpiresAt.Equal(&expiry) {
+	grants[0].Role = "owner"
+	if got.Spec.Grants[0].Role != "viewer" || got.Spec.ExpiresAt == &expiry || !got.Spec.ExpiresAt.Equal(&expiry) {
 		t.Fatalf("NewToken must copy its inputs: %+v", got.Spec)
 	}
 	if never := NewToken("alice", "", nil, nil, token); never.Spec.ExpiresAt != nil {

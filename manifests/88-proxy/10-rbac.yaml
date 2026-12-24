@@ -93,9 +93,13 @@ rules:
     resources: [settings]
     resourceNames: [platform.host]
     verbs: [get]
+  # An open stream of an API token with grants reads their projects and tenants.
   - apiGroups: [iam.cloudyfolks.io]
     resources: [projects]
-    verbs: [list]
+    verbs: [get, list]
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [tenants]
+    verbs: [get]
   # An open stream of a service account checks it again.
   - apiGroups: [iam.cloudyfolks.io]
     resources: [serviceaccounts]

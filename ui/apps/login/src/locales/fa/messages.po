@@ -346,6 +346,39 @@ msgstr "لغو"
 msgid "account.tokens.empty"
 msgstr "هنوز توکنی وجود ندارد"
 
+msgid "account.tokens.accessLabel"
+msgstr "دسترسی"
+
+msgid "account.tokens.access.all"
+msgstr "همه‌ی دسترسی‌های من"
+
+msgid "account.tokens.access.limited"
+msgstr "فقط پروژه‌های انتخاب‌شده"
+
+msgid "account.tokens.projectLabel"
+msgstr "پروژه"
+
+msgid "account.tokens.roleLabel"
+msgstr "نقش"
+
+msgid "account.tokens.role.owner"
+msgstr "مالک"
+
+msgid "account.tokens.role.editor"
+msgstr "ویرایشگر"
+
+msgid "account.tokens.role.viewer"
+msgstr "بیننده"
+
+msgid "account.tokens.addProject"
+msgstr "افزودن پروژه"
+
+msgid "account.tokens.removeProject"
+msgstr "حذف پروژه"
+
+msgid "account.tokens.error.grant_not_held"
+msgstr "شما این نقش را در این پروژه ندارید."
+
 msgid "account.sessions.title"
 msgstr "نشست‌ها"
 

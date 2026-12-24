@@ -57,6 +57,9 @@ func TestProxyBaseRoleGrantsExactlyTheNeededRules(t *testing.T) {
 	want := []string{
 		"platform.cloudyfolks.io|settings|get|platform.host",
 		"iam.cloudyfolks.io|projects|list|",
+		// An open connection of an API token with grants is checked again.
+		"iam.cloudyfolks.io|projects|get|",
+		"iam.cloudyfolks.io|tenants|get|",
 		"iam.cloudyfolks.io|serviceaccounts|get|",
 		"authorization.k8s.io|subjectaccessreviews|create|",
 	}

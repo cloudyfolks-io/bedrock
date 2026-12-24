@@ -113,6 +113,11 @@ spec:
                   - kind
                   - name
                   type: object
+                  x-kubernetes-validations:
+                  - message: 'a user name does not start with token:'
+                    rule: self.kind != 'User' || !self.name.startsWith('token:')
+                  - message: 'a group does not start with scope:'
+                    rule: self.kind != 'Group' || !self.name.startsWith('scope:')
                 type: array
                 x-kubernetes-list-type: atomic
               quota:

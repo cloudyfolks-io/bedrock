@@ -53,6 +53,10 @@ func TestTenantValidation(t *testing.T) {
 	badOwner.Spec.Owners = []iamv1.SubjectRef{{Kind: "Robot", Name: "r2"}}
 	createInvalid(t, c, badOwner, "Unsupported value")
 
+	tokenOwner := validTenant("tokenowner")
+	tokenOwner.Spec.Owners = []iamv1.SubjectRef{{Kind: iamv1.SubjectKindUser, Name: "token:0d9c1f9e"}}
+	createInvalid(t, c, tokenOwner, "a user name does not start with token:")
+
 	createInvalid(t, c, validTenant("Acme"), "the name must be lowercase letters and digits only")
 	createInvalid(t, c, validTenant(strings.Repeat("a", 31)), "the name must have at most 30 characters")
 	createValid(t, c, validTenant(strings.Repeat("a", 30)))
@@ -87,6 +91,16 @@ func TestProjectValidation(t *testing.T) {
 		},
 	}
 	createInvalid(t, c, badRole, "spec.members[0].role")
+
+	member := func(name, kind, subject string) *iamv1.Project {
+		return &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: iamv1.ProjectSpec{
+			TenantRef: "acme",
+			Members:   []iamv1.ProjectMember{{Ref: iamv1.SubjectRef{Kind: kind, Name: subject}, Role: iamv1.MemberRoleEditor}},
+		}}
+	}
+	createInvalid(t, c, member("by-token", iamv1.SubjectKindUser, "token:0d9c1f9e"), "a user name does not start with token:")
+	createInvalid(t, c, member("by-scope", iamv1.SubjectKindGroup, "scope:acme-shop:viewer"), "a group does not start with scope:")
+	createValid(t, c, member("by-account", iamv1.SubjectKindUser, "sa:bedrock-system:ci"))
 
 	negative := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "negative"}, Spec: iamv1.ProjectSpec{TenantRef: "acme", Quota: iamv1.ProjectQuota{Registries: ptr.To(int32(-1))}}}
 	createInvalid(t, c, negative, "registries")

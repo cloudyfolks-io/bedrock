@@ -14,6 +14,7 @@ vi.mock("../api", () => ({
   removeTOTP: vi.fn(),
   newRecoveryCodes: vi.fn(),
   listTokens: vi.fn().mockResolvedValue([]),
+  listGrants: vi.fn().mockResolvedValue({ projects: [] }),
   createToken: vi.fn(),
   revokeToken: vi.fn(),
   listSessions: vi.fn().mockResolvedValue([]),

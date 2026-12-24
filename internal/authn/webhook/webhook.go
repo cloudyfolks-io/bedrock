@@ -66,20 +66,6 @@ func bearerUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 	http.Error(w, "webhook bearer unavailable", http.StatusServiceUnavailable)
 }
 
-func Review(token iamv1.APIToken, user iamv1.User, groups []string, now time.Time) authenticationv1.TokenReviewStatus {
-	if user.Name == "" || token.Spec.UserRef != user.Name || user.Spec.Disabled || expired(token.Spec.ExpiresAt, now) {
-		return authenticationv1.TokenReviewStatus{}
-	}
-	return authenticationv1.TokenReviewStatus{
-		Authenticated: true,
-		User: authenticationv1.UserInfo{
-			Username: iamv1.AuthnPrefix + user.Name,
-			UID:      string(user.UID),
-			Groups:   prefixed(groups),
-		},
-	}
-}
-
 func TouchDue(lastUsed *metav1.Time, now time.Time) bool {
 	return lastUsed == nil || now.Sub(lastUsed.Time) >= touchInterval
 }
@@ -92,22 +78,14 @@ func lookup(ctx context.Context, reader client.Reader, writer client.Client, tok
 	if err := reader.Get(ctx, objectKey(secret.SHA256Hex(token)), &stored); err != nil {
 		return authenticationv1.TokenReviewStatus{}
 	}
-	var user iamv1.User
-	if err := reader.Get(ctx, objectKey(stored.Spec.UserRef), &user); err != nil {
+	identity, ok, err := policy.TokenIdentity(ctx, reader, stored, now)
+	if err != nil || !ok {
 		return authenticationv1.TokenReviewStatus{}
 	}
-	if refused, err := policy.CheckUpstream(ctx, reader, user, now); err != nil || refused {
-		return authenticationv1.TokenReviewStatus{}
-	}
-	var groups iamv1.GroupList
-	if err := reader.List(ctx, &groups, client.InNamespace(release.SystemNamespace)); err != nil {
-		return authenticationv1.TokenReviewStatus{}
-	}
-	status := Review(stored, user, policy.EffectiveGroups(user, groups.Items), now)
-	if status.Authenticated && TouchDue(stored.Status.LastUsed, now) {
+	if TouchDue(stored.Status.LastUsed, now) {
 		_ = touch(ctx, writer, stored.Name, now)
 	}
-	return status
+	return authenticationv1.TokenReviewStatus{Authenticated: true, User: identity}
 }
 
 func touch(ctx context.Context, writer client.Client, name string, now time.Time) error {
@@ -122,19 +100,6 @@ func touch(ctx context.Context, writer client.Client, name string, now time.Time
 func authorized(header string, wanted []string) bool {
 	given, found := strings.CutPrefix(header, "Bearer ")
 	return found && given != "" && slices.ContainsFunc(wanted, func(want string) bool { return secret.Equal(given, want) })
-}
-
-func expired(expiresAt *metav1.Time, now time.Time) bool {
-	return expiresAt != nil && !now.Before(expiresAt.Time)
-}
-
-func prefixed(groups []string) []string {
-	out := make([]string, 0, len(groups))
-	for _, group := range groups {
-		out = append(out, iamv1.AuthnPrefix+group)
-	}
-	slices.Sort(out)
-	return out
 }
 
 func objectKey(name string) client.ObjectKey {

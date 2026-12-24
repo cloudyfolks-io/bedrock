@@ -6,26 +6,35 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
+	"github.com/cloudyfolks-io/bedrock/internal/tenancy"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -39,7 +48,7 @@ func TestReview(t *testing.T) {
 	disabled := *alice.DeepCopy()
 	disabled.Spec.Disabled = true
 	tokenFor := func(user string, expiresAt *metav1.Time) iamv1.APIToken {
-		return iamv1.APIToken{Spec: iamv1.APITokenSpec{UserRef: user, ExpiresAt: expiresAt}}
+		return iamv1.APIToken{ObjectMeta: metav1.ObjectMeta{Name: "hash"}, Spec: iamv1.APITokenSpec{UserRef: user, ExpiresAt: expiresAt}}
 	}
 	future := metav1.NewTime(now.Add(time.Hour))
 	exact := metav1.NewTime(now)
@@ -50,6 +59,7 @@ func TestReview(t *testing.T) {
 			Username: "bedrock:alice",
 			UID:      "uid-alice",
 			Groups:   []string{"bedrock:bedrock-admins", "bedrock:ops"},
+			Extra:    map[string]authenticationv1.ExtraValue{iamv1.ExtraAPIToken: {"hash"}, iamv1.ExtraTokenUser: {"bedrock:alice"}},
 		},
 	}
 	cases := []struct {
@@ -67,7 +77,8 @@ func TestReview(t *testing.T) {
 		{"empty user", tokenFor("", nil), iamv1.User{}, authenticationv1.TokenReviewStatus{}},
 	}
 	for _, tc := range cases {
-		got := Review(tc.token, tc.user, []string{"ops", "bedrock-admins"}, now)
+		identity, ok := policy.TokenUser(tc.token, tc.user, []string{"ops", "bedrock-admins"}, now)
+		got := authenticationv1.TokenReviewStatus{Authenticated: ok, User: identity}
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
@@ -272,7 +283,10 @@ func TestWebhookRefusesDisabledUser(t *testing.T) {
 	alice, token := seed(t, c)
 	server := serve(t, c, c, time.Now, fixedBearer)
 	_, answer := review(t, server, "Bearer "+testBearer, token)
-	want := authenticationv1.UserInfo{Username: "bedrock:alice", UID: string(alice.UID), Groups: []string{"bedrock:ops"}}
+	want := authenticationv1.UserInfo{Username: "bedrock:alice", UID: string(alice.UID), Groups: []string{"bedrock:ops"}, Extra: map[string]authenticationv1.ExtraValue{
+		iamv1.ExtraAPIToken:  {secret.SHA256Hex(token)},
+		iamv1.ExtraTokenUser: {"bedrock:alice"},
+	}}
 	if !answer.Status.Authenticated || !reflect.DeepEqual(answer.Status.User, want) {
 		t.Fatalf("enabled user %+v, want %+v", answer.Status, want)
 	}
@@ -429,5 +443,193 @@ func TestAPITokensOfAnUnconfirmedFederatedUserAreRefused(t *testing.T) {
 	}
 	if !review(now) {
 		t.Fatal("the token must work again after a good check")
+	}
+}
+
+func TestTokenWithGrants(t *testing.T) {
+	c := startTestEnv(t)
+	ctx := context.Background()
+	roles := yamlObjects(t, "../../../manifests/86-tenancy/10-project-roles.yaml")
+	create := func(objects ...client.Object) {
+		t.Helper()
+		for _, object := range objects {
+			if err := c.Create(ctx, object); err != nil {
+				t.Fatalf("create %s: %v", object.GetName(), err)
+			}
+		}
+	}
+	create(roles...)
+	viv := &iamv1.User{ObjectMeta: metav1.ObjectMeta{Name: "viv", Namespace: release.SystemNamespace}, Spec: iamv1.UserSpec{Username: "viv"}}
+	tenant := &iamv1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
+		Spec:       iamv1.TenantSpec{Network: iamv1.TenantNetworkSpec{VPCCIDR: "10.20.0.0/16"}},
+	}
+	member := iamv1.ProjectMember{Ref: iamv1.SubjectRef{Kind: iamv1.SubjectKindUser, Name: "viv"}, Role: iamv1.MemberRoleOwner}
+	var projects []*iamv1.Project
+	for _, name := range []string{"web", "db"} {
+		project := &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: iamv1.ProjectSpec{TenantRef: "acme", Members: []iamv1.ProjectMember{member}}}
+		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme-" + name}}
+		create(project, namespace)
+		for _, binding := range tenancy.DesiredRoleBindings(*project, nil, nil) {
+			create(binding.DeepCopy())
+		}
+		projects = append(projects, project)
+	}
+	token, err := secret.NewAPIToken(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := &iamv1.APIToken{
+		ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(token), Namespace: release.SystemNamespace},
+		Spec: iamv1.APITokenSpec{UserRef: "viv", Grants: []iamv1.TokenGrant{
+			{Project: "web", Role: iamv1.MemberRoleViewer},
+			{Project: "gone", ProjectUID: "gone", Role: iamv1.MemberRoleOwner},
+		}},
+	}
+	stored.Spec.Grants[0].ProjectUID = projects[0].UID
+	create(viv, tenant, stored)
+	now := time.Now()
+	reviewed := func() authenticationv1.TokenReviewStatus {
+		return lookup(ctx, c, c, token, now)
+	}
+	want := authenticationv1.UserInfo{
+		Username: "bedrock:token:" + string(stored.UID),
+		UID:      string(stored.UID),
+		Groups:   []string{"bedrock:scope:acme-web:viewer"},
+		Extra: map[string]authenticationv1.ExtraValue{
+			iamv1.ExtraAPIToken:  {stored.Name},
+			iamv1.ExtraTokenUser: {"bedrock:viv"},
+		},
+	}
+	got := reviewed()
+	if !got.Authenticated || !reflect.DeepEqual(got.User, want) {
+		t.Fatalf("kept grants %+v, want %+v", got, want)
+	}
+
+	// The API server with the identity of the token.
+	may := func(user authenticationv1.UserInfo, verb, namespace string) bool {
+		t.Helper()
+		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: user.Username, Groups: append(slices.Clone(user.Groups), "system:authenticated"),
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: verb, Group: "compute.cloudyfolks.io", Resource: "virtualmachines", Namespace: namespace},
+		}}
+		if err := c.Create(ctx, review); err != nil {
+			t.Fatal(err)
+		}
+		return review.Status.Allowed
+	}
+	waitFor := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+	waitFor("a viewer token lists VMs of its project", func() bool { return may(got.User, "list", "acme-web") })
+	if may(got.User, "create", "acme-web") {
+		t.Fatal("a viewer token of an owner must not create")
+	}
+	if may(got.User, "list", "acme-db") {
+		t.Fatal("a token must have no right in a project without a grant")
+	}
+
+	projects[0].Spec.Members = nil
+	if err := c.Update(ctx, projects[0]); err != nil {
+		t.Fatal(err)
+	}
+	lost := reviewed()
+	if !lost.Authenticated || len(lost.User.Groups) != 0 {
+		t.Fatalf("a removed member %+v, want no groups", lost)
+	}
+	if may(lost.User, "list", "acme-web") {
+		t.Fatal("a removed member must lose the rights of the token")
+	}
+
+	// The reviews wrote the last use.
+	if err := c.Get(ctx, client.ObjectKeyFromObject(stored), stored); err != nil {
+		t.Fatal(err)
+	}
+	past := metav1.NewTime(now.Add(-time.Second))
+	stored.Spec.ExpiresAt = &past
+	if err := c.Update(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	if status := reviewed(); status.Authenticated {
+		t.Fatalf("an expired token %+v", status)
+	}
+	stored.Spec.ExpiresAt = nil
+	viv.Spec.Disabled = true
+	for _, object := range []client.Object{stored, viv} {
+		if err := c.Update(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status := reviewed(); status.Authenticated {
+		t.Fatalf("a token of a disabled user %+v", status)
+	}
+}
+
+func TestGrantsOfATokenDoNotChange(t *testing.T) {
+	c := startTestEnv(t)
+	ctx := context.Background()
+	viewer := []iamv1.TokenGrant{{Project: "web", ProjectUID: "web", Role: iamv1.MemberRoleViewer}}
+	token := func(name string, grants []iamv1.TokenGrant) *iamv1.APIToken {
+		object := &iamv1.APIToken{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace},
+			Spec:       iamv1.APITokenSpec{UserRef: "viv", Grants: grants},
+		}
+		if err := c.Create(ctx, object); err != nil {
+			t.Fatal(err)
+		}
+		return object
+	}
+	full, limited := token("full", nil), token("limited", viewer)
+	full.Spec.Grants = viewer
+	if err := c.Update(ctx, full); !apierrors.IsInvalid(err) {
+		t.Fatalf("add grants: %v", err)
+	}
+	limited.Spec.Grants = nil
+	if err := c.Update(ctx, limited); !apierrors.IsInvalid(err) {
+		t.Fatalf("remove grants: %v", err)
+	}
+	limited.Spec.Grants = []iamv1.TokenGrant{{Project: "web", ProjectUID: "web", Role: iamv1.MemberRoleOwner}}
+	if err := c.Update(ctx, limited); !apierrors.IsInvalid(err) {
+		t.Fatalf("change grants: %v", err)
+	}
+	twice := &iamv1.APIToken{
+		ObjectMeta: metav1.ObjectMeta{Name: "twice", Namespace: release.SystemNamespace},
+		Spec:       iamv1.APITokenSpec{UserRef: "viv", Grants: append(slices.Clone(viewer), iamv1.TokenGrant{Project: "web", ProjectUID: "web", Role: iamv1.MemberRoleOwner})},
+	}
+	if err := c.Create(ctx, twice); !apierrors.IsInvalid(err) {
+		t.Fatalf("two grants for one project: %v", err)
+	}
+	unbound := &iamv1.APIToken{
+		ObjectMeta: metav1.ObjectMeta{Name: "unbound", Namespace: release.SystemNamespace},
+		Spec:       iamv1.APITokenSpec{UserRef: "viv", Grants: []iamv1.TokenGrant{{Project: "web", Role: iamv1.MemberRoleViewer}}},
+	}
+	if err := c.Create(ctx, unbound); !apierrors.IsInvalid(err) {
+		t.Fatalf("a grant without the uid of its project: %v", err)
+	}
+}
+
+func yamlObjects(t *testing.T, path string) []client.Object {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
+	var objects []client.Object
+	for {
+		object := &unstructured.Unstructured{}
+		if err := decoder.Decode(object); errors.Is(err, io.EOF) {
+			return objects
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if len(object.Object) > 0 {
+			objects = append(objects, object)
+		}
 	}
 }

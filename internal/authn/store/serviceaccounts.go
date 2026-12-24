@@ -138,7 +138,7 @@ func (s *Store) checkServiceAccountRole(ctx context.Context, account iamv1.Servi
 	}
 	var role iamv1.Role
 	err = s.reader.Get(ctx, client.ObjectKey{Name: account.Spec.Role}, &role)
-	if isNotFound(err) || err == nil && (role.Spec.TenantRef != "" && role.Spec.TenantRef != tenant || !role.DeletionTimestamp.IsZero()) {
+	if isNotFound(err) || err == nil && !policy.RoleUsable(role, tenant) {
 		return refused
 	}
 	return err

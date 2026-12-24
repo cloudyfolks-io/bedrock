@@ -21,6 +21,13 @@ const (
 	MethodLDAP              = "ldap"
 	MethodOIDC              = "oidc"
 	MethodSAxess            = "saxess"
+	// SubjectToken starts the user name of an API token with grants:
+	// bedrock:token:<uid of the APIToken>.
+	SubjectToken = "token:"
+	// ExtraAPIToken and ExtraTokenUser name the APIToken and its user on a
+	// request with an API token, also in the audit log.
+	ExtraAPIToken  = "iam.cloudyfolks.io/api-token"
+	ExtraTokenUser = "iam.cloudyfolks.io/token-user"
 	// SubjectServiceAccount starts the subject of the token of a
 	// ServiceAccount: sa:<namespace>:<name>.
 	SubjectServiceAccount = "sa:"
