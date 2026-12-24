@@ -39,6 +39,26 @@ type VolumeTypeSpec struct {
 	// +kubebuilder:validation:MaxLength=256
 	// +optional
 	Description string `json:"description,omitempty"`
+	// The device class of the OSDs that hold the data. Empty means the
+	// Setting storage.device-class. It cannot be changed.
+	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$`
+	// +optional
+	DeviceClass string `json:"deviceClass,omitempty"`
+	// Keeps the data erasure coded instead of replicated. It cannot be changed.
+	// +optional
+	ErasureCoded *ErasureCoding `json:"erasureCoded,omitempty"`
+}
+
+// How erasure coding splits each object. Every chunk is on another host.
+type ErasureCoding struct {
+	// The chunks that hold the data.
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:validation:Maximum=8
+	DataChunks int32 `json:"dataChunks"`
+	// The chunks that can be lost.
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:validation:Maximum=4
+	CodingChunks int32 `json:"codingChunks"`
 }
 
 // The observed state of the volume type.
@@ -52,6 +72,9 @@ type VolumeTypeStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 40",message="the name must have at most 40 characters"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the name must be a DNS label"
+// +kubebuilder:validation:XValidation:rule="has(self.spec) && has(self.spec.deviceClass) ? has(oldSelf.spec) && has(oldSelf.spec.deviceClass) && self.spec.deviceClass == oldSelf.spec.deviceClass : !(has(oldSelf.spec) && has(oldSelf.spec.deviceClass))",message="the device class cannot be changed"
+// +kubebuilder:validation:XValidation:rule="(has(self.spec) && has(self.spec.erasureCoded)) == (has(oldSelf.spec) && has(oldSelf.spec.erasureCoded)) && (!(has(self.spec) && has(self.spec.erasureCoded)) || self.spec.erasureCoded == oldSelf.spec.erasureCoded)",message="the erasure coding cannot be changed"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'block' || !has(self.spec) || (!has(self.spec.deviceClass) && !has(self.spec.erasureCoded))",message="the type block takes no device class and no erasure coding; set storage.device-class"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Description",type=string,JSONPath=`.spec.description`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

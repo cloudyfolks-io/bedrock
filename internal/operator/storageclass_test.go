@@ -147,7 +147,7 @@ func TestReplacingAStorageClassKeepsExistingVolumes(t *testing.T) {
 
 func renderedStorageClasses() []*unstructured.Unstructured {
 	var classes []*unstructured.Unstructured
-	for _, obj := range storageObjects(1, []platformv1.Host{osdHost("a", "/dev/sdb")}, nil, cephSizing{}) {
+	for _, obj := range storageObjects(1, []platformv1.Host{osdHost("a", "/dev/sdb")}, nil, cephSizing{}, poolState{}) {
 		if obj.GetKind() == "StorageClass" {
 			classes = append(classes, obj)
 		}

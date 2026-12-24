@@ -12,6 +12,7 @@ import (
 
 const (
 	annotationClaimAdoption = "cdi.kubevirt.io/allowClaimAdoption"
+	annotationUsePopulator  = "cdi.kubevirt.io/storage.usePopulator"
 	bytesPerGi              = int64(1) << 30
 )
 

@@ -45,6 +45,7 @@ const (
 	ReasonVolumeTypeNotFound     = "VolumeTypeNotFound"
 	ReasonVolumeTypeNotReady     = "VolumeTypeNotReady"
 	ReasonTypeMismatch           = "TypeMismatch"
+	ReasonSourceInUse            = "SourceInUse"
 	ReasonVolumeInUse            = "VolumeInUse"
 	ReasonRootVolumeSwapPending  = "RootVolumeSwapPending"
 	ReasonVolumeNotUsable        = "VolumeNotUsable"

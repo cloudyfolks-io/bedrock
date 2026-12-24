@@ -129,6 +129,36 @@ func TestRemovalGateKeepsCephPoolsPlaceable(t *testing.T) {
 	}
 }
 
+func TestRemovalGateCountsTheHostsOfADeviceClass(t *testing.T) {
+	tree := crushTreeOf("n1", "n2", "n3", "n4")
+	for host, osds := range tree.Hosts {
+		osds[0].Class = "ssd"
+		if host == "n4" {
+			osds[0].Class = "hdd"
+		}
+	}
+	pools := []cephPool{{Name: "bedrock-class-ssd", Size: 3, MinSize: 2, Class: "ssd"}, {Name: "bulk", Size: 1, MinSize: 1}}
+	problems := removalProblems(removalFacts{Target: targetOf("n3", nil, nil), Ceph: &cephRemovalFacts{Report: removalCleanReport(64), Tree: tree, Pools: pools}})
+	want := "ceph: pool bedrock-class-ssd has size 3, only 2 OSD hosts of the device class ssd would remain; 3 copies do not fit on 2 hosts"
+	if got := strings.Join(problems, "; "); got != want {
+		t.Fatalf("problems %q, want %q", got, want)
+	}
+	if problems := removalProblems(removalFacts{Target: targetOf("n4", nil, nil), Ceph: &cephRemovalFacts{Report: removalCleanReport(64), Tree: tree, Pools: pools}}); len(problems) != 0 {
+		t.Fatalf("a host without that class: %v", problems)
+	}
+	if left, size, short := tooSmall(tree, "n3", pools); !short || left != 2 || size != 3 {
+		t.Fatalf("left %d size %d short %v", left, size, short)
+	}
+}
+
+func TestPoolsGetTheDeviceClassOfTheirRule(t *testing.T) {
+	pools := []cephPool{{Name: "a", Rule: 0}, {Name: "b", Rule: 1}}
+	classed, err := withClasses(pools, []byte(`[{"rule_id":0,"steps":[{"op":"take","item_name":"default"}]},{"rule_id":1,"steps":[{"op":"take","item_name":"default~ssd"}]}]`))
+	if err != nil || classed[0].Class != "" || classed[1].Class != "ssd" {
+		t.Fatalf("%v %+v", err, classed)
+	}
+}
+
 func TestRemovalGateAcceptsADeadHostWhilePGsRecover(t *testing.T) {
 	tree := crushTreeOf("n1", "n2", "n3", "n4")
 	tree.Hosts["n4"][0].Up = false

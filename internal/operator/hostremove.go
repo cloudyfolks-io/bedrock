@@ -134,6 +134,9 @@ type cephPool struct {
 	Name    string `json:"pool_name"`
 	Size    int    `json:"size"`
 	MinSize int    `json:"min_size"`
+	Rule    int    `json:"crush_rule"`
+	// Class is the device class of the CRUSH rule, "" for all devices.
+	Class string `json:"-"`
 }
 
 // crushOSD is an OSD of `ceph osd tree`.
@@ -144,6 +147,7 @@ type crushOSD struct {
 	Reweight float64
 	// CrushWeight is the weight of the OSD in its CRUSH host bucket.
 	CrushWeight float64
+	Class       string
 }
 
 type crushTree struct {
@@ -170,6 +174,29 @@ func (t crushTree) dataHosts(except string) []string {
 	return out
 }
 
+// ofClass is the tree with only the OSDs of a device class, "" for all.
+func (t crushTree) ofClass(class string) crushTree {
+	if class == "" {
+		return t
+	}
+	out := crushTree{Hosts: map[string][]crushOSD{}}
+	for host, osds := range t.Hosts {
+		out.Hosts[host] = slices.DeleteFunc(slices.Clone(osds), func(osd crushOSD) bool { return osd.Class != class })
+	}
+	return out
+}
+
+// mixedClasses says whether a device class can have fewer hosts than all.
+func (t crushTree) mixedClasses() bool {
+	classes := map[string]bool{}
+	for _, osds := range t.Hosts {
+		for _, osd := range osds {
+			classes[osd.Class] = true
+		}
+	}
+	return len(classes) > 1
+}
+
 // inHosts lists the CRUSH hosts with at least one OSD that is in, up or
 // not, apart from the target: the hosts CRUSH can place copies on.
 func (t crushTree) inHosts(except string) []string {
@@ -188,6 +215,7 @@ func parseCrushTree(data []byte) (crushTree, error) {
 		Nodes []struct {
 			ID          int     `json:"id"`
 			Name        string  `json:"name"`
+			Class       string  `json:"device_class"`
 			Type        string  `json:"type"`
 			Children    []int   `json:"children"`
 			Status      string  `json:"status"`
@@ -201,7 +229,7 @@ func parseCrushTree(data []byte) (crushTree, error) {
 	osds := map[int]crushOSD{}
 	for _, node := range tree.Nodes {
 		if node.Type == "osd" {
-			osds[node.ID] = crushOSD{ID: node.ID, Up: node.Status == "up", Reweight: node.Reweight, CrushWeight: node.CrushWeight}
+			osds[node.ID] = crushOSD{ID: node.ID, Up: node.Status == "up", Reweight: node.Reweight, CrushWeight: node.CrushWeight, Class: node.Class}
 		}
 	}
 	out := crushTree{Hosts: map[string][]crushOSD{}}
@@ -228,6 +256,30 @@ func parsePools(data []byte) ([]cephPool, error) {
 		return nil, fmt.Errorf("parse ceph osd pool ls detail: %w", err)
 	}
 	return pools, nil
+}
+
+// withClasses sets the device class of each pool from the CRUSH rules.
+func withClasses(pools []cephPool, rules []byte) ([]cephPool, error) {
+	classes, err := ruleClasses(rules)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(pools)
+	for i := range out {
+		out[i].Class = classes[out[i].Rule]
+	}
+	return out, nil
+}
+
+// tooSmall is the first pool that has more copies than hosts of its device
+// class are left without the host.
+func tooSmall(tree crushTree, without string, pools []cephPool) (left, size int, short bool) {
+	for _, pool := range pools {
+		if left := len(tree.ofClass(pool.Class).inHosts(without)); left < pool.Size {
+			return left, pool.Size, true
+		}
+	}
+	return 0, 0, false
 }
 
 // cephRemovalFacts is the Ceph state the removal gate needs. A nil value
@@ -303,21 +355,28 @@ func cephRemovalProblems(target removalTarget, ceph cephRemovalFacts) (hard, deg
 	if len(osds) == 0 && !target.OSD {
 		return nil, nil
 	}
-	left := len(ceph.Tree.dataHosts(target.CrushHost))
-	var stopped, undersized []cephPool
-	for _, pool := range ceph.Pools {
-		switch {
-		case left < pool.MinSize:
-			stopped = append(stopped, pool)
-		case left < pool.Size:
-			undersized = append(undersized, pool)
+	for _, class := range poolClasses(ceph.Pools) {
+		of := ""
+		if class != "" {
+			of = " of the device class " + class
 		}
-	}
-	for _, group := range poolsBy(stopped, func(pool cephPool) int { return pool.MinSize }) {
-		hard = append(hard, fmt.Sprintf("ceph: %s %d hosts for min_size, only %d OSD hosts would remain; I/O would stop. Add an OSD host first", poolNames(group.names, "needs", "need"), group.value, left))
-	}
-	for _, group := range poolsBy(undersized, func(pool cephPool) int { return pool.Size }) {
-		degraded = append(degraded, fmt.Sprintf("ceph: %s size %d, only %d OSD hosts would remain; %d copies do not fit on %d hosts", poolNames(group.names, "has", "have"), group.value, left, group.value, left))
+		left := len(ceph.Tree.ofClass(class).dataHosts(target.CrushHost))
+		var stopped, undersized []cephPool
+		for _, pool := range ceph.Pools {
+			switch {
+			case pool.Class != class:
+			case left < pool.MinSize:
+				stopped = append(stopped, pool)
+			case left < pool.Size:
+				undersized = append(undersized, pool)
+			}
+		}
+		for _, group := range poolsBy(stopped, func(pool cephPool) int { return pool.MinSize }) {
+			hard = append(hard, fmt.Sprintf("ceph: %s %d hosts for min_size, only %d OSD hosts%s would remain; I/O would stop. Add an OSD host first", poolNames(group.names, "needs", "need"), group.value, left, of))
+		}
+		for _, group := range poolsBy(undersized, func(pool cephPool) int { return pool.Size }) {
+			degraded = append(degraded, fmt.Sprintf("ceph: %s size %d, only %d OSD hosts%s would remain; %d copies do not fit on %d hosts", poolNames(group.names, "has", "have"), group.value, left, of, group.value, left))
+		}
 	}
 	dead := len(osds) > 0 && !slices.ContainsFunc(osds, func(osd crushOSD) bool { return osd.Up })
 	switch {
@@ -329,6 +388,18 @@ func cephRemovalProblems(target removalTarget, ceph cephRemovalFacts) (hard, deg
 		}
 	}
 	return hard, degraded
+}
+
+// poolClasses lists the device classes of the pools, in the order they first
+// come.
+func poolClasses(pools []cephPool) []string {
+	var classes []string
+	for _, pool := range pools {
+		if !slices.Contains(classes, pool.Class) {
+			classes = append(classes, pool.Class)
+		}
+	}
+	return classes
 }
 
 type poolGroup struct {
@@ -536,11 +607,11 @@ func degradedState(ctx context.Context, env RemoveEnv, target removalTarget, cep
 	if err != nil {
 		return state
 	}
-	pools, err := readCephPools(ctx, env)
+	pools, err := classedPools(ctx, env, tree)
 	if err != nil {
 		return state
 	}
-	if left, size := len(tree.inHosts(target.CrushHost)), maxPoolSize(pools); left < size {
+	if left, size, short := tooSmall(tree, target.CrushHost, pools); short {
 		state = append(state, fmt.Sprintf("%d OSD hosts for pools of size %d, so the pools keep fewer copies than storage.replicas", left, size))
 	}
 	return state
@@ -597,7 +668,7 @@ func cephFacts(ctx context.Context, env RemoveEnv) (*cephRemovalFacts, error) {
 	if err != nil {
 		return nil, err
 	}
-	pools, err := readCephPools(ctx, env)
+	pools, err := classedPools(ctx, env, tree)
 	if err != nil {
 		return nil, err
 	}
@@ -612,12 +683,18 @@ func readCephPools(ctx context.Context, env RemoveEnv) ([]cephPool, error) {
 	return parsePools(raw)
 }
 
-func maxPoolSize(pools []cephPool) int {
-	size := 0
-	for _, pool := range pools {
-		size = max(size, pool.Size)
+// classedPools reads the pools and, when the OSDs have more than one device
+// class, the class of each pool.
+func classedPools(ctx context.Context, env RemoveEnv, tree crushTree) ([]cephPool, error) {
+	pools, err := readCephPools(ctx, env)
+	if err != nil || !tree.mixedClasses() {
+		return pools, err
 	}
-	return size
+	rules, err := cephRun(ctx, env, "osd", "crush", "rule", "dump", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	return withClasses(pools, rules)
 }
 
 func readCrushTree(ctx context.Context, env RemoveEnv) (crushTree, error) {
@@ -766,11 +843,11 @@ func waitCephData(ctx context.Context, env RemoveEnv, target removalTarget, ceph
 		if len(osds) == 0 {
 			return true, "", nil
 		}
-		pools, err := readCephPools(ctx, env)
+		pools, err := classedPools(ctx, env, tree)
 		if err != nil {
 			return false, "", err
 		}
-		if left, size := len(tree.inHosts(target.CrushHost)), maxPoolSize(pools); left < size {
+		if left, size, short := tooSmall(tree, target.CrushHost, pools); short {
 			undersized = fmt.Sprintf("only %d OSD hosts remain for pools of size %d", left, size)
 			return waitActive(ctx, env, osds, undersized)
 		}

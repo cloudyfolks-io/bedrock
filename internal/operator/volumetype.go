@@ -34,14 +34,18 @@ import (
 const (
 	finalizerVolumeTypeInUse = "bedrock.cloudyfolks.io/volume-type-in-use"
 	volumeTypeRetry          = 30 * time.Second
+	volumePoolRecheck        = 5 * time.Minute
 )
 
 var dataVolumeListGVK = schema.GroupVersionKind{Group: "cdi.kubevirt.io", Version: "v1beta1", Kind: "DataVolumeList"}
 
 // VolumeTypeReconciler keeps the type block and gives every other VolumeType
-// its StorageClass. The class of block belongs to the storage add-on.
+// its pools and its StorageClass. The class of block belongs to the storage
+// add-on.
 type VolumeTypeReconciler struct {
 	Client client.Client
+	// Exec runs the Ceph commands that the pools of a type need.
+	Exec execFunc
 }
 
 func (r *VolumeTypeReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
@@ -70,11 +74,23 @@ func (r *VolumeTypeReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				return reconcile.Result{}, err
 			}
 		}
-		if err := r.applyClass(ctx, typeClass(volumeType.Name, base)); err != nil {
+		wait, err := r.ensurePools(ctx, volumeType.Spec)
+		if err != nil {
+			return reconcile.Result{}, fmt.Errorf("make the pools of volume type %s: %w", volumeType.Name, err)
+		}
+		if wait.Reason != "" {
+			return reconcile.Result{RequeueAfter: volumeTypeRetry}, r.writeStatus(ctx, volumeType, metav1.ConditionFalse, wait.Reason, wait.Message)
+		}
+		if err := r.applyClass(ctx, typeClass(volumeType.Name, volumeType.Spec, base)); err != nil {
 			return reconcile.Result{}, fmt.Errorf("apply the class of volume type %s: %w", volumeType.Name, err)
 		}
 	}
-	return reconcile.Result{}, r.writeStatus(ctx, volumeType, metav1.ConditionTrue, "Ready", "the volume type is ready")
+	var result reconcile.Result
+	if len(typePools(volumeType.Spec)) > 0 {
+		// The replicas follow the Setting when the hosts allow it.
+		result.RequeueAfter = volumePoolRecheck
+	}
+	return result, r.writeStatus(ctx, volumeType, metav1.ConditionTrue, "Ready", "the volume type is ready")
 }
 
 func (r *VolumeTypeReconciler) seed(ctx context.Context) error {
@@ -90,11 +106,19 @@ func (r *VolumeTypeReconciler) seed(ctx context.Context) error {
 }
 
 // typeClass is the class of a type: the parameters of the block class of the
-// cluster, so an adopted or changed pool applies to every type.
-func typeClass(name string, base storagev1.StorageClass) *unstructured.Unstructured {
+// cluster, so an adopted or changed pool applies to every type, with the pools
+// of the type instead of the block pool.
+func typeClass(name string, spec bedrockstoragev1.VolumeTypeSpec, base storagev1.StorageClass) *unstructured.Unstructured {
 	parameters := map[string]any{}
 	for key, value := range base.Parameters {
 		parameters[key] = value
+	}
+	for _, pool := range typePools(spec) {
+		if pool.Chunks == nil {
+			parameters["pool"] = pool.Name
+		} else {
+			parameters["dataPool"] = pool.Name
+		}
 	}
 	return openToTenants(storageClass(bedrockstoragev1.ClassOfType(name), base.Provisioner, string(corev1.PersistentVolumeReclaimDelete), false, parameters), true)
 }
@@ -127,6 +151,13 @@ func (r *VolumeTypeReconciler) release(ctx context.Context, volumeType bedrockst
 	class := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: bedrockstoragev1.ClassOfType(volumeType.Name)}}
 	if err := r.Client.Delete(ctx, class); client.IgnoreNotFound(err) != nil {
 		return reconcile.Result{}, err
+	}
+	wait, err := r.releasePools(ctx, volumeType)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	if wait.Reason != "" {
+		return reconcile.Result{RequeueAfter: volumeTypeRetry}, r.writeStatus(ctx, volumeType, metav1.ConditionFalse, wait.Reason, wait.Message)
 	}
 	controllerutil.RemoveFinalizer(&volumeType, finalizerVolumeTypeInUse)
 	return reconcile.Result{}, client.IgnoreNotFound(r.Client.Update(ctx, &volumeType))
@@ -218,5 +249,9 @@ func (r *VolumeTypeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func setupVolumeTypes(mgr ctrl.Manager, _ release.Bundle) error {
-	return (&VolumeTypeReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)
+	exec, err := podExec(mgr.GetConfig())
+	if err != nil {
+		return err
+	}
+	return (&VolumeTypeReconciler{Client: mgr.GetClient(), Exec: exec}).SetupWithManager(mgr)
 }

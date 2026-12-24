@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -183,6 +184,11 @@ func (r *VolumeReconciler) converge(ctx context.Context, volume bedrockstoragev1
 	if err != nil {
 		return volumeOutcome{Gate: gateOf(ReasonSourceNotReady, "%s", err.Error()), AttachedTo: owner}, nil
 	}
+	if source.VolumeName != "" {
+		if gate, err := r.fullCopy(ctx, volume, source.VolumeName, class, claim); err != nil || gate != nil {
+			return volumeOutcome{Gate: gate, AttachedTo: owner}, err
+		}
+	}
 	if err := createIfAbsent(ctx, r.Client, claim); err != nil {
 		var conflict nameConflict
 		if errors.As(err, &conflict) {
@@ -348,6 +354,55 @@ func (r *VolumeReconciler) cloneSource(ctx context.Context, volume bedrockstorag
 		return ClaimSource{}, gateOf(ReasonSourceNotReady, "the volume of %dGi is smaller than the source of %dGi", volume.Spec.SizeGi, sizeGi), nil
 	}
 	return ClaimSource{VolumeName: name}, nil, nil
+}
+
+// fullCopy makes CDI copy every byte when the volume goes to other pools than
+// its source, because a clone would keep its blocks in the pools of the source.
+// CDI copies only a source that nothing writes.
+func (r *VolumeReconciler) fullCopy(ctx context.Context, volume bedrockstoragev1.Volume, source, class string, claim *unstructured.Unstructured) (*Gate, error) {
+	if _, claimed, err := claimClass(ctx, r.Client, client.ObjectKeyFromObject(&volume)); err != nil || claimed {
+		return nil, err
+	}
+	sourceClass, _, err := claimClass(ctx, r.Client, client.ObjectKey{Namespace: volume.Namespace, Name: source})
+	if err != nil || sourceClass == class {
+		return nil, err
+	}
+	var from, to storagev1.StorageClass
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: sourceClass}, &from); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: class}, &to); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	if from.Parameters["pool"] == to.Parameters["pool"] && from.Parameters["dataPool"] == to.Parameters["dataPool"] && to.Name != "" {
+		return nil, nil
+	}
+	holders, err := listVolumeHolders(ctx, r.Client, volume.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	if owner := holders.owner(source); owner != "" {
+		return gateOf(ReasonSourceInUse, "detach the volume %q from %q to copy it to other pools", source, owner), nil
+	}
+	var pods corev1.PodList
+	if err := r.Client.List(ctx, &pods, client.InNamespace(volume.Namespace)); err != nil {
+		return nil, err
+	}
+	for _, pod := range pods.Items {
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed && mountsClaim(pod, source) {
+			return gateOf(ReasonSourceInUse, "the pod %q uses the volume %q, which must be detached to copy it to other pools", pod.Name, source), nil
+		}
+	}
+	annotations := claim.GetAnnotations()
+	annotations[annotationUsePopulator] = "false"
+	claim.SetAnnotations(annotations)
+	return nil, nil
+}
+
+func mountsClaim(pod corev1.Pod, claim string) bool {
+	return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claim
+	})
 }
 
 func (r *VolumeReconciler) resize(ctx context.Context, volume bedrockstoragev1.Volume, pvc corev1.PersistentVolumeClaim) (*Gate, error) {

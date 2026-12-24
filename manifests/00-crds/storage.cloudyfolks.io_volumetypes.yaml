@@ -55,6 +55,32 @@ spec:
                 description: What the type offers, for the users who choose it.
                 maxLength: 256
                 type: string
+              deviceClass:
+                description: |-
+                  The device class of the OSDs that hold the data. Empty means the
+                  Setting storage.device-class. It cannot be changed.
+                pattern: ^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$
+                type: string
+              erasureCoded:
+                description: Keeps the data erasure coded instead of replicated. It
+                  cannot be changed.
+                properties:
+                  codingChunks:
+                    description: The chunks that can be lost.
+                    format: int32
+                    maximum: 4
+                    minimum: 2
+                    type: integer
+                  dataChunks:
+                    description: The chunks that hold the data.
+                    format: int32
+                    maximum: 8
+                    minimum: 2
+                    type: integer
+                required:
+                - codingChunks
+                - dataChunks
+                type: object
             type: object
           status:
             description: The observed state of the volume type.
@@ -130,6 +156,18 @@ spec:
           rule: self.metadata.name.size() <= 40
         - message: the name must be a DNS label
           rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+        - message: the device class cannot be changed
+          rule: 'has(self.spec) && has(self.spec.deviceClass) ? has(oldSelf.spec)
+            && has(oldSelf.spec.deviceClass) && self.spec.deviceClass == oldSelf.spec.deviceClass
+            : !(has(oldSelf.spec) && has(oldSelf.spec.deviceClass))'
+        - message: the erasure coding cannot be changed
+          rule: (has(self.spec) && has(self.spec.erasureCoded)) == (has(oldSelf.spec)
+            && has(oldSelf.spec.erasureCoded)) && (!(has(self.spec) && has(self.spec.erasureCoded))
+            || self.spec.erasureCoded == oldSelf.spec.erasureCoded)
+        - message: the type block takes no device class and no erasure coding; set
+            storage.device-class
+          rule: self.metadata.name != 'block' || !has(self.spec) || (!has(self.spec.deviceClass)
+            && !has(self.spec.erasureCoded))
     served: true
     storage: true
     subresources:
