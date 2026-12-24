@@ -53,7 +53,7 @@ func TestTenantValidation(t *testing.T) {
 	badOwner.Spec.Owners = []iamv1.SubjectRef{{Kind: "Robot", Name: "r2"}}
 	createInvalid(t, c, badOwner, "Unsupported value")
 
-	tokenOwner := validTenant("token-owner")
+	tokenOwner := validTenant("tokenowner")
 	tokenOwner.Spec.Owners = []iamv1.SubjectRef{{Kind: iamv1.SubjectKindUser, Name: "token:0d9c1f9e"}}
 	createInvalid(t, c, tokenOwner, "a user name does not start with token:")
 
