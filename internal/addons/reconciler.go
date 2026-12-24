@@ -308,6 +308,16 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered, 
 	if def.Adjust != nil {
 		rendered = def.Adjust(input.settings, rendered)
 	}
+	if def.Complete != nil {
+		listed := r.Bundle.AddonVersions(def.Name)
+		i := slices.IndexFunc(listed, func(v platformv1.ReleaseAddonVersion) bool { return v.Version == version })
+		if i < 0 {
+			return outcome{ready: notReady("RenderFailed", "the release does not list version "+version+" of addon "+def.Name)}
+		}
+		if err := def.Complete(listed[i], rendered); err != nil {
+			return outcome{ready: notReady("RenderFailed", err.Error())}
+		}
+	}
 	if rendered, err = r.setControlReplicas(ctx, rendered); err != nil {
 		return outcome{ready: notReady("ApplyFailed", "control replicas: "+err.Error())}
 	}

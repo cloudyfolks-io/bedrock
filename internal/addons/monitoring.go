@@ -12,13 +12,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 // metrics-server and Prometheus feed autoscaling and billing, so monitoring is
 // part of the platform: it is never pruned. It holds back nothing else.
 func monitoringDefinition() Definition {
-	return Definition{Name: Monitoring, Required: true, Prepare: prepareMonitoring, Done: monitoringDeployed}
+	return Definition{Name: Monitoring, Required: true, Prepare: prepareMonitoring, Complete: completeMonitoring, Done: monitoringDeployed}
 }
 
 // Grafana reads its password from a Secret that no version of the addon holds,
@@ -28,6 +29,21 @@ func prepareMonitoring(ctx context.Context, c client.Client) error {
 		return err
 	}
 	return EnsureGrafanaAdmin(ctx, c, rand.Reader)
+}
+
+// completeMonitoring refuses a version without Prometheus or Alertmanager, as a
+// moved chart or a missing part file gives. The release of the kind cluster
+// installs metrics-server alone, in the one part that has the name of the addon.
+func completeMonitoring(version platformv1.ReleaseAddonVersion, objects []*unstructured.Unstructured) error {
+	if len(version.Parts) == 1 && version.Parts[0].Name == Monitoring {
+		return nil
+	}
+	for _, kind := range []string{release.KindPrometheus, release.KindAlertmanager} {
+		if !slices.ContainsFunc(objects, func(obj *unstructured.Unstructured) bool { return obj.GetKind() == kind }) {
+			return fmt.Errorf("version %s of addon %s renders no %s", version.Version, Monitoring, kind)
+		}
+	}
+	return nil
 }
 
 // monitoringDeployed says that the StatefulSets of Prometheus and Alertmanager

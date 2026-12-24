@@ -821,8 +821,13 @@ The addon `monitoring` installs metrics-server in `kube-system` and
 metrics-server. Metering reads Prometheus. The version of the addon is the line
 of the `kube-prometheus-stack` chart.
 
-It is part of the platform. Bedrock creates it enabled, refuses to disable or
-delete it, and never removes its objects, also when a release does not have it.
+It is part of the platform. Bedrock creates it enabled and refuses to disable or
+delete it. When a release does not have it, its objects stay. A roll to another
+version removes the objects that the version no longer has, but never a
+Namespace, a CustomResourceDefinition, a Prometheus or an Alertmanager. A
+version that renders no Prometheus or no Alertmanager is not applied, and
+`Ready` says `RenderFailed`.
+
 A roll keeps the stored series: each Prometheus replica keeps its volume claim,
 which the addon does not apply. The CustomResourceDefinitions of the Prometheus
 operator come with the core release, because core components ship

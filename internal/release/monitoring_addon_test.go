@@ -46,6 +46,13 @@ func TestMonitoringAddonKeepsItsData(t *testing.T) {
 	if objectNamed(objects, "Deployment", "monitoring-metrics-server") == nil {
 		t.Fatal("the addon has no metrics-server")
 	}
+	// The volume claims are named after these objects: another name starts on
+	// empty volumes.
+	for kind, name := range map[string]string{"Prometheus": "kube-prometheus-stack-prometheus", "Alertmanager": "kube-prometheus-stack-alertmanager"} {
+		if objectNamed(objects, kind, name) == nil {
+			t.Errorf("the addon has no %s %s", kind, name)
+		}
+	}
 	for _, obj := range objects {
 		switch obj.GetKind() {
 		// The addon never applies what it would prune with the data.

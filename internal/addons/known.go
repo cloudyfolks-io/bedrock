@@ -48,6 +48,9 @@ type Definition struct {
 	// Start is the health that a change of the version waits for. A patch
 	// roll does not ask it, so a new release can repair a broken addon.
 	Start func(ctx context.Context, c client.Reader) (ok bool, message string, err error)
+	// Complete refuses a version whose rendered objects lack what the addon
+	// cannot do without. Such a version is not applied, so it prunes nothing.
+	Complete func(version platformv1.ReleaseAddonVersion, objects []*unstructured.Unstructured) error
 	// Done says, after the workloads are ready, whether the applied objects
 	// finished their own roll.
 	Done func(ctx context.Context, c client.Reader, objects []*unstructured.Unstructured) (bool, string, error)

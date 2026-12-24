@@ -2,7 +2,9 @@ package addons
 
 import (
 	"context"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -17,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 var (
@@ -236,6 +239,51 @@ func TestMonitoringIsInstalledWhenPrometheusAndAlertmanagerRunItsImages(t *testi
 	runReconcile(t, r, Monitoring)
 	if version := getAddon(t, c, Monitoring).Status.Version; version != "92.1" {
 		t.Fatalf("version %q: %+v", version, condition(t, c, Monitoring, "Ready"))
+	}
+}
+
+// without is the release with a monitoring version that lacks the objects of
+// one kind.
+func without(kind string) release.Bundle {
+	bundle := testBundle
+	bundle.Addons = maps.Clone(testBundle.Addons)
+	versions := map[string][]*unstructured.Unstructured{}
+	for version, objects := range testBundle.Addons[Monitoring] {
+		versions[version] = slices.DeleteFunc(slices.Clone(objects), func(obj *unstructured.Unstructured) bool { return obj.GetKind() == kind })
+	}
+	bundle.Addons[Monitoring] = versions
+	return bundle
+}
+
+func TestMonitoringVersionWithoutItsStackIsNotApplied(t *testing.T) {
+	for _, kind := range []string{"Prometheus", "Alertmanager"} {
+		t.Run(kind, func(t *testing.T) {
+			r, c := monitoringFixture(t)
+			runReconcile(t, r, Monitoring)
+			r.Bundle = without(kind)
+			runReconcile(t, r, Monitoring)
+			ready := condition(t, c, Monitoring, "Ready")
+			if ready.Reason != "RenderFailed" || !strings.Contains(ready.Message, "renders no "+kind) {
+				t.Errorf("Ready %+v", ready)
+			}
+			liveOf(t, c, prometheusGVK, monitoringNamespace, "kube-prometheus-stack-prometheus")
+			liveOf(t, c, alertmanagerGVK, monitoringNamespace, "kube-prometheus-stack-alertmanager")
+		})
+	}
+}
+
+// The release of the kind cluster has the metrics-server part only.
+func TestMonitoringOfMetricsServerAloneIsComplete(t *testing.T) {
+	alone := platformv1.ReleaseAddonVersion{Version: "3.13", Parts: []platformv1.ReleaseComponent{{Name: Monitoring}}}
+	if err := completeMonitoring(alone, nil); err != nil {
+		t.Error(err)
+	}
+	full := testBundle.AddonVersions(Monitoring)[0]
+	if err := completeMonitoring(full, testBundle.Addons[Monitoring][full.Version]); err != nil {
+		t.Error(err)
+	}
+	if err := completeMonitoring(full, nil); err == nil {
+		t.Error("a version that lists the stack and renders none of it is complete")
 	}
 }
 
