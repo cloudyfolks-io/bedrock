@@ -20,6 +20,7 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory/inventorytest"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -233,6 +234,20 @@ func (c *collecting) toCollecting() {
 	c.rolledOut()
 	c.step()
 	c.expect("Collecting", true)
+}
+
+// The registry purges the session of an upload that nobody finishes, and leaves
+// its data.
+func TestOperatorAbortsAnUploadThatNobodyFinished(t *testing.T) {
+	c := newCollecting(t)
+	data := "_uploads/0b6c9d0e/data"
+	c.bucket.Start(inventory.Repositories+"acme/images/app/"+data, "old", collectionStart.Add(-25*time.Hour))
+	c.bucket.Start(inventory.Repositories+"acme/images/other/"+data, "young", collectionStart.Add(-23*time.Hour))
+	c.bucket.Start("cache/"+data, "of-the-cache", collectionStart.Add(-25*time.Hour))
+	c.step()
+	if left := c.bucket.Unfinished(); !slices.Equal(left, []string{"young", "of-the-cache"}) {
+		t.Fatalf("unfinished %q", left)
+	}
 }
 
 func TestGarbageCollectionBlocksWritesAroundTheReadOnlyJob(t *testing.T) {

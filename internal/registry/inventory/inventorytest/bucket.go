@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
 )
 
@@ -37,6 +38,7 @@ type Bucket struct {
 	clock   time.Time
 	down    bool
 	calls   []string
+	uploads []s3.Upload
 }
 
 // New serves an empty bucket until the test ends.
@@ -86,6 +88,24 @@ func (b *Bucket) keys(prefix string) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// Start begins a multipart upload that stays unfinished.
+func (b *Bucket) Start(key, id string, initiated time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.uploads = append(b.uploads, s3.Upload{Key: key, ID: id, Initiated: initiated})
+}
+
+// Unfinished are the IDs of the unfinished multipart uploads.
+func (b *Bucket) Unfinished() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var ids []string
+	for _, upload := range b.uploads {
+		ids = append(ids, upload.ID)
+	}
+	return ids
 }
 
 // SetDown makes every request fail, or work again.
@@ -201,6 +221,25 @@ func (b *Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	query := r.URL.Query()
 	switch {
+	case r.Method == http.MethodPut && key != "":
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			fail(http.StatusBadRequest, "IncompleteBody")
+			return
+		}
+		b.clock = b.clock.Add(time.Second)
+		b.objects[key] = object{body: string(body), modified: b.clock}
+	case r.Method == http.MethodGet && query.Has("uploads"):
+		_, _ = io.WriteString(w, "<ListMultipartUploadsResult>")
+		for _, upload := range b.uploads {
+			if strings.HasPrefix(upload.Key, query.Get("prefix")) {
+				_, _ = io.WriteString(w, "<Upload><Key>"+upload.Key+"</Key><UploadId>"+upload.ID+"</UploadId><Initiated>"+upload.Initiated.Format(time.RFC3339)+"</Initiated></Upload>")
+			}
+		}
+		_, _ = io.WriteString(w, "</ListMultipartUploadsResult>")
+	case r.Method == http.MethodDelete && query.Has("uploadId"):
+		b.uploads = slices.DeleteFunc(b.uploads, func(upload s3.Upload) bool { return upload.Key == key && upload.ID == query.Get("uploadId") })
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && key != "":
 		stored, ok := b.objects[key]
 		if !ok {

@@ -187,3 +187,24 @@ func TestGetObjectReadsAWholeObjectAndNoMoreThanItsLimit(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 }
+
+func TestListUploadsFollowsTheMarkers(t *testing.T) {
+	endpoint, requests := bucketServer(t, func(request bucketRequest, w http.ResponseWriter) {
+		if request.query == "prefix=hosted%2F&uploads=" {
+			io.WriteString(w, "<ListMultipartUploadsResult><IsTruncated>true</IsTruncated><NextKeyMarker>hosted/a b</NextKeyMarker><NextUploadIdMarker>1</NextUploadIdMarker><Upload><Key>hosted/a b</Key><UploadId>1</UploadId><Initiated>2026-12-23T00:00:00.000Z</Initiated></Upload></ListMultipartUploadsResult>")
+			return
+		}
+		io.WriteString(w, "<ListMultipartUploadsResult><Upload><Key>hosted/c</Key><UploadId>2</UploadId></Upload></ListMultipartUploadsResult>")
+	})
+	uploads, err := testClient().ListUploads(context.Background(), endpoint, "us-east-1", testCredentials, "backups", "hosted/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Upload{{Key: "hosted/a b", ID: "1", Initiated: time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)}, {Key: "hosted/c", ID: "2"}}
+	if fmt.Sprint(uploads) != fmt.Sprint(want) {
+		t.Fatalf("uploads %+v", uploads)
+	}
+	if got := requests()[1].query; got != "key-marker=hosted%2Fa%20b&prefix=hosted%2F&upload-id-marker=1&uploads=" {
+		t.Fatalf("query %q", got)
+	}
+}

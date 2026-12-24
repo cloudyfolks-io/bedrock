@@ -39,6 +39,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/admin"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -149,6 +150,10 @@ func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctr
 		}
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, reason, err.Error()
 		requeue = pendingRequeue
+	}
+	// The next pass tries again: the registry works without this.
+	if err := r.abortUploads(ctx); err != nil {
+		logf.FromContext(ctx).Error(err, "remove the unfinished uploads")
 	}
 	r.report(ctx, addon, condition, collected)
 	return ctrl.Result{RequeueAfter: min(requeue, again)}, nil
@@ -579,6 +584,38 @@ func (r *PlatformReconciler) ensureCap(ctx context.Context, bucket, size string)
 		return "CapFailed", fmt.Errorf("set the quota of the bucket: %w", err)
 	}
 	return "", mergeState(ctx, r.Client, map[string]any{capKey: applied})
+}
+
+// An upload older than this is left: the registry purges its session at the
+// same age.
+const uploadLifetime = 24 * time.Hour
+
+// abortUploads removes the parts of the uploads that nobody finished. The data
+// of an unfinished upload is a multipart upload, which the purge of the
+// registry does not abort.
+func (r *PlatformReconciler) abortUploads(ctx context.Context) error {
+	store, found, err := hostedStore(ctx, r.Client, r.S3, r.Endpoint)
+	if err != nil || !found {
+		return err
+	}
+	uploads, err := r.S3.ListUploads(ctx, r.Endpoint, objectstorage.Region, store.Credentials, store.Name, inventory.Root)
+	if err != nil {
+		return err
+	}
+	now := time.Now
+	if r.Now != nil {
+		now = r.Now
+	}
+	for _, upload := range uploads {
+		// A store that gives no time gives no age.
+		if upload.Initiated.IsZero() || now().Sub(upload.Initiated) < uploadLifetime {
+			continue
+		}
+		if err := r.S3.AbortUpload(ctx, r.Endpoint, objectstorage.Region, store.Credentials, store.Name, upload); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func watchedSetting(obj client.Object) bool {

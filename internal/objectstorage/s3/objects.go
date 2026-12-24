@@ -74,6 +74,79 @@ func (c *Client) GetObject(ctx context.Context, endpoint, region string, creds C
 	return got.body, nil
 }
 
+// PutObject writes a small object.
+func (c *Client) PutObject(ctx context.Context, endpoint, region string, creds Credentials, bucket, key string, body []byte) error {
+	got, err := c.do(ctx, call{operation: "put-object", method: http.MethodPut, endpoint: endpoint, region: region, bucket: bucket, path: "/" + bucket + "/" + key, creds: creds, body: body})
+	if err != nil {
+		return err
+	}
+	return failure(got, bucket, "put-object")
+}
+
+// Upload is a multipart upload that is not finished. Its parts take space and
+// no object listing shows them.
+type Upload struct {
+	Key, ID   string
+	Initiated time.Time
+}
+
+// ListUploads are the unfinished multipart uploads under the prefix.
+func (c *Client) ListUploads(ctx context.Context, endpoint, region string, creds Credentials, bucket, prefix string) ([]Upload, error) {
+	var uploads []Upload
+	keyMarker, idMarker := "", ""
+	for {
+		parts := []string{}
+		if keyMarker != "" {
+			parts = append(parts, "key-marker="+uriEncode(keyMarker))
+		}
+		parts = append(parts, "prefix="+uriEncode(prefix))
+		if idMarker != "" {
+			parts = append(parts, "upload-id-marker="+uriEncode(idMarker))
+		}
+		parts = append(parts, "uploads=")
+		got, err := c.bucketCall(ctx, "list-uploads", http.MethodGet, endpoint, region, creds, bucket, strings.Join(parts, "&"), nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := failure(got, bucket, "list-uploads"); err != nil {
+			return nil, err
+		}
+		var page struct {
+			Truncated bool   `xml:"IsTruncated"`
+			NextKey   string `xml:"NextKeyMarker"`
+			NextID    string `xml:"NextUploadIdMarker"`
+			Uploads   []struct {
+				Key       string    `xml:"Key"`
+				ID        string    `xml:"UploadId"`
+				Initiated time.Time `xml:"Initiated"`
+			} `xml:"Upload"`
+		}
+		if err := xml.Unmarshal(got.body, &page); err != nil {
+			return nil, fmt.Errorf("s3 list-uploads %s: unreadable answer", bucket)
+		}
+		for _, found := range page.Uploads {
+			uploads = append(uploads, Upload{Key: found.Key, ID: found.ID, Initiated: found.Initiated})
+		}
+		if !page.Truncated || (page.NextKey == keyMarker && page.NextID == idMarker) {
+			return uploads, nil
+		}
+		keyMarker, idMarker = page.NextKey, page.NextID
+	}
+}
+
+// AbortUpload removes a multipart upload with its parts.
+func (c *Client) AbortUpload(ctx context.Context, endpoint, region string, creds Credentials, bucket string, upload Upload) error {
+	got, err := c.do(ctx, call{operation: "abort-upload", method: http.MethodDelete, endpoint: endpoint, region: region, bucket: bucket,
+		path: "/" + bucket + "/" + upload.Key, query: "uploadId=" + uriEncode(upload.ID), creds: creds})
+	if err != nil {
+		return err
+	}
+	if got.status == http.StatusNotFound {
+		return nil
+	}
+	return failure(got, bucket, "abort-upload")
+}
+
 type PrefixUsage struct {
 	Bytes   int64
 	Objects int64
