@@ -336,6 +336,7 @@ steps=(
   objectstorage_public_host
   registry_enable
   registry_push_and_pull
+  registry_mirror_pull
   registry_disable
   "${legacy_steps[@]}"
   backup_target
