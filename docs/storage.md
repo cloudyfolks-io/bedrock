@@ -297,6 +297,7 @@ A snapshot restores only into its own type.
 | `DefaultDeviceClassRequired` | VolumeType | Its pool would overlap other pools. Set `storage.device-class` and wait until it is applied. |
 | `DeviceClassNotFound` | VolumeType | No OSD that is up has the device class. |
 | `NotEnoughHosts` | VolumeType | The hosts of the device class are too few for the pool or its new replicas. |
+| `NotEnoughCapacity` | VolumeType | The hosts of the device class cannot hold the new replicas of the pool. |
 | `NotEnoughReplicas` | VolumeType | The type is erasure coded and `storage.replicas`, or the pool with its image headers, is below 3. |
 | `PoolNameTaken` | VolumeType | A pool with the name that the type needs exists and Bedrock did not make it. |
 | `PoolNotReady` | VolumeType | Rook still makes the pool, or Ceph is not healthy or cannot be read. |
@@ -352,6 +353,7 @@ One more host lets it.
 Bedrock makes and deletes pools only while `ceph status` shows `HEALTH_OK` and every placement group is `active+clean`.
 It never takes over or deletes a pool that it did not make.
 A pool never loses replicas. It gains replicas when its class has enough hosts.
+A pool of a volume type also waits until those hosts can hold the new copies below the `nearfull` ratio.
 
 Deleting the last type of a layout deletes its pool, when the pool is empty.
 A deleted type that is still in use counts as a type of its layout.

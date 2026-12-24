@@ -72,6 +72,12 @@ type cephLayout struct {
 	Objects map[string]int64
 }
 
+// dataFor is the data to hold in size copies. The used raw bytes count the
+// overhead, and Stored counts a pool that is about to get more copies.
+func (l *cephLayout) dataFor(size int) int64 {
+	return max(l.Stored, l.UsedRaw/int64(max(size, 1)))
+}
+
 // ruleClasses is the device class of each CRUSH rule that takes one.
 func ruleClasses(data []byte) (map[int]string, error) {
 	var rules []struct {
@@ -392,9 +398,7 @@ func planDeviceClass(setting string, adopted bool, replicas int, live map[string
 			return refuse("ErasureCodedPoolWithoutClass", "Ceph cannot move the erasure coded pool %s to a device class; delete its volume types first", name)
 		}
 	}
-	// The used raw bytes count the overhead, and Stored counts a pool that is
-	// about to get more copies.
-	data := max(facts.Stored, facts.UsedRaw/int64(max(need, 1)))
+	data := facts.dataFor(need)
 	if !canHold(facts.HostBytes[setting], data, need) {
 		return refuse("NotEnoughCapacity", "the hosts of the device class %s cannot hold %d copies of %d bytes below %d percent", setting, need, data, nearFullPercent)
 	}

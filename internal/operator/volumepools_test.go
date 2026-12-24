@@ -522,3 +522,33 @@ func TestBuiltInPoolsKeepTheirReplicasWhenTheSettingIsLowered(t *testing.T) {
 		t.Fatalf("condition %+v", condition)
 	}
 }
+
+func TestVolumeTypePoolGrowsOnlyWhenTheClassCanHoldTheData(t *testing.T) {
+	c := poolEnv(t)
+	ctx := context.Background()
+	replicas := replicasSetting("1")
+	createObjects(t, c, addOnBlockClass(), replicas, &bedrockstoragev1.VolumeType{ObjectMeta: metav1.ObjectMeta{Name: "quick"}, Spec: bedrockstoragev1.VolumeTypeSpec{DeviceClass: "ssd"}})
+	f := healthyLayout(hostsOf("ssd", "ssd", "ssd"), map[string]string{"bedrock-block": "ssd"})
+	size := func() int64 {
+		n, _, _ := unstructured.NestedInt64(pool(t, c, "bedrock-class-ssd").Object, "spec", "replicated", "size")
+		return n
+	}
+	reconcileType(t, c, f, "quick")
+	poolReady(t, c, f, "bedrock-class-ssd", "ssd")
+	requireTypeReason(t, reconcileType(t, c, f, "quick"), "Ready")
+
+	replicas.Spec.Value = "3"
+	if err := c.Update(ctx, replicas); err != nil {
+		t.Fatal(err)
+	}
+	f.stored, f.usedRaw = 900, 900
+	requireTypeReason(t, reconcileType(t, c, f, "quick"), "NotEnoughCapacity")
+	if size() != 1 {
+		t.Fatalf("size %d", size())
+	}
+	f.stored, f.usedRaw = 100, 100
+	requireTypeReason(t, reconcileType(t, c, f, "quick"), "Ready")
+	if size() != 3 {
+		t.Fatalf("size %d", size())
+	}
+}
