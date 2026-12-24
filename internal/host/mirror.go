@@ -29,9 +29,24 @@ const RegistryMarker = ".bedrock-managed"
 type HandWrittenRegistriesError struct {
 	Dir        string
 	Registries []string
+	// Unmirrored are the registries whose mirror was not written because
+	// certs.d/_default is hand-written.
+	Unmirrored []string
 }
 
 func (e *HandWrittenRegistriesError) Error() string {
+	var parts []string
+	if len(e.Unmirrored) > 0 {
+		parts = append(parts, fmt.Sprintf("no registry mirror for %s: %s is hand-written and a mirror entry would take these registries away from it",
+			strings.Join(e.Unmirrored, ", "), filepath.Join(e.Dir, defaultRegistry)))
+	}
+	if len(e.Registries) > 0 {
+		parts = append(parts, e.handWritten())
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (e *HandWrittenRegistriesError) handWritten() string {
 	paths := make([]string, len(e.Registries))
 	for i, registry := range e.Registries {
 		paths[i] = filepath.Join(e.Dir, registry)
@@ -45,6 +60,12 @@ type Mirror struct {
 	Registry string
 	Endpoint string
 	CA       string
+	// Authorization marks a RegistryMirror: its Endpoint holds the whole path
+	// of the API, and this is the header that it wants.
+	Authorization string `json:",omitempty"`
+	// Fallback is the mirror of the Cluster, which containerd asks before the
+	// registry itself when a RegistryMirror does not serve a pull.
+	Fallback string `json:",omitempty"`
 }
 
 const registryCAFile = "ca.crt"
@@ -77,7 +98,24 @@ func hostsTOML(mirror Mirror) string {
 	if mirror.Endpoint == "" {
 		return fmt.Sprintf("server = %q\nca = %q\n", "https://"+mirror.Registry, registryCAFile)
 	}
-	return fmt.Sprintf("[host.%q]\ncapabilities = [\"pull\", \"resolve\"]\n", mirror.Endpoint)
+	entry := func(endpoint string) string {
+		return fmt.Sprintf("[host.%q]\ncapabilities = [\"pull\", \"resolve\"]\n", endpoint)
+	}
+	if mirror.Authorization == "" {
+		return entry(mirror.Endpoint)
+	}
+	content := entry(mirror.Endpoint) + "override_path = true\n"
+	if mirror.CA != "" {
+		content += fmt.Sprintf("ca = %q\n", registryCAFile)
+	}
+	// A mirror whose address drops packets must not cost each request the
+	// default of 30s before containerd asks the next one.
+	content += "dial_timeout = \"3s\"\n"
+	content += fmt.Sprintf("[host.%q.header]\nAuthorization = %q\n", mirror.Endpoint, mirror.Authorization)
+	if mirror.Fallback != "" {
+		content += entry(mirror.Fallback)
+	}
+	return content
 }
 
 func markerContent(mirror Mirror) string {
@@ -85,7 +123,7 @@ func markerContent(mirror Mirror) string {
 	if mirror.CA != "" {
 		files += fmt.Sprintf(", %q", registryCAFile)
 	}
-	return "# Written by Bedrock for the registry mirror of the Cluster (spec.registry.mirror) or for the hosted registry.\n" +
+	return "# Written by Bedrock for the registry mirror of the Cluster (spec.registry.mirror), for a RegistryMirror or for the hosted registry.\n" +
 		"# Bedrock rewrites the files in this directory and removes the directory when the entry is no longer configured.\n" +
 		"# Directories under certs.d without this file are the admin's: Bedrock never changes or removes them.\n" +
 		"registry = " + fmt.Sprintf("%q", mirror.Registry) + "\n" +
@@ -111,6 +149,10 @@ func EnsureMirrors(root string, mirrors []Mirror) error {
 		return err
 	}
 	certsDir := filepath.Join(root, containerdDropInDir, "certs.d")
+	mirrors, unmirrored, err := besideDefault(certsDir, mirrors)
+	if err != nil {
+		return err
+	}
 	handWritten, err := writeRegistries(certsDir, mirrors)
 	if err != nil {
 		return err
@@ -118,7 +160,31 @@ func EnsureMirrors(root string, mirrors []Mirror) error {
 	if err := removeStaleRegistries(certsDir, registriesOf(mirrors)); err != nil {
 		return err
 	}
-	return handWrittenError(certsDir, handWritten)
+	return handWrittenError(certsDir, handWritten, unmirrored)
+}
+
+// besideDefault drops the RegistryMirrors on a host with a hand-written
+// _default: containerd reads that one only for a registry without a directory
+// of its own.
+func besideDefault(certsDir string, mirrors []Mirror) (kept []Mirror, unmirrored []string, err error) {
+	hosts := ""
+	for _, mirror := range mirrors {
+		if mirror.Registry == defaultRegistry {
+			hosts = hostsTOML(mirror)
+		}
+	}
+	owned, err := claimRegistry(filepath.Join(certsDir, defaultRegistry), hosts)
+	if err != nil || owned {
+		return mirrors, nil, err
+	}
+	for _, mirror := range mirrors {
+		if mirror.Authorization != "" {
+			unmirrored = append(unmirrored, mirror.Registry)
+			continue
+		}
+		kept = append(kept, mirror)
+	}
+	return kept, unmirrored, nil
 }
 
 // EnsureMirror writes the mirror of the Cluster and leaves the other entries
@@ -132,7 +198,7 @@ func EnsureMirror(root, mirror string) error {
 	if err != nil {
 		return err
 	}
-	return handWrittenError(certsDir, handWritten)
+	return handWrittenError(certsDir, handWritten, nil)
 }
 
 // EnsureTrustedRegistries writes the entries of the registries that hosts
@@ -145,6 +211,10 @@ func EnsureTrustedRegistries(root string, registries []Mirror) error {
 		}
 	}
 	certsDir := filepath.Join(root, containerdDropInDir, "certs.d")
+	registries, unmirrored, err := besideDefault(certsDir, registries)
+	if err != nil {
+		return err
+	}
 	handWritten, err := writeRegistries(certsDir, registries)
 	if err != nil {
 		return err
@@ -154,7 +224,7 @@ func EnsureTrustedRegistries(root string, registries []Mirror) error {
 	if err := removeStaleRegistries(certsDir, keep); err != nil {
 		return err
 	}
-	return handWrittenError(certsDir, handWritten)
+	return handWrittenError(certsDir, handWritten, unmirrored)
 }
 
 func writeRegistries(certsDir string, mirrors []Mirror) (handWritten []string, err error) {
@@ -180,12 +250,13 @@ func (e *HandWrittenRegistriesError) Mirrors() bool {
 	return slices.Contains(e.Registries, defaultRegistry)
 }
 
-func handWrittenError(certsDir string, handWritten []string) error {
-	if len(handWritten) == 0 {
+func handWrittenError(certsDir string, handWritten, unmirrored []string) error {
+	if len(handWritten) == 0 && len(unmirrored) == 0 {
 		return nil
 	}
 	sort.Strings(handWritten)
-	return &HandWrittenRegistriesError{Dir: certsDir, Registries: handWritten}
+	sort.Strings(unmirrored)
+	return &HandWrittenRegistriesError{Dir: certsDir, Registries: handWritten, Unmirrored: unmirrored}
 }
 
 // claimRegistry tells whether Bedrock may write the registry directory: it
@@ -232,7 +303,15 @@ func writeRegistry(path string, mirror Mirror) error {
 	} else if err := os.Remove(filepath.Join(path, registryCAFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	_, err := ReplaceFile(filepath.Join(path, "hosts.toml"), hostsTOML(mirror), 0o644)
+	hosts, mode := filepath.Join(path, "hosts.toml"), os.FileMode(0o644)
+	if mirror.Authorization != "" {
+		mode = 0o600
+	}
+	// ReplaceFile keeps the mode of a file that is there.
+	if err := os.Chmod(hosts, mode); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	_, err := ReplaceFile(hosts, hostsTOML(mirror), mode)
 	return err
 }
 

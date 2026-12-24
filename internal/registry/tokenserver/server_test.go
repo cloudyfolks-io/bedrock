@@ -54,15 +54,11 @@ func (f *fixture) Authenticate(_ context.Context, username, password string) (Id
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := &fixture{key: ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))}
-	var services []Service
-	for name, cache := range map[string]bool{"hosted": false, "cache": true} {
-		issuer, err := token.NewIssuer("issuer", name, f.key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		services = append(services, Service{Issuer: issuer, Cache: cache})
+	issuer, err := token.NewIssuer("issuer", "hosted", f.key)
+	if err != nil {
+		t.Fatal(err)
 	}
-	f.handler = &Handler{Auth: f, Services: Static(services)}
+	f.handler = &Handler{Auth: f, Services: Static{{Issuer: issuer}}}
 	return f
 }
 
@@ -120,18 +116,6 @@ func TestTokenEndpointGrantsOnlyWhatTheIdentityHolds(t *testing.T) {
 	}
 	if got := f.grants(t, f.get(t, "alice", "correct", url.Values{"service": {"hosted"}}), "hosted"); len(got) != 0 {
 		t.Fatalf("a login without a scope got %+v", got)
-	}
-}
-
-func TestCacheServiceGrantsPullOnlyToEveryIdentity(t *testing.T) {
-	f := newFixture(t)
-	query := url.Values{"service": {"cache"}, "scope": {"repository:library/alpine:pull,push,delete"}}
-	got := f.grants(t, f.get(t, "alice", "correct", query), "cache")
-	if len(got) != 1 || got[0].Name != "library/alpine" || strings.Join(got[0].Actions, ",") != "pull" {
-		t.Fatalf("access %+v", got)
-	}
-	if recorder := f.get(t, "", "", query); recorder.Code != http.StatusUnauthorized {
-		t.Fatalf("the cache gave an anonymous token: HTTP %d", recorder.Code)
 	}
 }
 
@@ -217,7 +201,7 @@ func TestTokenEndpointOAuthForm(t *testing.T) {
 
 func TestKeyFileFollowsARotation(t *testing.T) {
 	path := t.TempDir() + "/current"
-	keys := &KeyFile{Path: path, Issuer: "issuer", Names: map[string]bool{"hosted": false, "cache": true}}
+	keys := &KeyFile{Path: path, Issuer: "issuer", Name: "hosted"}
 	if _, _, err := keys.Service("hosted"); err == nil {
 		t.Fatal("a missing key file must fail closed")
 	}
@@ -235,11 +219,11 @@ func TestKeyFileFollowsARotation(t *testing.T) {
 		if err := os.Rename(path+".new", path); err != nil {
 			t.Fatal(err)
 		}
-		service, known, err := keys.Service("cache")
-		if err != nil || !known || !service.Cache {
+		service, known, err := keys.Service("hosted")
+		if err != nil || !known {
 			t.Fatalf("service %+v known %t: %v", service, known, err)
 		}
-		response, err := service.Issuer.Issue("subject", "cache", nil, pullOnly)
+		response, err := service.Issuer.Issue("subject", "hosted", nil, token.Only("", ""))
 		if err != nil {
 			t.Fatal(err)
 		}

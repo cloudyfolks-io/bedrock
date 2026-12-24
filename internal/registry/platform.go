@@ -51,12 +51,11 @@ const (
 	steadyRequeue    = 5 * time.Minute
 	pendingRequeue   = 15 * time.Second
 	hostSetting      = "registry.host"
-	cacheHostSetting = "registry.cache-host"
 	bucketSetting    = "registry.bucket"
 	maxSizeSetting   = "registry.max-size"
 )
 
-var registryDeployments = []string{"registry", "registry-cache"}
+var registryDeployments = []string{"registry"}
 
 // PlatformReconciler runs the registry: the namespace, the token signing keys
 // and their JWKS, the shared HTTP secret, the workloads, and the object store
@@ -91,25 +90,22 @@ func (r *PlatformReconciler) random() io.Reader {
 	return rand.Reader
 }
 
-// available reports the public hosts of an enabled add-on.
-func available(ctx context.Context, c client.Reader) (host, cacheHost string, ok bool, err error) {
+// available reports the public host of an enabled add-on.
+func available(ctx context.Context, c client.Reader) (string, bool, error) {
 	var addon platformv1.Addon
-	err = c.Get(ctx, client.ObjectKey{Name: addons.Registry}, &addon)
+	err := c.Get(ctx, client.ObjectKey{Name: addons.Registry}, &addon)
 	if apierrors.IsNotFound(err) {
-		return "", "", false, nil
+		return "", false, nil
 	}
 	if err != nil {
-		return "", "", false, err
+		return "", false, err
 	}
 	values, err := settings.Effective(ctx, c)
 	if err != nil {
-		return "", "", false, err
+		return "", false, err
 	}
-	host = values[hostSetting]
-	if values["registry.cache-upstream"] != "" {
-		cacheHost = values[cacheHostSetting]
-	}
-	return host, cacheHost, addon.Spec.Enabled && host != "", nil
+	host := values[hostSetting]
+	return host, addon.Spec.Enabled && host != "", nil
 }
 
 func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
@@ -207,7 +203,10 @@ func (r *PlatformReconciler) converge(ctx context.Context, addon platformv1.Addo
 	if err := ssa.Apply(ctx, r.Client, namespace, fieldManager); err != nil {
 		return "", err
 	}
-	if err := r.ensureHTTPSecret(ctx); err != nil {
+	if err := r.ensureRandomSecret(ctx, HTTPSecret, HTTPSecretKey); err != nil {
+		return "", err
+	}
+	if err := r.ensureRandomSecret(ctx, MirrorHostsSecret, MirrorHostsKey); err != nil {
 		return "", err
 	}
 	// The gate may only patch it. An apply without data keeps the marks.
@@ -265,7 +264,7 @@ func (r *PlatformReconciler) ensureWorkloads(ctx context.Context, values map[str
 	if err != nil {
 		return nil, "", err
 	}
-	desired, unwanted, err := renderWorkloads(in)
+	desired, err := renderWorkloads(in)
 	if err != nil {
 		return nil, "InvalidSettings", err
 	}
@@ -279,9 +278,6 @@ func (r *PlatformReconciler) ensureWorkloads(ctx context.Context, values map[str
 				}
 				return nil, reason, fmt.Errorf("apply %s %s: %w", object.GetKind(), object.GetName(), err)
 			}
-		}
-		if err := r.delete(ctx, unwanted); err != nil {
-			return nil, "", err
 		}
 	}
 	var pending []string
@@ -336,10 +332,11 @@ func (r *PlatformReconciler) remove(ctx context.Context) error {
 	return r.delete(ctx, append(objects, policy))
 }
 
-func (r *PlatformReconciler) ensureHTTPSecret(ctx context.Context) error {
+// ensureRandomSecret makes a Secret with a random value once.
+func (r *PlatformReconciler) ensureRandomSecret(ctx context.Context, name, key string) error {
 	var live corev1.Secret
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: HTTPSecret}, &live)
-	if err == nil && len(live.Data[HTTPSecretKey]) >= passwordBytes {
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, &live)
+	if err == nil && len(live.Data[key]) >= passwordBytes {
 		return nil
 	}
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -351,8 +348,8 @@ func (r *PlatformReconciler) ensureHTTPSecret(ctx context.Context) error {
 	}
 	secret := &corev1.Secret{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
-		ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: HTTPSecret},
-		Data:       map[string][]byte{HTTPSecretKey: []byte(hex.EncodeToString(raw))},
+		ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: name},
+		Data:       map[string][]byte{key: []byte(hex.EncodeToString(raw))},
 	}
 	return ssa.Apply(ctx, r.Client, secret, fieldManager)
 }
@@ -539,27 +536,41 @@ func (r *PlatformReconciler) ensureStore(ctx context.Context, bucket string) (st
 	return "", err
 }
 
-// ensureCap holds the whole bucket to registry.max-size with a quota of the
-// object store. It stops writes of every kind that stores something, also of
-// the cache and of a seed. It stops no read and no deletion.
+// bucketCap holds a whole bucket to a Setting with a quota of the object
+// store. It stops writes of every kind that stores something, also of a seed
+// or of a cached image. It stops no read and no deletion.
+type bucketCap struct {
+	Client client.Client
+	// Admin sets the quota; nil means a new client.
+	Admin                  *admin.Client
+	Endpoint, User, Bucket string
+	// Setting names the size, Key records in the state that a quota is set.
+	Setting, Key string
+}
+
 func (r *PlatformReconciler) ensureCap(ctx context.Context, bucket, size string) (string, error) {
+	quota := bucketCap{Client: r.Client, Admin: r.Admin, Endpoint: r.Endpoint, User: StoreIdentity, Bucket: bucket, Setting: maxSizeSetting, Key: capKey}
+	return quota.ensure(ctx, r.reader(), size)
+}
+
+func (c bucketCap) ensure(ctx context.Context, reader client.Reader, size string) (string, error) {
 	var limit int64
 	if size != "" {
 		quantity, err := resource.ParseQuantity(size)
 		if err != nil || quantity.Sign() <= 0 {
-			return "InvalidSettings", fmt.Errorf("setting %s is not a positive quantity", maxSizeSetting)
+			return "InvalidSettings", fmt.Errorf("setting %s is not a positive quantity", c.Setting)
 		}
 		limit = quantity.Value()
 	}
 	var state corev1.ConfigMap
-	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StateConfigMap}, &state); client.IgnoreNotFound(err) != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StateConfigMap}, &state); client.IgnoreNotFound(err) != nil {
 		return "", err
 	}
 	// Only a quota that was set is removed: without one no admin user is made.
-	if limit == 0 && state.Data[capKey] == "" {
+	if limit == 0 && state.Data[c.Key] == "" {
 		return "", nil
 	}
-	keys, ready, err := objectstorage.EnsureAdminUser(ctx, r.Client)
+	keys, ready, err := objectstorage.EnsureAdminUser(ctx, c.Client)
 	if meta.IsNoMatchError(err) {
 		return "MissingCRD", err
 	}
@@ -569,13 +580,13 @@ func (r *PlatformReconciler) ensureCap(ctx context.Context, bucket, size string)
 	if !ready {
 		return "StorePending", errors.New("the object store has not made the admin user yet")
 	}
-	gateway := cmp.Or(r.Admin, &admin.Client{})
+	gateway := cmp.Or(c.Admin, &admin.Client{})
 	var applied any
 	if limit > 0 {
 		applied = size
-		err = gateway.SetBucketQuota(ctx, r.Endpoint, objectstorage.Region, keys, StoreIdentity, bucket, limit, 0)
+		err = gateway.SetBucketQuota(ctx, c.Endpoint, objectstorage.Region, keys, c.User, c.Bucket, limit, 0)
 	} else {
-		err = gateway.RemoveBucketQuota(ctx, r.Endpoint, objectstorage.Region, keys, StoreIdentity, bucket)
+		err = gateway.RemoveBucketQuota(ctx, c.Endpoint, objectstorage.Region, keys, c.User, c.Bucket)
 	}
 	if s3.IsUnavailable(err) {
 		return "StorePending", errors.New("the object store does not answer")
@@ -583,7 +594,7 @@ func (r *PlatformReconciler) ensureCap(ctx context.Context, bucket, size string)
 	if err != nil {
 		return "CapFailed", fmt.Errorf("set the quota of the bucket: %w", err)
 	}
-	return "", mergeState(ctx, r.Client, map[string]any{capKey: applied})
+	return "", mergeState(ctx, c.Client, map[string]any{c.Key: applied})
 }
 
 // An upload older than this is left: the registry purges its session at the
@@ -598,20 +609,23 @@ func (r *PlatformReconciler) abortUploads(ctx context.Context) error {
 	if err != nil || !found {
 		return err
 	}
-	uploads, err := r.S3.ListUploads(ctx, r.Endpoint, objectstorage.Region, store.Credentials, store.Name, inventory.Root)
+	return abortStaleUploads(ctx, r.S3, r.Endpoint, storeBucket{Name: store.Name, Credentials: store.Credentials}, inventory.Root, r.Now)
+}
+
+func abortStaleUploads(ctx context.Context, c *s3.Client, endpoint string, store storeBucket, prefix string, now func() time.Time) error {
+	uploads, err := c.ListUploads(ctx, endpoint, objectstorage.Region, store.Credentials, store.Name, prefix)
 	if err != nil {
 		return err
 	}
-	now := time.Now
-	if r.Now != nil {
-		now = r.Now
+	if now == nil {
+		now = time.Now
 	}
 	for _, upload := range uploads {
 		// A store that gives no time gives no age.
 		if upload.Initiated.IsZero() || now().Sub(upload.Initiated) < uploadLifetime {
 			continue
 		}
-		if err := r.S3.AbortUpload(ctx, r.Endpoint, objectstorage.Region, store.Credentials, store.Name, upload); err != nil {
+		if err := c.AbortUpload(ctx, endpoint, objectstorage.Region, store.Credentials, store.Name, upload); err != nil {
 			return err
 		}
 	}
@@ -663,6 +677,13 @@ func componentImage(bundle release.Bundle) string {
 // SetupWithManager adds the controllers of the registry.
 func SetupWithManager(mgr ctrl.Manager, bundle release.Bundle) error {
 	exclusive := &sync.RWMutex{}
+	mirrors := &MirrorReconciler{
+		Client: mgr.GetClient(), S3: &s3.Client{}, Endpoint: objectstorage.Endpoint,
+		Release: bundle.Spec.Version, Image: componentImage(bundle),
+	}
+	if err := mirrors.SetupWithManager(mgr); err != nil {
+		return err
+	}
 	registries := &RegistryReconciler{Client: mgr.GetClient(), State: mgr.GetAPIReader(), Exclusive: exclusive, S3: &s3.Client{}, Endpoint: objectstorage.Endpoint}
 	runtime := &PlatformReconciler{
 		State: mgr.GetAPIReader(), Exclusive: exclusive, Collected: registries.scanner.Prune,

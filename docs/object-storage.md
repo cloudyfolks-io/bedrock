@@ -165,7 +165,7 @@ With `objectstorage.public-host`, Bedrock makes a certificate and a Traefik rout
 The endpoint in `status.endpoint` is `https://<public-host>`.
 The route also accepts `<bucket>.<host>` for each host, for virtual-host addressing.
 Bedrock makes this match in its own Traefik route `objectstorage-public-wildcard` with priority 1, so any other route wins over it.
-Bedrock refuses `objectstorage.public-host` and `objectstorage.public-aliases` when a name is equal to, or a parent of, `registry.host`, `registry.cache-host`, `saxess.host` or `platform.host`.
+Bedrock refuses `objectstorage.public-host` and `objectstorage.public-aliases` when a name is equal to, or a parent of, `registry.host`, `saxess.host` or `platform.host`.
 Rook gives the same names to the object store, so the store finds the bucket in the host name.
 With the TLS mode `SelfSigned` or `Custom`, the certificate holds `*.<host>` for each host.
 Let's Encrypt cannot issue a wildcard name with the solver `http01`.

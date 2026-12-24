@@ -41,6 +41,26 @@ class TenantRegistryTest(unittest.TestCase):
         self.assertEqual(len(suite), 1)
         self.assertIn(" CRANE=dist/e2e-crane ", suite[0])
 
+    def test_the_mirror_step_moves_the_offline_block_aside_and_back(self):
+        steps = (ROOT / "hack/e2e/tenant/registry.sh").read_text()
+        step = steps[steps.index("\nregistry_mirror_pull() {"):]
+        order = ["registry_mirror_is_held", 'test ! -e "$hosts_file"\n    restore_record registry/default-block',
+                 'mv -T "$registry_default_block"', 'retry_until 300 test -f "$hosts_file"',
+                 "delete registrymirror e2e", "restore_run registry/default-block"]
+        self.assertEqual(sorted(order, key=step.index), order)
+        with tempfile.TemporaryDirectory() as directory:
+            block, saved = Path(directory, "certs.d/_default"), Path(directory, "data/certs-default")
+            saved.mkdir(parents=True)
+            block.parent.mkdir()
+            (saved / "hosts.toml").write_text("x")
+            script = ("source hack/e2e/lib.sh; source hack/e2e/tenant/registry.sh\n"
+                      f"mv() {{ [ \"$1\" = -T ] && shift; command mv \"$@\"; }}; registry_default_block={block}\n"
+                      "registry_default_block_restore; registry_default_block_restore")
+            subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=ROOT, check=True,
+                           env=dict(os.environ, E2E_DATA_DIR=str(saved.parent), workdir=directory, cache=directory))
+            self.assertEqual((block / "hosts.toml").read_text(), "x")
+            self.assertFalse(saved.exists())
+
     def test_suite_stops_before_the_first_step_without_crane(self):
         with tempfile.TemporaryDirectory() as directory:
             password, calls = Path(directory, "password"), Path(directory, "calls")

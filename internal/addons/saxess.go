@@ -64,7 +64,7 @@ func SAxessCheck(facts Facts) Verdict {
 // must not answer on the origin of the sign-in page.
 func usedByBedrock(host string, settings map[string]string) bool {
 	platform := settings["platform.host"]
-	taken := []string{platform, "sso." + platform, "console." + platform, "api." + platform, "upload." + platform, settings[registryHost], settings[registryCacheHost]}
+	taken := []string{platform, "sso." + platform, "console." + platform, "api." + platform, "upload." + platform, settings[registryHost]}
 	if slices.Contains(taken, host) {
 		return true
 	}

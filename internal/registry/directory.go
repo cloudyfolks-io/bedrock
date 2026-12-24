@@ -38,6 +38,10 @@ import (
 // API server decides what the identity may do. Reading a Registry grants pull,
 // updating it grants push, and deleting it grants delete.
 //
+// Every login may pull through a RegistryMirror that is open to all. One
+// with a login of its upstream that it does not share is for who may update
+// it.
+//
 // In a suspended project a robot has no login, and a user who may not suspend
 // projects gets pull at most.
 type Directory struct {
@@ -118,6 +122,13 @@ func (d *Directory) robot(ctx context.Context, login, password string) (tokenser
 			if repositoryNamespace == SeedNamespace {
 				return token.PermissionPull, nil
 			}
+			if mirrorName, ok := mirrorOf(repositoryNamespace); ok {
+				mirror, err := d.Mirror(ctx, mirrorName)
+				if err != nil || mirror == nil || !openToAll(mirror) {
+					return "", err
+				}
+				return token.PermissionPull, nil
+			}
 			return owned(repositoryNamespace)
 		},
 	}, nil
@@ -157,6 +168,19 @@ func (d *Directory) user(ctx context.Context, bearer string) (tokenserver.Identi
 				}
 				if admin {
 					return token.PermissionManage, nil
+				}
+				return token.PermissionPull, nil
+			}
+			if mirrorName, ok := mirrorOf(repositoryNamespace); ok {
+				mirror, err := d.Mirror(ctx, mirrorName)
+				if err != nil || mirror == nil {
+					return "", err
+				}
+				if !openToAll(mirror) {
+					may, err := allowed(authorizationv1.ResourceAttributes{Group: registryv1.GroupVersion.Group, Resource: "registrymirrors", Name: mirrorName, Verb: "update"})
+					if err != nil || !may {
+						return "", err
+					}
 				}
 				return token.PermissionPull, nil
 			}
@@ -233,4 +257,17 @@ func (d *Directory) registryOf(ctx context.Context, repositoryNamespace string) 
 		return nil, nil
 	}
 	return &registry, nil
+}
+
+func mirrorOf(repositoryNamespace string) (string, bool) {
+	return strings.CutPrefix(repositoryNamespace, mirrorsNamespace+"/")
+}
+
+// Mirror finds a RegistryMirror by name, nil when there is none.
+func (d *Directory) Mirror(ctx context.Context, name string) (*registryv1.RegistryMirror, error) {
+	var mirror registryv1.RegistryMirror
+	if err := d.Reader.Get(ctx, client.ObjectKey{Name: name}, &mirror); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return &mirror, nil
 }

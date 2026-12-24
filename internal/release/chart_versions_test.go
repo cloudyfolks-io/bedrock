@@ -3,11 +3,14 @@ package release
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	sigyaml "sigs.k8s.io/yaml"
 )
+
+var fabricDevPin = regexp.MustCompile(`tag: dev-[0-9a-f]{40}@sha256:[0-9a-f]{64}\n`)
 
 // The release records each chart component's version, and an operator reads
 // it as the version that runs. A vendored chart left behind a pin bump makes
@@ -72,13 +75,18 @@ func TestVendoredFabricChartMatchesThePinnedImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	image, err := FabricImageFromValues(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tagged, _, _ := strings.Cut(image, "@")
-	version := tagged[strings.LastIndexByte(tagged, ':')+1:]
 	chart := vendoredChart(t, filepath.Join(root, "charts", "fabric"))
+	// hack/use-fabric.sh pins the image of one Fabric commit, which names no version.
+	// hack/check-release.sh keeps it out of a release.
+	version := chart.AppVersion
+	if !fabricDevPin.Match(raw) {
+		image, err := FabricImageFromValues(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagged, _, _ := strings.Cut(image, "@")
+		version = tagged[strings.LastIndexByte(tagged, ':')+1:]
+	}
 	crds := vendoredChart(t, filepath.Join(root, "charts", "fabric", "charts", "fabric-crds"))
 	if chart.AppVersion != version || "v"+chart.Version != version || "v"+crds.Version != version {
 		t.Fatalf("the Fabric image is %s, but the vendored chart is %s (app %s) with CRD chart %s", version, chart.Version, chart.AppVersion, crds.Version)

@@ -208,7 +208,7 @@ metadata:
   name: meter-trigger
 spec:
   image: $container_proof_image
-  command: ["sh", "-c", "mkdir -p /www && echo METER-START >/www/index.html && exec httpd -f -p $metering_transfer_port -h /www"]
+  command: ["sh", "-c", "echo meter-trigger-up; mkdir -p /www && echo METER-START >/www/index.html && exec httpd -f -p $metering_transfer_port -h /www"]
   network:
     subnetRef: metering
     address: $metering_transfer_trigger
@@ -452,4 +452,12 @@ metering_reader_policy() {
     trap reader_cleanup EXIT
     reader_checks
   )
+}
+
+monitoring_dump() {
+  echo "--- monitoring and logging"
+  kubectl -n monitoring get pods,pvc,addons -o wide || true
+  dump_logs monitoring app.kubernetes.io/name=loki
+  dump_logs monitoring app.kubernetes.io/name=alloy
+  dump_logs monitoring app.kubernetes.io/name=prometheus
 }

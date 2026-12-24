@@ -67,7 +67,7 @@ func TestRookComponentMatchesTheVendoredChartAndItsImages(t *testing.T) {
 	if rook.Version != "1.21.0" || chartVersion(t, rook.Chart) != rook.Version {
 		t.Errorf("rook version %q, chart %q", rook.Version, chartVersion(t, rook.Chart))
 	}
-	if rook.Image != "quay.io/ceph/ceph:v20.2.4" {
+	if rook.Image != "ghcr.io/cloudyfolks-io/ceph:v20.2.4-bedrock.1" {
 		t.Errorf("ceph image %q", rook.Image)
 	}
 	want := []string{

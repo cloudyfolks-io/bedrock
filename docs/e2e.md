@@ -21,6 +21,7 @@ hack/local-ci.sh e2e-tenant
 
 The runner builds the release and the bundle, starts a Lima VM, runs `hack/e2e-init.sh` and then the job script.
 The runner deletes the VM at the end.
+For `e2e-tenant`, `E2E_SHARD` is a comma separated list of [shards](#shards). The runner runs them one after another in the same VM.
 
 Without an argument, the runner runs five jobs in this order.
 The full run takes about 6 hours.
@@ -44,6 +45,9 @@ The `make e2e-tenant` target runs the tenant job on a host that you prepared.
 | `hack/e2e/lib.sh` | Host pins, dump helpers, wait helpers, the etcd read and encryption check, the OSD and underlay functions, and the reader of the restore script in docs/backup.md. |
 | `hack/e2e/cluster.yaml.tmpl` | The `ClusterConfig` of the e2e cluster. |
 | `hack/e2e-release-config.sh` | Writes a release config without the `catalog` component. |
+| `hack/e2e/fixtures.sh` | The order of the shards, the reader of a shard file and the fixtures of the tenant job. |
+| `hack/e2e/shards/*.sh` | The steps of the tenant job, one file for each [shard](#shards). |
+| `hack/e2e/flaky.txt` | The steps of the tenant job that are retried once. |
 
 ## Host names
 
@@ -252,7 +256,7 @@ The cleanup removes only the objects that the markers name.
 The scripts do not delete an image file that they did not create.
 If the file at `E2E_OSD_IMAGE` exists before the run, the run stops.
 `hack/e2e-init.sh` runs the cleanup when it fails.
-`hack/e2e-tenant.sh` runs the cleanup when it ends.
+`hack/e2e-tenant.sh` runs the cleanup when it ends, but not after a run with `E2E_SHARD`, `E2E_FROM` or `E2E_ONLY`: such a cluster stays usable for another run.
 It also puts back the cluster state that its steps changed: a step records the state before it changes it (`hack/e2e/tenant/restore.sh`), and the EXIT trap restores the records on success and on failure, newest first. These are the Addons `loki` (with the volume claim of Loki that the suite created), `clusters` and `registry`, the Settings `registry.host` and `registry.replicas`, the namespace `objectstorage-e2e`, the registry on each host with its `docker.io` entry for containerd, the three Settings `network.services.*` that `network_services_identity` sets, and the management of the Hosts if `network_host_guard` could not restore it itself. A record that cannot be restored fails the run, and the trap prints its command.
 To tear down by hand, run `source hack/e2e/lib.sh && e2e_cleanup` as root.
 
@@ -294,6 +298,7 @@ The steps `network_shared_egress` and `build_managed_egress` skip unless shared 
 The cluster has no registry access.
 `hack/e2e-tenant-images.sh` downloads the fixture images with `crane` into `dist/cache/e2e-tenant` and pins their digests.
 The job script imports the tarballs into containerd with `k0s ctr`.
+A shard names more images in `shard_images`, as `docker.io/<path>:<tag>`. They are downloaded, imported and served like busybox.
 
 | Image | Use |
 | --- | --- |
@@ -321,15 +326,87 @@ The files are in `test/e2e/tenant/fixtures`.
 
 ## The tenant job
 
-`hack/e2e-tenant.sh` runs the steps in this order.
-Each area has one file in `hack/e2e/tenant`.
-If a name changes in an area, change it in that file only.
+The steps of `hack/e2e-tenant.sh` are grouped into shards.
+Each area has one file of step functions in `hack/e2e/tenant` and adds its steps to one shard file.
+
+### Shards
+
+A shard file `hack/e2e/shards/<name>.sh` only declares. It runs nothing when it is sourced.
+
+```bash
+shard_fixture=vm              # none | tenancy | vm
+shard_sources=(network)       # files hack/e2e/tenant/<x>.sh
+shard_images=()               # more images to preload, "docker.io/library/x:tag"
+shard_steps=(network_underlay network_frr_agent)
+shard_dump() { network_dump; } # more diagnostics on a failure
+```
+
+A step is a shell function in a file of `shard_sources`.
+It depends on the fixture and on earlier steps of the same shard.
+`hack/test_ci_shards.py` checks that each step is in one shard and that the sources of a shard define every helper that its steps use.
+A shard with no steps is not run.
+
+| Shard | Fixture | Content |
+| --- | --- | --- |
+| `core` | `tenancy` | Encryption, addons basics, tenancy, image upload and parallel delete. |
+| `compute` | `vm` | VM, volume, snapshot, console and SSH. |
+| `network` | `vm` | All `network_*` steps and the host guard. |
+| `container` | `vm` | Containers and builds. |
+| `clusters` | `vm` | Managed Kubernetes. |
+| `objectstorage` | `tenancy` | Buckets and users. |
+| `registry` | `tenancy` | The registry. |
+| `backup` | `vm` | Backup and restore. |
+| `observe` | `vm` | Loki, metering, the panel, Grafana and alerts. |
+| `storage` | `vm` | OSD restart. |
+| `database`, `identity` | `tenancy` | No step yet. |
+| `gateway`, `apps` | `vm` | No step yet. |
+| `cascade` | `vm` | Suspend and delete a project with a VM, a Container and a bucket, then the tenant. The last shard of its machine. |
+
+| Fixture | What it holds |
+| --- | --- |
+| `none` | The installed platform. |
+| `tenancy` | The users and tokens, the tenant `acme` and the projects `web` and `data`. |
+| `vm` | `tenancy`, the ClusterImage `cirros`, the SSHKey `k1`, the SecurityGroup `web` and the VM `vm1`. |
+
+The runner builds a fixture once for a cluster and marks it in `/var/lib/bedrock/e2e/`.
+A later run on the same cluster only issues new tokens.
+The cascade steps delete the fixture and remove the marks.
+
+Run on a machine that `hack/e2e-init.sh` installed, with the variables of the job.
+
+```
+E2E_SHARD=network hack/e2e-tenant.sh
+E2E_SHARD=network E2E_FROM=network_elastic_ip hack/e2e-tenant.sh
+```
+
+Without `E2E_SHARD`, all shards run on one machine in the order of the table, and the cascade steps run last.
+`E2E_FROM` starts at a step, `E2E_ONLY` runs one step.
+A fixture step such as `compute_vm` is in no shard. `E2E_FROM` with it runs the whole shard, and `E2E_ONLY` refuses it.
+`E2E_SPIKES=1` adds `objectstorage_iam_spike`, which proves how Ceph behaves and not Bedrock code.
+
+Each shard writes `dist/e2e-result/<shard>.json`.
+
+```json
+{"shard":"network","ok":false,"failedStep":"network_peering","steps":[{"name":"network_underlay","seconds":1,"retried":false}]}
+```
+
+`ok` is true only after a run of all steps of the shard passed. A run of a part of them leaves `ok` false.
+`failedStep` names the step that failed. It is empty when no step failed, or when the failure is outside a step.
+A run that is killed leaves `ok` false and names the step that it was in.
+A run removes the old result files of its shards when it starts.
+
+A test step is not retried.
+The exception is a step of `hack/e2e/flaky.txt`, as `<step> <run id> <run id>`: two runs that failed and passed on the same commit.
+Its retry prints `FLAKY-RETRY <step>` and sets `retried` in the result file.
+Downloads, image pulls, pushes and package installs are retried.
+
+### Step files
 
 | Area file | Steps |
 | --- | --- |
 | `restore.sh` | No step. The record of the cluster state that a step changes and its restore (see the cleanup above). |
 | `node-images.sh` | No step. On a cluster of more hosts, the import of the test images (seaweedfs, aws-cli, busybox, registry) into every other Ready Node before the first step: the pods of the steps start on any host, and an offline host cannot pull them. A privileged pod of the image of `daemonset/fabric-cni` on each Node enters the host and runs `k0s ctr images import` on the archive that `kubectl exec` streams to it, then the pod is deleted. On every host, also a single one: a Container pulls its image at each start, so the DaemonSet `e2e-registry` runs a registry on `127.0.0.1:5099`, the host pushes busybox into it, and `/etc/k0s/containerd.d/certs.d/docker.io/hosts.toml` sends pulls from `docker.io` there. The end of the suite removes both. |
-| `encryption.sh` | The fetch of the encryption file with a control-plane token. This step runs first. |
+| `encryption.sh` | The fetch of the encryption file with a control-plane token. This step is the first of the shard `core`. |
 | `addons.sh` | Seeded addons. `kata` is blocked by the preflight when no KVM exists. `loki` is off, then on, then refuses wrong values. Grafana dashboards and the Alertmanager webhook. The core install has no managed database runtime. |
 | `tenancy.sh` | The users and tokens. The tenant `acme` with its Network and owner role. The projects `web` and `data` with quota, the AAQ limit of five VMs, roles and policies. Workload and role checks. Quota edges. |
 | `images.sh` | The ClusterImage `cirros` from the bundle. An image upload through the proxy. |
@@ -339,10 +416,11 @@ If a name changes in an area, change it in that file only.
 | `build.sh` | The project roles on `builds` and `builds/logs`. A Build with a missing push Secret and a Build with a push Secret of the wrong type, with no Job. A Build in a cluster with no Kata, with no Job. Managed egress for a Build without a Subnet. The immutable spec. The deletion of every Build, with no child object and no Secret left. |
 | `clusters.sh` | The proof of the control plane: a hand-made k0smotron `Cluster` with the fields of the `KubernetesCluster` kind. Then the kind itself: the addon off, a cluster, a refused address, suspend and the ordered delete. |
 | `objectstorage.sh` | The object store, two users and one bucket. A put and a get from inside the cluster. A denied read by the other user. |
-| `registry.sh` | The addon `registry` with one replica and no cache. A Registry and a RegistryCredential. A push and a pull with crane and the platform CA, under `<host>/<namespace>/<registry>`. A blob delete reaches the gate. A pod in `default` reaches the gate but not port 5000 of the registry. The login fails after the credential is deleted. A Registry with images stays until `forceDestroy`, and a new one of its name is empty. A garbage collection by annotation then frees the blobs, and the next push works. The addon goes off again. It needs crane: `CRANE` names it. |
+| `registry.sh` | The addon `registry` with one replica. A Registry and a RegistryCredential. A push and a pull with crane and the platform CA, under `<host>/<namespace>/<registry>`. A blob delete reaches the gate. A pod in `default` reaches the gate but not port 5000 of the registry. A webhook to a Service of the cluster is not called, and the Registry gets a Warning Event. The login fails after the credential is deleted. A Registry with images stays until `forceDestroy`, and a new one of its name is empty. A garbage collection by annotation then frees the blobs, and the next push works. A RegistryMirror of a Distribution Pod in `default`: the Host gets `certs.d/upstream.e2e`, and a Pod runs an image of `upstream.e2e`, a name that does not resolve. The addon goes off again. It needs crane: `CRANE` names it. |
 | `backup.sh` | The SeaweedFS target. A VM backup with one entry. A restore with `replace: true`. A restore of a missing backup. |
 | `panel.sh` | The panel at `console.<host>`, the redirect from the apex, the API host and the Go test for the login and the watch stream. |
 | `metering.sh` | `Project.status.usage` and `Tenant.status.usage`. The AAQ count of used VMs against the VMs in the project. The metering series in Prometheus with the labels `tenant` and `project`. The proxy route `/proxy/v1/metrics/range`, which returns points for the query `vm.cpu`. The serial console lines in Loki. |
+| `storage.sh` | All OSDs stop and start while a pod has a mounted and a raw volume, and both volumes take writes again. The parallel deletion of the volumes of a namespace together with its pods. |
 | `cascade.sh` | Delete the projects and the tenant. Check that every underlying object is gone. |
 
 The Go test binary `test/e2e/tenant` holds the checks that need a protocol client.
@@ -363,7 +441,6 @@ The Go test checks HTTP and WebSocket flows.
 ## Container network proof
 
 The step `container_network_proof` in `hack/e2e/tenant/container.sh` proves the pod network that the `Container` kind needs.
-The step runs after `network_isolation`.
 A failed check stops the step.
 The step makes the objects with the identity of `bedrock-operator`, because only the platform can set network annotations.
 
@@ -528,35 +605,3 @@ The tenant job does not check these items.
 - BGP peering and route advertisements. The optional BGP topology uses static return routes in `bdrext`.
 - The migration of a VM to a second node, and a full control-plane join of a second node. The [multi-node lab](#multi-node-lab) checks both.
 - The catalog download of the ClusterImage list.
-
-## Legacy database steps
-
-The default tenant E2E suite excludes the managed database. The core release does not provide its runtime.
-The historical cases remain available for lab clusters installed from a legacy release.
-Set `E2E_LEGACY_SERVICES=1` to include them in a full run, or select a `database_*` case explicitly.
-
-The steps of `hack/e2e/tenant/database.sh` need the services plane and a kube-vip range.
-Set `E2E_DATABASE_VIP_RANGE` to an IPv4 CIDR inside the reserved `203.0.113.0/24` pool, for example `203.0.113.128/26`. The prefix must be `/29` or shorter.
-`database_prepare` checks the live IPAM exclusions before assigning `203.0.112.249/22` to `br-services`.
-
-| Step | Check |
-| --- | --- |
-| `database_prepare` | Turns `database.enabled` on, sets `database.vip-range`, turns the addon `cnpg` on and makes the class `e2e-small`. |
-| `database_create` | A `Database` becomes `Ready`. The Secret `orders-admin` has the credentials and the address. The project namespace holds the proxy pod and no engine pod, no cluster and no platform Secret. |
-| `database_sslrequest` | A VM in the subnet sends the PostgreSQL SSLRequest bytes to the proxy address and the answer is `N`. |
-| `database_access` | A `DatabaseSchema` and a `DatabaseUser` become `Ready`. An exec in the engine pod shows the roles and the database. |
-| `database_backup_restore` | A backup completes, rows are inserted, a second `Database` restores to a time between two inserts and holds only the earlier rows. |
-| `database_isolation` | The project owner cannot read pods, secrets or CloudNativePG objects of `bedrock-dbaas`, cannot make a certificate and cannot write the catalog. |
-| `database_extras_prepare` | Turns the addon `percona-ps` on and makes the class `e2e-medium`. |
-| `database_mysql_create` | A MySQL `Database` becomes `Ready` with its Secret, its address and no engine pod in the project namespace. |
-| `database_valkey_create` | A Valkey `Database` becomes `Ready` with its Secret and its address. |
-| `database_vm_greetings` | A VM in the subnet reads the MySQL protocol byte `0a` and the Valkey reply `-NOAUTH`. |
-| `database_mysql_access` | A MySQL `DatabaseUser` and `DatabaseSchema` become `Ready` and exist in the engine. |
-| `database_valkey_access` | A Valkey `DatabaseUser` with `keyPrefix` can write inside the prefix and gets `NOPERM` outside it. |
-| `database_mysql_backup_and_restore` | A MySQL backup completes and a second `Database` restores the row. |
-| `database_mysql_restore_from_deleted` | A `Database` restores from the UID of a deleted source through the backup directory. |
-| `database_mysql_resize` | A class change and storage growth keep the proxy address. |
-| `database_postgres_upgrade` | A PostgreSQL upgrade makes a backup first, then a restart with `refresh-image` applies the current digest. |
-| `database_valkey_suspend_resume_logs` | Suspend and resume keep the address and the Secret, and the logs call answers through the proxy. |
-| `database_extras_cleanup` | Deletes the extra databases and the class `e2e-medium`. |
-| `database_cleanup` | Deleting both databases leaves no engine object. Only the two tombstones stay. |

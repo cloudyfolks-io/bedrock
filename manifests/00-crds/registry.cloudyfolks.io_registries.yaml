@@ -110,8 +110,9 @@ spec:
                 description: A URL that the registry calls on events.
                 properties:
                   authHeaderSecretRef:
-                    description: The Secret key with the Authorization header of the
-                      call.
+                    description: |-
+                      The Secret key with the Authorization header of the call. The Secret must
+                      have the type registry.cloudyfolks.io/webhook.
                     properties:
                       key:
                         description: The key in the Secret.

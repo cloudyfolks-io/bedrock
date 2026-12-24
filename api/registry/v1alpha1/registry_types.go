@@ -94,7 +94,8 @@ type RegistryWebhook struct {
 	// +kubebuilder:validation:Pattern=`^https://[^\s]+$`
 	// +kubebuilder:validation:MaxLength=2048
 	URL string `json:"url"`
-	// The Secret key with the Authorization header of the call.
+	// The Secret key with the Authorization header of the call. The Secret must
+	// have the type registry.cloudyfolks.io/webhook.
 	// +optional
 	AuthHeaderSecretRef *RegistrySecretKeyRef `json:"authHeaderSecretRef,omitempty"`
 }

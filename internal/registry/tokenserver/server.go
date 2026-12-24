@@ -38,12 +38,9 @@ type Authenticator interface {
 	Authenticate(ctx context.Context, username, password string) (Identity, error)
 }
 
-// Service is one Distribution instance. A cache is a read-only pull-through
-// mirror of public upstream content: every authenticated identity may pull
-// from it and nobody may push.
+// Service is one Distribution instance.
 type Service struct {
 	Issuer *token.Issuer
-	Cache  bool
 }
 
 // Services finds the Distribution instance that a token request names.
@@ -81,8 +78,6 @@ func deny(w http.ResponseWriter, status int, code, message string) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string][]failure{"errors": {{Code: code, Message: message}}})
 }
-
-func pullOnly(string) (string, error) { return token.PermissionPull, nil }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -151,11 +146,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deny(w, http.StatusServiceUnavailable, "UNAVAILABLE", "the registry cannot check credentials now")
 		return
 	}
-	authorize := identity.Authorize
-	if target.Cache {
-		authorize = pullOnly
-	}
-	response, err := target.Issuer.Issue(identity.Subject, service, scopes, authorize)
+	response, err := target.Issuer.Issue(identity.Subject, service, scopes, identity.Authorize)
 	if errors.Is(err, token.ErrDenied) {
 		deny(w, http.StatusBadRequest, "DENIED", "the requested scope is not valid")
 		return

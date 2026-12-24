@@ -5,9 +5,10 @@ metadata:
   labels:
     bedrock.cloudyfolks.io/component: bedrock
 spec:
-  # rook-ceph and kubevirt are part of the platform. Their Addon records the
-  # version that runs, so without the object a later release could move the
-  # storage or the VMs on its own. The CRD refuses spec.enabled false.
+  # rook-ceph, kubevirt and monitoring are part of the platform. Their Addon
+  # records the version that runs, so without the object a later release could
+  # move the storage, the VMs or the metrics on its own. The CRD refuses
+  # spec.enabled false.
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
@@ -16,7 +17,7 @@ spec:
         operations: [DELETE]
         resources: [addons]
   validations:
-    - expression: "!(oldObject.metadata.name in ['rook-ceph', 'kubevirt'])"
+    - expression: "!(oldObject.metadata.name in ['rook-ceph', 'kubevirt', 'monitoring'])"
       messageExpression: oldObject.metadata.name + ' is part of the platform and cannot be deleted'
       message: the addon is part of the platform and cannot be deleted
 ---

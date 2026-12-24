@@ -35,9 +35,6 @@ func TestRegistryShowsItsLimitAndWhetherItIsReached(t *testing.T) {
 		if condition == nil || condition.Status != status || condition.Reason != reason || !strings.Contains(condition.Message, message) {
 			t.Errorf("condition %+v", condition)
 		}
-		if !meta.IsStatusConditionTrue(live.Status.Conditions, ConditionSpecSupported) {
-			t.Errorf("quotaGB applies: %+v", live.Status.Conditions)
-		}
 		if live.Status.HardBytes != 2<<30 {
 			t.Errorf("hardBytes %d", live.Status.HardBytes)
 		}

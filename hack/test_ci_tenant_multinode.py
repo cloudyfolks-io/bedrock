@@ -197,6 +197,6 @@ kubectl() {{
 
     def test_no_step_execs_into_any_replica(self):
         for path in ("hack/e2e-tenant.sh", "hack/e2e/tenant/network.sh",
-                     "hack/e2e/tenant/container.sh", "hack/e2e/tenant/database-import.sh"):
+                     "hack/e2e/tenant/container.sh"):
             text = (ROOT / path).read_text()
             self.assertNotIn("exec deployment/ovn-central -- ovn-nbctl", text, path)

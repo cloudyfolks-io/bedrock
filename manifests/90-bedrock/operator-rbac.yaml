@@ -1063,6 +1063,9 @@ rules:
   - registrycredentials
   - registrycredentials/finalizers
   - registrycredentials/status
+  - registrymirrors
+  - registrymirrors/finalizers
+  - registrymirrors/status
   verbs:
   - create
   - delete

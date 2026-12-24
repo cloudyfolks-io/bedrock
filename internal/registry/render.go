@@ -7,7 +7,6 @@ import (
 	"io"
 	"slices"
 	"strconv"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -27,10 +26,8 @@ import (
 var workloadFiles embed.FS
 
 const (
-	replicasSetting      = "registry.replicas"
-	cacheUpstreamSetting = "registry.cache-upstream"
-	cachePrefix          = "registry-cache"
-	traefikNamespace     = "traefik"
+	replicasSetting  = "registry.replicas"
+	traefikNamespace = "traefik"
 )
 
 type workloadInput struct {
@@ -85,8 +82,7 @@ func networkPolicy(in workloadInput) (*unstructured.Unstructured, error) {
 	for _, cidr := range append([]string{in.JoinCIDR}, in.HostSources...) {
 		hosts = append(hosts, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: cidr}})
 	}
-	// A write that goes around the gate is one that Bedrock does not see. The
-	// cache is not selected: it takes no write, and pods pull from it.
+	// A write that goes around the gate is one that Bedrock does not see.
 	policy := &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: networkingv1.SchemeGroupVersion.String(), Kind: "NetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "registry"},
@@ -109,55 +105,44 @@ func networkPolicy(in workloadInput) (*unstructured.Unstructured, error) {
 	return &unstructured.Unstructured{Object: object}, nil
 }
 
-// renderWorkloads returns the objects that run now, and the ones that the
-// add-on can run but does not: the pull-through cache of a cluster without an
-// upstream, and its public route in a cluster without a cache host.
-func renderWorkloads(in workloadInput) (desired, unwanted []*unstructured.Unstructured, err error) {
+// renderWorkloads returns the objects of the hosted registry and the gate.
+func renderWorkloads(in workloadInput) ([]*unstructured.Unstructured, error) {
 	def, _ := addons.Lookup(addons.Registry)
 	vars, err := def.Vars(nil, in.Settings)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	vars[addons.VarName(addons.Registry, "image")] = in.Image
 	vars[addons.VarName(addons.Registry, "gate-image")] = in.GateImage
 	replicas, err := strconv.ParseInt(in.Settings[replicasSetting], 10, 64)
 	if err != nil || replicas < 1 {
-		return nil, nil, fmt.Errorf("setting %s must be a positive whole number, got %q", replicasSetting, in.Settings[replicasSetting])
+		return nil, fmt.Errorf("setting %s must be a positive whole number, got %q", replicasSetting, in.Settings[replicasSetting])
 	}
 	objects, err := templates()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	policy, err := networkPolicy(in)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// The policy goes first: an apply that fails later leaves no registry open.
 	rendered, err := addons.Render(addons.Registry, append([]*unstructured.Unstructured{policy}, objects...), vars)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	cached := in.Settings[cacheUpstreamSetting] != ""
-	routed := cached && in.Settings[cacheHostSetting] != ""
 	for _, object := range rendered {
-		if strings.HasPrefix(object.GetName(), cachePrefix) {
-			edge := object.GetKind() == "Certificate" || object.GetKind() == "IngressRoute"
-			if !cached || (edge && !routed) {
-				unwanted = append(unwanted, object)
-				continue
+		if object.GetKind() != "Deployment" {
+			continue
+		}
+		if err := unstructured.SetNestedField(object.Object, replicas, "spec", "replicas"); err != nil {
+			return nil, err
+		}
+		if slices.Contains(registryDeployments, object.GetName()) {
+			if err := unstructured.SetNestedField(object.Object, in.JWKSHash, "spec", "template", "metadata", "annotations", AnnotationJWKS); err != nil {
+				return nil, err
 			}
 		}
-		if object.GetKind() == "Deployment" {
-			if err := unstructured.SetNestedField(object.Object, replicas, "spec", "replicas"); err != nil {
-				return nil, nil, err
-			}
-			if slices.Contains(registryDeployments, object.GetName()) {
-				if err := unstructured.SetNestedField(object.Object, in.JWKSHash, "spec", "template", "metadata", "annotations", AnnotationJWKS); err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-		desired = append(desired, object)
 	}
-	return desired, unwanted, nil
+	return rendered, nil
 }

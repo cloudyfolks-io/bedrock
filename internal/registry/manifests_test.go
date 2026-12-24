@@ -11,9 +11,11 @@ import (
 	"testing"
 
 	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -77,7 +79,7 @@ func rendered(t *testing.T, bundle release.Bundle, overrides map[string]string) 
 			t.Errorf("the add-on manifests run %s", obj.GetName())
 		}
 	}
-	workloads, _, err := renderWorkloads(workloadInput{
+	workloads, err := renderWorkloads(workloadInput{
 		Settings: values, Image: componentImage(bundle), GateImage: gateImage, JWKSHash: "hash",
 		JoinCIDR: "100.64.0.0/16", HostSources: []string{"10.0.0.11/32"},
 	})
@@ -151,21 +153,32 @@ func configOf(t *testing.T, objects []*unstructured.Unstructured, name string) (
 	return config, raw
 }
 
-// The write timeout bounds a slow download and also how long a stalled one blocks a blob.
-func TestRegistryDocsStateTheRulesOfTheCache(t *testing.T) {
-	objects := rendered(t, builtAddon(t), map[string]string{
-		"registry.host": "registry.example.com", "registry.cache-upstream": "https://registry-1.docker.io",
-	})
-	cache, _ := configOf(t, objects, "registry-cache")
+// The write timeout bounds how long a stalled download blocks a blob.
+func TestRegistryDocsStateTheRulesOfTheMirrors(t *testing.T) {
+	mirror := &registryv1.RegistryMirror{ObjectMeta: metav1.ObjectMeta{Name: "dockerhub", UID: "uid-1"}, Spec: registryv1.RegistryMirrorSpec{Upstream: "docker.io"}}
+	rendered, err := mirrorConfig(mirror, "bedrock-registry-mirrors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config distributionConfig
+	if err := sigyaml.Unmarshal([]byte(rendered), &config); err != nil {
+		t.Fatal(err)
+	}
+	// A descriptor cache of one repository outlives the blob that the eviction
+	// of another one removed, and the mirror then answers with an empty body.
+	if strings.Contains(rendered, "blobdescriptor") {
+		t.Errorf("the mirror caches blob descriptors:\n%s", rendered)
+	}
 	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "registry.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"`cachewritetimeout: " + cache.Proxy.CacheWriteTimeout + "`",
-		"kubectl -n " + Namespace + " rollout restart deployment " + named(t, objects, "Deployment", "registry-cache").GetName(),
+		"`cachewritetimeout: " + config.Proxy.CacheWriteTimeout + "`",
+		"kubectl -n " + Namespace + " rollout restart deployment " + mirrorWorkload("dockerhub"),
 		// Distribution checks the address of every redirect that leaves the origin.
 		"another host, port or scheme",
+		"`" + string(MirrorSecretType) + "`",
 	} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("docs/registry.md does not say %q", want)
@@ -192,63 +205,43 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 	}
 
 	objects := rendered(t, bundle, map[string]string{
-		"registry.host": "registry.example.com", "registry.cache-host": "mirror.example.com",
-		"registry.cache-upstream": "https://registry-1.docker.io", "registry.cache-ttl": "72h", "registry.replicas": "3",
+		"registry.host": "registry.example.com", "registry.replicas": "3",
 	})
 	hosted, hostedRaw := configOf(t, objects, "registry")
-	cache, cacheRaw := configOf(t, objects, "registry-cache")
-	for name, config := range map[string]distributionConfig{"registry": hosted, "registry-cache": cache} {
-		s3 := config.Storage.S3
-		if s3.RegionEndpoint != objectstorage.Endpoint || s3.Region != objectstorage.Region || !s3.ForcePathStyle || s3.Bucket != "bedrock-registry" {
-			t.Errorf("%s: storage %+v", name, s3)
-		}
-		// The RGW endpoint is plain HTTP inside the cluster: no CA applies.
-		if s3.Secure || !strings.HasPrefix(s3.RegionEndpoint, "http://") {
-			t.Errorf("%s: secure %t with endpoint %s", name, s3.Secure, s3.RegionEndpoint)
-		}
-		if s3.AccessKey != "" || s3.SecretKey != "" {
-			t.Errorf("%s: the ConfigMap holds store credentials", name)
-		}
-		// Clients never reach RGW, and the cache must be able to evict.
-		if !config.Storage.Redirect.Disable || !config.Storage.Delete.Enabled {
-			t.Errorf("%s: redirect %+v delete %+v", name, config.Storage.Redirect, config.Storage.Delete)
-		}
-		token := config.Auth.Token
-		if token.Realm != "https://registry.example.com/token" || token.Issuer != TokenIssuer || token.JWKS != "/etc/registry/trust/"+JWKSFile ||
-			!slices.Equal(token.SigningAlgorithms, []string{"EdDSA"}) || token.RootCertBundle != "" || config.Auth.Htpasswd != nil || config.Auth.Silly != nil {
-			t.Errorf("%s: auth %+v", name, config.Auth)
-		}
-		if !config.HTTP.RelativeURLs || config.HTTP.Addr != ":5000" {
-			t.Errorf("%s: http %+v", name, config.HTTP)
-		}
+	s3 := hosted.Storage.S3
+	if s3.RegionEndpoint != objectstorage.Endpoint || s3.Region != objectstorage.Region || !s3.ForcePathStyle || s3.Bucket != "bedrock-registry" {
+		t.Errorf("storage %+v", s3)
 	}
-	for _, raw := range []string{hostedRaw, cacheRaw} {
-		for _, secret := range []string{"accesskey", "secretkey", "password", "secret:"} {
-			if strings.Contains(strings.ToLower(raw), secret) {
-				t.Errorf("a registry ConfigMap names %q", secret)
-			}
-		}
+	// The RGW endpoint is plain HTTP inside the cluster: no CA applies.
+	if s3.Secure || !strings.HasPrefix(s3.RegionEndpoint, "http://") {
+		t.Errorf("secure %t with endpoint %s", s3.Secure, s3.RegionEndpoint)
 	}
-	if hosted.Auth.Token.Service != Service || cache.Auth.Token.Service != CacheService || Service == CacheService {
-		t.Fatalf("services %q and %q", hosted.Auth.Token.Service, cache.Auth.Token.Service)
+	if s3.AccessKey != "" || s3.SecretKey != "" {
+		t.Error("the ConfigMap holds store credentials")
+	}
+	// Clients never reach RGW.
+	if !hosted.Storage.Redirect.Disable || !hosted.Storage.Delete.Enabled {
+		t.Errorf("redirect %+v delete %+v", hosted.Storage.Redirect, hosted.Storage.Delete)
+	}
+	token := hosted.Auth.Token
+	if token.Realm != "https://registry.example.com/token" || token.Service != Service || token.Issuer != TokenIssuer || token.JWKS != "/etc/registry/trust/"+JWKSFile ||
+		!slices.Equal(token.SigningAlgorithms, []string{"EdDSA"}) || token.RootCertBundle != "" || hosted.Auth.Htpasswd != nil || hosted.Auth.Silly != nil {
+		t.Errorf("auth %+v", hosted.Auth)
+	}
+	if !hosted.HTTP.RelativeURLs || hosted.HTTP.Addr != ":5000" {
+		t.Errorf("http %+v", hosted.HTTP)
+	}
+	for _, secret := range []string{"accesskey", "secretkey", "password", "secret:"} {
+		if strings.Contains(strings.ToLower(hostedRaw), secret) {
+			t.Errorf("a registry ConfigMap names %q", secret)
+		}
 	}
 	// Seeded and tenant images live where no cache eviction can reach them.
 	if hosted.Proxy != nil || hosted.Storage.S3.RootDirectory != "/hosted" {
 		t.Fatalf("the hosted registry is a proxy or shares a root: %+v", hosted)
 	}
-	if cache.Proxy == nil || cache.Proxy.RemoteURL != "https://registry-1.docker.io" || cache.Proxy.TTL != "72h" ||
-		cache.Proxy.Username != "" || cache.Proxy.Password != "" || cache.Storage.S3.RootDirectory != "/cache" {
-		t.Fatalf("cache %+v root %s", cache.Proxy, cache.Storage.S3.RootDirectory)
-	}
-	// A cold pull waits until the whole blob is fetched and verified.
-	if cache.Proxy.CacheWriteTimeout != "1h" {
-		t.Fatalf("cache write timeout %q", cache.Proxy.CacheWriteTimeout)
-	}
-	if strings.HasPrefix(cache.Storage.S3.RootDirectory, hosted.Storage.S3.RootDirectory) || strings.HasPrefix(hosted.Storage.S3.RootDirectory, cache.Storage.S3.RootDirectory) {
-		t.Fatal("the cache root and the hosted root overlap")
-	}
 
-	for _, name := range []string{"registry", "registry-cache"} {
+	for _, name := range []string{"registry"} {
 		deployment := named(t, objects, "Deployment", name)
 		if replicas, _, _ := unstructured.NestedInt64(deployment.Object, "spec", "replicas"); replicas != 3 {
 			t.Errorf("%s: replicas %d", name, replicas)
@@ -287,7 +280,7 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 
 	tokenPod, _, _ := unstructured.NestedMap(named(t, objects, "Deployment", "registry-gate").Object, "spec", "template", "spec")
 	args := tokenPod["containers"].([]any)[0].(map[string]any)["args"].([]any)
-	for _, want := range []string{"registry", "gate", "--upstream=http://registry:5000", "--realm=https://registry.example.com/token", "--jwks=/trust/" + JWKSFile, "--key-file=/keys/" + KeyCurrent, "--service=" + Service, "--cache-service=" + CacheService} {
+	for _, want := range []string{"registry", "gate", "--upstream=http://registry:5000", "--realm=https://registry.example.com/token", "--jwks=/trust/" + JWKSFile, "--key-file=/keys/" + KeyCurrent, "--service=" + Service} {
 		if !slices.Contains(args, any(want)) {
 			t.Errorf("gate args %v miss %s", args, want)
 		}
@@ -305,7 +298,7 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 	if grace, _, _ := unstructured.NestedInt64(spec, "terminationGracePeriodSeconds"); grace <= 600 {
 		t.Fatalf("gate grace period %d", grace)
 	}
-	for _, name := range []string{"registry", "registry-cache"} {
+	for _, name := range []string{"registry"} {
 		if hash, _, _ := unstructured.NestedString(named(t, objects, "Deployment", name).Object, "spec", "template", "metadata", "annotations", AnnotationJWKS); hash != "hash" {
 			t.Errorf("%s: trust annotation %q", name, hash)
 		}
@@ -344,8 +337,12 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 				t.Errorf("the token service reads %v in every namespace", resource)
 			}
 		}
+		verbs := []any{"get", "list", "watch", "create"}
+		if slices.Equal(rule["resources"].([]any), []any{"events"}) {
+			verbs = []any{"create", "patch"}
+		}
 		for _, verb := range rule["verbs"].([]any) {
-			if !slices.Contains([]any{"get", "list", "watch", "create"}, verb) {
+			if !slices.Contains(verbs, verb) {
 				t.Errorf("the token service may %v %v", verb, rule["resources"])
 			}
 		}
@@ -363,13 +360,11 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 	want := []string{
 		"20 Host(`registry.example.com`) && PathPrefix(`/v2/`) registry-gate",
 		"25 Host(`registry.example.com`) && PathPrefix(`/v2/`) && (Method(`GET`) || Method(`HEAD`)) registry",
+		"27 Host(`registry.example.com`) && PathPrefix(`/v2/mirrors/`) registry-gate",
 		"30 Host(`registry.example.com`) && Path(`/token`) registry-gate",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("routes %v", got)
-	}
-	if !has(objects, "IngressRoute", "registry-cache") || !has(objects, "Certificate", "registry-cache-public") {
-		t.Fatal("a cache with a host has no public route")
 	}
 	issuer, _, _ := unstructured.NestedString(named(t, objects, "Certificate", "registry-public").Object, "spec", "issuerRef", "name")
 	if issuer != "bedrock-ca" {
@@ -377,28 +372,23 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 	}
 }
 
-func TestAirGappedClusterRunsNoCache(t *testing.T) {
+// A mirror exists only for a RegistryMirror: a cluster without upstream
+// access runs nothing that needs one.
+func TestAddonRunsNoCacheByItself(t *testing.T) {
 	bundle := builtAddon(t)
-	airgapped := rendered(t, bundle, map[string]string{"registry.host": "registry.example.com", "registry.cache-host": "mirror.example.com"})
-	for _, obj := range airgapped {
-		if strings.Contains(obj.GetName(), "cache") {
-			t.Errorf("a cluster without an upstream runs %s %s", obj.GetKind(), obj.GetName())
+	objects := rendered(t, bundle, map[string]string{"registry.host": "registry.example.com"})
+	for _, obj := range objects {
+		if strings.Contains(obj.GetName(), "cache") || strings.Contains(obj.GetName(), "mirror") {
+			t.Errorf("the add-on runs %s %s", obj.GetKind(), obj.GetName())
 		}
 	}
-	if !has(airgapped, "Deployment", "registry") || !has(airgapped, "Deployment", "registry-gate") {
+	if !has(objects, "Deployment", "registry") || !has(objects, "Deployment", "registry-gate") {
 		t.Fatal("the hosted registry is missing")
-	}
-	internal := rendered(t, bundle, map[string]string{"registry.host": "registry.example.com", "registry.cache-upstream": "https://registry-1.docker.io"})
-	if !has(internal, "Deployment", "registry-cache") || has(internal, "IngressRoute", "registry-cache") || has(internal, "Certificate", "registry-cache-public") {
-		t.Fatal("a cache without a host must stay inside the cluster")
 	}
 
 	def, _ := addons.Lookup(addons.Registry)
 	if _, err := def.Vars(nil, map[string]string{}); err == nil {
 		t.Fatal("a registry without a host rendered")
-	}
-	if _, err := def.Vars(nil, map[string]string{"registry.host": "a.example.com", "registry.cache-host": "a.example.com"}); err == nil {
-		t.Fatal("the cache took the host of the registry")
 	}
 	for reason, facts := range map[string]addons.Facts{
 		"HostNotSet":          {CertManagerReady: true},
@@ -416,9 +406,7 @@ func TestAirGappedClusterRunsNoCache(t *testing.T) {
 // fsGroup to a group of that container.
 func TestNonRootPodsCanReadTheirSecretVolumes(t *testing.T) {
 	bundle := builtAddon(t)
-	objects := rendered(t, bundle, map[string]string{
-		"registry.host": "registry.example.com", "registry.cache-upstream": "https://registry-1.docker.io",
-	})
+	objects := rendered(t, bundle, map[string]string{"registry.host": "registry.example.com"})
 	checked := 0
 	for _, obj := range objects {
 		if obj.GetKind() != "Deployment" {

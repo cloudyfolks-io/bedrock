@@ -435,7 +435,7 @@ containerd reads no registry configuration from another directory:
 `/etc/k0s/containerd.d/cri-registry.toml`, which points containerd at
 `certs.d`.
 
-Bedrock writes two directories at most:
+Bedrock writes these directories at most:
 
 - `_default`, for `spec.registry.mirror` of the Cluster: `bedrock init` and
   `bedrock join` write it, and the agent of a Host with
@@ -444,6 +444,10 @@ Bedrock writes two directories at most:
 - `<registry.host>`, with the CA of the
   [hosted registry](registry.md#hosts-builds-and-images-trust-the-registry):
   the agent of every Host writes and removes it, with and without management.
+- `<upstream>`, for each
+  [registry mirror](registry.md#hosts-pull-through-the-mirrors) that is open
+  to all: the agent of every Host writes and removes it, with and without
+  management. Only root reads its `hosts.toml`.
 
 Each directory Bedrock writes holds a file `.bedrock-managed` (containerd
 does not read it); Bedrock changes and removes only directories with this
@@ -459,6 +463,9 @@ file.
   `False` with the reason `StepFailed` and the same message; the agent
   tries again each interval. Remove the directory to let Bedrock write it.
   To keep your mirror configuration, unset `spec.registry.mirror`.
+- **A `_default` of yours.** containerd reads it only for a registry without
+  its own directory. So while `certs.d/_default` is yours, Bedrock writes no
+  directory for a registry mirror, and the Host says so.
 - **A directory Bedrock wrote before the marker existed.** A `_default`
   directory that holds only the `hosts.toml` Bedrock writes for the current
   mirror is Bedrock's: Bedrock adds `.bedrock-managed` to it.

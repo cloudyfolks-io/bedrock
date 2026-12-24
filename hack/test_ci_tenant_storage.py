@@ -89,9 +89,29 @@ class TenantStorageTest(unittest.TestCase):
         self.assertIn("claimName: v2", text)
         steps = (ROOT / "hack/e2e/tenant/storage.sh").read_text()
         self.assertLess(steps.index('record_namespace "$storage_parallel_namespace"'), steps.index('kubectl create namespace "$storage_parallel_namespace"'))
-        harness = (ROOT / "hack/e2e-tenant.sh").read_text()
-        self.assertIn(" storage cascade; do", harness)
-        self.assertIn("  storage_parallel_delete\n  cascade_project\n", harness)
+        shard = (ROOT / "hack/e2e/shards/core.sh").read_text()
+        self.assertIn("  storage_parallel_delete\n", shard)
+
+    def test_the_osds_restart_while_their_volumes_are_in_use(self):
+        out = self.run_script("storage_osd_restart_objects")
+        text = "\n".join(out)
+        self.assertIn("volumeMode: Block", text)
+        self.assertIn("volumeDevices:", text)
+        self.assertIn("volumeMounts:", text)
+        steps = (ROOT / "hack/e2e/tenant/storage.sh").read_text()
+        step = steps[steps.index("\nstorage_osd_restart() {"):]
+        scale = "kubectl -n rook-ceph scale deployment -l app=rook-ceph-osd --replicas="
+        order = [
+            f"  restore_record osds {scale}1",
+            "wait --for=condition=Ready pod/volumes",
+            f"\n  {scale}0",
+            "/proc/sys/vm/drop_caches",
+            f"\n  {scale}1",
+            "rollout status",
+            "storage_osd_restart_write\n  kubectl delete namespace",
+        ]
+        self.assertEqual(sorted(order, key=step.index), order)
+        self.assertIn("  storage_osd_restart\n", (ROOT / "hack/e2e/shards/storage.sh").read_text())
 
 
 if __name__ == "__main__":

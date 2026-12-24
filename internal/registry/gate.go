@@ -19,6 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
+
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
 )
@@ -49,6 +51,17 @@ type GateConfig struct {
 	Blocked func(ctx context.Context) (bool, error)
 	// Written records that a Registry holds something else now.
 	Written func(ctx context.Context, registry types.UID) error
+	// Notify tells of a manifest that a Registry stored or deleted, and does
+	// not wait; nil means that nothing is told.
+	Notify func(registry types.UID, event Notification)
+	// Mirror finds a RegistryMirror by name, nil when there is none; a nil
+	// function means that there are no mirrors.
+	Mirror func(ctx context.Context, name string) (*registryv1.RegistryMirror, error)
+	// MirrorURL is the address of a mirror in the cluster; nil means its
+	// Service.
+	MirrorURL func(name string) *url.URL
+	// HostsPassword reads the password of containerd on the Hosts.
+	HostsPassword func(ctx context.Context) (string, error)
 	// Cluster reads the storage limits of a Registry; nil means there are none.
 	Cluster client.Reader
 	// Stored counts what the repositories of a Registry store now, with the
@@ -76,10 +89,17 @@ type ownerKey struct{}
 type gate struct {
 	config    GateConfig
 	proxy     *httputil.ReverseProxy
+	mirrors   *httputil.ReverseProxy
 	manifests slots
 }
 
 func NewGate(config GateConfig) http.Handler {
+	// The public host of the images, not the one of the request: retention
+	// calls the gate by its Service.
+	host := ""
+	if realm, err := url.Parse(config.Realm); err == nil {
+		host = realm.Host
+	}
 	proxy := &httputil.ReverseProxy{
 		// The registry is one Service inside the cluster: no proxy applies.
 		Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, MaxIdleConnsPerHost: 32, IdleConnTimeout: time.Minute, DisableCompression: true},
@@ -104,6 +124,9 @@ func NewGate(config GateConfig) http.Handler {
 				if err := config.Written(mark, owner); err != nil {
 					logf.FromContext(ctx).WithName("registry-gate").Error(err, "mark a write")
 				}
+				if event, ok := notificationOf(response, host); ok && config.Notify != nil {
+					config.Notify(owner, event)
+				}
 			}
 			return nil
 		},
@@ -117,7 +140,7 @@ func NewGate(config GateConfig) http.Handler {
 			refuse(w, http.StatusBadGateway, "UNAVAILABLE", "the registry does not answer")
 		},
 	}
-	return &gate{config: config, proxy: proxy, manifests: slots{total: make(chan struct{}, manifestsAtOnce)}}
+	return &gate{config: config, proxy: proxy, mirrors: mirrorProxy(config), manifests: slots{total: make(chan struct{}, manifestsAtOnce)}}
 }
 
 // NewGateServer serves the gate. It has no read or write deadline: an upload
@@ -184,6 +207,10 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithDeadline(r.Context(), deadline)
 		defer cancel()
 		g.config.Tokens.ServeHTTP(w, r.WithContext(ctx))
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, mirrorPaths) {
+		g.serveMirror(w, r)
 		return
 	}
 	switch r.Method {

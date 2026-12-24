@@ -185,7 +185,7 @@ func maxUnavailableBudget(t *testing.T, objects []*unstructured.Unstructured, na
 
 func TestPrometheusAndAlertmanagerHaveBudgetsAndSpreadOverHosts(t *testing.T) {
 	bundle, _ := buildStack(t)
-	objects := groupObjects(bundle, "kube-prometheus-stack")
+	objects := stackObjects(bundle)
 	for _, budget := range []struct{ name, selects string }{
 		{"kube-prometheus-stack-prometheus", "prometheus"},
 		{"kube-prometheus-stack-alertmanager", "alertmanager"},
@@ -217,8 +217,7 @@ func TestPrometheusAndAlertmanagerHaveBudgetsAndSpreadOverHosts(t *testing.T) {
 	if affinity, _, _ := unstructured.NestedString(service.Object, "spec", "sessionAffinity"); affinity != "ClientIP" {
 		t.Errorf("a client must stay on one Prometheus replica, sessionAffinity %q", affinity)
 	}
-	scaled := SetControlReplicas(bundle, map[string]string{VarControlReplicas: "2"})
-	if replicasOf(t, objectNamed(groupObjects(scaled, "kube-prometheus-stack"), KindPrometheus, "kube-prometheus-stack-prometheus")) != 2 {
+	if replicasOf(t, objectNamed(scaledStack(bundle), KindPrometheus, "kube-prometheus-stack-prometheus")) != 2 {
 		t.Error("Prometheus did not scale")
 	}
 }
@@ -228,7 +227,7 @@ func TestPrometheusAndAlertmanagerHaveBudgetsAndSpreadOverHosts(t *testing.T) {
 func TestNoNetworkPolicyCutsTheAlertmanagerGossip(t *testing.T) {
 	bundle, _ := buildStack(t)
 	alertmanager := map[string]string{"app.kubernetes.io/name": "alertmanager", "alertmanager": "kube-prometheus-stack-alertmanager"}
-	for _, obj := range groupObjects(bundle, "kube-prometheus-stack") {
+	for _, obj := range stackObjects(bundle) {
 		if obj.GetKind() != "NetworkPolicy" {
 			continue
 		}
@@ -253,7 +252,7 @@ func TestNoNetworkPolicyCutsTheAlertmanagerGossip(t *testing.T) {
 
 func TestMetricsServerHasABudgetAndSpreadsOverHosts(t *testing.T) {
 	bundle, _ := buildReal(t, "monitoring")
-	objects := groupObjects(bundle, "monitoring")
+	objects := stackObjects(bundle)
 	maxUnavailableBudget(t, objects, "monitoring-metrics-server")
 	deployment := objectNamed(objects, "Deployment", "monitoring-metrics-server")
 	if deployment == nil || deployment.GetNamespace() != "kube-system" {
@@ -265,8 +264,7 @@ func TestMetricsServerHasABudgetAndSpreadsOverHosts(t *testing.T) {
 	if _, found, _ := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "affinity", "podAntiAffinity", "preferredDuringSchedulingIgnoredDuringExecution"); !found {
 		t.Error("metrics-server has no anti-affinity")
 	}
-	scaled := SetControlReplicas(bundle, map[string]string{VarControlReplicas: "2"})
-	if replicasOf(t, objectNamed(groupObjects(scaled, "monitoring"), "Deployment", "monitoring-metrics-server")) != 2 {
+	if replicasOf(t, objectNamed(scaledStack(bundle), "Deployment", "monitoring-metrics-server")) != 2 {
 		t.Error("metrics-server did not scale")
 	}
 }

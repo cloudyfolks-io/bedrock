@@ -395,3 +395,20 @@ func TestSAxessSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryScheduleSettingRefusesAScheduleThatNeverComes(t *testing.T) {
+	for _, key := range []string{"backup.etcd-schedule", "database.backup.offsite-schedule", "registry.gc-schedule"} {
+		def, ok := Lookup(key)
+		if !ok {
+			t.Fatal(key, "missing")
+		}
+		for _, never := range []string{"0 0 30 2 *", "0 3 31 4 *"} {
+			if err := def.Validate(never); err == nil {
+				t.Errorf("%s accepts %q", key, never)
+			}
+		}
+		if err := def.Validate("0 0 29 2 *"); err != nil {
+			t.Errorf("%s refuses a leap day: %v", key, err)
+		}
+	}
+}

@@ -335,3 +335,92 @@ func TestEnsureMirrorKeepsTheOtherEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func upstreamMirror() Mirror {
+	return Mirror{
+		Registry: "docker.io", Endpoint: "https://registry.example.com/v2/mirrors/dockerhub",
+		Authorization: "Basic aG9zdHM6cHc=", CA: "pem\n", Fallback: "https://m.example",
+	}
+}
+
+func TestMirrorOfAnUpstreamComesBeforeTheClusterMirror(t *testing.T) {
+	want := `[host."https://registry.example.com/v2/mirrors/dockerhub"]
+capabilities = ["pull", "resolve"]
+override_path = true
+ca = "ca.crt"
+dial_timeout = "3s"
+[host."https://registry.example.com/v2/mirrors/dockerhub".header]
+Authorization = "Basic aG9zdHM6cHc="
+[host."https://m.example"]
+capabilities = ["pull", "resolve"]
+`
+	if got := hostsTOML(upstreamMirror()); got != want {
+		t.Fatalf("hosts.toml\n%s", got)
+	}
+	// A public certificate needs no CA, and the upstream itself stays the
+	// last one: containerd adds it.
+	public := upstreamMirror()
+	public.CA, public.Fallback = "", ""
+	if got := hostsTOML(public); strings.Contains(got, "ca =") || strings.Contains(got, "server") || strings.Count(got, "capabilities") != 1 {
+		t.Fatalf("hosts.toml\n%s", got)
+	}
+}
+
+func TestOnlyRootReadsThePasswordOfAMirror(t *testing.T) {
+	root := t.TempDir()
+	mirror := upstreamMirror()
+	open := mirror
+	open.Authorization = ""
+	hosts := filepath.Join(certsDir(root), "docker.io/hosts.toml")
+	for _, step := range []struct {
+		entry Mirror
+		mode  os.FileMode
+	}{{open, 0o644}, {mirror, 0o600}, {mirror, 0o600}} {
+		if err := EnsureMirrors(root, []Mirror{step.entry}); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(hosts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != step.mode {
+			t.Fatalf("mode %o, want %o", info.Mode().Perm(), step.mode)
+		}
+	}
+	if err := EnsureMirrors(root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(hosts)); !os.IsNotExist(err) {
+		t.Fatalf("the entry of a removed mirror stays: %v", err)
+	}
+}
+
+// A directory of one upstream takes it away from _default, so a hand-written
+// _default, such as the one of a site without internet, keeps every pull.
+func TestNoMirrorOfAnUpstreamBesideAHandWrittenDefault(t *testing.T) {
+	root := t.TempDir()
+	entries := []Mirror{upstreamMirror(), {Registry: "registry.example.com", CA: "pem"}}
+	if err := EnsureMirrors(root, entries); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(certsDir(root), "_default/hosts.toml"), labOfflineHosts)
+	err := EnsureMirrors(root, entries)
+	var handWritten *HandWrittenRegistriesError
+	if !errors.As(err, &handWritten) || handWritten.Mirrors() || !strings.Contains(err.Error(), "docker.io") {
+		t.Fatalf("want a report, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(certsDir(root), "docker.io")); !os.IsNotExist(err) {
+		t.Fatalf("the mirror shadows the hand-written _default: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(certsDir(root), "registry.example.com/ca.crt")); err != nil {
+		t.Fatal(err)
+	}
+	// The _default that Bedrock wrote is no such thing.
+	root = t.TempDir()
+	if err := EnsureMirrors(root, append(entries, Mirror{Registry: "_default", Endpoint: "https://m.example"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(certsDir(root), "docker.io/hosts.toml")); err != nil {
+		t.Fatal(err)
+	}
+}
