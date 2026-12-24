@@ -345,8 +345,9 @@ A pool never loses replicas. It gains replicas when its class has enough hosts.
 Deleting the last type of a layout deletes its pool, when the pool is empty.
 A deleted type that is still in use counts as a type of its layout.
 Bedrock checks this itself: an erasure coded pool may hold only the objects that `rbd pool init` writes, and a replicated pool no image, snapshot or image in the trash.
-Never delete a `CephBlockPool` of a volume type by hand.
-Rook looks for images in the pool itself, so it takes a full erasure coded pool for an empty one and deletes the data.
+Only the operator can delete a `CephBlockPool` of a volume type; everyone else is refused.
+Rook looks for images in the pool itself, so it would take a full erasure coded pool for an empty one and delete the data.
+Do not remove the label `bedrock.cloudyfolks.io/volume-pool` from such a pool: it is what protects it.
 
 ### Device class of the other pools
 
