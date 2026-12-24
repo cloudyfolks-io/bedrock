@@ -1584,6 +1584,28 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 		}
 	}
 	bearer, _ := i.bearer(Service, user, password, "repository:"+repository+":pull,push,delete")
+	collect := func() {
+		t.Helper()
+		// The store gives whole seconds. The addon blocks pushes for longer than
+		// that before and after a collection.
+		nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
+		nextSecond()
+		started := time.Now().Truncate(time.Second)
+		if out, err := i.collect(); err != nil {
+			t.Fatalf("garbage-collect: %v\n%s", err, out)
+		}
+		nextSecond()
+		// What the operator writes when the Job has succeeded.
+		ended, err := json.Marshal(struct {
+			Collected time.Time `json:"collected"`
+		}{started})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mergeState(t.Context(), i.cluster, map[string]any{collectionKey: string(ended)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	limit("1Mi")
 	// One layer that is larger than what is left.
@@ -1608,9 +1630,14 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	}
 
 	// Layers that each fit and do not fit together: the status is behind, so
-	// the gate counts again when an upload ends.
-	refused(remote.Write(reference(":many"), image(3, 400<<10), login...), "the upload does not fit the storage limit of the project (registryStorage)")
+	// the gate counts again when an upload ends. One after the other, two of
+	// them stay; at once, how many stay depends on which ends first.
+	refused(remote.Write(reference(":many"), image(3, 400<<10), append(slices.Clone(login), remote.WithJobs(1))...), "the upload does not fit the storage limit of the project (registryStorage)")
 	noTag(":many")
+	collect()
+	if used := value(read().UsedBytes); used != 0 {
+		t.Fatalf("the refused push left %d after a collection", used)
+	}
 
 	// A layer that no manifest names counts all the same.
 	loose, err := random.Layer(800<<10, types.OCILayer)
@@ -1643,28 +1670,6 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 
 	// Garbage collection frees what the refused pushes left, although their
 	// links stay.
-	collect := func() {
-		t.Helper()
-		// The store gives whole seconds. The addon blocks pushes for longer than
-		// that before and after a collection.
-		nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
-		nextSecond()
-		started := time.Now().Truncate(time.Second)
-		if out, err := i.collect(); err != nil {
-			t.Fatalf("garbage-collect: %v\n%s", err, out)
-		}
-		nextSecond()
-		// What the operator writes when the Job has succeeded.
-		ended, err := json.Marshal(struct {
-			Collected time.Time `json:"collected"`
-		}{started})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := mergeState(t.Context(), i.cluster, map[string]any{collectionKey: string(ended)}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	collect()
 	if used := value(read().UsedBytes); used != 0 {
 		t.Fatalf("used after the collection %d", used)
