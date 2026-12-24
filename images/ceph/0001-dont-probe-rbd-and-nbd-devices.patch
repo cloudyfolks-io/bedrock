@@ -1,0 +1,53 @@
+ceph-volume: don't probe rbd and nbd devices
+
+The change of https://github.com/ceph/ceph/pull/74135 without its tests. It is
+not in a Ceph release yet. Ceph is licensed under LGPL-2.1 or LGPL-3.0.
+
+diff --git a/src/ceph-volume/ceph_volume/devices/raw/list.py b/src/ceph-volume/ceph_volume/devices/raw/list.py
+index 655572e7f62a..08679675ebcf 100644
+--- a/src/ceph-volume/ceph_volume/devices/raw/list.py
++++ b/src/ceph-volume/ceph_volume/devices/raw/list.py
+@@ -62,7 +62,9 @@ def exclude_invalid_devices(self, devices: _List[Dict[str, str]]) -> _List[Dict[
+         return [
+             dev
+             for dev in devices
+-            if (dev_name := dev["NAME"]) and os.path.exists(dev_name)
++            if (dev_name := dev["NAME"])
++            and os.path.exists(dev_name)
++            and not disk.is_network_block_device(dev_name)
+         ]
+ 
+     def exclude_atari_partitions(self) -> None:
+diff --git a/src/ceph-volume/ceph_volume/objectstore/raw.py b/src/ceph-volume/ceph_volume/objectstore/raw.py
+index 832560d8da52..d08af781d623 100644
+--- a/src/ceph-volume/ceph_volume/objectstore/raw.py
++++ b/src/ceph-volume/ceph_volume/objectstore/raw.py
+@@ -211,6 +211,8 @@ def activate(self) -> None:
+ 
+         for d in disk.lsblk_all(abspath=True):
+             device: str = d.get('NAME', '')
++            if disk.is_network_block_device(device):
++                continue
+             if lvm_api.is_ceph_volume_lvm_prepared(device, lvm_prepare_lv_paths):
+                 continue
+             luks2 = encryption_utils.CephLuks2(device)
+diff --git a/src/ceph-volume/ceph_volume/util/disk.py b/src/ceph-volume/ceph_volume/util/disk.py
+index 478423668039..9086646fca3b 100644
+--- a/src/ceph-volume/ceph_volume/util/disk.py
++++ b/src/ceph-volume/ceph_volume/util/disk.py
+@@ -484,6 +484,15 @@ def is_ceph_rbd(dev):
+     return dev.startswith(('/dev/rbd'))
+ 
+ 
++def is_network_block_device(dev):
++    """
++    Boolean to determine if a given device is backed by the network, like
++    /dev/rbd0 or /dev/nbd0. Reading from them can block for as long as the
++    remote side is unavailable, so they must not be probed.
++    """
++    return os.path.basename(dev).startswith(('rbd', 'nbd'))
++
++
+ class BaseFloatUnit(float):
+     """
+     Base class to support float representations of size values. Suffix is
