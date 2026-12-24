@@ -58,6 +58,8 @@ type GateInput struct {
 	Image    string
 	Port     int
 	Revision int64
+	// Suspended runs no pod.
+	Suspended bool
 }
 
 func gateSelector(uid types.UID) map[string]string {
@@ -92,7 +94,7 @@ func GateObjects(in GateInput) ([]*unstructured.Unstructured, error) {
 	deployment, err := deploymentOf(proxyDeployment{
 		Name: GateName(db.UID), Namespace: PlatformNamespace, Labels: labels, PodLabels: podLabels, Selector: gateSelector(db.UID),
 		PodAnnotations: map[string]string{annotationConfigHash: configHash(config, strconv.FormatInt(in.Revision, 10))},
-		Image:          in.Image, Port: in.Port, Suspended: db.Spec.Suspended,
+		Image:          in.Image, Port: in.Port, Suspended: in.Suspended,
 		Volume: projectedCerts(ServerSecretName(db.UID), CombinedPEMKey, CombinedPEMFile, GateName(db.UID)),
 	})
 	if err != nil {

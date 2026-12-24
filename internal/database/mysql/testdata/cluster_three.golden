@@ -64,6 +64,7 @@
         "image": "docker.io/percona/percona-server-mysql-operator:1.2.0@sha256:cc"
       },
       "mysql": {
+        "autoRecovery": true,
         "clusterType": "group-replication",
         "configuration": "[mysqld]\ncharacter_set_server=utf8mb4\ncollation_server=utf8mb4_0900_ai_ci\ndefault_time_zone=+00:00\nskip_name_resolve=ON\npartial_revokes=ON\ninnodb_buffer_pool_size=563M\nmax_connections=150\n",
         "image": "docker.io/percona/percona-server:8.4.10-10.1@sha256:ee",

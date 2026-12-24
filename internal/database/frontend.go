@@ -107,7 +107,7 @@ func proxyDatabase(in *flow) databasev1.Database {
 	return db
 }
 
-func (r *Reconciler) legacyEndpointClaim(ctx context.Context, db databasev1.Database, subnet networkv1.Subnet) (corev1.ConfigMap, *Refusal, error) {
+func (r *Reconciler) legacyEndpointClaim(ctx context.Context, db databasev1.Database, subnet networkv1.Subnet, stopped bool) (corev1.ConfigMap, *Refusal, error) {
 	spec := db.Spec.Endpoint
 	var claim corev1.ConfigMap
 	err := r.Live.Get(ctx, client.ObjectKey{Namespace: PlatformNamespace, Name: databasev1.DatabaseEndpointClaimName(spec.LoadBalancerRef)}, &claim)
@@ -120,7 +120,7 @@ func (r *Reconciler) legacyEndpointClaim(ctx context.Context, db databasev1.Data
 	if problem := validateEndpointClaim(db, subnet, claim); problem != nil {
 		return claim, problem, nil
 	}
-	if !db.Spec.Suspended {
+	if !stopped {
 		started, err := r.legacyEndpointStageApproved(ctx, claim, databasev1.DatabaseEndpointStartName(spec.LoadBalancerRef))
 		if err != nil {
 			return claim, nil, err
@@ -146,7 +146,7 @@ func (r *Reconciler) legacyEndpointAuthorization(ctx context.Context, db databas
 	if (problem != nil && problem.Reason != ReasonSubnetNotReady) || !subnet.DeletionTimestamp.IsZero() {
 		return refusal(ReasonEndpointAddressInvalid, "the approved proxy subnet is missing or being deleted"), nil
 	}
-	claim, rejected, err := r.legacyEndpointClaim(ctx, db, subnet)
+	claim, rejected, err := r.legacyEndpointClaim(ctx, db, subnet, false)
 	if err != nil || rejected != nil {
 		return rejected, err
 	}
@@ -189,14 +189,14 @@ func (r *Reconciler) legacyEndpointOpen(ctx context.Context, db databasev1.Datab
 func (r *Reconciler) prepareLegacyEndpoint(ctx context.Context, in *flow) (*Refusal, error) {
 	db := *in.db
 	spec := db.Spec.Endpoint
-	claim, rejected, err := r.legacyEndpointClaim(ctx, db, in.subnet)
+	claim, rejected, err := r.legacyEndpointClaim(ctx, db, in.subnet, in.stopped)
 	if err != nil || rejected != nil {
-		if err == nil && !db.Spec.Suspended {
+		if err == nil && !in.stopped {
 			_, err = r.withdrawLegacyEndpoint(ctx, db)
 		}
 		return rejected, err
 	}
-	started := !db.Spec.Suspended
+	started := !in.stopped
 	open := false
 	if started {
 		open, rejected, err = r.legacyEndpointOpen(ctx, db, claim)
@@ -474,7 +474,7 @@ func matchesVIPReservation(have, want *unstructured.Unstructured) bool {
 
 func (r *Reconciler) applyLegacyFrontend(ctx context.Context, in *flow, address string) (*Refusal, error) {
 	e := in.legacy
-	if e == nil || !e.started || in.db.Spec.Suspended {
+	if e == nil || !e.started || in.stopped {
 		return nil, nil
 	}
 	ready, err := r.readyLegacyProxy(ctx, *in.db, in.subnet, address)
@@ -563,7 +563,7 @@ func (r *Reconciler) readyLegacyProxy(ctx context.Context, db databasev1.Databas
 func (r *Reconciler) legacyFrontendReady(ctx context.Context, in *flow) (bool, error) {
 	e := in.legacy
 	address, ok := proxyAddressOf(*in.db, in.subnet.Name)
-	if e == nil || !e.started || in.db.Spec.Suspended || !ok {
+	if e == nil || !e.started || in.stopped || !ok {
 		return false, nil
 	}
 	ready, err := r.readyLegacyProxy(ctx, *in.db, in.subnet, address)

@@ -45,9 +45,9 @@ func TestSuspendUsesTheEnginePatch(t *testing.T) {
 		databasev1.DatabaseEngineValkey:     `"replicas":0`,
 	}
 	for kind, want := range cases {
-		patches, err := StepPatches(kind, engineSpecFor(nil), []Step{StepSuspend}, "")
-		if err != nil || !strings.Contains(string(patches[0].Body), want) {
-			t.Errorf("%s: %+v %v", kind, patches, err)
+		patch, err := EngineSuspendPatch(kind, engineSpecFor(nil).Name, true)
+		if err != nil || !strings.Contains(string(patch.Body), want) {
+			t.Errorf("%s: %+v %v", kind, patch, err)
 		}
 	}
 }
@@ -71,7 +71,7 @@ func TestResizeStepsNeedTheEnginePatchesNotAStepPatch(t *testing.T) {
 	if err != nil || len(patches) != 0 {
 		t.Fatalf("patches %+v %v", patches, err)
 	}
-	if !ChangesPatchSteps([]Step{StepRestart, StepUpgrade}) || ChangesPatchSteps([]Step{StepRestart, StepSuspend}) {
+	if !ChangesPatchSteps([]Step{StepRestart, StepUpgrade}) || ChangesPatchSteps([]Step{StepRestart}) {
 		t.Fatal("ChangesPatchSteps")
 	}
 	if _, err := StepPatches(databasev1.DatabaseEnginePostgreSQL, engineSpecFor(nil), []Step{"Explode"}, ""); err == nil {

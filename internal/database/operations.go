@@ -17,8 +17,6 @@ const (
 	StepUpgrade      Step = "Upgrade"
 	StepRefreshImage Step = "RefreshImage"
 	StepRestart      Step = "Restart"
-	StepSuspend      Step = "Suspend"
-	StepResume       Step = "Resume"
 )
 
 type UpgradeFacts struct {
@@ -55,7 +53,6 @@ func Plan(applied databasev1.DatabaseApplied, spec databasev1.DatabaseSpec, fact
 	plan = withUpgrade(plan, applied, spec, facts.Upgrade)
 	plan.Steps = append(plan.Steps, restartSteps(applied, annotations)...)
 	plan.RestartToken = annotations[databasev1.AnnotationRestart]
-	plan.Steps = append(plan.Steps, suspendSteps(applied, spec)...)
 	return plan
 }
 
@@ -124,16 +121,6 @@ func restartSteps(applied databasev1.DatabaseApplied, annotations map[string]str
 		return []Step{StepRefreshImage, StepRestart}
 	}
 	return []Step{StepRestart}
-}
-
-func suspendSteps(applied databasev1.DatabaseApplied, spec databasev1.DatabaseSpec) []Step {
-	switch {
-	case spec.Suspended && !applied.Suspended:
-		return []Step{StepSuspend}
-	case !spec.Suspended && applied.Suspended:
-		return []Step{StepResume}
-	}
-	return nil
 }
 
 func ImageToApply(statusImage, appliedVersion, wantedVersion, catalogImage string, refresh bool) string {

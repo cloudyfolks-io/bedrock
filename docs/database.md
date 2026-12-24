@@ -73,7 +73,7 @@ A class with `highAvailability: true` makes 3 instances. Other classes make 1 in
 | `backup.enabled` | The default is `true`. A Valkey database must set `false`. |
 | `backup.retentionDays` | Optional, 1 to 365. The days of backups and WAL that this database keeps. It must be inside `database.backup.retention-days-min` and `-max`, or the reason is `RetentionOutOfRange` and the controller changes nothing. Without it the Setting `database.backup.retention-days` applies. It needs `backup.enabled`. A lower value removes the backups that are older than the new value. |
 | `restore` | `sourceUID` and an optional `targetTime`. It cannot change after the create. |
-| `suspended` | Hibernates the engine. |
+| `suspended` | [Stops](#stop-a-database) the database and keeps its data. |
 
 The name has at most 52 characters and is a DNS label.
 
@@ -85,7 +85,7 @@ The `status` shows `phase`, `conditions`, `addresses` (`subnet`, `ip` and `port`
 | `Restoring` | A restore is new and not ready yet. |
 | `Ready` | The database accepts connections. |
 | `Unhealthy` | The database was ready and a part of it is not ready now. |
-| `Suspended` | `spec.suspended` is `true`. |
+| `Suspended` | `spec.suspended` is `true`, or the [project is suspended](tenancy.md#suspend-a-tenant-or-a-project). |
 | `Failed` | The database was not ready after `database.provision-timeout`. The controller keeps trying. |
 | `Deleting` | The database is being deleted. |
 
@@ -96,6 +96,27 @@ The `status` shows `phase`, `conditions`, `addresses` (`subnet`, `ip` and `port`
 | `GateReady` | The gate Deployment is ready. |
 | `EndpointReady` | The proxy Deployment in the subnet is ready. For an imported frontend, the controller also checks the Fabric SecurityGroup generation, VIP, frontend and backend endpoints. |
 | `BackupHealthy` | The last completed backup is not older than 36 hours. |
+
+### Stop a database
+
+A database is stopped when `spec.suspended` is `true` or when its [project is suspended](tenancy.md#suspend-a-tenant-or-a-project). The operator does not write `spec.suspended`. A resume of the project starts what ran, and a database with `spec.suspended: true` stays stopped. The condition `Ready` shows the reason `ProjectSuspended` for a suspended project and `Suspended` otherwise.
+
+| Part | While stopped |
+|---|---|
+| Gate and proxy | No pod. No client reaches the database, also not through a legacy frontend, which is removed. |
+| PostgreSQL | The cluster hibernates. CNPG waits until the cluster is healthy, so a first setup, a restore or an upgrade ends first. |
+| MySQL | The cluster pauses, with its HAProxy pods. The operator waits until a restore ends and the cluster is healthy. A cluster that a failed restore left paused stays paused after the resume. |
+| Valkey | The engine and its metrics sidecar have no pod. |
+| Backups | The PostgreSQL schedule is suspended, the MySQL schedule skips a paused cluster, and a requested backup stays `Pending`. A PostgreSQL or MySQL backup that runs when the engine stops fails. The next schedule makes a new one. Backups and their retention stay. |
+| Volumes, Secrets, address, SecurityGroup | Stay. |
+
+While an engine waits to stop, the phase is `Suspended` and the message of `Ready` says so. A PostgreSQL or MySQL engine that never gets healthy runs on without a gate and a proxy.
+
+A stop does not need a spec that renders: a database with a disabled area, a missing class or a refused change stops too. A stopped engine does not change. A change of the class, the version, the storage or the restart annotation starts after the resume. A new database that is already stopped is created without a running engine; a new PostgreSQL database first runs its setup or restore.
+
+A resume starts the engine before it applies the spec. The proxy starts only when no other pod holds its address. A VM cannot pin the address, and Fabric does not reserve it while the proxy has no pod.
+
+A database that waits for its deletion because of a finalizer is stopped too.
 
 ### Keep a legacy database frontend
 
@@ -235,6 +256,7 @@ The engine pods run in the namespace `bedrock-dbaas`. Tenants cannot read this n
 The addon `percona-ps` must be on. The Setting `database.enabled` must be `true`.
 Without the addon, the condition `Ready` shows the reason `EngineNotAvailable`.
 
+- A cluster recovers by itself when all its members stopped at once (`autoRecovery`).
 - A class without high availability gives one instance. A class with high availability gives three instances and three HAProxy pods.
 - Backups go to `<bucket>/<uid>/` every day at 02:00. The Setting `database.backup.retention-days` sets how many days stay.
 - The operator deletes a finished requested (`<uid>-req-<unix>`) or pre-upgrade (`<uid>-pre-<unix>`) backup when it is older than the retention days and older than `database.upgrade.backup-max-age`. The finalizer `percona.com/delete-backup` makes the Percona operator delete its data in the bucket.
@@ -276,12 +298,12 @@ To apply the current digest, set the annotation `bedrock.cloudyfolks.io/refresh-
 | `spec.storageGi` grows | The volume grows. | `StorageOutOfRange` outside the class limits. `ExpansionNotSupported` when the storage class cannot expand. |
 | `spec.version` | The version upgrade starts when the new version is in `upgradeTo` of the current one. | `VersionNotAllowed` otherwise. |
 | `bedrock.cloudyfolks.io/restart` changes | The engine restarts. | |
-| `spec.suspended` | The engine, the gate and the proxy scale to zero, or back. The Secrets and the address stay. A VM cannot pin the address. Fabric does not reserve it, so another pod can get it while the proxy has no pod. | `EndpointAddressTaken` when another pod holds the address on resume. |
+| `spec.suspended` | The database [stops](#stop-a-database) or starts again. | `EndpointAddressTaken` when another pod holds the address on resume. |
 
 An upgrade of PostgreSQL or MySQL needs a completed backup younger than the Setting `database.upgrade.backup-max-age` (default `26h`).
 If there is none, the controller makes one `Backup` named `<uid>-pre-<unix>` once. The `Backup` records the target version and the request time. Only a pre-upgrade `Backup` for the same target, requested less than `database.upgrade.backup-max-age` ago, counts. A database with `backup.enabled` set to `false` cannot upgrade (`BackupsDisabled`). `Ready` shows `BackupRequired` and the phase is `Upgrading` until the backup completes.
 A Valkey upgrade needs no backup.
-`status.applied` records the class, version, storage, suspend state and restart token that the controller applied.
+`status.applied` records the class, version, storage and restart token that the controller applied, and whether the database is stopped.
 
 ## Statistics and logs
 
@@ -300,7 +322,7 @@ The call answers 409 when the database has no ready pod.
 ## Alerts
 
 The alerts `ManagedDatabaseDiskNearlyFull`, `ManagedDatabaseDiskCritical`, `ManagedDatabasePodNotReady`, `ManagedDatabasePodRestarting` and `ManagedDatabaseValkeyMemoryHigh` ship with the base. The alerts `ManagedDatabaseReplicationLag`, `ManagedDatabaseBackupStale` and `ManagedDatabaseWalArchiveFailing` ship with the `cnpg` addon.
-Each alert names the database with its UID and its name. A suspended database has no pod, so no alert fires.
+Each alert names the database with its UID and its name. A stopped database has no pod, so no alert fires. While a stopped engine [waits](#stop-a-database), its alerts fire.
 
 ## Reasons
 
@@ -355,6 +377,7 @@ The condition `Ready` shows one of these reasons.
 | `Provisioning` | The database is new and not ready yet. |
 | `Restoring` | A restore is not ready yet. |
 | `Suspended` | `spec.suspended` is `true`. |
+| `ProjectSuspended` | The project is suspended. |
 | `Unhealthy` | The database was ready and a part is not ready now. |
 | `EngineNotReady` | The cluster of the engine is not healthy. |
 | `BootstrapPending` | The first setup of the engine did not run yet. |

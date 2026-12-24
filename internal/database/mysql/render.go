@@ -150,6 +150,9 @@ func mysqlBlock(s engine.Spec) map[string]any {
 		"resources":     engine.ResourceBlock(s.CPUMilli, s.MemoryMi),
 		"volumeSpec":    map[string]any{"persistentVolumeClaim": volumeClaim(s)},
 		"configuration": engineConfiguration(s),
+		// Every member that stops at once leaves a full cluster crash, also after
+		// a pause. Without this the operator waits for a manual reboot.
+		"autoRecovery": true,
 	}
 	if labels := podLabels(s); len(labels) > 0 {
 		block["labels"] = labels

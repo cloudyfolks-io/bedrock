@@ -71,12 +71,6 @@ func patchesOfStep(kind string, spec engine.Spec, step Step, now string) ([]engi
 	case StepRestart:
 		patch, err := EngineRestartPatch(kind, spec.Name, now)
 		return []engine.Patch{patch}, err
-	case StepSuspend:
-		patch, err := EngineSuspendPatch(kind, spec.Name, true)
-		return []engine.Patch{patch}, err
-	case StepResume:
-		patch, err := EngineSuspendPatch(kind, spec.Name, false)
-		return []engine.Patch{patch}, err
 	}
 	return nil, fmt.Errorf("unknown step %q", step)
 }

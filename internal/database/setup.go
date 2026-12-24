@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -114,6 +115,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&networkv1.SecurityGroup{}).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.databaseOfInstance), builder.WithPredicates(predicate.NewPredicateFuncs(inPlatformNamespace))).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.databasesOfNamespace), builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Watches(&networkv1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.databasesOfSubnet)).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases), builder.WithPredicates(predicate.NewPredicateFuncs(databaseSetting))).
 		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allDatabases)).
@@ -136,6 +138,18 @@ func (r *Reconciler) databaseOfInstance(ctx context.Context, obj client.Object) 
 		}
 	}
 	return nil
+}
+
+func (r *Reconciler) databasesOfNamespace(ctx context.Context, obj client.Object) []reconcile.Request {
+	var list databasev1.DatabaseList
+	if err := r.Client.List(ctx, &list, client.InNamespace(obj.GetName())); err != nil {
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return requests
 }
 
 func (r *Reconciler) databasesOfSubnet(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -193,6 +207,6 @@ func CachedTypes() []client.Object {
 	return []client.Object{
 		&databasev1.Database{}, &databasev1.DatabaseUser{}, &databasev1.DatabaseSchema{},
 		&platformv1.Setting{}, &platformv1.Addon{}, &networkv1.Subnet{}, &networkv1.SecurityGroup{},
-		&appsv1.Deployment{}, &platformv1.Cluster{}, &nodev1.RuntimeClass{},
+		&appsv1.Deployment{}, &platformv1.Cluster{}, &nodev1.RuntimeClass{}, &corev1.Namespace{},
 	}
 }

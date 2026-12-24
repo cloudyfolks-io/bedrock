@@ -105,6 +105,7 @@ type ProxyInput struct {
 	DNSServers   []string
 	Revision     int64
 	NIC          network.NIC
+	Suspended    bool
 }
 
 func proxySelector(db databasev1.Database) map[string]string {
@@ -162,7 +163,7 @@ func ProxyObjects(in ProxyInput) ([]*unstructured.Unstructured, error) {
 		Name: EndpointName(db), Namespace: db.Namespace, Labels: labels, PodLabels: podLabels, Selector: proxySelector(db),
 		PodAnnotations: annotations, OwnerRefs: owners, Image: in.Image, Port: in.Port,
 		Volume:       projectedCerts(EndpointName(db), CombinedPEMKey, TenantPEMFile, EndpointName(db)),
-		RuntimeClass: in.RuntimeClass, DNSServers: in.DNSServers, Suspended: db.Spec.Suspended,
+		RuntimeClass: in.RuntimeClass, DNSServers: in.DNSServers, Suspended: in.Suspended,
 	})
 	if err != nil {
 		return nil, err
