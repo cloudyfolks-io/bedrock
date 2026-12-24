@@ -1,0 +1,217 @@
+name: bundle
+# A prerelease with an offline bundle from a commit of main. See docs/ci.md.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Prerelease name, such as v1.0.0-rc.6
+        required: true
+        type: string
+      publish:
+        description: Push the image and publish the prerelease. Without it the run only builds.
+        default: false
+        type: boolean
+permissions: {}
+concurrency:
+  group: bundle
+  cancel-in-progress: false
+env:
+  VERSION: ${{ inputs.version }}
+  BEDROCK_IMAGE_REPOSITORY: ghcr.io/cloudyfolks-io/bedrock
+defaults:
+  run:
+    shell: bash
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check the request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { printf '%s\n' "$1" >&2; exit 1; }
+          [[ $GITHUB_REPOSITORY == cloudyfolks-io/bedrock && $GITHUB_REF == refs/heads/main ]] ||
+            fail 'Run this workflow on main of cloudyfolks-io/bedrock.'
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$ ]] ||
+            fail 'The version must be a prerelease, such as v1.0.0-rc.6.'
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" |
+            jq -e --arg ref "refs/tags/$VERSION" 'all(.[]; .ref != $ref)' >/dev/null ||
+            fail "The tag $VERSION exists, or GitHub did not answer."
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" |
+            jq -r '.workflow_runs[] | select(.event == "workflow_dispatch" or .event == "schedule") | .id')
+          # A run of named shards also succeeds. It skips jobs, a full run skips only source-tree.
+          for run in $runs; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=latest&per_page=100" |
+              jq -e '.total_count == (.jobs | length)
+                and all(.jobs[]; .name == "source-tree" or .conclusion == "success")
+                and any(.jobs[]; .name == "test")
+                and any(.jobs[]; .name == "e2e-authn")
+                and any(.jobs[]; .name | startswith("e2e-tenant"))' >/dev/null; then
+              printf 'Full ci run of %s: %s\n' "$GITHUB_SHA" "$run"
+              exit 0
+            fi
+          done
+          fail "No successful full ci run of $GITHUB_SHA. Start one with: gh workflow run ci.yml --ref main"
+  build:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL && docker image prune -af && df -h /
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.6.0
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.19.0
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.38.1
+          driver: docker-container
+          driver-opts: image=docker.io/moby/buildkit@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c # v0.34.0
+      - run: make release VERSION="$VERSION" IMAGE="$BEDROCK_IMAGE_REPOSITORY:$VERSION" PIN_DIGESTS=1
+      - run: bin/bedrock release verify-fabric --release dist/release --values release/values/fabric.yaml
+      - name: Build the image into a local OCI layout and pin its digest
+        id: image
+        run: |
+          oci="$RUNNER_TEMP/bedrock-oci"
+          docker buildx build --file Containerfile --platform linux/amd64,linux/arm64 \
+            --provenance=false --sbom=false --build-arg VERSION="$VERSION" \
+            --output "type=oci,tar=false,oci-mediatypes=true,compression=gzip,force-compression=true,dest=$oci" \
+            --metadata-file dist/bedrock-oci.build-metadata.json .
+          digest=$(python3 hack/release_stage_oci.py "$oci" dist/bedrock-oci.build-metadata.json | jq -er .index)
+          bin/bedrock release pin-image --release dist/release --digest "$digest"
+          REQUIRE_PINNED_IMAGE=1 hack/check-release.sh dist/release
+          tar -cf dist/bedrock-oci.tar -C "$oci" oci-layout index.json blobs
+          docker buildx prune -af
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Build the offline bundle
+        run: |
+          bin/bedrock bundle build --release dist/release --arch amd64 \
+            --out "dist/bedrock-$VERSION-bundle-amd64.tar.zst" \
+            --bedrock-layout "$RUNNER_TEMP/bedrock-oci" \
+            --bedrock-binary "dist/bedrock-$VERSION-linux-amd64"
+          rm -rf dist/cache "$RUNNER_TEMP/bedrock-oci"
+      - name: Sum and split the assets
+        run: |
+          cd dist
+          bundle="bedrock-$VERSION-bundle-amd64.tar.zst"
+          sha256sum "bedrock-$VERSION-linux-amd64" "bedrock-$VERSION-linux-arm64" "$bundle" > SHA256SUMS
+          split -b 1900m -d -a 2 "$bundle" "$bundle.part"
+          rm "$bundle"
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          overwrite: true
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            dist/bedrock-${{ env.VERSION }}-linux-amd64
+            dist/bedrock-${{ env.VERSION }}-linux-arm64
+            dist/bedrock-${{ env.VERSION }}-bundle-amd64.tar.zst.part[0-9][0-9]
+            dist/SHA256SUMS
+            dist/bedrock-oci.tar
+  publish:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL && docker image prune -af && df -h /
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make crane && echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.0.6
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: dist
+      - name: Unpack the image
+        run: |
+          mkdir "$RUNNER_TEMP/bedrock-oci"
+          tar -xf dist/bedrock-oci.tar -C "$RUNNER_TEMP/bedrock-oci"
+          rm dist/bedrock-oci.tar
+      - name: Push and sign the image
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { printf '%s\n' "$1" >&2; exit 1; }
+          image="$BEDROCK_IMAGE_REPOSITORY:$VERSION"
+          crane auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          if crane manifest "$image" > "$RUNNER_TEMP/manifest" 2> "$RUNNER_TEMP/manifest.err"; then
+            sum=$(sha256sum < "$RUNNER_TEMP/manifest")
+            [[ sha256:${sum%% *} == "$DIGEST" ]] || fail "The image tag $VERSION points to another image."
+          else
+            err=$(<"$RUNNER_TEMP/manifest.err")
+            [[ $err == *MANIFEST_UNKNOWN* || $err == *NAME_UNKNOWN* ]] || fail "$err"
+            crane push "$RUNNER_TEMP/bedrock-oci" "$image"
+          fi
+          pushed=$(crane digest "$image")
+          [[ $pushed == "$DIGEST" ]] || fail "The registry holds $pushed, the release pins $DIGEST."
+          cosign sign --yes "$BEDROCK_IMAGE_REPOSITORY@$DIGEST"
+      - name: Sign the checksums
+        working-directory: dist
+        run: |
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity https://github.com/cloudyfolks-io/bedrock/.github/workflows/bundle.yml@refs/heads/main \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+      - name: Publish the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { printf '%s\n' "$1" >&2; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" |
+            jq -e --arg ref "refs/tags/$VERSION" 'all(.[]; .ref != $ref)' >/dev/null ||
+            fail "The tag $VERSION exists, or GitHub did not answer."
+          bundle="bedrock-$VERSION-bundle-amd64.tar.zst"
+          printf '%s\n' \
+            'A prerelease for one region. `bedrock bundle pull` does not accept its signature. Download all files and check them:' \
+            '' \
+            '```' \
+            'cosign verify-blob --bundle SHA256SUMS.sigstore.json \' \
+            '  --certificate-identity https://github.com/cloudyfolks-io/bedrock/.github/workflows/bundle.yml@refs/heads/main \' \
+            '  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS' \
+            "cat $bundle.part[0-9][0-9] > $bundle" \
+            'sha256sum -c SHA256SUMS' \
+            '```' > "$RUNNER_TEMP/notes.md"
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            "dist/bedrock-$VERSION-linux-amd64" "dist/bedrock-$VERSION-linux-arm64" \
+            dist/"$bundle".part[0-9][0-9] dist/SHA256SUMS dist/SHA256SUMS.sigstore.json
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" | jq -r 'select(.object.type == "commit") | .object.sha')
+          [[ $tagged == "$GITHUB_SHA" ]] || fail "The tag $VERSION does not name $GITHUB_SHA."
