@@ -232,6 +232,13 @@ func CountIn(config GateConfig, c client.Reader, objects *s3.Client, endpoint, b
 		}
 		return held.Reserve(ctx, scope, adds)
 	}
+	config.Guard = func(ctx context.Context, scope, against string) (bool, func(), error) {
+		held, err := hosted(ctx)
+		if err != nil {
+			return false, nil, err
+		}
+		return held.Guard(ctx, scope, against)
+	}
 	return config
 }
 
