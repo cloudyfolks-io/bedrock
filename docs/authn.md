@@ -608,11 +608,9 @@ endpoints answer only inside the cluster, never on the public route.
 Create an API token from the account page, `/login/account`. A token
 has the form `brk_` plus 40 base62 characters. `bedrock-authn` stores
 only the token's SHA-256 hash. You cannot recover a lost token. Create
-a new one instead. A token can carry an expiry, or none. A token acts
-with all of the user's rights. Bedrock does not enforce token scopes, so
-a create request with a non-empty `scopes` list fails with
-`invalid_request`. Use a token
-with `kubectl` like any other bearer token:
+a new one instead. A token can carry an expiry, or none. A token has all
+of the user's rights, unless it has [grants](#tokens-with-grants). Use a
+token with `kubectl` like any other bearer token:
 
 ```sh
 kubectl --token=brk_... --server=https://api.<platform.host> get pods
@@ -639,6 +637,52 @@ the API server directly stays open until it ends.
 A password change on the account page revokes all of the user's API
 tokens, their other sessions and those sessions' refresh tokens. The browser
 session that made the change and its refresh tokens stay signed in.
+
+The audit log names the user and the token of each request with an API
+token, in the extra of the user:
+
+| Extra | Value |
+| --- | --- |
+| `iam.cloudyfolks.io/token-user` | The user of the token, as `bedrock:<user>`. |
+| `iam.cloudyfolks.io/api-token` | The name of the `APIToken` in `bedrock-system`. |
+
+### Tokens with grants
+
+A token with grants has only the roles that the grants name. A grant is a
+project and a role in it: `owner`, `editor`, `viewer` or a
+[custom role](tenancy.md#custom-roles), as in a
+[service account](#service-accounts). A token has at most 16 grants, one
+for each project. Choose them on the account page. They cannot change
+later. The account API takes them as `grants`:
+
+```json
+{"description": "ci", "grants": [{"project": "web", "role": "viewer"}]}
+```
+
+Such a token is its own identity. Its user name is
+`bedrock:token:<uid of the APIToken>`. Its only groups are the scope
+groups `bedrock:scope:<namespace>:<role>` of its grants. It has no rights
+in the cluster or in a tenant, also when its user is an administrator or
+a tenant owner. It cannot make tokens.
+
+A grant counts only while the user holds the role:
+
+| The user | Roles that the user holds |
+| --- | --- |
+| In `bedrock-admins`, or an owner of the tenant or of the project | Every role. |
+| Editor of the project | `editor`, `viewer` and every custom role. |
+| Viewer of the project | `viewer`. |
+| Member with a custom role | That role. |
+
+The account page refuses another role with `grant_not_held`. `bedrock-authn`
+checks each grant again when the API server asks about the token, so a
+role that the user loses is gone from the token within 30 seconds. A
+disabled user, a user that the identity provider does not confirm and an
+expired token are refused. In a suspended project such a token only
+reads, also when its user may suspend projects.
+
+What a token creates stays when the token ends. A token with the role
+`owner` can create [service accounts](#service-accounts).
 
 ## Service accounts
 
