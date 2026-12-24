@@ -16,6 +16,8 @@ func TestRegistryCatalogKeysAndDefaults(t *testing.T) {
 		"registry.cache-ttl":      "168h",
 		"registry.gc-schedule":    "0 3 * * *",
 		"registry.max-size":       "",
+
+		"registry.webhook-blocked-cidrs": "",
 	}
 	for key, def := range want {
 		got, ok := Lookup(key)
@@ -71,6 +73,10 @@ func TestRegistrySettingsValidate(t *testing.T) {
 		{"registry.gc-schedule", "0 0 29 2 *", true},
 		{"registry.gc-schedule", "0 0 30 2 *", false},
 		{"registry.gc-schedule", "0 3 31 4 *", false},
+		{"registry.webhook-blocked-cidrs", "", true},
+		{"registry.webhook-blocked-cidrs", "203.0.113.0/24,198.51.100.7/32", true},
+		{"registry.webhook-blocked-cidrs", "198.51.100.7", false},
+		{"registry.webhook-blocked-cidrs", "fd00::/8", false},
 	}
 	for _, c := range cases {
 		def, ok := Lookup(c.key)
