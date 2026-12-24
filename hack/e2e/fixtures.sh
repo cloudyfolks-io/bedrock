@@ -1,7 +1,7 @@
 # The shard files (e2e/shards) and the fixtures of hack/e2e-tenant.sh.
 
 e2e_shards_dir=$(dirname "${BASH_SOURCE[0]}")/shards
-e2e_shards=(core compute network container clusters objectstorage registry backup observe storage database identity gateway apps)
+e2e_shards=(core compute network container clusters objectstorage registry backup observe storage database identity gateway apps cascade)
 
 # load_shard NAME: the declarations of one shard file in place of the last.
 load_shard() {

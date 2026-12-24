@@ -90,7 +90,7 @@ class TenantStorageTest(unittest.TestCase):
         steps = (ROOT / "hack/e2e/tenant/storage.sh").read_text()
         self.assertLess(steps.index('record_namespace "$storage_parallel_namespace"'), steps.index('kubectl create namespace "$storage_parallel_namespace"'))
         shard = (ROOT / "hack/e2e/shards/core.sh").read_text()
-        self.assertIn("  storage_parallel_delete\n  cascade_project\n", shard)
+        self.assertIn("  storage_parallel_delete\n", shard)
 
     def test_the_osds_restart_while_their_volumes_are_in_use(self):
         out = self.run_script("storage_osd_restart_objects")

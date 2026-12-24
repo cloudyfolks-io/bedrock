@@ -348,7 +348,7 @@ A shard with no steps is not run.
 
 | Shard | Fixture | Content |
 | --- | --- | --- |
-| `core` | `tenancy` | Encryption, addons basics, tenancy, image upload, parallel delete and the cascade. |
+| `core` | `tenancy` | Encryption, addons basics, tenancy, image upload and parallel delete. |
 | `compute` | `vm` | VM, volume, snapshot, console and SSH. |
 | `network` | `vm` | All `network_*` steps and the host guard. |
 | `container` | `vm` | Containers and builds. |
@@ -360,6 +360,7 @@ A shard with no steps is not run.
 | `storage` | `vm` | OSD restart. |
 | `database`, `identity` | `tenancy` | No step yet. |
 | `gateway`, `apps` | `vm` | No step yet. |
+| `cascade` | `vm` | Suspend and delete a project with a VM, a Container and a bucket, then the tenant. The last shard of its machine. |
 
 | Fixture | What it holds |
 | --- | --- |

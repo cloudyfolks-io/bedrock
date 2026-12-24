@@ -173,6 +173,21 @@ REGISTRY
   wait_gone 420 registry "$name" -n "$NS"
 }
 
+# The offline install of the suite has a _default of its own that refuses every
+# pull (hack/e2e-init.sh). Bedrock writes no RegistryMirror beside a _default
+# that it did not write, and says so on the Host.
+registry_default_block=/etc/k0s/containerd.d/certs.d/_default
+
+registry_default_block_restore() {
+  [ ! -d "$E2E_DATA_DIR/certs-default" ] || mv -T "$E2E_DATA_DIR/certs-default" "$registry_default_block"
+}
+
+registry_mirror_is_held() {
+  kubectl get hosts.platform.cloudyfolks.io \
+    -o jsonpath='{.items[*].status.conditions[?(@.type=="ManagementApplied")].message}' |
+    grep -q 'no registry mirror for upstream.e2e'
+}
+
 # A RegistryMirror of an upstream inside the cluster, so no public registry is
 # asked. The name upstream.e2e does not resolve: a pull of it that works went
 # through the mirror.
@@ -245,6 +260,13 @@ spec:
 $(sed 's/^/    /' "$BEDROCK_CA")
 MIRROR
   wait_condition 600 registrymirror e2e Ready True
+  if [ -d "$registry_default_block" ]; then
+    retry_until 300 registry_mirror_is_held
+    test ! -e "$hosts_file"
+    restore_record registry/default-block registry_default_block_restore
+    mkdir -p "$E2E_DATA_DIR"
+    mv -T "$registry_default_block" "$E2E_DATA_DIR/certs-default"
+  fi
   retry_until 300 test -f "$hosts_file"
   expect_equal 600 "$(stat -c %a "$hosts_file")" "mode of the file with the password of the hosts"
   kubectl -n default run registry-mirrored --restart=Never --image=upstream.e2e/library/busybox:latest --command -- true
@@ -254,6 +276,7 @@ MIRROR
   fi
   kubectl delete registrymirror e2e --wait=true --timeout=300s
   retry_until 300 test ! -e "$hosts_file"
+  restore_run registry/default-block
   kubectl -n default delete pod registry-mirrored "$name" --wait=false
   kubectl -n default delete service "$name"
   kubectl -n default delete certificate "$name"

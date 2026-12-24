@@ -13,7 +13,7 @@ SHARD_JOBS = 7
 SHARDS_PER_JOB = 3
 # Minutes of the steps of each shard, from run 51509812078. They only order and group the shards.
 MINUTES = {"container": 9, "compute": 7, "core": 7, "registry": 7, "backup": 6, "network": 6,
-           "objectstorage": 6, "clusters": 5, "observe": 5, "storage": 3}
+           "objectstorage": 6, "cascade": 14, "clusters": 5, "observe": 5, "storage": 3}
 # A shard that is not listed counts as long.
 DEFAULT_MINUTES = 10
 
@@ -61,6 +61,9 @@ def group(shards, names):
         raise SystemExit(f"too many shards for {SHARD_JOBS} jobs: {ordered}")
     for name in rest:
         min((job for job in jobs if len(job) < SHARDS_PER_JOB), key=lambda job: sum(map(minutes, job))).append(name)
+    # The cascade deletes the fixture that the other shards of its machine use.
+    for job in jobs:
+        job.sort(key=lambda name: name == "cascade")
     return sorted(alone + jobs, key=lambda job: -sum(map(minutes, job)))
 
 

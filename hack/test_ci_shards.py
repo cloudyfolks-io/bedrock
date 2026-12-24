@@ -134,6 +134,30 @@ class ShardFilesTest(unittest.TestCase):
                         with self.subTest(shard=name, variable=word):
                             self.assertTrue(word in defined, "no source of the shard defines it")
 
+    def test_the_cascade_builds_what_it_deletes(self):
+        self.assertEqual(self.shards["cascade"]["fixture"], "vm")
+        self.assertEqual(self.shards["cascade"]["steps"], ["cascade_fixture", "cascade_project", "cascade_tenant"])
+        fixture = self.files["cascade"][0]["cascade_fixture"]
+        for need in ("object_user writer", 'object_bucket "$NS" data', "hello.txt", "record_namespace objectstorage-e2e"):
+            self.assertIn(need, fixture)
+
+    def test_the_cascade_asks_only_for_kinds_that_exist(self):
+        script = """
+source hack/e2e/lib.sh; PROJECT=web
+kubectl() {
+  case "$*" in
+    "get crd clusters.k0smotron.io") return "$ABSENT" ;;
+    *) echo "$*" >&2 ;;
+  esac
+}
+source hack/e2e/tenant/cascade.sh
+owned_kinds_list
+"""
+        self.assertIn("clusters.k0smotron.io", bash(script, ABSENT="0").stdout)
+        without = bash(script, ABSENT="1").stdout
+        self.assertNotIn("k0smotron", without)
+        self.assertIn("kubernetesclusters.compute.cloudyfolks.io", without)
+
     def test_the_spike_runs_only_on_request(self):
         self.assertNotIn("objectstorage_iam_spike", load("objectstorage", spikes="")["steps"])
         self.assertIn("objectstorage_iam_spike", self.shards["objectstorage"]["steps"])

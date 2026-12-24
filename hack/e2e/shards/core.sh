@@ -1,5 +1,5 @@
 shard_fixture=tenancy
-shard_sources=(encryption addons tenancy images storage cascade container network objectstorage)
+shard_sources=(encryption addons tenancy images storage network)
 shard_images=()
 shard_steps=(
   encryption_join_fetch
@@ -10,10 +10,5 @@ shard_steps=(
   tenancy_quota_edges
   images_upload
   storage_parallel_delete
-  cascade_project
-  cascade_tenant
 )
-shard_dump() {
-  network_dump
-  objectstorage_dump
-}
+shard_dump() { network_dump; }

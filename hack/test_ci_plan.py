@@ -6,15 +6,16 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ci_packages import partition
-from ci_plan import ALL, MINUTES, SHARD_JOBS, SHARDS_PER_JOB, select
+from ci_plan import ALL, MINUTES, SHARD_JOBS, SHARDS_PER_JOB, group, select
 
 ROOT = Path(__file__).resolve().parents[1]
 FAST = ("ui-tests", "fast-checks", "tooling-tests", "release-check", "envtest")
 TIERS = {"registry-integration": "kind", "e2e-kind": "kind", "e2e-authn": "authn", "e2e-tenant": "tenant"}
 SHARDS = ("core", "compute", "network", "container", "clusters",
-          "objectstorage", "registry", "backup", "observe", "storage")
+          "objectstorage", "registry", "backup", "observe", "storage", "cascade")
 EMPTY = ("database", "identity", "gateway", "apps")
 
 
@@ -158,6 +159,13 @@ class PlanTest(unittest.TestCase):
         loads = [sum(MINUTES[name] for name in group) for group in groups]
         self.assertEqual(loads, sorted(loads, reverse=True))
         self.assertLess(max(loads), 2 * MINUTES["container"])
+
+    def test_the_cascade_is_the_last_shard_of_its_job(self):
+        for jobs in (group(dict.fromkeys(SHARDS, False), SHARDS), group({"cascade": False, "storage": False}, ["cascade", "storage"])):
+            shared = [job for job in jobs if "cascade" in job]
+            self.assertEqual([job[-1] for job in shared], ["cascade"])
+        with mock.patch("ci_plan.SHARD_JOBS", 1):
+            self.assertEqual(group({"cascade": False, "storage": False}, ["cascade", "storage"]), [["storage", "cascade"]])
 
     def test_a_new_shard_needs_no_workflow_edit_and_counts_as_long(self):
         result, outputs, _ = run_plan(steps=(*SHARDS, "database", "identity", "gateway", "apps"), empty=())
