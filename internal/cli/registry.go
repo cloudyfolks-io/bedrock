@@ -122,11 +122,13 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 	go func() { background <- objects.Start(ctx) }()
 	directory := &registry.Directory{Reader: objects.GetClient(), Reviews: objects.GetClient()}
 	mux := http.NewServeMux()
+	webhooks := &registry.Webhooks{Cluster: objects.GetClient(), Events: objects.GetEventRecorderFor("bedrock-registry-gate")}
 	mux.Handle("/", registry.NewGate(registry.CountIn(registry.GateConfig{
 		Upstream: target, JWKSFile: *jwksFile, Realm: *realm,
 		Tokens: &tokenserver.Handler{Auth: directory, Services: keys},
 		Owner:  directory.Owner, Written: registry.MarkWritten(objects.GetClient()),
 		Blocked: registry.WritesBlocked(objects.GetClient()),
+		Notify:  webhooks.Notify,
 	}, objects.GetClient(), &s3.Client{}, objectstorage.Endpoint, *bucket)))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {

@@ -107,9 +107,6 @@ func TestRegistryStatusShowsWhatItsPathHolds(t *testing.T) {
 	if !slices.Contains(live.Finalizers, finalizer) {
 		t.Fatalf("finalizers %q", live.Finalizers)
 	}
-	if !commonv1.IsConditionTrue(live.Status.Conditions, ConditionSpecSupported) {
-		t.Fatalf("forceDestroy applies: %+v", live.Status.Conditions)
-	}
 
 	var tags []string
 	for i := range 12 {

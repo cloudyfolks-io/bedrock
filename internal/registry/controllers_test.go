@@ -275,14 +275,12 @@ func TestRegistryGetsAReadablePath(t *testing.T) {
 	if live.Status.Path != "acme/images" || live.Status.Host != "registry.example.com" {
 		t.Fatalf("status %+v", live.Status)
 	}
-	if !commonv1.IsConditionTrue(live.Status.Conditions, commonv1.ConditionReady) || !commonv1.IsConditionTrue(live.Status.Conditions, ConditionSpecSupported) {
+	if !commonv1.IsConditionTrue(live.Status.Conditions, commonv1.ConditionReady) || meta.FindStatusCondition(live.Status.Conditions, ConditionWebhookReady) != nil {
 		t.Fatalf("conditions %+v", live.Status.Conditions)
 	}
 	live = reconcileRegistry(t, cluster, "acme", "legacy")
-	unsupported := meta.FindStatusCondition(live.Status.Conditions, ConditionSpecSupported)
-	if unsupported == nil || unsupported.Status != metav1.ConditionFalse || unsupported.Reason != reasonUnsupported ||
-		unsupported.Message != "the registry does not enforce: webhook" {
-		t.Fatalf("condition %+v", unsupported)
+	if !commonv1.IsConditionTrue(live.Status.Conditions, ConditionWebhookReady) {
+		t.Fatalf("conditions %+v", live.Status.Conditions)
 	}
 
 	disabled := fakeCluster(t, nil, namespace("acme", "ns-a"), plain.DeepCopy(), addon(false), setting(hostSetting, "registry.example.com"))
