@@ -3,6 +3,7 @@ package storagequota
 import (
 	"context"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -72,9 +73,14 @@ func TestSentenceReadsTheRefusalOfTheAPIServer(t *testing.T) {
 			Resources:        corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("2Gi")}},
 		},
 	}
-	refused := c.Create(ctx, claim)
-	if refused == nil {
-		t.Fatal("the claim over the type quota was created")
+	// The API server checks a claim against its cache of the quota, which gets
+	// the status a moment later. A dry run is checked and leaves nothing.
+	var refused error
+	for deadline := time.Now().Add(30 * time.Second); refused == nil; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the claim over the type quota is not refused")
+		}
+		refused = c.Create(ctx, claim.DeepCopy(), client.DryRunAll)
 	}
 	want := `the quota of the project for the volume type "fast" is too small: 2Gi more are requested and 0 of 1Gi are used`
 	if got, ok := Sentence(refused.Error()); !ok || got != want {
