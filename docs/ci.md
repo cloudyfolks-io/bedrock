@@ -117,3 +117,44 @@ chart that differs from the pinned Fabric commit plus the patch.
 A release never carries such an image: `hack/check-release.sh` refuses it unless
 the version of the release is `dev` or `ci`. Pin a release of Fabric before you
 make a release of Bedrock.
+## Release bundle
+
+`bundle.yml` builds an offline bundle from a commit of `main` and can publish it
+as a prerelease. Start it after a full `ci.yml` run of that commit has passed:
+
+```sh
+gh workflow run ci.yml --ref main
+gh workflow run bundle.yml --ref main -f version=v1.0.0-rc.6 -f publish=true
+```
+
+The version is a prerelease name. The workflow refuses a tag that exists and a
+commit without a successful full run.
+
+Without `-f publish=true` the run stops after the build. Nothing is pushed,
+signed or published. The files stay for 7 days as the artifact `bundle` of the
+run, without a signature.
+
+With it, the run pushes the image to `ghcr.io/cloudyfolks-io/bedrock`, signs it
+and `SHA256SUMS` with cosign, and publishes a GitHub prerelease with the bundle
+parts, the binaries and `SHA256SUMS`. The repository is public, so the
+prerelease is public.
+
+If publishing fails and there is no release, use "Re-run failed jobs" on the run
+within 7 days. A new run builds the image again. Once the image is pushed, the
+workflow refuses to move its tag, so a new run needs a new version.
+
+`bedrock bundle pull` accepts only the signature of `release.yml`. Check a
+bundle of this workflow by hand. Download all files of the release into one
+directory, then run:
+
+```sh
+version=v1.0.0-rc.6
+bundle=bedrock-$version-bundle-amd64.tar.zst
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/cloudyfolks-io/bedrock/.github/workflows/bundle.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+cat "$bundle".part[0-9][0-9] > "$bundle"
+sha256sum -c SHA256SUMS
+```
+
+Give the file to `bedrock init` and `bedrock join` with `--bundle`.

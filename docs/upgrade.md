@@ -6,7 +6,7 @@ The administrator upgrades Bedrock node by node: controllers first, one at a tim
 
 - Read the release notes.
 - Move the VMs that run on an old launcher. See [Before the next KubeVirt version](compute.md#before-the-next-kubevirt-version).
-- Get the bundle with `bedrock bundle pull vX.Y.Z`. It verifies the release signature and needs Cosign v3.0.0 or newer. For an offline copy, verify the bundle on a connected host and copy the verified file; `--bundle` of `bedrock init` and `bedrock join` takes it too (see [Copying the bundle onto a controller](#copying-the-bundle-onto-a-controller)).
+- Get the bundle with `bedrock bundle pull vX.Y.Z`. It verifies the release signature and needs Cosign v3.0.0 or newer. For an offline copy, verify the bundle on a connected host and copy the verified file; `--bundle` of `bedrock init` and `bedrock join` takes it too (see [Copying the bundle onto a controller](#copying-the-bundle-onto-a-controller)). A prerelease of `bundle.yml` is checked by hand (see [Release bundle](ci.md#release-bundle)).
 - Check that the cluster is healthy, on a controller:
 
   ```sh
