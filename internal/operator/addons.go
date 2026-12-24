@@ -57,6 +57,8 @@ type AddonInput struct {
 	CephxLive    LiveCephx
 	// CephDevices are the devices of each node in the live CephCluster.
 	CephDevices map[string][]string
+	// Pools places the built-in pools of the storage add-on.
+	Pools poolState
 	// HostSources are the node InternalIPs as /32, the source of host
 	// traffic to a pod on another node (release.HostSources).
 	HostSources []string
@@ -187,6 +189,10 @@ func (r *AddonReconciler) input(ctx context.Context, cluster platformv1.Cluster)
 		return AddonInput{}, err
 	}
 	input.CephProblems = adoptedProblems(ctx, r.Client, r.Exec, input)
+	input.Pools, err = readPoolState(ctx, r.Client, r.Exec, input)
+	if err != nil {
+		return AddonInput{}, err
+	}
 	if values["platform.tls-mode"] != "Custom" || values["platform.custom-tls"] == "" {
 		return input, nil
 	}

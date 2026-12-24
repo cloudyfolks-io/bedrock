@@ -1,0 +1,116 @@
+- apiVersion: ceph.rook.io/v1
+  kind: CephBlockPool
+  metadata:
+    name: bedrock-block
+    namespace: rook-ceph
+  spec:
+    deviceClass: ssd
+    enableCrushUpdates: true
+    failureDomain: host
+    replicated:
+      requireSafeReplicaSize: true
+      size: 3
+- apiVersion: ceph.rook.io/v1
+  kind: CephFilesystem
+  metadata:
+    name: bedrock-fs
+    namespace: rook-ceph
+  spec:
+    dataPools:
+    - deviceClass: ssd
+      enableCrushUpdates: true
+      failureDomain: host
+      name: data0
+      replicated:
+        requireSafeReplicaSize: true
+        size: 3
+    metadataPool:
+      deviceClass: ssd
+      enableCrushUpdates: true
+      failureDomain: host
+      replicated:
+        requireSafeReplicaSize: true
+        size: 3
+    metadataServer:
+      activeCount: 1
+      activeStandby: true
+      placement:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app: rook-ceph-mds
+                rook_file_system: bedrock-fs
+            topologyKey: kubernetes.io/hostname
+      resources:
+        limits:
+          memory: 4Gi
+        requests:
+          cpu: 500m
+          memory: 2Gi
+    preserveFilesystemOnDelete: true
+- apiVersion: ceph.rook.io/v1
+  kind: CephObjectStore
+  metadata:
+    name: bedrock-rgw
+    namespace: rook-ceph
+  spec:
+    allowUsersInNamespaces:
+    - '*'
+    dataPool:
+      deviceClass: ssd
+      enableCrushUpdates: true
+      failureDomain: host
+      replicated:
+        requireSafeReplicaSize: true
+        size: 3
+    gateway:
+      instances: 2
+      placement:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app: rook-ceph-rgw
+                rook_object_store: bedrock-rgw
+            topologyKey: kubernetes.io/hostname
+      port: 80
+      resources:
+        limits:
+          cpu: "2"
+          memory: 4Gi
+        requests:
+          cpu: "1"
+          memory: 2Gi
+      rgwConfig:
+        rgw_bucket_quota_ttl: "60"
+        rgw_gc_max_concurrent_io: "20"
+        rgw_override_bucket_index_max_shards: "101"
+        rgw_user_quota_bucket_sync_interval: "60"
+        rgw_user_quota_sync_interval: "60"
+    metadataPool:
+      deviceClass: ssd
+      enableCrushUpdates: true
+      failureDomain: host
+      replicated:
+        requireSafeReplicaSize: true
+        size: 3
+    preservePoolsOnDelete: true
+    protocols:
+      enableAPIs:
+      - s3
+      - admin
+      - iam
+- apiVersion: ceph.rook.io/v1
+  kind: CephBlockPool
+  metadata:
+    name: builtin-mgr
+    namespace: rook-ceph
+  spec:
+    deviceClass: ssd
+    enableCrushUpdates: true
+    failureDomain: host
+    name: .mgr
+    replicated:
+      requireSafeReplicaSize: true
+      size: 3

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -56,8 +57,8 @@ func RenderStorage(in AddonInput) (Rendered, error) {
 	}
 	plan := planCephx(in, nil)
 	cluster := cephCluster(in.CephImage, hosts, monCount(replicas), replicas, plan, sizing)
-	objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
-	return Rendered{Objects: objects, Probes: storageProbes(refusedGate(cephGate(deviceCount(hosts)), refused), len(hosts)), Conditions: plan.Conditions}, nil
+	objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing, in.Pools))
+	return Rendered{Objects: objects, Probes: storageProbes(refusedGate(cephGate(deviceCount(hosts)), refused), len(hosts)), Conditions: withPoolCondition(plan.Conditions, in.Pools)}, nil
 }
 
 func noDevices() Rendered {
@@ -86,10 +87,17 @@ func rookPending() Rendered {
 	return Rendered{SkipReason: reason, SkipMessage: message}
 }
 
-func storageObjects(replicas int, hosts []platformv1.Host, dnsNames []string, sizing cephSizing) []*unstructured.Unstructured {
-	return []*unstructured.Unstructured{
-		cephBlockPool(replicas),
-		cephFilesystem(replicas, len(hosts), sizing),
+func withPoolCondition(conditions []metav1.Condition, pools poolState) []metav1.Condition {
+	if pools.Condition == nil {
+		return conditions
+	}
+	return append(slices.Clone(conditions), *pools.Condition)
+}
+
+func storageObjects(replicas int, hosts []platformv1.Host, dnsNames []string, sizing cephSizing, pools poolState) []*unstructured.Unstructured {
+	objects := []*unstructured.Unstructured{
+		cephBlockPool(replicas, pools),
+		cephFilesystem(replicas, len(hosts), sizing, pools),
 		openToTenants(blockStorageClass("block", "Delete", true), true),
 		// A retained image stays in the pool after its claim leaves the quota.
 		openToTenants(blockStorageClass("block-retain", "Retain", false), false),
@@ -99,9 +107,13 @@ func storageObjects(replicas int, hosts []platformv1.Host, dnsNames []string, si
 		// so it does not count against the fileStorage quota.
 		openToTenants(filesystemStorageClass("vm-state"), false),
 		blockSnapshotClass(),
-		cephObjectStore(replicas, len(hosts), dnsNames, sizing),
+		cephObjectStore(replicas, len(hosts), dnsNames, sizing, pools),
 		bucketStorageClass(),
 	}
+	if pools.rendersMgr() {
+		objects = append(objects, cephMgrBlockPool(replicas, pools))
+	}
+	return objects
 }
 
 func cephClusterProbe(gate release.Gate) Probe {
@@ -216,21 +228,19 @@ func replicated(replicas int) map[string]any {
 	return map[string]any{"size": int64(replicas), "requireSafeReplicaSize": replicas > 1}
 }
 
-func cephBlockPool(replicas int) *unstructured.Unstructured {
-	return object("ceph.rook.io/v1", "CephBlockPool", storageNamespace, blockPoolName, map[string]any{
-		"failureDomain": cephFailureDomain,
-		"replicated":    replicated(replicas),
-	})
+func cephBlockPool(replicas int, pools poolState) *unstructured.Unstructured {
+	return object("ceph.rook.io/v1", "CephBlockPool", storageNamespace, blockPoolName,
+		pools.placed(poolBlock, replicas, map[string]any{"failureDomain": cephFailureDomain}))
 }
 
-func cephFilesystem(replicas, hosts int, sizing cephSizing) *unstructured.Unstructured {
+func cephFilesystem(replicas, hosts int, sizing cephSizing, pools poolState) *unstructured.Unstructured {
 	mds := map[string]any{"activeCount": int64(1), "activeStandby": hosts > 1, "resources": sizing.mds}
 	if placement := spreadPlacement(hosts, map[string]any{"app": "rook-ceph-mds", "rook_file_system": filesystemName}); placement != nil {
 		mds["placement"] = placement
 	}
 	return object("ceph.rook.io/v1", "CephFilesystem", storageNamespace, filesystemName, map[string]any{
-		"metadataPool":               map[string]any{"replicated": replicated(replicas)},
-		"dataPools":                  []any{map[string]any{"name": "data0", "failureDomain": cephFailureDomain, "replicated": replicated(replicas)}},
+		"metadataPool":               pools.placed(poolFSMetadata, replicas, map[string]any{}),
+		"dataPools":                  []any{pools.placed(poolFSData, replicas, map[string]any{"name": "data0", "failureDomain": cephFailureDomain})},
 		"preserveFilesystemOnDelete": true,
 		"metadataServer":             mds,
 	})
@@ -263,10 +273,10 @@ func spreadPlacement(hosts int, matchLabels map[string]any) map[string]any {
 	return nil
 }
 
-func cephObjectStore(replicas, hosts int, dnsNames []string, sizing cephSizing) *unstructured.Unstructured {
+func cephObjectStore(replicas, hosts int, dnsNames []string, sizing cephSizing, pools poolState) *unstructured.Unstructured {
 	spec := map[string]any{
-		"metadataPool":           map[string]any{"failureDomain": cephFailureDomain, "replicated": replicated(replicas)},
-		"dataPool":               map[string]any{"failureDomain": cephFailureDomain, "replicated": replicated(replicas)},
+		"metadataPool":           pools.placed(poolRGWMetadata, replicas, map[string]any{"failureDomain": cephFailureDomain}),
+		"dataPool":               pools.placed(poolRGWData, replicas, map[string]any{"failureDomain": cephFailureDomain}),
 		"preservePoolsOnDelete":  true,
 		"allowUsersInNamespaces": []any{"*"},
 		"gateway":                map[string]any{"port": int64(80), "instances": gatewayInstances(hosts), "resources": sizing.rgw, "rgwConfig": rgwConfigTuning},

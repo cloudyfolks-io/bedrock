@@ -75,8 +75,8 @@ func renderAdopted(in AddonInput, adopt platformv1.AdoptSpec) (Rendered, error) 
 	cluster := adoptedCephCluster(in.CephImage, hosts, adopt, replicas, plan, sizing)
 	switch phase {
 	case platformv1.ReasonAdopted:
-		objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
-		return Rendered{Objects: objects, Probes: storageProbes(refusedGate(adoptedGate(cephGate(deviceCount(hosts)), in.CephProblems), refused), len(hosts)), Conditions: plan.Conditions}, nil
+		objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing, in.Pools))
+		return Rendered{Objects: objects, Probes: storageProbes(refusedGate(adoptedGate(cephGate(deviceCount(hosts)), in.CephProblems), refused), len(hosts)), Conditions: withPoolCondition(plan.Conditions, in.Pools)}, nil
 	case "", platformv1.ReasonWaitingForIdentity, platformv1.ReasonWaitingForHosts:
 		quorum := adoptedCondition(platformv1.ReasonWaitingForQuorum, "the CephCluster is rendered and waits for every monitor to join the quorum")
 		return adoptionPending(cluster, platformv1.ReasonWaitingForQuorum, quorum), nil
