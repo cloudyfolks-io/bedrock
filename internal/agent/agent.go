@@ -62,6 +62,8 @@ type Deps struct {
 	// ShutdownSignals announces a shutdown of the host (true) and takes it
 	// back (false); nil watches none.
 	ShutdownSignals func(context.Context) (<-chan bool, error)
+	// IOLimits holds the disk limits between their loop and the Host status.
+	IOLimits *IOLimits
 }
 
 func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
@@ -78,12 +80,16 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 	if err := host.EnsureK0sShutdownDropIn(ctx, deps.Exec, deps.Root); err != nil {
 		logLine(fmt.Sprintf("k0s shutdown drop-in: %v", err))
 	}
+	if deps.IOLimits == nil {
+		deps.IOLimits = &IOLimits{}
+	}
 	var background sync.WaitGroup
 	defer background.Wait()
 	background.Go(func() { snapshotLoop(ctx, c, deps) })
 	background.Go(func() { uncordonAfterBoot(ctx, c, deps.Node) })
 	background.Go(func() { watchShutdown(ctx, c, deps) })
 	background.Go(func() { rolloutLoop(ctx, deps) })
+	background.Go(func() { ioLimitLoop(ctx, c, deps, ioLimitInterval) })
 	for {
 		if err := Tick(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
@@ -372,6 +378,7 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 	}
 	conditions = append(conditions, importsCondition(deps, current.Generation)...)
 	conditions = append(conditions, shipCondition(deps, current.Generation)...)
+	conditions = append(conditions, deps.IOLimits.conditions(current.Status.Conditions, current.Generation)...)
 	next.Conditions = stable(current.Status.Conditions, conditions)
 	if err := ApplyStatus(ctx, c, deps.Node, next); err != nil {
 		return invErr, err

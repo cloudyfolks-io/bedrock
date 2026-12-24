@@ -15,6 +15,14 @@ rules:
   - apiGroups: [platform.cloudyfolks.io]
     resources: [hosts/status]
     verbs: [get, update, patch]
+  # The disk limits: the node identity reads its own pods and their claims
+  # without a rule.
+  - apiGroups: [storage.cloudyfolks.io]
+    resources: [volumetypes]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
