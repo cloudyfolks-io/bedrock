@@ -2,6 +2,7 @@ package registry
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -18,6 +19,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -34,6 +36,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/admin"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
@@ -49,6 +52,7 @@ const (
 	hostSetting      = "registry.host"
 	cacheHostSetting = "registry.cache-host"
 	bucketSetting    = "registry.bucket"
+	maxSizeSetting   = "registry.max-size"
 )
 
 var registryDeployments = []string{"registry", "registry-cache"}
@@ -61,7 +65,9 @@ type PlatformReconciler struct {
 	Client   client.Client
 	S3       *s3.Client
 	Endpoint string
-	Random   io.Reader
+	// Admin sets the quota of the bucket; nil means a new client.
+	Admin  *admin.Client
+	Random io.Reader
 	// Release is the version of the embedded release. The workloads change
 	// only when the cluster runs it.
 	Release string
@@ -216,6 +222,9 @@ func (r *PlatformReconciler) converge(ctx context.Context, addon platformv1.Addo
 		return reason, err
 	}
 	if reason, err := r.ensureStore(ctx, bucket); err != nil {
+		return reason, err
+	}
+	if reason, err := r.ensureCap(ctx, bucket, values[maxSizeSetting]); err != nil {
 		return reason, err
 	}
 	if waits != nil {
@@ -523,6 +532,53 @@ func (r *PlatformReconciler) ensureStore(ctx context.Context, bucket string) (st
 		return "StorePending", errors.New("the object store does not answer")
 	}
 	return "", err
+}
+
+// ensureCap holds the whole bucket to registry.max-size with a quota of the
+// object store. It stops writes of every kind that stores something, also of
+// the cache and of a seed. It stops no read and no deletion.
+func (r *PlatformReconciler) ensureCap(ctx context.Context, bucket, size string) (string, error) {
+	var limit int64
+	if size != "" {
+		quantity, err := resource.ParseQuantity(size)
+		if err != nil || quantity.Sign() <= 0 {
+			return "InvalidSettings", fmt.Errorf("setting %s is not a positive quantity", maxSizeSetting)
+		}
+		limit = quantity.Value()
+	}
+	var state corev1.ConfigMap
+	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StateConfigMap}, &state); client.IgnoreNotFound(err) != nil {
+		return "", err
+	}
+	// Only a quota that was set is removed: without one no admin user is made.
+	if limit == 0 && state.Data[capKey] == "" {
+		return "", nil
+	}
+	keys, ready, err := objectstorage.EnsureAdminUser(ctx, r.Client)
+	if meta.IsNoMatchError(err) {
+		return "MissingCRD", err
+	}
+	if err != nil {
+		return "", err
+	}
+	if !ready {
+		return "StorePending", errors.New("the object store has not made the admin user yet")
+	}
+	gateway := cmp.Or(r.Admin, &admin.Client{})
+	var applied any
+	if limit > 0 {
+		applied = size
+		err = gateway.SetBucketQuota(ctx, r.Endpoint, objectstorage.Region, keys, StoreIdentity, bucket, limit, 0)
+	} else {
+		err = gateway.RemoveBucketQuota(ctx, r.Endpoint, objectstorage.Region, keys, StoreIdentity, bucket)
+	}
+	if s3.IsUnavailable(err) {
+		return "StorePending", errors.New("the object store does not answer")
+	}
+	if err != nil {
+		return "CapFailed", fmt.Errorf("set the quota of the bucket: %w", err)
+	}
+	return "", mergeState(ctx, r.Client, map[string]any{capKey: applied})
 }
 
 func watchedSetting(obj client.Object) bool {
