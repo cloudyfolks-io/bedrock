@@ -268,6 +268,60 @@ func TestChangedRetentionRulesWaitAgain(t *testing.T) {
 	}
 }
 
+// A preview that failed has shown nothing, so the time that passed meanwhile
+// starts no cleanup.
+func TestRetentionDoesNotRunBeforeItsPlanWasShown(t *testing.T) {
+	c, _ := newCleanup(t, &registryv1.RegistryRetention{KeepLastN: number(1)})
+	c.reconciler.ScanTimeout = time.Nanosecond
+	_, condition := c.run()
+	if condition.Reason != reasonFailed {
+		t.Fatalf("condition %+v", condition)
+	}
+	c.now = c.now.Add(25 * time.Hour)
+	c.reconciler.ScanTimeout = 0
+	status, _ := c.run()
+	expectCalls(t, c.gate)
+	plan := status.NextRetention
+	if plan.Tags != 1 || plan.Manifests != 2 || !plan.Time.Time.Equal(c.now.Truncate(time.Second).Add(24*time.Hour)) {
+		t.Fatalf("plan %+v", plan)
+	}
+	c.reconciler.ScanTimeout = time.Nanosecond
+	status, _ = c.run()
+	if kept := status.NextRetention; kept.Tags != 1 || kept.Manifests != 2 || !slices.Equal(kept.Remove, plan.Remove) {
+		t.Fatalf("plan after a failure %+v", kept)
+	}
+	c.reconciler.ScanTimeout = 0
+	c.now = c.now.Add(25 * time.Hour)
+	c.run()
+	if len(c.gate.calls) != 3 {
+		t.Fatalf("deletions %q", c.gate.calls)
+	}
+}
+
+// What was shown before a cleanup is gone with it, so the next one waits for a
+// preview of its own.
+func TestRetentionNeedsANewPlanAfterACleanup(t *testing.T) {
+	c, _ := newCleanup(t, &registryv1.RegistryRetention{KeepLastN: number(1), RetainUntagged: true})
+	c.run()
+	c.now = c.now.Add(25 * time.Hour)
+	c.gate.after = func() { c.reconciler.ScanTimeout = time.Nanosecond }
+	status, _ := c.run()
+	expectCalls(t, c.gate, app+" old")
+	if plan := status.NextRetention; plan.Previewed || plan.Tags != 0 || len(plan.Remove) != 0 || status.LastRetention.RemovedTags != 1 {
+		t.Fatalf("status %+v, %+v", plan, status.LastRetention)
+	}
+	c.gate.after, c.reconciler.ScanTimeout = nil, 0
+	c.bucket.Tag(app, "older", c.bucket.Image(app, c.bucket.Blob(app, "c"), c.bucket.Blob(app, "l")))
+	c.bucket.Advance(time.Hour)
+	c.bucket.Tag(app, "newest", c.bucket.Image(app, c.bucket.Blob(app, "c2"), c.bucket.Blob(app, "l2")))
+	c.now = c.now.Add(25 * time.Hour)
+	status, _ = c.run()
+	expectCalls(t, c.gate)
+	if plan := status.NextRetention; !plan.Previewed || plan.Tags != 2 {
+		t.Fatalf("plan %+v", plan)
+	}
+}
+
 func TestRetentionKeepsAManifestThatIsTaggedWhileItRuns(t *testing.T) {
 	c, images := newCleanup(t, &registryv1.RegistryRetention{RetainDays: number(2), RetainUntagged: false, Schedule: "off"})
 	c.run()

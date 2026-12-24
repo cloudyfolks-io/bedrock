@@ -64,6 +64,10 @@ type RegistryRetentionPlan struct {
 	// +kubebuilder:validation:MaxItems=50
 	// +optional
 	Remove []string `json:"remove,omitempty"`
+	// The numbers and names are of a preview of these rules since the last
+	// cleanup. A scheduled cleanup runs only after one.
+	// +optional
+	Previewed bool `json:"previewed,omitempty"`
 	// The rules that the time belongs to.
 	// +optional
 	Rules string `json:"rules,omitempty"`

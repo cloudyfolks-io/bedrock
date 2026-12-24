@@ -28,8 +28,8 @@ import (
 )
 
 // Retention removes images of a project for good. It plans from what the
-// bucket holds, shows the plan in the status before it runs, and removes
-// through the gate, like every write, while the gate holds manifest pushes.
+// bucket holds, shows the plan in the status before a scheduled cleanup, and
+// removes through the gate, like every write, while the gate holds manifest pushes.
 
 const (
 	ConditionRetentionReady = "RetentionReady"
@@ -117,8 +117,8 @@ func (r *RegistryReconciler) retain(ctx context.Context, registry *registryv1.Re
 	// New rules wait for their first time, so their plan can be read before.
 	if rules := rulesOf(rule); next.Rules != rules {
 		next.Rules, next.Time = rules, timeAfter(now, interval(rule.Schedule))
+		forgetPreview(next)
 	}
-	next.Tags, next.Manifests, next.Remove = 0, 0, nil
 	status.NextRetention = next
 	condition := func(ok bool, reason, message string) *metav1.Condition {
 		c := &metav1.Condition{Type: ConditionRetentionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: registry.Generation}
@@ -136,7 +136,7 @@ func (r *RegistryReconciler) retain(ctx context.Context, registry *registryv1.Re
 		return condition(false, reasonNoRule, "nothing is removed while neither keepLastN nor retainDays is set"), 0
 	}
 	if _, err := path.Match(rule.TagPattern, ""); err != nil {
-		next.Request = annotation
+		next.Time, next.Request = nil, annotation
 		return condition(false, reasonBadPattern, "nothing is removed: tagPattern is no valid pattern"), 0
 	}
 	var namespace corev1.Namespace
@@ -146,6 +146,7 @@ func (r *RegistryReconciler) retain(ctx context.Context, registry *registryv1.Re
 	if commonv1.Suspended(&namespace) {
 		// A resumed project has a whole interval before anything goes.
 		next.Time, next.Request = timeAfter(now, interval(rule.Schedule)), annotation
+		forgetPreview(next)
 		return condition(false, reasonSuspended, "nothing is removed while the project is suspended"), 0
 	}
 	if !namespace.DeletionTimestamp.IsZero() {
@@ -165,11 +166,17 @@ func (r *RegistryReconciler) retain(ctx context.Context, registry *registryv1.Re
 		return failed(errors.New("the object store identity is not ready"))
 	}
 	held := retained{registry: owned, bucket: bucket, tree: tree}
+	shown := next.Previewed
 	if err := r.preview(ctx, held, next, now); err != nil {
 		return failed(err)
 	}
 	asked := annotation != "" && annotation != next.Request
-	if asked || next.Time != nil && !now.Before(next.Time.Time) {
+	due := next.Time != nil && !now.Before(next.Time.Time)
+	// The time passed while no preview could be written.
+	if due && !shown {
+		next.Time, due = timeAfter(now, interval(rule.Schedule)), false
+	}
+	if asked || due {
 		run := status.LastRetention.DeepCopy()
 		if run == nil || !run.Incomplete {
 			run = &registryv1.RegistryRetentionRun{}
@@ -193,6 +200,7 @@ func (r *RegistryReconciler) retain(ctx context.Context, registry *registryv1.Re
 			return failed(err)
 		}
 		next.Time, next.Request = timeAfter(now, interval(rule.Schedule)), annotation
+		forgetPreview(next)
 		if err := r.preview(ctx, held, next, now); err != nil {
 			return failed(err)
 		}
@@ -201,6 +209,10 @@ func (r *RegistryReconciler) retain(ctx context.Context, registry *registryv1.Re
 		return condition(true, reasonReady, "a cleanup runs on request"), 0
 	}
 	return condition(true, reasonReady, "the next cleanup runs at "+next.Time.UTC().Format(time.RFC3339)), max(next.Time.Sub(now), time.Second)
+}
+
+func forgetPreview(next *registryv1.RegistryRetentionPlan) {
+	next.Previewed, next.Tags, next.Manifests, next.Remove = false, 0, 0, nil
 }
 
 // preview writes into next what the rules would remove now.
@@ -221,7 +233,7 @@ func (r *RegistryReconciler) preview(ctx context.Context, held retained, next *r
 		tags, manifests = tags+int64(len(plan.tags)), manifests+int64(len(plan.manifests))
 		listed = append(listed, plan.names(name)...)
 	}
-	next.Tags, next.Manifests, next.Remove = tags, manifests, listed[:min(len(listed), listedRemovals)]
+	next.Previewed, next.Tags, next.Manifests, next.Remove = true, tags, manifests, listed[:min(len(listed), listedRemovals)]
 	return nil
 }
 

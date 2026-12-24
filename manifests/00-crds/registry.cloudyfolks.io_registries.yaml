@@ -249,6 +249,11 @@ spec:
                     description: The number of manifests that would be removed.
                     format: int64
                     type: integer
+                  previewed:
+                    description: |-
+                      The numbers and names are of a preview of these rules since the last
+                      cleanup. A scheduled cleanup runs only after one.
+                    type: boolean
                   remove:
                     description: The first of them, as repository:tag and repository@digest.
                     items:
