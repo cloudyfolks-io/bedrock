@@ -49,8 +49,10 @@ New claims wait for a short time while the class is missing.
 - The old cluster shows `HEALTH_OK` and all PGs are `active+clean`.
 - Every adopted pool has a size that is not larger than `storage.replicas`.
   Adoption refuses the other case, because Rook would shrink the pool.
-- Every adopted pool is a replicated pool. Bedrock renders replicated pools only.
+- Every adopted pool is a replicated pool. Bedrock renders the adopted pools as replicated pools only.
   It does not support an erasure-coded pool of the old cluster.
+  `storage.device-class` does not move the pools of an adopted cluster, see
+  [Pools by device class](../storage.md#pools-by-device-class-and-erasure-coding).
 - The old cluster uses the host network. The monitor addresses are node addresses.
   The same node addresses must exist on the new hosts.
 - Every host name is a lowercase DNS-1123 label (no dot). The host name must equal the node name of the old cluster.

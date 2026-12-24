@@ -259,7 +259,8 @@ The name is a DNS label of at most 40 characters.
 Bedrock creates the type `block` and never changes it afterwards. It cannot be deleted.
 Its class is the StorageClass `block` of the storage add-on.
 For every other type Bedrock keeps the StorageClass `vt-<name>`, with the provisioner and the parameters of the class `block`.
-So every type uses the same pool today.
+A type without `deviceClass` and `erasureCoded` uses the same pool as `block`.
+See [Pools by device class and erasure coding](#pools-by-device-class-and-erasure-coding).
 
 A type is open to projects like its class, see [Storage classes](tenancy.md#storage-classes).
 The class of a new type is open. To close a type, label its class.
@@ -282,6 +283,12 @@ A snapshot restores only into its own type.
 | --- | --- | --- |
 | `Ready` | VolumeType | New disks can use the type. |
 | `StorageNotReady` | VolumeType | The storage add-on has no class `block` yet. |
+| `DefaultDeviceClassRequired` | VolumeType | Its pool would overlap other pools. Set `storage.device-class` and wait until it is applied. |
+| `DeviceClassNotFound` | VolumeType | No OSD that is up has the device class. |
+| `NotEnoughHosts` | VolumeType | The hosts of the device class are too few for the pool or its new replicas. |
+| `PoolNameTaken` | VolumeType | A pool with the name that the type needs exists and Bedrock did not make it. |
+| `PoolNotReady` | VolumeType | Rook still makes the pool, or Ceph is not healthy or cannot be read. |
+| `PoolNotEmpty` | VolumeType | The type is being deleted. Its pool holds data, or Rook has not deleted it yet. |
 | `InUse` | VolumeType | The type is being deleted and a PersistentVolume, a claim, a DataVolume, a snapshot or the Setting uses it. The message says which kind. The operator log names the object. |
 | `VolumeTypeNotFound` | Volume, VirtualMachine | The type does not exist. |
 | `VolumeTypeNotReady` | Volume, VirtualMachine | The type is not ready or is being deleted. |
@@ -291,6 +298,122 @@ A snapshot restores only into its own type.
 A type holds back only a disk that has no claim yet. A disk that exists keeps working.
 
 A project and a tenant can limit the storage of each type, see [Volume type limits](tenancy.md#volume-type-limits).
+
+## Pools by device class and erasure coding
+
+A type can keep its data on one kind of disk, and erasure coded.
+
+```yaml
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: VolumeType
+metadata:
+  name: bulk
+spec:
+  deviceClass: hdd
+  erasureCoded:
+    dataChunks: 4
+    codingChunks: 2
+```
+
+`deviceClass` is the CRUSH device class of the OSDs, such as `hdd`, `ssd` or `nvme`.
+`ceph osd tree` shows the class of each OSD.
+`dataChunks` is 2 to 8 and `codingChunks` is 2 to 4.
+Neither field can be changed. The type `block` takes neither.
+
+Each layout has its own pool, which all types of that layout share.
+
+| Type | Image headers and metadata | Data |
+| --- | --- | --- |
+| Neither field | `bedrock-block` | `bedrock-block` |
+| `deviceClass` | `bedrock-class-<class>` | `bedrock-class-<class>` |
+| `erasureCoded` | `bedrock-block` | `bedrock-ec-<k>-<m>` |
+| Both | `bedrock-class-<class>` | `bedrock-ec-<k>-<m>-<class>` |
+
+The failure domain is the host.
+A replicated pool needs `storage.replicas` hosts with the class.
+An erasure coded pool needs `k+m` hosts with the class.
+Bedrock makes no pool before the hosts are there.
+With `k+m` hosts, writes go on while one host is off, but Ceph cannot rebuild the missing chunks on another host.
+One more host lets it.
+
+Bedrock makes and deletes pools only while `ceph status` shows `HEALTH_OK` and every placement group is `active+clean`.
+It never takes over or deletes a pool that it did not make.
+A pool never loses replicas. It gains replicas when its class has enough hosts.
+
+Deleting the last type of a layout deletes its pool, when the pool is empty.
+Bedrock checks this itself: an erasure coded pool may hold only the objects that `rbd pool init` writes, and a replicated pool no image, snapshot or image in the trash.
+Never delete a `CephBlockPool` of a volume type by hand.
+Rook looks for images in the pool itself, so it takes a full erasure coded pool for an empty one and deletes the data.
+
+### Device class of the other pools
+
+A pool on all devices and a pool on one class overlap.
+Ceph then stops scaling the placement groups of both.
+So before a type can name a class, every pool needs a class.
+The Setting `storage.device-class` gives the pools of Bedrock one: `bedrock-block`, the pools of the file system and of the object store, and the pool `.mgr` of Ceph.
+
+```sh
+kubectl patch setting storage.device-class --type=merge -p '{"spec":{"value":"ssd"}}'
+```
+
+**Setting it moves data.** On a cluster with data this takes hours and slows the disks.
+Bedrock applies it only when the cluster is healthy, the class has enough hosts for every pool, and its OSDs can hold the data that is in use below 85 percent.
+An erasure coded pool cannot move to a class later.
+Set `storage.device-class` before you make the first erasure coded type, or delete such types first.
+The condition `StorageDeviceClass` of the Cluster shows where this stands.
+
+| Reason | Meaning |
+| --- | --- |
+| `NotSet` | The Setting is empty and the pools use all devices. |
+| `Applying` | Rook moves the pools to the class. |
+| `Applied` | Every pool of Bedrock uses the class. |
+| `Kept` | The Setting is empty and the pools keep the class that they have. |
+| `AdoptedCluster` | Bedrock does not move the pools of an adopted cluster. |
+| `CephUnreadable`, `CephNotHealthy` | Bedrock waits and changes nothing. |
+| `DeviceClassNotFound`, `NotEnoughHosts`, `NotEnoughCapacity` | The class cannot hold the pools. |
+| `ErasureCodedPoolWithoutClass` | An erasure coded pool uses all devices. |
+
+An empty value moves nothing back.
+A pool with a device class keeps its replicas when you lower `storage.replicas`.
+A new value moves the pools again, under the same rules.
+Erasure coded pools keep the class that they got.
+
+An adopted cluster keeps its CRUSH rules.
+A type with a class works there only when every pool of the cluster already has a class.
+
+Pools that somebody else made are not changed. Give them a class yourself.
+
+### Disks across layouts
+
+A disk that starts from an image shares the blocks that it never writes with the image, in `bedrock-block`.
+So part of the data of a typed disk stays replicated on the class of `bedrock-block`.
+
+A Volume with `source.volumeRef` and a type of another layout copies every byte.
+The source must be detached; until then the Volume reports `SourceInUse`.
+An Image that you make from a Volume of a typed pool can keep blocks in that pool.
+The pool then stays and the deletion of the type reports `PoolNotEmpty` until the Image is gone.
+
+Buckets and file shares have no types.
+
+### Usable space
+
+Disks are thin: a volume takes space only for the blocks that were written, and a clone only for the blocks that differ.
+Quotas count the requested size, so the sum of the quotas can be larger than the space.
+Deleted blocks are free again when the guest trims them.
+
+| Layout | Usable of the raw space of its class | Hosts | Host failures without data loss |
+| --- | --- | --- | --- |
+| 1 replica | 100 % | 1 | 0 |
+| 3 replicas | 33 % | 3 | 2 |
+| Erasure coded 2+2 | 50 % | 4 | 2 |
+| Erasure coded 4+2 | 67 % | 6 | 2 |
+| Erasure coded 6+3 | 67 % | 9 | 3 |
+| Erasure coded 8+4 | 67 % | 12 | 4 |
+
+All pools of one class share its space.
+Plan to stay below 85 percent of it, where Ceph warns, and keep free space for the data of one failed host.
+Hosts of unequal size limit the space: every object needs as many hosts as the pool has copies or chunks.
+An erasure coded pool stores small objects less efficiently, and writes to it are slower.
 
 ## File shares
 

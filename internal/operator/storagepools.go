@@ -211,14 +211,17 @@ type poolState struct {
 	Condition *metav1.Condition
 }
 
-// pool is the device class and the size of a built-in pool. A pool never
-// loses replicas, and one with a device class gains them only when the class
-// has enough hosts.
+// pool is the device class and the size of a built-in pool. A pool without a
+// device class follows the replicas of the Setting. One with a class never
+// loses replicas, and gains them only when the class has enough hosts.
 func (s poolState) pool(key string, replicas int) (string, int) {
 	live := s.Live[key]
 	class := cmp.Or(s.Apply, live.Class)
+	if class == "" {
+		return "", replicas
+	}
 	size := max(replicas, live.Size)
-	if s.Apply == "" && class != "" && live.Size > 0 && size > live.Size && s.Hosts[class] < size {
+	if s.Apply == "" && live.Size > 0 && size > live.Size && s.Hosts[class] < size {
 		size = live.Size
 	}
 	return class, size
@@ -384,6 +387,10 @@ func readPoolState(ctx context.Context, c client.Client, exec execFunc, in Addon
 		}
 	}
 	state.Apply, state.Condition = planDeviceClass(setting, adopted, replicas, live, facts)
+	// A condition that was reported stays on the Cluster until it is replaced.
+	if state.Condition == nil && meta.FindStatusCondition(in.Cluster.Status.Conditions, platformv1.ConditionStorageDeviceClass) != nil {
+		state.Condition = deviceClassCondition(metav1.ConditionTrue, "NotSet", "storage.device-class is empty, the pools use all devices")
+	}
 	if facts != nil && facts.Problem == "" {
 		state.Hosts = facts.Hosts
 	}

@@ -381,6 +381,10 @@ func TestPoolStateOfTheClusterSetsTheDeviceClassOnce(t *testing.T) {
 			t.Fatalf("condition %+v, want %s", condition, reason)
 		}
 	}
+	in.Cluster.Status.Conditions = []metav1.Condition{{Type: platformv1.ConditionStorageDeviceClass, Reason: "DeviceClassNotFound"}}
+	in.Settings["storage.device-class"] = ""
+	requireCondition(read(), "NotSet")
+	in.Settings["storage.device-class"] = "ssd"
 	out := read()
 	requireCondition(out, "NotEnoughHosts")
 	if classOf(out) != "" || findObject(out.Objects, "CephBlockPool", mgrPoolName) != nil {
