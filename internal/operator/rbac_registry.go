@@ -15,6 +15,9 @@ func registryRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{""}, Resources: []string{"configmaps", "services"}, Verbs: applied},
 		{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"create", "delete", "get", "list", "patch", "watch"}},
 		{APIGroups: []string{"policy"}, Resources: []string{"poddisruptionbudgets"}, Verbs: applied},
+		// The garbage collection, and the pods that it waits for.
+		{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"create", "delete", "get"}},
+		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}},
 		{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"networkpolicies"}, Verbs: applied},
 		{APIGroups: []string{"cert-manager.io"}, Resources: []string{"certificates"}, Verbs: applied},
 		{APIGroups: []string{"traefik.io"}, Resources: []string{"ingressroutes"}, Verbs: applied},

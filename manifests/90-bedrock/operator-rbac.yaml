@@ -190,6 +190,14 @@ rules:
 - apiGroups:
   - batch
   resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+- apiGroups:
+  - batch
+  resources:
   - cronjobs
   - jobs
   verbs:
