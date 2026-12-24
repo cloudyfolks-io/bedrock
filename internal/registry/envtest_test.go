@@ -150,6 +150,16 @@ func TestAPIServerRunsTheRegistryWorkloadsWhileTheAddonIsOn(t *testing.T) {
 	}
 	reconciler.Client = api
 	reconcile()
+	// One apply holds both conditions: a second one would remove the first.
+	var reported platformv1.Addon
+	if err := api.Get(ctx, client.ObjectKeyFromObject(object), &reported); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{ConditionRuntime, ConditionGarbageCollection} {
+		if meta.FindStatusCondition(reported.Status.Conditions, kind) == nil {
+			t.Fatalf("no condition %s: %+v", kind, reported.Status.Conditions)
+		}
+	}
 	found := deployments()
 	if len(found) != 2 || found["registry"].Spec.Template.Spec.Containers[0].Image != "registry:test" ||
 		found["registry-gate"].Spec.Template.Spec.Containers[0].Image != "bedrock:test" {

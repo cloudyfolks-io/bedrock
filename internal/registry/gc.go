@@ -170,7 +170,8 @@ func (r *PlatformReconciler) start(ctx context.Context, addon platformv1.Addon, 
 		// A new installation waits for the first time of the schedule.
 		if state.Checked.IsZero() {
 			state.Checked = now
-			// The state does not exist before the workloads do.
+			// The state does not exist before the workloads do. An error here
+			// would keep them from being made.
 			if err := r.save(ctx, state); apierrors.IsNotFound(err) {
 				return collection{}, pendingRequeue, nil
 			} else if err != nil {
@@ -204,10 +205,10 @@ func (r *PlatformReconciler) start(ctx context.Context, addon platformv1.Addon, 
 	state.Run, state.Checked, state.Failure, state.Result = run, now, "", ""
 	if count == 0 {
 		state.Result = "run " + run + " found nothing to remove"
-		return state, next, r.save(ctx, state)
+		return state, next, client.IgnoreNotFound(r.save(ctx, state))
 	}
 	state.Phase, state.Since = phaseDraining, now
-	return state, time.Second, r.save(ctx, state)
+	return state, time.Second, client.IgnoreNotFound(r.save(ctx, state))
 }
 
 // collectable says whether a collection can start: during an upgrade the

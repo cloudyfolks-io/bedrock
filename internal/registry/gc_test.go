@@ -310,6 +310,26 @@ func TestGarbageCollectionBlocksWritesAroundTheReadOnlyJob(t *testing.T) {
 	c.expect("Idle", false)
 }
 
+// The operator can stop between the state that says Collecting and the Job.
+func TestARestartedOperatorStartsTheMissingCollector(t *testing.T) {
+	c := newCollecting(t)
+	c.toCollecting()
+	job, _ := c.job()
+	c.remove(&job)
+	// A pod of the lost Job may still collect.
+	c.create(collectorPod())
+	c.step()
+	if _, found := c.job(); found {
+		t.Fatal("a second collector beside the first")
+	}
+	c.remove(collectorPod())
+	c.step()
+	if _, found := c.job(); !found {
+		t.Fatal("no Job")
+	}
+	c.expect("Collecting", true)
+}
+
 func TestFailedGarbageCollectionRestoresWritesOnlyAfterItsPodsAreGone(t *testing.T) {
 	c := newCollecting(t)
 	c.toCollecting()
