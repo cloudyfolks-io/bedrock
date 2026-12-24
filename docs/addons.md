@@ -438,6 +438,8 @@ kubectl -n saxess exec deploy/saxess -- /bedrock saxess revoke <device-id>
 only second factor.** Such a user signs in with a recovery code or not at all.
 Disable keeps the namespace, the Secret `saxess/saxess-state` and the
 `FactorProvider`, so enabling it again brings the devices back.
+For up to 30 seconds after that, a sign-in with sAxess can still be refused,
+because the cluster DNS remembers that the address of the addon was missing.
 
 The [sAxess runbook](runbooks/saxess.md) says what to do when a phone or a card
 is lost, or the addon is compromised.

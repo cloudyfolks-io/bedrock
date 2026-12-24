@@ -138,6 +138,13 @@ func toggleSAxess(t *testing.T, e env, transport *http.Transport, public *http.C
 	kubectlDo(t, "-n", saxessNamespace, "wait", "--for=condition=Ready", "certificate/saxess-tls", "certificate/saxess-public", "--timeout=180s")
 	kubectlDo(t, "-n", saxessNamespace, "rollout", "status", "deployment/saxess", "--timeout=180s")
 	eventually(t, "Traefik routes the mobile paths", func() bool { return mobile() == http.StatusUnauthorized })
+	// A sign-in while the add-on was off looked for its Service. CoreDNS
+	// answers "no such host" from its cache for 30 s after that.
+	var service corev1.Service
+	if err := e.k8s.Get(context.Background(), client.ObjectKey{Namespace: saxessNamespace, Name: "saxess"}, &service); err != nil {
+		t.Fatalf("read the service: %v", err)
+	}
+	time.Sleep(time.Until(service.CreationTimestamp.Add(35 * time.Second)))
 }
 
 func requireSAxessPods(t *testing.T, e env) []corev1.Pod {
