@@ -236,19 +236,18 @@ type poolState struct {
 	Live      map[string]livePool
 	Hosts     map[string]int
 	Condition *metav1.Condition
+	// Replicas says whether a pool keeps more replicas than the Setting asks.
+	Replicas *metav1.Condition
 }
 
-// pool is the device class and the size of a built-in pool. A pool without a
-// device class follows the replicas of the Setting. One with a class never
-// loses replicas, and gains them only when the class has enough hosts.
+// pool is the device class and the size of a built-in pool. A pool never loses
+// replicas. One with a device class gains them only when the class has enough
+// hosts.
 func (s poolState) pool(key string, replicas int) (string, int) {
 	live := s.Live[key]
 	class := cmp.Or(s.Apply, live.Class)
-	if class == "" {
-		return "", replicas
-	}
 	size := max(replicas, live.Size)
-	if s.Apply == "" && live.Size > 0 && size > live.Size && s.Hosts[class] < size {
+	if class != "" && s.Apply == "" && live.Size > 0 && size > live.Size && s.Hosts[class] < size {
 		size = live.Size
 	}
 	return class, size
@@ -270,6 +269,26 @@ func (s poolState) rendersMgr() bool {
 
 func deviceClassCondition(status metav1.ConditionStatus, reason, message string) *metav1.Condition {
 	return &metav1.Condition{Type: platformv1.ConditionStorageDeviceClass, Status: status, Reason: reason, Message: message}
+}
+
+// replicasCondition reports the pools that keep more replicas than the
+// Setting. It stays nil on a cluster that never had one.
+func replicasCondition(replicas int, live map[string]livePool, reported bool) *metav1.Condition {
+	kept := 0
+	for _, pool := range live {
+		kept = max(kept, pool.Size)
+	}
+	condition := metav1.Condition{Type: platformv1.ConditionStorageReplicas, Status: metav1.ConditionFalse, Reason: "SettingLower"}
+	switch {
+	case kept > replicas:
+		condition.Message = fmt.Sprintf("%s is %d, but the pools keep up to %d replicas: Bedrock never lowers the replicas of a pool", storageReplicasKey, replicas, kept)
+	case reported:
+		condition.Status, condition.Reason = metav1.ConditionTrue, "NotLower"
+		condition.Message = "no pool has more replicas than " + storageReplicasKey
+	default:
+		return nil
+	}
+	return &condition
 }
 
 // appliedClass says whether every built-in pool asks for the class already.
@@ -454,6 +473,7 @@ func readPoolState(ctx context.Context, c client.Client, exec execFunc, in Addon
 		// The render reports the bad Setting.
 		return state, nil
 	}
+	state.Replicas = replicasCondition(replicas, live, meta.FindStatusCondition(in.Cluster.Status.Conditions, platformv1.ConditionStorageReplicas) != nil)
 	setting := in.Settings[storageDeviceClassKey]
 	adopted := in.Cluster.Spec.Storage.Adopt != nil
 	grows := false

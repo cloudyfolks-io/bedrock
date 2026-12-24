@@ -253,7 +253,7 @@ func TestPoolSizeNeverShrinksAndGrowsOnlyWithHosts(t *testing.T) {
 	}{
 		{"new pool", poolState{}, 3, ""},
 		{"no class grows", poolState{Live: map[string]livePool{"block": {Size: 1}}}, 3, ""},
-		{"no class follows the Setting down", poolState{Live: map[string]livePool{"block": {Size: 4}}}, 3, ""},
+		{"no class never shrinks", poolState{Live: map[string]livePool{"block": {Size: 4}}}, 4, ""},
 		{"with a class never shrinks", poolState{Live: classed(4)}, 4, "ssd"},
 		{"class with hosts grows", poolState{Live: classed(1), Hosts: map[string]int{"ssd": 3}}, 3, "ssd"},
 		{"class without hosts keeps", poolState{Live: classed(1), Hosts: map[string]int{"ssd": 2}}, 1, "ssd"},

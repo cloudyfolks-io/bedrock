@@ -474,3 +474,51 @@ func TestPoolStateOfTheClusterSetsTheDeviceClassOnce(t *testing.T) {
 		t.Fatal("an empty Setting and an unreadable cluster took the class away")
 	}
 }
+
+func TestBuiltInPoolsKeepTheirReplicasWhenTheSettingIsLowered(t *testing.T) {
+	c := poolEnv(t)
+	ctx := context.Background()
+	hosts := []platformv1.Host{osdHost("a", "/dev/sdb"), osdHost("b", "/dev/sdb"), osdHost("c", "/dev/sdb")}
+	in := storageInput(hosts, "3")
+	render := func(replicas string) Rendered {
+		t.Helper()
+		in.Settings["storage.replicas"] = replicas
+		state, err := readPoolState(ctx, c, cephExec(&layoutCeph{broken: true}), in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Pools = state
+		out, err := RenderStorage(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	out := render("3")
+	if condition := meta.FindStatusCondition(out.Conditions, platformv1.ConditionStorageReplicas); condition != nil {
+		t.Fatalf("condition %+v", condition)
+	}
+	for _, obj := range poolObjects(out.Objects) {
+		if err := c.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out = render("2")
+	golden := poolObjects(out.Objects)
+	for _, obj := range golden {
+		if spec := fmt.Sprint(obj.Object["spec"]); strings.Contains(spec, "size:2") || !strings.Contains(spec, "size:3") {
+			t.Fatalf("%s lost replicas: %s", obj.GetName(), spec)
+		}
+	}
+	condition := meta.FindStatusCondition(out.Conditions, platformv1.ConditionStorageReplicas)
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "SettingLower" {
+		t.Fatalf("condition %+v", condition)
+	}
+
+	in.Cluster.Status.Conditions = []metav1.Condition{*condition}
+	condition = meta.FindStatusCondition(render("3").Conditions, platformv1.ConditionStorageReplicas)
+	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != "NotLower" {
+		t.Fatalf("condition %+v", condition)
+	}
+}

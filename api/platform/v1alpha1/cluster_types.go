@@ -32,6 +32,7 @@ const (
 	ConditionStorageAdopted         = "StorageAdopted"
 	ConditionStorageCephxRestricted = "StorageCephxRestricted"
 	ConditionStorageDeviceClass     = "StorageDeviceClass"
+	ConditionStorageReplicas        = "StorageReplicas"
 	ConditionVirtualizationReady    = "VirtualizationReady"
 	ConditionPlatformReady          = "PlatformReady"
 	ConditionAuthnReady             = "AuthnReady"

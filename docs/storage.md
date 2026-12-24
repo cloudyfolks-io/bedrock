@@ -390,7 +390,6 @@ The condition `StorageDeviceClass` of the Cluster shows where this stands.
 | `ErasureCodedPoolWithoutClass` | An erasure coded pool uses all devices. |
 
 An empty value moves nothing back.
-A pool with a device class keeps its replicas when you lower `storage.replicas`.
 A new value moves the pools again, under the same rules.
 Erasure coded pools keep the class that they got.
 
@@ -426,9 +425,10 @@ Deleted blocks are free again when the guest trims them.
 | Erasure coded 6+3 | 67 % | 9 | 2 |
 | Erasure coded 8+4 | 67 % | 12 | 2 |
 
-The image headers limit what an erasure coded layout survives: it survives the smaller of `codingChunks` and `storage.replicas` minus 1 host failures.
+The image headers limit what an erasure coded layout survives: it survives the smaller of `codingChunks` and the replicas of the pool with its headers minus 1 host failures.
 So 6+3 survives 3 failures with 4 replicas, and 8+4 survives 4 with 5.
-Lowering `storage.replicas` also lowers the replicas of a `bedrock-block` without a device class, and with it what the erasure coded disks with headers there survive.
+Lowering `storage.replicas` lowers no pool. New pools get the lower number.
+The condition `StorageReplicas` of the Cluster is `False` with the reason `SettingLower` while a built-in pool has more replicas than the Setting.
 
 All pools of one class share its space.
 Plan to stay below 85 percent of it, where Ceph warns, and keep free space for the data of one failed host.
