@@ -32,6 +32,8 @@ SHARD_JOB = re.compile(r"e2e[\w-]* \(([\w-]+(?:, [\w-]+)*)\)")
 FAILED = ("failure", "timed_out", "startup_failure")
 # The GitHub Free plan runs 20 jobs at once. A search run has plan and ui side by side, then its shards.
 MAX_SEARCH_RUNS, MAX_JOBS = 4, 20
+# A read that fails does no harm: go on for some minutes when GitHub does not answer.
+READ_TRIES = 10
 
 
 class TrainError(Exception):
@@ -64,7 +66,8 @@ def gh(*args, tries=3):
 
 
 def view(entry):
-    return json.loads(gh("run", "view", str(entry["id"]), "--json", "status,conclusion,headSha,url,jobs"))
+    return json.loads(gh("run", "view", str(entry["id"]), "--json", "status,conclusion,headSha,url,jobs",
+                         tries=READ_TRIES))
 
 
 def shard_jobs(run):
@@ -91,6 +94,12 @@ def verdict(entry, run, shard):
     if ok is None and job.get("conclusion") in (*FAILED, "success"):
         ok = job["conclusion"] == "success"
     return {"ok": ok, "failedStep": result.get("failedStep") or "", "url": run["url"]}
+
+
+def neighbours(run, shard):
+    """The other shards of the machine that ran this one."""
+    jobs = shard_jobs(run)
+    return [name for name, job in jobs.items() if name != shard and job["name"] == jobs[shard]["name"]]
 
 
 def skipped_jobs(run):
@@ -349,7 +358,8 @@ class Train:
 
     def runs_of(self, branch):
         return json.loads(gh("run", "list", "--workflow", WORKFLOW, "--branch", branch,
-                             "--event", "workflow_dispatch", "--limit", "20", "--json", "databaseId,headSha,status"))
+                             "--event", "workflow_dispatch", "--limit", "20", "--json", "databaseId,headSha,status",
+                             tries=READ_TRIES))
 
     def ensure(self, entry):
         """Dispatch the run of the entry, or find it again after a lost session."""
@@ -404,7 +414,8 @@ class Train:
             say(f"green: {run['url']}")
             return True
         say(f"{run['conclusion']}: {run['url']}")
-        shards = {shard: verdict(full, run, shard) for shard, job in shard_jobs(run).items()
+        shards = {shard: {**verdict(full, run, shard), "with": neighbours(run, shard)}
+                  for shard, job in shard_jobs(run).items()
                   if job["conclusion"] not in ("success", "skipped")}
         # A shard job that failed although each of its shards passed is a failed job like any other.
         explained = {job["databaseId"] for shard, job in shard_jobs(run).items()
@@ -456,6 +467,12 @@ class Train:
                 other = f" (it failed, but at {found['other'] or 'no step'})" if "other" in found else ""
                 return [], f"shard {shard}: no verdict at point {key} after two runs{other}, look at {found['url']}"
         answers = {key: found["ok"] for key, found in known.items() if found["ok"] is not None}
+        if answers.get("rerun") and known[str(count)].get("with"):
+            step = known[str(count)]["failedStep"]
+            return [], (f"shard {shard} failed{f' at {step}' if step else ''} on one machine with "
+                        f"{' '.join(known[str(count)]['with'])} and passed alone "
+                        f"({known[str(count)]['url']}, {known['rerun']['url']})"
+                        "\n  it is flaky, or a shard before it left something behind")
         if answers.get("rerun"):
             return [], (f"shard {shard} is flaky: it failed and passed on the same tree "
                         f"({known[str(count)]['url']}, {known['rerun']['url']})")

@@ -61,9 +61,11 @@ def group(shards, names):
         raise SystemExit(f"too many shards for {SHARD_JOBS} jobs: {ordered}")
     for name in rest:
         min((job for job in jobs if len(job) < SHARDS_PER_JOB), key=lambda job: sum(map(minutes, job))).append(name)
-    # The cascade deletes the fixture that the other shards of its machine use.
+    # The network shard leaves a services identity on the Network of the fixture. Without the services
+    # settings, which it puts back, that Network has no external connection. The cascade deletes the fixture.
+    last = ("network", "cascade")
     for job in jobs:
-        job.sort(key=lambda name: name == "cascade")
+        job.sort(key=lambda name: last.index(name) + 1 if name in last else 0)
     return sorted(alone + jobs, key=lambda job: -sum(map(minutes, job)))
 
 

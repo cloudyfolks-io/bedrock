@@ -119,6 +119,10 @@ elif args[:2] == ["run", "view"] and "--log-failed" in args:
 elif args[:2] == ["run", "view"]:
     if "down" in table and int(args[2]) > table["down"]:
         sys.exit("gh is down")
+    if table.get("outages", 0):
+        table["outages"] -= 1
+        store("table.json", table)
+        sys.exit("net/http: TLS handshake timeout")
     run = find()
     run["views"] += 1
     done = run["views"] > 1
@@ -398,6 +402,21 @@ class RunTest(TrainCase):
         self.assertIn("shard network is flaky", out)
         self.assertNotIn("breaks it", out)
         self.assertEqual(len(self.runs()), 5)
+
+    def test_a_shard_that_passes_alone_after_a_shared_job_is_not_called_flaky(self):
+        self.table(groups=[["core", "network"], ["registry"]], flake={"network": 1})
+        self.train_of(2)
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertNotIn("shard network is flaky", out)
+        self.assertIn("shard network failed at network_step on one machine with core and passed alone", out)
+
+    def test_a_short_outage_of_github_does_not_end_the_run(self):
+        self.train_of(1)
+        self.table(outages=5)
+
+        self.assertIn("green", self.train("run", "t1"))
 
     def test_a_search_run_without_a_verdict_is_tried_twice(self):
         self.train_of(2, {2: ["network"]})

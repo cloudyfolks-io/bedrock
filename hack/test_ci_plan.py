@@ -167,6 +167,11 @@ class PlanTest(unittest.TestCase):
         with mock.patch("ci_plan.SHARD_JOBS", 1):
             self.assertEqual(group({"cascade": False, "storage": False}, ["cascade", "storage"]), [["storage", "cascade"]])
 
+    def test_the_network_runs_after_the_shards_that_need_its_external_connection(self):
+        names = ["network", "clusters", "cascade"]
+        with mock.patch("ci_plan.SHARD_JOBS", 1):
+            self.assertEqual(group(dict.fromkeys(names, False), names), [["clusters", "network", "cascade"]])
+
     def test_a_new_shard_needs_no_workflow_edit_and_counts_as_long(self):
         result, outputs, _ = run_plan(steps=(*SHARDS, "database", "identity", "gateway", "apps"), empty=())
         self.assertEqual(result.returncode, 0, result.stderr)

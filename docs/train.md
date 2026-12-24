@@ -39,6 +39,7 @@ The search ends with one of these answers:
 - A branch breaks the shard. The shard passes with the branches before it, so the cause can also be an interaction with one of them. Read the diff. When the shorter prefix ran only once, the answer says so: a flake there names the wrong branch.
 - The shard cannot run without the branch that adds it or its failed step. The cause is that branch or one before it. The answer lists them all. Run the shard by hand to tell them apart.
 - The shard is flaky: it passed on the same tree. A green run is still needed. `gh run rerun <run id> --failed`, then `hack/train.py run <id>`, reads the same run again.
+- The shard failed beside other shards and passed alone. It is flaky, or a shard before it on the same machine left something behind. Read what the earlier shards of that job change.
 - The shard fails on `origin/main` without any branch.
 - A search run gave no verdict twice. Look at the run.
 
