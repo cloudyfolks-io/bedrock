@@ -44,3 +44,28 @@ Image preparation also renders `dist/release` before Docker builds, because
 resolution, so preparation does not require that image to exist in the registry.
 Host-install E2E jobs use supported Ubuntu 24.04 explicitly; runner label
 migrations must not silently bypass the installer's operating-system preflight.
+
+## End-to-end shards
+
+`e2e-tenant` runs the shard files in `hack/e2e/shards`. The `plan` job reads them
+and takes each one that has steps, so a new shard needs no workflow edit. A run
+without such a shard fails.
+
+GitHub runs 20 jobs of the organisation at once. The shards therefore share at
+most seven jobs, at most three shards in a job, and the longest job starts first.
+A shard with `shard_setup` installs the platform itself and has a job of its own.
+The minutes in `hack/ci_plan.py` order and group the shards. A shard that is not
+listed there counts as long.
+
+Each job builds its own release and installs the platform. It runs all its
+shards, also after a failed one. Each shard uploads its result as the artifact
+`e2e-result-<shard>`. Only the scheduled run sets `E2E_SPIKES=1`.
+
+To run some shards on a pushed branch, name them:
+
+```
+gh workflow run ci.yml --ref <branch> -f shards=network,registry
+```
+
+Such a run has only `plan`, `ui`, these shards and `test`. It prints
+`PARTIAL: not a qualification`. An empty list or `all` runs every job.

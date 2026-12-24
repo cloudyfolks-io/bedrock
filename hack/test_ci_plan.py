@@ -8,7 +8,65 @@ import unittest
 from pathlib import Path
 
 from ci_packages import partition
-from ci_plan import ALL, select
+from ci_plan import ALL, MINUTES, SHARD_JOBS, SHARDS_PER_JOB, select
+
+ROOT = Path(__file__).resolve().parents[1]
+FAST = ("ui-tests", "fast-checks", "tooling-tests", "release-check", "envtest")
+TIERS = {"registry-integration": "kind", "e2e-kind": "kind", "e2e-authn": "authn", "e2e-tenant": "tenant"}
+SHARDS = ("core", "compute", "network", "container", "clusters",
+          "objectstorage", "registry", "backup", "observe", "storage")
+EMPTY = ("database", "identity", "gateway", "apps")
+
+
+def workflow_text():
+    return (ROOT / ".github/workflows/ci.yml").read_text()
+
+
+def job(name):
+    section = workflow_text().split(f"\n  {name}:\n", 1)[1]
+    return re.split(r"\n  [\w-]+:\n", section, maxsplit=1)[0]
+
+
+def run_block(section, step):
+    body = section.split(step, 1)[1].split("run: |\n", 1)[1]
+    indent = len(body) - len(body.lstrip(" "))
+    lines = []
+    for line in body.splitlines():
+        if line.strip() and len(line) - len(line.lstrip(" ")) < indent:
+            break
+        lines.append(line[indent:])
+    return "\n".join(lines) + "\n"
+
+
+def write_shards(directory, steps=SHARDS, empty=EMPTY, setup=()):
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in (*steps, *empty):
+        listed = "" if name in empty else f"{name}_one {name}_two"
+        text = f"shard_fixture=vm\nshard_sources=({name})\nshard_images=()\nshard_steps=({listed})\nshard_dump() {{ :; }}\n"
+        if name in setup:
+            text += "shard_setup() { echo setup; }\n"
+        (directory / f"{name}.sh").write_text(text)
+
+
+def run_plan(event="workflow_dispatch", shards="", paths=(), **files):
+    """Run the shell block of the plan job in a checkout with the given shard files."""
+    with tempfile.TemporaryDirectory() as scratch:
+        hack = Path(scratch) / "hack"
+        write_shards(hack / "e2e/shards", **files)
+        (hack / "ci_plan.py").symlink_to(ROOT / "hack/ci_plan.py")
+        fake_git = Path(scratch) / "git"
+        fake_git.write_text("#!/bin/sh\nprintf '%s\\0' $CHANGED\n")
+        fake_git.chmod(0o755)
+        output = Path(scratch) / "output"
+        output.write_text("")
+        result = subprocess.run(
+            ["bash", "-e", "-c", run_block(job("plan"), "id: plan")], cwd=scratch, capture_output=True, text=True,
+            env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "EVENT": event, "SHARDS": shards,
+                 "BASE": "a", "HEAD": "b", "CHANGED": " ".join(paths), "GITHUB_OUTPUT": str(output)},
+        )
+        pwned = (Path(scratch) / "pwned").exists()
+        outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    return result, outputs, pwned
 
 
 class PlanTest(unittest.TestCase):
@@ -80,23 +138,143 @@ class PlanTest(unittest.TestCase):
         step = workflow.split("      - &disable-swap\n", 1)[1].split("      - ", 1)[0]
         self.assertIn("        timeout-minutes: 2\n", step)
 
-    def test_non_pr_qualification_selects_every_suite(self):
-        root = Path(__file__).resolve().parents[1]
-        workflow = (root / ".github/workflows/ci.yml").read_text()
-        self.assertIn("  workflow_dispatch:\n  workflow_call:\npermissions:", workflow)
-        plan = workflow.split("  plan:\n", 1)[1].split("  ui:\n", 1)[0]
-        script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
+    def test_non_pr_qualification_selects_every_suite_and_shard(self):
+        self.assertIn("  workflow_call:\npermissions:", workflow_text())
+        for event, shards in (("workflow_dispatch", ""), ("workflow_dispatch", "all"), ("schedule", ""), ("push", "")):
+            with self.subTest(event=event, shards=shards):
+                result, outputs, _ = run_plan(event, shards)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(outputs["jobs"]), sorted(ALL))
+                self.assertEqual(outputs["partial"], "false")
+                groups = json.loads(outputs["shards"])
+                self.assertEqual(sorted(sum(groups, [])), sorted(SHARDS))
+                self.assertEqual(len(groups), 7)
+                self.assertLessEqual(max(map(len, groups)), 3)
+
+    def test_the_longest_shards_start_first(self):
+        _, outputs, _ = run_plan()
+        groups = json.loads(outputs["shards"])
+        self.assertIn(["container"], groups)
+        loads = [sum(MINUTES[name] for name in group) for group in groups]
+        self.assertEqual(loads, sorted(loads, reverse=True))
+        self.assertLess(max(loads), 2 * MINUTES["container"])
+
+    def test_a_new_shard_needs_no_workflow_edit_and_counts_as_long(self):
+        result, outputs, _ = run_plan(steps=(*SHARDS, "database", "identity", "gateway", "apps"), empty=())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups = json.loads(outputs["shards"])
+        self.assertEqual(len(groups), 7)
+        self.assertEqual(sorted(sum(groups, [])), sorted([*SHARDS, *EMPTY]))
+        self.assertLessEqual(max(map(len, groups)), 3)
+        _, outputs, _ = run_plan(steps=("clusters", "migration"), empty=())
+        self.assertEqual(json.loads(outputs["shards"]), [["migration"], ["clusters"]])
+
+    def test_a_shard_with_its_own_install_gets_its_own_job(self):
+        result, outputs, _ = run_plan(steps=(*SHARDS, "migration"), setup=("migration",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        groups = json.loads(outputs["shards"])
+        self.assertIn(["migration"], groups)
+        self.assertEqual(len(groups), 7)
+
+    def test_a_named_list_runs_only_these_shards(self):
+        for shards, groups in (("registry", [["registry"]]),
+                               ("network, registry,network,", [["registry"], ["network"]])):
+            with self.subTest(shards=shards):
+                result, outputs, _ = run_plan(shards=shards)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(outputs["shards"]), groups)
+                self.assertEqual(json.loads(outputs["jobs"]), ["tenant"])
+                self.assertEqual(outputs["partial"], "true")
+
+    def test_unknown_names_and_injected_text_are_rejected(self):
+        for shards in ("nothing", "registry,nothing", "database", ",", " all", "ALL", "../registry",
+                       '"; touch pwned; "', "$(touch pwned)", "`touch pwned`", "--full",
+                       "registry\n::set-output name=x::y"):
+            with self.subTest(shards=shards):
+                result, outputs, pwned = run_plan(shards=shards)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(outputs, {})
+                self.assertFalse(pwned)
+                self.assertNotIn("\n::", result.stdout + result.stderr)
+                self.assertIn("shard", result.stderr)
+        plan = job("plan")
+        self.assertIn("SHARDS: ${{ inputs.shards }}", plan)
+        uses = [line.split()[0] for line in workflow_text().splitlines() if "${{ inputs.shards }}" in line]
+        self.assertEqual(uses, ["group:", "SHARDS:"])
+
+    def test_a_full_run_without_shards_fails_but_a_pull_request_does_not(self):
+        result, _, _ = run_plan(steps=())
+        self.assertNotEqual(result.returncode, 0)
+        result, outputs, _ = run_plan("pull_request", paths=["go.mod"], steps=())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(outputs, {"jobs": '["kind"]', "shards": "[]", "partial": "false"})
+
+    def test_a_named_run_skips_every_other_job(self):
+        condition = "    if: github.event_name != 'workflow_dispatch' || inputs.shards == '' || inputs.shards == 'all'\n"
+        for name in ("ui-tests", "fast-checks", "tooling-tests", "envtest"):
+            with self.subTest(job=name):
+                self.assertIn(condition, job(name) + "\n")
+                self.assertNotIn("needs:", job(name))
+        self.assertIn(condition, job("release-check") + "\n")
+        for name in ("plan", "ui"):
+            self.assertNotRegex(job(name), r"(?m)^    if:")
+        for name, tier in TIERS.items():
+            self.assertIn(f"    if: contains(fromJSON(needs.plan.outputs.jobs), '{tier}')\n", job(name))
+
+    def test_a_full_run_has_at_most_20_jobs(self):
+        names = re.findall(r"(?m)^  ([\w-]+):$", workflow_text().split("\njobs:\n", 1)[1])
+        # source-tree is for pull requests, which start no shard.
+        others = [name for name in names if name not in ("source-tree", "e2e-tenant")]
+        count = len(others) + len(job("envtest").split("shard: [", 1)[1].split("]")[0].split(",")) - 1
+        self.assertLessEqual(count + SHARD_JOBS, 20)
+
+    def test_tenant_jobs_run_their_shards_and_upload_each_result(self):
+        tenant = job("e2e-tenant")
+        self.assertIn("    timeout-minutes: 90\n", tenant)
+        self.assertIn("      fail-fast: false\n", tenant)
+        self.assertIn("        shards: ${{ fromJSON(needs.plan.outputs.shards) }}\n", tenant)
+        self.assertEqual(tenant.count("SHARDS: ${{ join(matrix.shards, ' ') }}\n"), 2)
+        self.assertIn("E2E_SPIKES: ${{ github.event_name == 'schedule' && '1' || '' }}\n", tenant)
+        for index in range(SHARDS_PER_JOB):
+            self.assertIn(
+                f"        if: always() && matrix.shards[{index}]\n"
+                "        with:\n"
+                f"          name: e2e-result-${{{{ matrix.shards[{index}] }}}}\n"
+                f"          path: dist/e2e-result/${{{{ matrix.shards[{index}] }}}}.json\n", tenant + "\n")
+        self.assertNotIn(f"matrix.shards[{SHARDS_PER_JOB}]", tenant)
+
+    def run_tenant_step(self, step, shards, **files):
         with tempfile.TemporaryDirectory() as scratch:
-            (Path(scratch) / "hack").symlink_to(root / "hack")
-            for event in ("workflow_dispatch", "schedule", "push"):
-                with self.subTest(event=event):
-                    result = subprocess.run(
-                        ["bash", "-e", "-c", script], cwd=scratch,
-                        env={**os.environ, "EVENT": event, "GITHUB_OUTPUT": "/dev/stdout"},
-                        capture_output=True, text=True,
-                    )
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout.removeprefix("jobs=")), sorted(ALL))
+            hack = Path(scratch) / "hack"
+            write_shards(hack / "e2e/shards", **files)
+            for name, body in (("e2e-init.sh", 'echo init >>calls\n'),
+                               ("e2e-tenant.sh", 'echo "$E2E_SHARD" >>calls\n[ "$E2E_SHARD" != "$FAIL" ]\n')):
+                (hack / name).write_text("#!/usr/bin/env bash\n" + body)
+                (hack / name).chmod(0o755)
+            for name, body in (("sudo", 'shift\nexec "$@"\n'), ("go", "echo /go\n")):
+                (Path(scratch) / name).write_text("#!/bin/sh\n" + body)
+                (Path(scratch) / name).chmod(0o755)
+            result = subprocess.run(
+                ["bash", "-e", "-c", run_block(job("e2e-tenant"), step)], cwd=scratch,
+                env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "SHARDS": shards, "FAIL": "core"},
+                capture_output=True, text=True,
+            )
+            calls = Path(scratch) / "calls"
+            return result, calls.read_text().splitlines() if calls.exists() else []
+
+    def test_every_shard_of_a_job_runs_even_after_a_failed_one(self):
+        result, calls = self.run_tenant_step("name: Run the shards", "core storage")
+        self.assertEqual(calls, ["core", "storage"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Failed shards: core\n", result.stderr)
+        result, calls = self.run_tenant_step("name: Run the shards", "network storage")
+        self.assertEqual((result.returncode, calls), (0, ["network", "storage"]), result.stderr)
+
+    def test_a_shard_setup_replaces_the_default_install(self):
+        result, calls = self.run_tenant_step("name: Install Bedrock", "network storage")
+        self.assertEqual((result.returncode, calls), (0, ["init"]), result.stderr)
+        result, calls = self.run_tenant_step("name: Install Bedrock", "migration", steps=("migration",), setup=("migration",))
+        self.assertEqual((result.returncode, calls, result.stdout), (0, [], "setup\n"), result.stderr)
 
     def test_fast_checks_run_every_offline_tooling_test(self):
         root = Path(__file__).resolve().parents[1]
@@ -158,43 +336,41 @@ class PlanTest(unittest.TestCase):
         self.assertIn("go test -tags registryintegration -run Integration -count=1 -v ./internal/registry\n", job)
         self.assertRegex(job, r"REGTEST_S3_IMAGE: docker\.io/chrislusf/seaweedfs:[0-9.]+@sha256:[0-9a-f]{64}\n")
 
+    def aggregate(self, jobs, event):
+        script = textwrap.dedent(job("test").split("        run: |\n", 1)[1])
+        return subprocess.run(
+            ["bash", "-e", "-c", script], capture_output=True, text=True,
+            env={**os.environ, "GITHUB_EVENT_NAME": event, "JOB_RESULTS": json.dumps(jobs)},
+        )
+
+    def results(self, tiers, event, partial=False):
+        jobs = {name: {"result": "success"} for name in ("plan", "ui")}
+        jobs.update({name: {"result": "skipped" if partial else "success"} for name in FAST})
+        jobs.update({name: {"result": "success" if tier in tiers and not (partial and name != "e2e-tenant") else "skipped"}
+                     for name, tier in TIERS.items()})
+        jobs["source-tree"] = {"result": "success" if event == "pull_request" else "skipped"}
+        jobs["plan"]["outputs"] = {"jobs": json.dumps(tiers), "partial": json.dumps(partial)}
+        return jobs
+
     def test_aggregate_requires_exact_selected_jobs(self):
-        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-        aggregate = workflow.split("  test:\n", 1)[1].split("  e2e-kind:\n", 1)[0]
-        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1])
-        self.assertIn("if: always()", aggregate)
-        self.assertIn("JOB_RESULTS: ${{ toJSON(needs) }}", aggregate)
-
-        for tier in ([], ["kind"], sorted(ALL)):
-            with self.subTest(tier=tier):
-                jobs = {name: {"result": "success"} for name in ("plan", "ui", "ui-tests", "fast-checks", "tooling-tests", "release-check", "envtest")}
-                event = "workflow_dispatch" if tier == sorted(ALL) else "pull_request"
-                jobs["source-tree"] = {"result": "success" if event == "pull_request" else "skipped"}
-                jobs["plan"]["outputs"] = {"jobs": json.dumps(tier)}
-                jobs.update({
-                    name: {"result": "success" if key in tier else "skipped"}
-                    for name, key in (
-                        ("registry-integration", "kind"),
-                        ("e2e-kind", "kind"), ("e2e-authn", "authn"), ("e2e-tenant", "tenant"),
-                    )
-                })
-
-                def run(payload, event_name=event):
-                    return subprocess.run(
-                        ["bash", "-e", "-c", script], capture_output=True, text=True,
-                        env={**os.environ, "GITHUB_EVENT_NAME": event_name, "JOB_RESULTS": json.dumps(payload)},
-                    )
-
-                result = run(jobs)
+        self.assertIn("if: always()", job("test"))
+        self.assertIn("JOB_RESULTS: ${{ toJSON(needs) }}", job("test"))
+        cases = (([], "pull_request", False), (["kind"], "pull_request", False),
+                 (sorted(ALL), "workflow_dispatch", False), (["tenant"], "workflow_dispatch", True))
+        for tiers, event, partial in cases:
+            with self.subTest(tiers=tiers, partial=partial):
+                jobs = self.results(tiers, event, partial)
+                result = self.aggregate(jobs, event)
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual("PARTIAL: not a qualification" in result.stdout, partial)
                 for name, state in jobs.items():
-                    unexpected = "skipped" if state["result"] == "success" else "success"
-                    self.assertNotEqual(run(jobs | {name: state | {"result": unexpected}}).returncode, 0)
-                if tier:
-                    self.assertNotEqual(run(jobs | {"e2e-kind": {"result": "failure"}}).returncode, 0)
-                    self.assertNotEqual(run(jobs | {"registry-integration": {"result": "failure"}}).returncode, 0)
-                self.assertNotEqual(run(jobs | {"plan": {"result": "success", "outputs": {}}}).returncode, 0)
-                if event == "pull_request":
-                    result = run(jobs | {"source-tree": {"result": "skipped"}}, "workflow_dispatch")
-                    self.assertIn("Unexpected qualification plan", result.stderr)
-                    self.assertNotEqual(result.returncode, 0)
+                    for unexpected in {"success", "skipped", "failure"} - {state["result"]}:
+                        self.assertNotEqual(self.aggregate(jobs | {name: state | {"result": unexpected}}, event).returncode, 0)
+                self.assertNotEqual(
+                    self.aggregate(jobs | {"plan": {"result": "success", "outputs": {}}}, event).returncode, 0)
+        for tiers, partial in ((["kind"], False), (["tenant"], True)):
+            with self.subTest(refused=tiers):
+                jobs = self.results(tiers, "pull_request", partial) if partial else self.results(tiers, "workflow_dispatch")
+                result = self.aggregate(jobs, "pull_request" if partial else "workflow_dispatch")
+                self.assertIn("Unexpected qualification plan", result.stderr)
+
