@@ -25,8 +25,8 @@ import (
 // Both count the real size of each blob, once in each Registry: one that a
 // manifest of the Registry names, tagged or not, and one that was uploaded
 // after the last garbage collection and has no manifest. An upload that still
-// runs does not count in the status; the gate counts it when it ends. The gate, the condition of a Registry and the usage of
-// its project follow this one rule.
+// runs does not count in the status; the gate counts it when it ends. The gate,
+// the condition of a Registry and the usage of its project follow this one rule.
 
 const (
 	ConditionQuotaExceeded = "QuotaExceeded"

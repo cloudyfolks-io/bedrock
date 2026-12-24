@@ -1,6 +1,7 @@
 // Package inventory reads from the bucket what a part of the hosted registry
-// holds, and keeps there what running writes will add. It follows the storage layout of Distribution, which is no public
-// API: the integration test of the registry guards it.
+// holds, and keeps there what running writes will add. It follows the storage
+// layout of Distribution, which is no public API: the integration test of the
+// registry guards it.
 package inventory
 
 import (
