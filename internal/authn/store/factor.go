@@ -16,12 +16,6 @@ import (
 // ErrOutsideRevoked means that the outside method of a sign-in no longer holds.
 var ErrOutsideRevoked = fmt.Errorf("%w: its outside method no longer holds", errLoginNotDone)
 
-// BuiltInSAxess reports a sign-in with the built-in sAxess. A FactorProvider
-// can have the same name, and its sign-in has a PrimaryCredential.
-func BuiltInSAxess(state iamv1.LoginState) bool {
-	return state.Primary == iamv1.MethodSAxess && state.PrimaryCredential == ""
-}
-
 // OutsideCredential returns the Credential with which the user can use an
 // outside method now, and false when the user cannot.
 func OutsideCredential(ctx context.Context, reader client.Reader, user iamv1.User, groups []string, method, use string) (iamv1.Credential, bool, error) {

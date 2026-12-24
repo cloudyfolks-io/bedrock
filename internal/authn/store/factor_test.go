@@ -91,25 +91,13 @@ func TestAnOutsideSignInIsCheckedAgain(t *testing.T) {
 				builder = builder.WithObjects(obj)
 			}
 			reader := builder.Build()
-			// The built-in flag says nothing about an outside method.
-			for _, builtIn := range []bool{false, true} {
-				err := CheckAuthRequestSubject(ctx, reader, outsideRequest(), builtIn)
-				if tc.holds && err != nil {
-					t.Fatal(err)
-				}
-				if !tc.holds && !errors.Is(err, ErrOutsideRevoked) {
-					t.Fatalf("got %v", err)
-				}
+			err := CheckAuthRequestSubject(ctx, reader, outsideRequest())
+			if tc.holds && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.holds && !errors.Is(err, ErrOutsideRevoked) {
+				t.Fatalf("got %v", err)
 			}
 		})
-	}
-}
-
-func TestOnlyASignInWithoutCredentialIsTheBuiltIn(t *testing.T) {
-	if !BuiltInSAxess(iamv1.LoginState{Primary: iamv1.MethodSAxess}) {
-		t.Fatal("the built-in sign-in")
-	}
-	if BuiltInSAxess(outsideRequest().Status.Login) {
-		t.Fatal("a FactorProvider named saxess is not the built-in")
 	}
 }

@@ -119,8 +119,8 @@ func (b *Backend) withState(ctx context.Context, write bool, fn func(*State, tim
 	})
 }
 
-// prune removes expired transient state on writes. Durable ownership and
-// revocation records of the built-in are retained so identifiers cannot be
+// prune removes expired transient state on writes. Ownership and revocation
+// records of subjects without a user name are retained so identifiers cannot be
 // reassigned.
 func (s *State) prune(now time.Time) {
 	maps.DeleteFunc(s.Devices, func(_ string, d Device) bool {
