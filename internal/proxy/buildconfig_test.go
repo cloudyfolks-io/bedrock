@@ -13,10 +13,12 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	auditv1 "k8s.io/apiserver/pkg/apis/audit/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func TestServerInstantiatesBuildConfig(t *testing.T) {
@@ -128,11 +130,8 @@ func TestServerInstantiatesBuildConfig(t *testing.T) {
 	post(strings.Replace(configPath, "/shop", "/buildpacks", 1)+"/instantiate", "unreadable", http.StatusForbidden)
 	expect(t, strings.Replace(configPath, "/shop", "/denied", 1)+"/instantiate", "denied", jwtShapedAlice, nil, http.StatusForbidden, `"error":"forbidden"`)
 	expect(t, strings.Replace(configPath, namespace, restricted, 1)+"/instantiate", "no-build-create", jwtShapedAlice, nil, http.StatusForbidden, `cannot create resource \"builds\"`)
-	for _, header := range []string{"Impersonate-User", "Impersonate-Group", "Impersonate-Uid", "impersonate-extra-scope"} {
-		t.Run(header, func(t *testing.T) {
-			expect(t, configPath+"/instantiate", "impersonated", jwtShapedAlice, http.Header{header: {"unprivileged"}}, http.StatusBadRequest, `"error":"impersonation_not_supported"`)
-		})
-	}
+	// The API server decides who may impersonate. Alice may not.
+	expect(t, configPath+"/instantiate", "impersonated", jwtShapedAlice, http.Header{"Impersonate-User": {"bedrock:nobody"}}, http.StatusForbidden, `"error":"forbidden"`)
 	// Static-token envtest rejects this JWT-shaped token as it would an expired token.
 	expect(t, configPath+"/instantiate", "expired", "jwt.expired.alice", nil, http.StatusUnauthorized, `"reason":"Unauthorized"`)
 	post(configPath+"/instantiate?dryRun=All", "dry-run", http.StatusBadRequest)
@@ -203,6 +202,14 @@ func TestServerInstantiatesBuildConfig(t *testing.T) {
 		t.Fatalf("update reusable recipe: %v", err)
 	}
 	post(configPath+"/instantiate", "shop-2", http.StatusCreated)
+	behalfRights(t)
+	expect(t, configPath+"/instantiate", "for-customer", jwtShapedAlice, asSelf("bedrock:alice", "cust-7"), http.StatusCreated, "")
+	created := auditEvent(t, func(e auditv1.Event) bool {
+		return e.Verb == "create" && e.ObjectRef.Resource == "builds" && e.ImpersonatedUser != nil
+	})
+	if got := created.ImpersonatedUser.Extra[iamv1.ExtraOnBehalfOf]; len(got) != 1 || got[0] != "cust-7" || created.User.Username != "bedrock:alice" {
+		t.Errorf("the create of the Build: user %+v, impersonated %+v", created.User, created.ImpersonatedUser)
+	}
 	if err := c.Delete(t.Context(), config); err != nil {
 		t.Fatal(err)
 	}

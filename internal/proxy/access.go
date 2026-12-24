@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apiserver/pkg/authentication/serviceaccount"
@@ -126,6 +128,17 @@ func rightToImpersonate(as rest.ImpersonationConfig) []authorizationv1.ResourceA
 	rights := []authorizationv1.ResourceAttributes{user}
 	for _, group := range as.Groups {
 		rights = append(rights, authorizationv1.ResourceAttributes{Verb: "impersonate", Resource: "groups", Name: group})
+	}
+	if as.UID != "" {
+		rights = append(rights, authorizationv1.ResourceAttributes{Verb: "impersonate", Group: authenticationv1.GroupName, Resource: "uids", Name: as.UID})
+	}
+	for key, values := range as.Extra {
+		if name, err := url.PathUnescape(key); err == nil {
+			key = name
+		}
+		for _, value := range values {
+			rights = append(rights, authorizationv1.ResourceAttributes{Verb: "impersonate", Group: authenticationv1.GroupName, Resource: "userextras", Subresource: key, Name: value})
+		}
 	}
 	return rights
 }

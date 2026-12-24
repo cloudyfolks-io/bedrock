@@ -26,15 +26,6 @@ func isBuildConfigInstantiate(plural, subresource string) bool {
 	return plural == "buildconfigs" && subresource == "instantiate"
 }
 
-func hasImpersonationHeaders(headers http.Header) bool {
-	for name := range headers {
-		if strings.HasPrefix(strings.ToLower(name), "impersonate-") {
-			return true
-		}
-	}
-	return false
-}
-
 func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 	return func(ctx context.Context, privileged client.Client, key client.ObjectKey, w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -63,7 +54,11 @@ func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 		}
 
 		caller, _ := CallerFrom(ctx)
-		c, err := client.New(upstream.RESTConfig(caller.Token), client.Options{Scheme: privileged.Scheme(), Mapper: privileged.RESTMapper()})
+		as := upstream.RESTConfig(caller.Token)
+		if caller.Principal == nil {
+			as = impersonating(as, r.Header)
+		}
+		c, err := client.New(as, client.Options{Scheme: privileged.Scheme(), Mapper: privileged.RESTMapper()})
 		if err != nil {
 			upstreamFailure(w, r, "build the caller's BuildConfig client", err)
 			return

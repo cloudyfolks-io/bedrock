@@ -73,6 +73,7 @@ func TestASuspendedProjectTakesOnlyReadsOfSubresources(t *testing.T) {
 		router := SubresourceRouter(subs, api.upstream(t), rights, rights, http.NotFoundHandler())
 		request := httptest.NewRequest(c.method, base+c.path, nil)
 		if c.header != "" {
+			request.Header.Set("Impersonate-User", c.user)
 			request.Header.Set(c.header, "cust-7")
 		}
 		answer := do(asCaller(router, "caller-token"), request)

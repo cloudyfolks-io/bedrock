@@ -77,7 +77,7 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
-	privileged, err := client.New(cfg.RestConfig, client.Options{Scheme: scheme})
+	privileged, err := client.New(AttributedConfig(cfg.RestConfig), client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes client: %w", err)
 	}
