@@ -67,8 +67,9 @@ type collection struct {
 	Run string `json:"run,omitempty"`
 	// Request is the last value of the annotation that was taken.
 	Request string `json:"request,omitempty"`
-	// Checked is when the schedule was last served.
-	Checked time.Time `json:"checked,omitzero"`
+	// Checked is when the Schedule was last served, or first seen.
+	Checked  time.Time `json:"checked,omitzero"`
+	Schedule string    `json:"schedule,omitempty"`
 	// Blobs and Bytes are what the bucket held before the collector ran.
 	Blobs   int    `json:"blobs,omitempty"`
 	Bytes   int64  `json:"bytes,omitempty"`
@@ -110,6 +111,13 @@ func readCollection(ctx context.Context, c client.Reader) (collection, error) {
 	return state, nil
 }
 
+// dropFailure makes a failure the result of the last run.
+func (s *collection) dropFailure() {
+	if s.Failure != "" {
+		s.Result, s.Failure = "run "+s.Run+": "+s.Failure, ""
+	}
+}
+
 // save writes the state and whether writes are blocked in one patch.
 func (r *PlatformReconciler) save(ctx context.Context, state collection) error {
 	raw, err := json.Marshal(state)
@@ -144,7 +152,12 @@ func (r *PlatformReconciler) collect(ctx context.Context, addon platformv1.Addon
 	switch state.Phase {
 	case phaseIdle:
 		if off {
-			return state, steadyRequeue, nil
+			// No new run can clear a failure while the add-on is off.
+			if state.Failure == "" {
+				return state, steadyRequeue, nil
+			}
+			state.dropFailure()
+			return state, steadyRequeue, client.IgnoreNotFound(r.save(ctx, state))
 		}
 		return r.start(ctx, addon, state)
 	case phaseDraining:
@@ -166,25 +179,30 @@ func (r *PlatformReconciler) start(ctx context.Context, addon platformv1.Addon, 
 	request := addon.Annotations[AnnotationCollect]
 	asked := request != "" && request != state.Request
 	next := steadyRequeue
-	if expr := values[gcScheduleSetting]; expr != scheduleNever {
-		// A new installation waits for the first time of the schedule.
-		if state.Checked.IsZero() {
-			state.Checked = now
-			// The state does not exist before the workloads do. An error here
-			// would keep them from being made.
-			if err := r.save(ctx, state); apierrors.IsNotFound(err) {
-				return collection{}, pendingRequeue, nil
-			} else if err != nil {
-				return state, 0, err
-			}
+	expr := values[gcScheduleSetting]
+	// A new installation and a new schedule wait for their first time.
+	if expr != state.Schedule || expr != scheduleNever && state.Checked.IsZero() {
+		state.Schedule, state.Checked = expr, now
+		// The state does not exist before the workloads do. An error here
+		// would keep them from being made.
+		if err := r.save(ctx, state); apierrors.IsNotFound(err) {
+			return collection{}, pendingRequeue, nil
+		} else if err != nil {
+			return state, 0, err
 		}
+	}
+	if expr != scheduleNever {
 		due, err := schedule.Next(expr, state.Checked)
-		if err != nil {
+		switch {
+		case err != nil:
 			logf.FromContext(ctx).Error(err, "read the Setting "+gcScheduleSetting)
-		} else if !asked && due.After(now) {
+		// A schedule that never fires has the zero time as its next one.
+		case due.IsZero():
+		case !due.After(now):
+			asked = true
+		case !asked:
 			return state, max(min(due.Sub(now), next), time.Second), nil
 		}
-		asked = asked || err == nil && !due.After(now)
 	}
 	if !asked {
 		return state, next, nil
@@ -501,6 +519,9 @@ func (r *PlatformReconciler) restore(ctx context.Context, state collection, off 
 	}
 	if state.Failure == "" {
 		state.Result = ended
+	}
+	if off {
+		state.dropFailure()
 	}
 	state.Phase, state.Since, state.Blobs, state.Bytes = phaseIdle, time.Time{}, 0, 0
 	return state, time.Second, r.save(ctx, state)

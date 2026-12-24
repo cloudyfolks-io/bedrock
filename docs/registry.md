@@ -334,6 +334,8 @@ It starts at the time of the Setting `registry.gc-schedule`. To start it at once
 kubectl annotate addon registry bedrock.cloudyfolks.io/run-garbage-collection="$(date +%s)" --overwrite
 ```
 
+A changed schedule starts its first collection at its next time. The Setting refuses a schedule that never fires, such as the 30th of February.
+
 Each value starts one collection. Without a blob to remove, nothing happens and pushes go on.
 A new collection does not start during a platform upgrade or while the hosted registry is not ready. It starts after that.
 
@@ -356,6 +358,8 @@ The condition `GarbageCollection` of the Addon shows where it is:
 | `Collecting` | The Job runs. |
 | `Restoring` | The registry takes writes again soon. |
 | `Failed` | The last collection failed. The message says why. Writes work. |
+
+While the addon is off, the condition does not show `Failed`. The message of `Idle` says how the last collection ended.
 
 Every step has an end:
 

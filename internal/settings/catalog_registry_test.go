@@ -63,6 +63,9 @@ func TestRegistrySettingsValidate(t *testing.T) {
 		{"registry.gc-schedule", "30 2 * * 0", true},
 		{"registry.gc-schedule", "nightly", false},
 		{"registry.gc-schedule", "never", true},
+		{"registry.gc-schedule", "0 0 29 2 *", true},
+		{"registry.gc-schedule", "0 0 30 2 *", false},
+		{"registry.gc-schedule", "0 3 31 4 *", false},
 	}
 	for _, c := range cases {
 		def, ok := Lookup(c.key)

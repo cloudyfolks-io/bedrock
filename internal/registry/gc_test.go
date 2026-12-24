@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -415,17 +416,107 @@ func TestTheScheduleNeverDoesNotCollect(t *testing.T) {
 	c.expect("Idle", false)
 }
 
+// February has no thirtieth day, so this schedule has no time.
+func TestAScheduleThatNeverFiresDoesNotCollect(t *testing.T) {
+	c := newCollecting(t, setting(gcScheduleSetting, "0 0 30 2 *"))
+	c.garbage()
+	c.now = collectionStart.Add(72 * time.Hour)
+	c.step()
+	c.expect("Idle", false)
+	c.run("one")
+	c.step()
+	c.expect("Draining", true)
+}
+
+func (c *collecting) schedule(value string) {
+	c.t.Helper()
+	wanted := setting(gcScheduleSetting, value)
+	live := wanted.DeepCopy()
+	err := c.cluster.Get(c.t.Context(), client.ObjectKeyFromObject(wanted), live)
+	if apierrors.IsNotFound(err) {
+		c.create(wanted)
+		return
+	}
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	live.Spec = wanted.Spec
+	if err := c.cluster.Update(c.t.Context(), live); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// A new schedule counts from when it is seen, not from the last served time.
+func TestAChangedScheduleWaitsForItsNextTime(t *testing.T) {
+	c := newCollecting(t)
+	c.now = time.Date(2026, 12, 23, 3, 0, 1, 0, time.UTC)
+	c.step()
+	c.garbage()
+	c.schedule("0 5 * * *")
+	c.now = time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+	c.step()
+	c.expect("Idle", false)
+	c.schedule("never")
+	c.step()
+	c.now = time.Date(2026, 12, 26, 14, 0, 0, 0, time.UTC)
+	c.schedule("0 5 * * *")
+	c.step()
+	c.expect("Idle", false)
+	c.now = time.Date(2026, 12, 27, 5, 0, 1, 0, time.UTC)
+	c.step()
+	c.expect("Draining", true)
+}
+
+func (c *collecting) turnOff() {
+	c.t.Helper()
+	var live platformv1.Addon
+	if err := c.cluster.Get(c.t.Context(), client.ObjectKey{Name: addons.Registry}, &live); err != nil {
+		c.t.Fatal(err)
+	}
+	live.Spec.Enabled = false
+	if err := c.cluster.Update(c.t.Context(), &live); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func TestTurningTheAddonOffStopsARunWithoutAFailure(t *testing.T) {
+	c := newCollecting(t)
+	c.garbage()
+	c.run("one")
+	c.step()
+	c.expect("Draining", true)
+	c.turnOff()
+	c.step()
+	c.step()
+	c.expect("Idle", false)
+	if got := c.condition(); got.Status != metav1.ConditionTrue || got.Message != "run one: the add-on was turned off" {
+		t.Fatalf("condition %s %q", got.Status, got.Message)
+	}
+}
+
+// No new run can clear a failure while the add-on is off.
+func TestAnAddonTurnedOffReportsNoFailedRun(t *testing.T) {
+	c := newCollecting(t)
+	c.toCollecting()
+	c.finish(batchv1.JobFailed)
+	c.step()
+	c.step()
+	c.step()
+	c.rolledOut()
+	c.step()
+	c.expect("Failed", false)
+	c.turnOff()
+	c.step()
+	c.expect("Idle", false)
+	if got := c.condition(); got.Status != metav1.ConditionTrue || !strings.Contains(got.Message, "BackoffLimitExceeded") {
+		t.Fatalf("condition %s %q", got.Status, got.Message)
+	}
+}
+
 func TestAnAddonTurnedOffWaitsForTheCollectorBeforeItGoes(t *testing.T) {
 	c := newCollecting(t)
 	c.toCollecting()
-	var live platformv1.Addon
-	if err := c.cluster.Get(t.Context(), client.ObjectKey{Name: addons.Registry}, &live); err != nil {
-		t.Fatal(err)
-	}
-	live.Spec.Enabled = false
-	if err := c.cluster.Update(t.Context(), &live); err != nil {
-		t.Fatal(err)
-	}
+	c.turnOff()
 	c.step()
 	if _, found := c.deployment(); !found {
 		t.Fatal("the workloads went while the collector runs")
