@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -35,7 +36,9 @@ const (
 
 // ensureVolumeKey makes the platform key when there never was one and reports
 // a key that is gone. It never writes another key over one, and nothing
-// deletes it. No message and no error of it holds the key.
+// deletes it. No message and no error of it holds the key. A cluster that
+// adopts Ceph makes none: the Ceph disks may need the key of the cluster
+// that is gone, and nothing here says so.
 func ensureVolumeKey(ctx context.Context, c client.Client) (poolWait, error) {
 	var record corev1.ConfigMap
 	err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: volumeKeyName}, &record)
@@ -56,6 +59,13 @@ func ensureVolumeKey(ctx context.Context, c client.Client) (poolWait, error) {
 		}
 		if recorded {
 			return poolHeld(reasonKeyMissing, "the volume key is gone: bring back the Secret %s/%s, see docs/secrets-at-rest.md", storageNamespace, volumeKeyName), nil
+		}
+		var cluster platformv1.Cluster
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {
+			return poolWait{}, fmt.Errorf("read the cluster: %w", err)
+		}
+		if cluster.Spec.Storage.Adopt != nil {
+			return poolHeld(reasonKeyMissing, "the cluster adopts a Ceph cluster and makes no volume key: create the Secret %s/%s, see docs/secrets-at-rest.md", storageNamespace, volumeKeyName), nil
 		}
 		made, err := newVolumeKey()
 		if err != nil {

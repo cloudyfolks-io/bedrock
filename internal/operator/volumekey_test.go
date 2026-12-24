@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 
 	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
@@ -206,6 +207,22 @@ func TestEncryptedVolumesWithoutKeyOrRecordGetNoNewKey(t *testing.T) {
 	}, encryptedType("restored"))
 	requireTypeReason(t, reconcileVolumeType(t, c, "restored"), "KeyMissing")
 	requireNoVolumeKey(t, c)
+}
+
+// The disks of the adopted Ceph cluster open only with the key that they were
+// made with, and nothing in the new cluster says that there is one.
+func TestAClusterThatAdoptsCephMakesNoVolumeKey(t *testing.T) {
+	c := keyEnv(t)
+	createObjects(t, c, &platformv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName},
+		Spec:       platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.250"}, Storage: platformv1.ClusterStorageSpec{Adopt: adoptSpec()}},
+	}, encryptedType("adopted"))
+	requireTypeReason(t, reconcileVolumeType(t, c, "adopted"), "KeyMissing")
+	requireNoVolumeKey(t, c)
+	requireNoClass(t, c, "vt-adopted")
+
+	createObjects(t, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: keyObject.Namespace, Name: keyObject.Name}, Data: map[string][]byte{"encryptionPassphrase": []byte("brought-back")}})
+	requireTypeReason(t, reconcileVolumeType(t, c, "adopted"), "Ready")
 }
 
 func TestTheKeyOfTheAdministratorIsKept(t *testing.T) {

@@ -653,6 +653,15 @@ kubectl -n rook-ceph exec deploy/rook-ceph-operator -- sh -c 'radosgw-admin --co
    3. Run the list command of sub-step 1 again. No cap must show an old name.
       Do not use `ceph auth get` for this check. It prints the key.
 
+6. Give the cluster its volume key before you create an
+   [encrypted volume type](../storage.md#encrypted-volume-types).
+   An adopted cluster makes no [volume key](../secrets-at-rest.md#the-volume-key).
+   Until the Secret `rook-ceph/bedrock-volume-key` exists, such a type reports `KeyMissing`.
+
+   - The old cluster had a volume key: [bring it back](../secrets-at-rest.md#bring-the-key-back)
+     from your export. No other key opens its encrypted disks.
+   - The old cluster had none: [create the first key](../secrets-at-rest.md#create-the-key-of-an-adopted-cluster).
+
 ### Checks of the storage gate
 
 After `Adopted`, the condition `StorageReady` runs read-only checks in each reconcile.

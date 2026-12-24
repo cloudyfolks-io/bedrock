@@ -324,6 +324,7 @@ Ceph keeps it in the metadata of the RBD image, encrypted with the platform key.
 The host of the VM opens the volume, so the guest sees plain data and the OSDs see only encrypted data.
 
 Bedrock makes the platform key when the first encrypted type needs it.
+A cluster that [adopts a Ceph cluster](runbooks/adopt-ceph.md) makes none: you create it.
 Export it at once: without it, the data of every encrypted volume is lost.
 See [The volume key](secrets-at-rest.md#the-volume-key).
 
@@ -345,7 +346,7 @@ in the namespace of the image. It has the size of the golden copy and counts in 
 metered storage of the project of the image.
 When the quota refuses it, the image stays usable for plain disks, and encrypted disks report
 `ImageNotReady` or `SourceNotReady` until there is room.
-Bedrock removes the claims when no type encrypts.
+Bedrock removes the claim of an older snapshot when no copy reads it, and all claims when no type encrypts.
 
 These are not encrypted:
 
