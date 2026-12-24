@@ -274,7 +274,9 @@ func TestAPIServerShowsWhatARegistryHoldsAndRemovesItWithIt(t *testing.T) {
 		return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
 	}
 	state := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StateConfigMap}}
-	create(t, api, namespace(ns, ""), namespace(Namespace, ""), storeSecret(), addon(true), setting(hostSetting, "registry.example.com"), state)
+	// The two registries share this limit.
+	create(t, api, namespace(ns, ""), namespace(Namespace, ""), storeSecret(), addon(true), setting(hostSetting, "registry.example.com"), state,
+		project("usage", "acme", "10"))
 
 	mgr, err := ctrl.NewManager(config, ctrl.Options{Scheme: testScheme(t), Metrics: metricsserver.Options{BindAddress: "0"}})
 	if err != nil {
@@ -327,6 +329,11 @@ func TestAPIServerShowsWhatARegistryHoldsAndRemovesItWithIt(t *testing.T) {
 	until("a written registry is read again", func() bool {
 		live, err := read("images")
 		return err == nil && value(live.Status.TagCount) == 1 && len(live.Status.Repositories) == 1
+	})
+	// Nothing wrote to the other Registry and its spec did not change.
+	until("the limit is full for the other registry too", func() bool {
+		live, err := read("empty")
+		return err == nil && meta.IsStatusConditionTrue(live.Status.Conditions, ConditionQuotaExceeded)
 	})
 
 	for _, name := range []string{"images", "empty"} {

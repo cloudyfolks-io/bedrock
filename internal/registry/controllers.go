@@ -452,6 +452,45 @@ func (r *RegistryReconciler) registriesOfProject(ctx context.Context, obj client
 	return requests
 }
 
+// siblingsOf queues the other Registries of a project whose limit they share:
+// what one stores decides whether the others are full.
+func (r *RegistryReconciler) siblingsOf(ctx context.Context, obj client.Object) []reconcile.Request {
+	var projects iamv1.ProjectList
+	if err := r.Client.List(ctx, &projects); err != nil {
+		logf.FromContext(ctx).Error(err, "list the projects")
+		return nil
+	}
+	limited := slices.ContainsFunc(projects.Items, func(project iamv1.Project) bool {
+		return iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name) == obj.GetNamespace() && project.Spec.Quota.RegistryStorage != nil
+	})
+	if !limited {
+		return nil
+	}
+	var registries registryv1.RegistryList
+	if err := r.Client.List(ctx, &registries, client.InNamespace(obj.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "list the registries of a project")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range registries.Items {
+		if registries.Items[i].Name != obj.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&registries.Items[i])})
+		}
+	}
+	return requests
+}
+
+// usageChanged lets the changes of what a Registry stores pass, its end too.
+var usageChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, okBefore := e.ObjectOld.(*registryv1.Registry)
+		after, okAfter := e.ObjectNew.(*registryv1.Registry)
+		return okBefore && okAfter && storedBy(before) != storedBy(after)
+	},
+}
+
 func watchPlatform(build *builder.Builder, c client.Client, list client.ObjectList) *builder.Builder {
 	named := predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetName() == addons.Registry })
 	return build.
@@ -510,6 +549,7 @@ func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Each scan writes the status, which must not start the next one.
 		For(&registryv1.Registry{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.ConfigMap{}, r.written(), builder.WithPredicates(state)).
+		Watches(&registryv1.Registry{}, handler.EnqueueRequestsFromMapFunc(r.siblingsOf), builder.WithPredicates(usageChanged)).
 		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(r.registriesOfProject), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// The ceiling of a tenant is split over its projects.
 		Watches(&iamv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(every(r.Client, &registryv1.RegistryList{})), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
