@@ -133,8 +133,9 @@ REGISTRY
   registry_retention "$name" "$image"
   kubectl -n "$NS" delete registrycredential ci --wait=true
   wait_gone 300 secret ci-docker -n "$NS"
-  retry_until 120 registry_login_refused "$image"
-  expect_refused UNAUTHORIZED registry_crane digest "$image"
+  # The cleanup removed the tag latest, so only a tag that is there shows a refused login.
+  retry_until 120 registry_login_refused "${image%:latest}:newer"
+  expect_refused UNAUTHORIZED registry_crane digest "${image%:latest}:newer"
   wait_jsonpath 120 1 -n "$NS" get registry "$name" -o jsonpath='{.status.tagCount}'
   expect_equal "$registry_repository" "$(kubectl -n "$NS" get registry "$name" -o jsonpath='{.status.repositories[0].name}')" "repository in the status"
   # A Registry with images stays until forceDestroy. The name stays taken
