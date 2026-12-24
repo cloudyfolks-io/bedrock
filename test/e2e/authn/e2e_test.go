@@ -208,6 +208,10 @@ func TestAuthnEndToEnd(t *testing.T) {
 		svcToken = testAPIToken(t, e)
 	})
 
+	t.Run("an API token with a grant reads one project only", func(t *testing.T) {
+		testTokenGrants(t, e)
+	})
+
 	t.Run("an LDAP user is allowed in team-a and denied in default", func(t *testing.T) {
 		testLDAPUser(t, e)
 	})
