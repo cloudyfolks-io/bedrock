@@ -758,7 +758,11 @@ The upstream must meet these rules of Distribution:
 - Its token service has the origin of `spec.url`, or is in `spec.trustedRealms`. Docker Hub needs neither.
 - When it redirects a download to another host, port or scheme, the DNS of the cluster gives the target host a public address. A DNS service that answers with a private or `100.64.0.0/10` address makes the pull fail. The log of the mirror then says `refusing non-public upstream redirect destination`.
 
-A tag is read from the upstream first. While the upstream does not answer, a running mirror serves the tag that it cached.
+A tag is read from the upstream first.
+On any error of the upstream, a running mirror answers with the digest that it last saw for the tag.
+This includes a rate limit, a refused login and a tag that is deleted upstream. containerd then does not ask the upstream itself.
+`spec.ttl` does not limit this. It drops cached images, not what the mirror knows about tags.
+To drop it, delete the mirror.
 
 With the Setting `egress.http-proxy`, a mirror reaches its upstream through the proxy. `egress.no-proxy` names the hosts that it reaches directly.
 
