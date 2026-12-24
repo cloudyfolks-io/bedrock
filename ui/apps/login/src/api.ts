@@ -112,7 +112,7 @@ export function listGrants(): Promise<{ projects: ProjectChoice[] }> {
 
 export function createToken(
   description: string,
-  grants: TokenGrant[],
+  grants: TokenGrant[] | undefined,
   expiresAt: string | null,
   csrf: string,
 ): Promise<{ id: string; token: string }> {

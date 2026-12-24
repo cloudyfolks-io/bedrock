@@ -37,7 +37,7 @@ describe("TokensSection", () => {
       fireEvent.change(screen.getByLabelText(expectedMessage(locale, "account.tokens.descriptionLabel")), { target: { value: "laptop" } });
       fireEvent.click(screen.getByText(expectedMessage(locale, "account.tokens.create")));
       await waitFor(() => {
-        expect(api.createToken).toHaveBeenCalledWith("laptop", [], null, "csrf-acct");
+        expect(api.createToken).toHaveBeenCalledWith("laptop", undefined, null, "csrf-acct");
       });
       expect(await screen.findByText("brk_secretvalue")).not.toBeNull();
     });
@@ -64,7 +64,7 @@ describe("TokensSection", () => {
       const create = screen.getByText(message("account.tokens.create")).closest("button")!;
       // A row that is not filled in must not give a token with every right.
       expect(create.disabled).toBe(true);
-      await choose(message("account.tokens.projectLabel"), "Web shop");
+      await choose(message("account.tokens.projectLabel"), "Web shop (web)");
       await choose(message("account.tokens.roleLabel"), message("account.tokens.role.viewer"));
       fireEvent.click(create);
       await waitFor(() => {

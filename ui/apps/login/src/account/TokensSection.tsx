@@ -73,7 +73,7 @@ export function TokensSection({ csrf, onSessionExpired }: TokensSectionProps) {
             event.preventDefault();
             setError(null);
             api
-              .createToken(description, grants ?? [], null, csrf)
+              .createToken(description, grants ?? undefined, null, csrf)
               .then((result) => {
                 setCreated(result.token);
                 setDescription("");
@@ -108,7 +108,7 @@ export function TokensSection({ csrf, onSessionExpired }: TokensSectionProps) {
                 onValueChange={(project) => setGrant(at, { project, role: "" })}
                 options={projects
                   .filter((project) => project.name === grant.project || !grants.some((row) => row.project === project.name))
-                  .map((project) => ({ value: project.name, label: project.displayName || project.name }))}
+                  .map((project) => ({ value: project.name, label: project.displayName ? `${project.displayName} (${project.name})` : project.name }))}
               />
               <Select
                 label={t({ id: "account.tokens.roleLabel", message: "Role" })}
