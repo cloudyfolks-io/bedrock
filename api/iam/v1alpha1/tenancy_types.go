@@ -32,6 +32,10 @@ type TenantQuota struct {
 	// Capacity of file shares. It counts in storage too.
 	// +optional
 	FileStorage *resource.Quantity `json:"fileStorage,omitempty"`
+	// Storage of registry images, as the registry stores them. It does not count in storage.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!string(self).startsWith('-')",message="a limit must not be negative"
+	RegistryStorage *resource.Quantity `json:"registryStorage,omitempty"`
 	// Public addresses.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
@@ -140,6 +144,10 @@ type ProjectQuota struct {
 	// Capacity of file shares. It counts in storage too.
 	// +optional
 	FileStorage *resource.Quantity `json:"fileStorage,omitempty"`
+	// Storage of registry images, as the registry stores them. It does not count in storage.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!string(self).startsWith('-')",message="a limit must not be negative"
+	RegistryStorage *resource.Quantity `json:"registryStorage,omitempty"`
 	// Virtual machines.
 	// +optional
 	// +kubebuilder:validation:Minimum=0

@@ -67,8 +67,9 @@ spec:
                   registry that holds images waits.
                 type: boolean
               quotaGB:
-                description: The storage limit in GB.
+                description: The storage limit in GiB. A push over it is refused.
                 format: int64
+                maximum: 1048576
                 minimum: 1
                 type: integer
               retention:
@@ -195,7 +196,8 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               hardBytes:
-                description: The storage limit in bytes.
+                description: The storage limit of spec.quotaGB in bytes, -1 when there
+                  is none.
                 format: int64
                 type: integer
               host:

@@ -3,6 +3,7 @@ package tenancy
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -10,6 +11,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -17,13 +19,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -78,10 +84,37 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		var state quotaState
 		observation.Quota, observation.Used, state = r.ensureQuota(ctx, project, decision)
 		observation.Access = r.accessFor(ctx, project, tenant, state)
+		observation.RegistryUsed, err = r.registryUsage(ctx, projectNamespace(project))
 	}
 	r.writeStatus(ctx, observation)
-	return ctrl.Result{RequeueAfter: Interval}, errors.Join(applyFailures(observation), observation.Workloads)
+	return ctrl.Result{RequeueAfter: Interval}, errors.Join(applyFailures(observation), observation.Workloads, err)
 }
+
+func (r *ProjectReconciler) registryUsage(ctx context.Context, namespace string) (*resource.Quantity, error) {
+	var registries registryv1.RegistryList
+	if err := r.Client.List(ctx, &registries, client.InNamespace(namespace)); err != nil || len(registries.Items) == 0 {
+		return nil, err
+	}
+	total := RegistryBytes(registries.Items)
+	return &total, nil
+}
+
+// projectOfRegistry maps a Registry to the project that shows what it stores.
+func (r *ProjectReconciler) projectOfRegistry(ctx context.Context, obj client.Object) []reconcile.Request {
+	var namespace corev1.Namespace
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, &namespace); err != nil || namespace.Labels[commonv1.LabelProject] == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: namespace.Labels[commonv1.LabelProject]}}}
+}
+
+// The registry writes its status at every scan: only a change of what it
+// stores concerns the project.
+var storedChanged = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	before, okBefore := e.ObjectOld.(*registryv1.Registry)
+	after, okAfter := e.ObjectNew.(*registryv1.Registry)
+	return okBefore && okAfter && !reflect.DeepEqual(before.Status.UsedBytes, after.Status.UsedBytes)
+}}
 
 func (r *ProjectReconciler) tenantOf(ctx context.Context, project iamv1.Project) (iamv1.Tenant, error) {
 	var tenant iamv1.Tenant
@@ -243,6 +276,7 @@ func (r *ProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&iamv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.projectsOfTenantObject)).
 		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(r.waitingSiblingsOf)).
 		Watches(&iamv1.Role{}, handler.EnqueueRequestsFromMapFunc(r.projectsOfRole)).
+		Watches(&registryv1.Registry{}, handler.EnqueueRequestsFromMapFunc(r.projectOfRegistry), builder.WithPredicates(storedChanged)).
 		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.projectOfWorkload), builder.WithPredicates(bare)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.projectOfWorkload), builder.WithPredicates(bare)).
 		Complete(r)
