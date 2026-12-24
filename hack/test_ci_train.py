@@ -29,6 +29,7 @@ REGEN = """#!/bin/sh
 set -e
 mkdir -p manifests/00-crds
 cat api/*.kind > manifests/00-crds/all.yaml 2>/dev/null || true
+for pin in hack/*.py; do if [ -s "$pin" ]; then echo "# pinned" >> "$pin"; fi; done
 """
 
 
@@ -74,16 +75,21 @@ elif args[:2] == ["workflow", "run"]:
         return "failure" if f"break-{job}" in files else "success"
 
     jobs = {name: outcome(name) for name in (["plan", "ui"] if named else ["plan", "ui", "fast-checks"])}
-    for shard in named or table.get("shards", ["core", "network", "registry"]):
+    shards = named or table.get("shards", ["core", "network", "registry"])
+    results = {}
+    # As in ci.yml, several shards can share one job.
+    for group in [[shard] for shard in shards] if named else table.get("groups", [[shard] for shard in shards]):
+        job = f"e2e-tenant ({', '.join(group)})"
         if jobs["ui"] != "success":
-            jobs[f"e2e-tenant ({shard})"] = "skipped"
+            jobs[job] = "skipped"
         elif named and table.get("cancel_searches"):
-            jobs[f"e2e-tenant ({shard})"] = "cancelled"
+            jobs[job] = "cancelled"
         else:
-            jobs[f"e2e-tenant ({shard})"] = outcome(shard)
+            results.update({shard: outcome(shard) == "success" for shard in group})
+            jobs[job] = "success" if all(results[shard] for shard in group) else "failure"
     jobs["test"] = "success" if set(jobs.values()) == {"success"} else "failure"
     runs.append({"databaseId": len(runs) + 1, "branch": branch, "headSha": sha, "shards": named,
-                 "jobs": jobs, "views": 0, "open": True})
+                 "jobs": jobs, "results": results, "views": 0, "open": True})
     table["most_open"] = max(table.get("most_open", 0), sum(r["open"] for r in runs))
     store("table.json", table)
     store("runs.json", runs)
@@ -104,11 +110,11 @@ elif args[:2] == ["run", "view"]:
                                for index, (name, result) in enumerate(run["jobs"].items())]}))
 elif args[:2] == ["run", "download"]:
     shard = option("-n").removeprefix("e2e-result-")
-    result = find()["jobs"].get(f"e2e-tenant ({shard})")
-    if result not in ("success", "failure"):
+    results = find()["results"]
+    if shard not in results:
         sys.exit("no artifact")
     Path(option("-D"), f"{shard}.json").write_text(json.dumps(
-        {"shard": shard, "ok": result == "success", "failedStep": "" if result == "success" else f"{shard}_step", "steps": []}))
+        {"shard": shard, "ok": results[shard], "failedStep": "" if results[shard] else f"{shard}_step", "steps": []}))
 elif args[:2] == ["pr", "list"]:
     pulls = load("pulls.json", [])
     if "--head" in args:
@@ -167,6 +173,7 @@ class TrainCase(unittest.TestCase):
             "manifests/00-crds/all.yaml": "",
             "internal/operator/o.go": "package operator\n",
             "shared.txt": "base\n",
+            "hack/pins.py": "PIN = 1\n",
         })
         (self.work / "hack/regen.sh").chmod(0o755)
         self.commit("base")
@@ -219,6 +226,7 @@ class BuildTest(TrainCase):
         self.train("build", "t1", "a", "b")
 
         self.assertEqual(self.show("integration/t1:manifests/00-crds/all.yaml"), "A\nB")
+        self.assertIn("# pinned", self.show("integration/t1:hack/pins.py"))
         self.assertEqual(self.git("log", "--first-parent", "--format=%s", "main..integration/t1").splitlines(),
                          ["chore(train): regenerate", "chore(train): merge b", "chore(train): merge a"])
         self.assertTrue(self.state()["preflight"])
@@ -245,7 +253,21 @@ class BuildTest(TrainCase):
 
         self.assertEqual([m["name"] for m in self.state()["members"]], ["low", "high"])
         self.assertEqual(self.git("log", "--first-parent", "--format=%s", "main..integration/t1").splitlines(),
-                         ["chore(train): merge high", "chore(train): merge low"])
+                         ["chore(train): regenerate", "chore(train): merge high", "chore(train): merge low"])
+
+    def test_the_merge_drivers_of_the_tree_solve_conflicts(self):
+        # Each fake driver keeps our side, as the real ones do when they can solve the conflict.
+        self.write({".gitattributes": "a.po merge=po\nb.md merge=union\nc.py merge=pins\n",
+                    "hack/po_merge.py": "", "hack/doc_merge.py": "", "hack/regen_pins.py": "",
+                    "a.po": "0\n", "b.md": "0\n", "c.py": "0\n"})
+        self.commit("drivers")
+        self.git("push", "-q", "origin", "main")
+        for name in ("a", "b"):
+            self.branch(name, {"a.po": f"{name}\n", "b.md": f"{name}\n", "c.py": f"{name}\n"})
+
+        self.train("build", "t1", "a", "b")
+
+        self.assertEqual([m["name"] for m in self.state()["members"]], ["a", "b"])
 
     def test_preflight_tests_the_changed_packages_and_the_guards(self):
         self.branch("a", {"internal/dns/d.go": "package dns\n", "internal/dns/testdata/x.yaml": "x\n"})
@@ -363,6 +385,26 @@ class RunTest(TrainCase):
 
         self.assertIn("shard network: no verdict", out)
         self.assertNotIn("breaks it", out)
+
+    def test_only_the_failed_shard_of_a_shared_job_is_searched(self):
+        self.table(groups=[["core", "network"], ["registry"]])
+        self.train_of(2, {2: ["network"]})
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("b2 breaks it", out)
+        self.assertNotIn("shard core", out)
+        self.assertEqual({tuple(run["shards"]) for run in self.runs()[1:]}, {("network",)})
+
+    def test_a_shard_that_a_prefix_does_not_have_yet_is_not_run_there(self):
+        self.branch("a", {"a.txt": "x\n"})
+        self.branch("b", {"hack/e2e/shards/network.sh": "shard_steps=(one)\n", "break-network": "x\n"})
+        self.train("build", "t1", "a", "b")
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("b breaks it", out)
+        self.assertEqual({run["branch"] for run in self.runs()}, {"integration/t1"})
 
     def test_suspects_of_a_shard_are_named_first(self):
         self.branch("a", {"a.txt": "x\n", "break-network": "x\n"})

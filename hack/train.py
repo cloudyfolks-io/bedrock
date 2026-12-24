@@ -19,12 +19,16 @@ from pathlib import Path
 HACK = Path(__file__).resolve().parent
 MODULE = "github.com/cloudyfolks-io/bedrock"
 GUARDS = ("internal/operator", "internal/cli", "internal/release")
-# What hack/regen.sh writes, besides the deepcopy files.
-GENERATED = ("go.mod", "go.sum", "manifests/00-crds", "manifests/90-bedrock/operator-rbac.yaml",
-             "hack/release_smoke_sqlite_collector.py")
+# What hack/regen.sh writes, besides the deepcopy files and the pins in hack/*.py.
+GENERATED = ("go.mod", "go.sum", "manifests/00-crds", "manifests/90-bedrock/operator-rbac.yaml")
+GENERATED_GLOBS = (":(glob)api/**/zz_generated.deepcopy.go", ":(glob)hack/*.py")
+# The merge drivers that .gitattributes names. git runs them at the top of the tree.
+DRIVERS = {"regen": "true", "po": "python3 hack/po_merge.py %O %A %B",
+           "union": "python3 hack/doc_merge.py %O %A %B", "pins": "python3 hack/regen_pins.py merge %O %A %B"}
 FILES_BEGIN, FILES_END = "=== train-files-begin", "=== train-files-end"
 WORKFLOW = "ci.yml"
-SHARD_JOB = re.compile(r"e2e[\w-]* \(([\w-]+)\)")
+# A job of the matrix runs one or several shards: "e2e-tenant (core, observe)".
+SHARD_JOB = re.compile(r"e2e[\w-]* \(([\w-]+(?:, [\w-]+)*)\)")
 FAILED = ("failure", "timed_out", "startup_failure")
 # The GitHub Free plan runs 20 jobs at once. A search run has plan and ui side by side, then its shards.
 MAX_SEARCH_RUNS, MAX_JOBS = 4, 20
@@ -64,7 +68,8 @@ def view(entry):
 
 
 def shard_jobs(run):
-    return {match.group(1): job for job in run["jobs"] if (match := SHARD_JOB.fullmatch(job["name"]))}
+    return {shard: job for job in run["jobs"] if (match := SHARD_JOB.fullmatch(job["name"]))
+            for shard in match.group(1).split(", ")}
 
 
 def shard_result(entry, shard):
@@ -81,11 +86,10 @@ def verdict(entry, run, shard):
     """Whether the shard passed in this run. ok is None when the run did not answer that."""
     job = shard_jobs(run).get(shard, {})
     result = shard_result(entry, shard) or {}
-    ok = None
-    if result.get("ok") is False or job.get("conclusion") in FAILED:
-        ok = False
-    elif job.get("conclusion") == "success":
-        ok = True
+    ok = result.get("ok")
+    # Without a result file the job answers. A job of several shards fails when one of them does.
+    if ok is None and job.get("conclusion") in (*FAILED, "success"):
+        ok = job["conclusion"] == "success"
     return {"ok": ok, "failedStep": result.get("failedStep") or "", "url": run["url"]}
 
 
@@ -191,9 +195,7 @@ class Train:
 
     def merge(self, tree, members):
         """Merge the members into the tree. Return the merged and the left out."""
-        drivers = ["-c", "merge.regen.driver=true"]
-        if (HACK / "po_merge.py").exists():
-            drivers += ["-c", f"merge.po.driver=python3 {shlex.quote(str(HACK / 'po_merge.py'))} %O %A %B"]
+        drivers = [part for name, command in DRIVERS.items() for part in ("-c", f"merge.{name}.driver={command}")]
         merged, left_out = [], []
         for member in members:
             below = [name for name in member["on"] if name in {item["name"] for item in left_out}]
@@ -221,7 +223,8 @@ class Train:
             "hack/regen.sh",
             f"echo '{FILES_BEGIN}'",
             f"{{ for path in {' '.join(GENERATED)}; do if [ -e \"$path\" ]; then echo \"$path\"; fi; done",
-            "  if [ -d api ]; then find api -name zz_generated.deepcopy.go; fi; } | COPYFILE_DISABLE=1 tar -czf - -T - | base64",
+            "  if [ -d api ]; then find api -name zz_generated.deepcopy.go; fi",
+            "  find hack -maxdepth 1 -name '*.py'; } | COPYFILE_DISABLE=1 tar -czf - -T - | base64",
             f"echo '{FILES_END}'",
         ))
         code, output = self.remote(script, tree)
@@ -230,7 +233,7 @@ class Train:
         packed = output.split(FILES_BEGIN + "\n", 1)[1].split(FILES_END)[0]
         with tarfile.open(fileobj=io.BytesIO(base64.b64decode(packed))) as archive:
             for entry in archive.getmembers():
-                allowed = entry.name.startswith("api/") or any(
+                allowed = entry.name.startswith(("api/", "hack/")) or any(
                     entry.name == path or entry.name.startswith(path + "/") for path in GENERATED)
                 if ".." in entry.name.split("/") or not allowed or not (entry.isfile() or entry.isdir()):
                     raise TrainError(f"unexpected file from the build server: {entry.name}")
@@ -238,7 +241,7 @@ class Train:
                     target = tree / entry.name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(archive.extractfile(entry).read())
-        paths = [path for path in (*GENERATED, ":(glob)api/**/zz_generated.deepcopy.go")
+        paths = [path for path in (*GENERATED, *GENERATED_GLOBS)
                  if git("ls-files", "--cached", "--others", "--", path, cwd=tree)]
         if paths:
             git("add", "-A", "--", *paths, cwd=tree)
@@ -388,8 +391,12 @@ class Train:
         say(f"{run['conclusion']}: {run['url']}")
         shards = {shard: verdict(full, run, shard) for shard, job in shard_jobs(run).items()
                   if job["conclusion"] not in ("success", "skipped")}
+        # A shard job that failed although each of its shards passed is a failed job like any other.
+        explained = {job["databaseId"] for shard, job in shard_jobs(run).items()
+                     if shard in shards and shards[shard]["ok"] is not True}
+        shards = {shard: found for shard, found in shards.items() if found["ok"] is not True}
         others = [job for job in run["jobs"] if job["conclusion"] in FAILED
-                  and job["name"] != "test" and not SHARD_JOB.fullmatch(job["name"])]
+                  and job["name"] != "test" and job["databaseId"] not in explained]
         if run["conclusion"] == "cancelled" and not others and all(v["ok"] is None for v in shards.values()):
             self.state["full"] = None
             self.save()
@@ -462,10 +469,19 @@ class Train:
         def jobs(entry):
             return max(2, len(entry["shards"]))
 
+        for entry in list(queue):
+            entry["branch"], entry["sha"] = self.point(entry["key"])
+            # A shard that a later branch adds cannot fail here, and ci.yml refuses its name.
+            for shard in [shard for shard in entry["shards"] if not self.has_shard(entry["sha"], shard)]:
+                known = self.state["verdicts"].setdefault(entry["key"], {})
+                known[shard] = {"ok": True, "failedStep": "", "url": "", "tries": 0}
+                entry["shards"].remove(shard)
+            if not entry["shards"]:
+                queue.remove(entry)
+        self.save()
         while queue or inflight:
             while queue and len(inflight) < MAX_SEARCH_RUNS and sum(map(jobs, inflight)) + jobs(queue[0]) <= MAX_JOBS:
                 entry = queue.pop(0)
-                entry["branch"], entry["sha"] = self.point(entry["key"])
                 inflight.append(entry)
                 self.save()
                 self.ensure(entry)
@@ -504,11 +520,21 @@ class Train:
         self.save()
         return branch, points[key]
 
+    def shard_file(self, sha, shard):
+        result = subprocess.run(["git", "show", f"{sha}:hack/e2e/shards/{shard}.sh"], capture_output=True, text=True)
+        return None if result.returncode else result.stdout
+
+    def has_shard(self, sha, shard):
+        """Whether ci.yml can run the shard on this commit. A head without the file says nothing."""
+        if self.shard_file(self.state["head"], shard) is None:
+            return True
+        text = self.shard_file(sha, shard)
+        return text is not None and not re.search(r"^shard_steps=\(\s*\)", text, re.M)
+
     def suspects(self, shard):
         """Print the branches that changed the area of the shard. The search proves or clears them."""
-        head = self.state["head"]
-        listing = subprocess.run(["git", "show", f"{head}:hack/e2e/shards/{shard}.sh"], capture_output=True, text=True)
-        sources = re.search(r"^shard_sources=\(([^)]*)\)", listing.stdout, re.M)
+        listing = self.shard_file(self.state["head"], shard) or ""
+        sources = re.search(r"^shard_sources=\(([^)]*)\)", listing, re.M)
         area = {f"hack/e2e/shards/{shard}.sh"} | {
             f"hack/e2e/tenant/{name}.sh" for name in (sources.group(1).split() if sources else ())}
         stem = shard.rstrip("s")

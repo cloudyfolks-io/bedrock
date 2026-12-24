@@ -13,7 +13,7 @@ hack/train.py build <id> <branch>...
 - The script merges the branches into `integration/<id>` from `origin/main`, in the order of the arguments. A branch that another member is stacked on comes first.
 - It works in a temporary worktree next to the current one. The current checkout does not change.
 - A branch with a conflict is left out and named. So is every branch that is stacked on it. The merge drivers of `.gitattributes` solve the conflicts in generated files, catalogues and docs.
-- `hack/regen.sh` then runs on the build server, and its files are committed.
+- `hack/regen.sh` then runs on the build server. The script brings the generated files back and commits them.
 - The preflight runs on the build server: `go build`, `go vet`, `gofmt`, the tests of the changed packages and of `internal/operator`, `internal/cli` and `internal/release`, and the panel tests when `ui/` changed. A failure names the branches that changed the file or the package.
 
 `integration/<id>` is not on GitHub yet. A second `build` with the same id starts again: it cancels the runs of the train and removes its prefix branches.
