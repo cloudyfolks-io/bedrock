@@ -805,6 +805,87 @@ An account and its secrets stay when the member who made them leaves the
 project. The project owners and the tenant owners list and delete the
 accounts.
 
+## Act on behalf of a customer
+
+One identity can serve many customers, such as the backend of a public
+cloud. It names the customer of each request with the Kubernetes
+impersonation extra `iam.cloudyfolks.io/on-behalf-of`. The caller
+impersonates itself and adds the extra:
+
+```sh
+kubectl --token="$token" --server=https://api.<platform.host> \
+  --as=bedrock:sa:bedrock-system:cloud \
+  --as-group=bedrock:bedrock-admins \
+  --as-user-extra=iam.cloudyfolks.io/on-behalf-of=cust-7 \
+  -n acme-web get virtualmachines.compute.cloudyfolks.io
+```
+
+Name every group of the caller with `--as-group`. An impersonated user
+has only the groups that the request names, and `system:authenticated`.
+
+A cluster administrator may impersonate. Any other caller needs the
+right to impersonate itself, each group that it names and the extra:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: act-for-customers
+rules:
+  - apiGroups: [""]
+    resources: [users]
+    resourceNames: ["bedrock:sa:bedrock-system:cloud"]
+    verbs: [impersonate]
+  - apiGroups: [""]
+    resources: [groups]
+    resourceNames: ["bedrock:support"]
+    verbs: [impersonate]
+  - apiGroups: [authentication.k8s.io]
+    resources: [userextras/iam.cloudyfolks.io/on-behalf-of]
+    verbs: [impersonate]
+```
+
+Bind it to the caller with a `ClusterRoleBinding`. The value of the extra
+gives no right. Bedrock does not restrict the request to the projects of
+that customer: the value is what the trusted client says.
+
+A request on behalf of a customer takes rights away. It writes nothing
+in a [suspended project](tenancy.md#suspend-a-tenant-or-a-project), it
+creates no Project and no Network under a suspended tenant, and it
+cannot suspend or resume.
+
+The [proxy](proxy.md#impersonation) takes one value of at most 128 bytes.
+It answers `400` with `invalid_on_behalf_of` to another one. A direct
+connection to the API server has no such limit.
+
+### Read the audit log
+
+A request to the API server, such as a create or a delete, has:
+
+- `user`: who signed in, with the extras of an [API token](#api-tokens).
+- `impersonatedUser.extra`: the customer. This is so for reads too.
+
+`impersonatedUser` has only what the request names. Read the identity of
+the caller from `user`.
+
+A [subresource](proxy.md#subresources), such as the stop of a VM, a
+console, `exec`, a log or an upload, goes through the proxy. The proxy
+does the work with its own service account,
+`system:serviceaccount:bedrock-system:bedrock-proxy`. The `userAgent` of
+the event names who it works for:
+
+```
+bedrock-proxy actor=bedrock:sa:bedrock-system:cloud on-behalf-of=cust-7
+```
+
+With an API token, `api-token=<name of the APIToken>` and
+`token-user=bedrock:<user>` follow. The values are escaped as in a URL
+path. Trust these fields only when `user.username` is the service account
+of the proxy: any client can send any `userAgent`.
+
+A platform that signs its customers in through
+[OIDC](#oidc) needs no impersonation: the customer is the user.
+
 ## `kubectl bedrock login` and kubeconfig
 
 The sign-in is a command of the kubectl plugin. `docs/kubectl-plugin.md`

@@ -253,8 +253,23 @@ In a [suspended project](tenancy.md#suspend-a-tenant-or-a-project), the proxy ta
 An open subresource ends with the right of the user (see [Open connections](#open-connections)).
 The handler gets the client of the proxy service account.
 The handler does no access check of its own.
+The audit events of that client name the proxy, so its requests name the user in their `User-Agent` (see [Read the audit log](authn.md#read-the-audit-log)).
 A handler that needs more rights ships a ClusterRole with the label `bedrock.cloudyfolks.io/aggregate-to-proxy: "true"`.
 The proxy role collects every ClusterRole with this label.
+
+## Impersonation
+
+On `api.<host>`, a request can impersonate, with `--as` in `kubectl` or with the `Impersonate-*` headers.
+The API server decides if the caller may do that.
+The console drops these headers.
+
+For a subresource, the proxy sends the headers with its reviews, and checks the access, the suspension and the open connection of the impersonated user.
+It also asks for the verb `impersonate` on the user, on each group, on each extra and on the uid.
+A constrained impersonation of Kubernetes, with verbs such as `impersonate:user-info`, is not enough there.
+The `User-Agent` names the caller, not the impersonated user.
+
+The extra `iam.cloudyfolks.io/on-behalf-of` names a customer (see [Act on behalf of a customer](authn.md#act-on-behalf-of-a-customer)).
+A request takes one value of at most 128 bytes.
 
 ## Open connections
 

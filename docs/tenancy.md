@@ -180,7 +180,7 @@ In a suspended project:
 - The [registry](registry.md#suspended-projects) takes no robot login and no push.
 - A service account still gets a token. It can only read.
 
-A user who has the verb `suspend` is not refused. A request on behalf of a customer, with the impersonation extra `iam.cloudyfolks.io/on-behalf-of`, is refused even when the user has the verb.
+A user who has the verb `suspend` is not refused. A request on behalf of a customer, with the impersonation extra `iam.cloudyfolks.io/on-behalf-of`, is refused even when the user has the verb. Such a request also creates no Project and no Network under a suspended tenant.
 
 The owners of a suspended tenant keep only the right to read it, its Projects, its Networks and its custom roles.
 
