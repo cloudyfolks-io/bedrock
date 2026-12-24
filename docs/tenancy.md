@@ -454,7 +454,8 @@ When no block is free, the condition `SubnetReady` shows the reason `CIDRExhaust
 The NetworkPolicy `default` selects all Pods except the KubeVirt launcher Pods.
 It allows ingress from all namespaces of the same tenant.
 It does not limit egress.
-Traffic from outside the tenant stays blocked.
+Traffic from outside the tenant stays blocked, with two exceptions for CDI:
+the upload proxy, and the pod that copies a cluster image into an encrypted disk.
 A project owner adds more NetworkPolicy objects to open more traffic.
 VM interfaces use security groups, not this policy.
 
