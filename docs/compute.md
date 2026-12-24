@@ -664,7 +664,7 @@ Run `kubectl describe virtualmachine <name>` and read the condition `Ready`.
 | `VolumeNotUsable` | The Volume is not ready, or its claim belongs to another object. | Wait for the Volume condition `Ready`, or rename the Volume. |
 | `RestoreInProgress` | A restore holds the object. | Wait until the restore ends. |
 | `NoDedicatedCPUHost` | The VM wants dedicated CPUs and no host offers them. | Turn on the static CPU manager policy on a host, see [Dedicated CPUs](#dedicated-cpus). |
-| `QuotaExceeded` | The quota of the project has no room for the VM. | Stop another workload or ask for a larger quota: the VM starts by itself when the quota has room. Or stop the VM, make it smaller and start it. |
+| `QuotaExceeded` | The quota of the project has no room for the VM, or for one of its disks or CD-ROM drives. The message of a disk names the volume type and the limit. | For CPU and memory, stop another workload or ask for a larger quota: the VM starts by itself when the quota has room. Or stop the VM, make it smaller and start it. For a disk, see [Volume type limits](tenancy.md#volume-type-limits). |
 | `Unschedulable` | No host can take the VM. The message has the reason of the scheduler, for example `Insufficient memory`. | Ask an administrator for more room: the VM starts by itself when a host can take it. Or stop the VM, make it smaller or change its `scheduling`, and start it. |
 | `ApplyFailed` | The cluster refused an object. | Ask an administrator to read the operator log. The operator tries again in 30 seconds. |
 | `NameConflict` | An object of another owner has a name that the operator needs, or an old disk of that name is being deleted. | Rename your Volume, Secret or snapshot, or wait until the old disk is gone. |
