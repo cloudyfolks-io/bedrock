@@ -82,7 +82,8 @@ Owners also write the [service accounts](#service-accounts) of the project; edit
 Every member also reads the resource quotas of the project, through the ClusterRole `bedrock-project-member`. A member with a custom role sees the project this way.
 
 The owners of a tenant are owners of every project of the tenant.
-The operator creates the RoleBindings only after it applies the project quota.
+The operator creates the RoleBindings only after the project quota is enforced.
+When a project that is in use gets a new limit, its members keep their access, and changes of the members apply at once.
 Without the quota component, the project has no member access.
 If the quota object or its CRD disappears later, the operator removes the RoleBindings.
 It creates them again when the quota is back.
@@ -573,7 +574,7 @@ The Project has these conditions.
 | SubnetReady | WaitingForSubnet | Wait for the network controller. |
 | SubnetReady | CIDRExhausted | Use a larger `vpcCIDR` for new tenants. |
 | QuotaReady | QuotaUnavailable | Check that the quota component runs. |
-| AccessReady | QuotaUnavailable | Wait until the project quota is enforced. |
+| AccessReady | QuotaUnavailable | Wait until the project quota is enforced. A new project gives its members no access before that. |
 | QuotaReady | TenantQuotaExceeded | Lower the project quota or raise the tenant ceiling. |
 | AccessReady | ApplyFailed | Read the message and fix the cause. |
 | AccessReady | RoleNotFound | A member names a role that does not exist, is not Ready or belongs to another tenant. That member gets no access from it. Fix the role or the member. |

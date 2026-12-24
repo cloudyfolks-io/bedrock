@@ -17,6 +17,12 @@ const (
 	GatingLabel       = "application-aware-quota/enable-gating"
 	SubnetPrefixBits  = 24
 	Interval          = 30 * time.Second
+	// managedQuotaSuffix ends the name of the ResourceQuota that AAQ makes for
+	// an ApplicationAwareResourceQuota: RQSuffix of its rq-controller.
+	managedQuotaSuffix = "-non-schedulable-resources-managed-rq-x"
+	// quotaInterval is how soon a project whose quota is not in force yet is
+	// looked at again.
+	quotaInterval = time.Second
 )
 
 var QuotaGVK = schema.GroupVersionKind{Group: "aaq.kubevirt.io", Version: "v1alpha1", Kind: "ApplicationAwareResourceQuota"}

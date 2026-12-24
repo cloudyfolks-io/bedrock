@@ -5,7 +5,9 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -110,6 +112,84 @@ func TestProjectGrantsNoAccessWithoutTheQuota(t *testing.T) {
 	policy := DesiredNetworkPolicy(*fetchProject(t, c, "shop"))
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "acme-shop", Name: policy.Name}, &policy); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Until the quota controller of Kubernetes has seen the ResourceQuota that AAQ
+// makes, the API server takes a claim of any size.
+func TestProjectGrantsNoAccessBeforeTheQuotaIsEnforced(t *testing.T) {
+	c, _ := projectWorld(t)
+	ctx := context.Background()
+	project := membersProject()
+	project.Spec.Quota.CPU, project.Spec.Quota.Storage = quantity("4"), quantity("100Gi")
+	mustCreate(t, c, aliceTenant(), project)
+	waitFor(t, func() bool { return quotaObject(t, c, "acme-shop") != nil })
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
+	granted := func() bool { return roleBindingNamed(c, "bedrock-project-owner") != nil }
+	requireNever(t, 1500*time.Millisecond, granted)
+
+	enforced := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "acme-shop", Name: QuotaName + managedQuotaSuffix},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceRequestsStorage: *quantity("100Gi")}},
+	}
+	mustCreate(t, c, enforced)
+	requireNever(t, 1500*time.Millisecond, granted)
+
+	hold := func(limit string) {
+		enforced.Status.Hard = corev1.ResourceList{corev1.ResourceRequestsStorage: *quantity(limit)}
+		if err := c.Status().Update(ctx, enforced); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hold("100Ti")
+	requireNever(t, 1500*time.Millisecond, granted)
+	hold("102400Mi")
+	waitFor(t, granted)
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionTrue, ReasonBound))
+
+	// While a new limit is not enforced yet, the members keep their access, and
+	// a member or tenant owner who is removed loses it.
+	subjects := func(name string) []string {
+		binding := roleBindingNamed(c, name)
+		if binding == nil {
+			return nil
+		}
+		names := make([]string, 0, len(binding.Subjects))
+		for _, subject := range binding.Subjects {
+			names = append(names, subject.Name)
+		}
+		return names
+	}
+	if !slices.Contains(subjects("bedrock-project-editor"), "bedrock:bob") || !slices.Contains(subjects("bedrock-project-owner"), "bedrock:alice") {
+		t.Fatalf("editors %v, owners %v", subjects("bedrock-project-editor"), subjects("bedrock-project-owner"))
+	}
+	waitFor(t, func() bool {
+		project := fetchProject(t, c, "shop")
+		project.Spec.Quota.VMs = ptr.To(int32(5))
+		project.Spec.Members = slices.DeleteFunc(project.Spec.Members, func(member iamv1.ProjectMember) bool { return member.Ref.Name == "bob" })
+		return c.Update(ctx, project) == nil
+	})
+	waitFor(t, func() bool { return !slices.Contains(subjects("bedrock-project-editor"), "bedrock:bob") })
+	waitFor(t, func() bool {
+		tenant := &iamv1.Tenant{}
+		if err := c.Get(ctx, client.ObjectKey{Name: "acme"}, tenant); err != nil {
+			t.Fatal(err)
+		}
+		tenant.Spec.Owners = nil
+		return c.Update(ctx, tenant) == nil
+	})
+	waitFor(t, func() bool { return !slices.Contains(subjects("bedrock-project-owner"), "bedrock:alice") })
+	requireNever(t, 1500*time.Millisecond, func() bool { return !slices.Contains(subjects("bedrock-project-owner"), "bedrock:ops") })
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionTrue, ReasonBound))
+}
+
+func TestQuotaRetryGetsSlower(t *testing.T) {
+	for age, want := range map[time.Duration]time.Duration{
+		-time.Minute: quotaInterval, 0: quotaInterval, 5 * time.Second: 5 * time.Second, 24 * time.Hour: Interval,
+	} {
+		if got := quotaRetry(age); got != want {
+			t.Errorf("after %s: %s, want %s", age, got, want)
+		}
 	}
 }
 

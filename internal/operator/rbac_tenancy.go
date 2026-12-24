@@ -18,5 +18,7 @@ func tenancyRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{"apps"}, Resources: []string{"deployments", "replicasets"}, Verbs: []string{"get", "list", "patch", "watch"}},
 		{APIGroups: []string{"kubevirt.io"}, Resources: []string{"virtualmachines"}, Verbs: []string{"get", "list", "patch"}},
 		{APIGroups: []string{"aaq.kubevirt.io"}, Resources: []string{"applicationawareresourcequotas"}, Verbs: standardVerbs()},
+		// Members get their access when the ResourceQuota of AAQ is in force.
+		{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"get"}},
 	}
 }

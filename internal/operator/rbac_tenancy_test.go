@@ -44,6 +44,7 @@ func TestTenancyRulesAreInTheOperatorRole(t *testing.T) {
 		{"rbac.authorization.k8s.io", "clusterrolebindings", "create"},
 		{"rbac.authorization.k8s.io", "rolebindings", "delete"},
 		{"aaq.kubevirt.io", "applicationawareresourcequotas", "create"},
+		{"", "resourcequotas", "get"},
 	}
 	for _, w := range want {
 		if !allows(role, w.group, w.resource, w.verb) {

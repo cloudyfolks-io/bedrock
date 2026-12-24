@@ -3,8 +3,10 @@ package tenancy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -48,10 +50,18 @@ func isQuotaUnavailable(err error) bool {
 type quotaState int
 
 const (
-	quotaPresent quotaState = iota
+	quotaEnforced quotaState = iota
+	// quotaPending: the API server does not refuse anything yet.
+	quotaPending
 	quotaAbsent
 	quotaUnknown
 )
+
+// quotaRetry is how soon a project that waits for its quota is looked at again:
+// at once while it is new, and as rarely as any other when AAQ does not come.
+func quotaRetry(age time.Duration) time.Duration {
+	return min(max(age, quotaInterval), Interval)
+}
 
 func accessWithheld() Step {
 	return Step{Reason: ReasonQuotaUnavailable, Message: "member access waits until the project quota is enforced"}
@@ -73,11 +83,56 @@ func (r *ProjectReconciler) usedQuota(ctx context.Context, project iamv1.Project
 	err := r.Reader.Get(ctx, key, existing)
 	switch {
 	case err == nil:
-		return parseUsed(existing), quotaPresent
+		return parseUsed(existing), r.enforcement(ctx, existing)
 	case isQuotaUnavailable(err):
 		return nil, quotaAbsent
 	}
 	return nil, quotaUnknown
+}
+
+// enforcement says whether every limit of quota is in force. AAQ holds back the
+// Pods itself and leaves the other limits to a ResourceQuota that it makes. The
+// API server enforces the limits that the status of that one has, and the status
+// of quota does not say so.
+func (r *ProjectReconciler) enforcement(ctx context.Context, quota *unstructured.Unstructured) quotaState {
+	hard, _, _ := unstructured.NestedMap(quota.Object, "spec", "hard")
+	left := corev1.ResourceList{}
+	for name, value := range hard {
+		if heldByAAQ(corev1.ResourceName(name)) {
+			continue
+		}
+		limit, err := resource.ParseQuantity(fmt.Sprint(value))
+		if err != nil {
+			return quotaUnknown
+		}
+		left[corev1.ResourceName(name)] = limit
+	}
+	if len(left) == 0 {
+		return quotaEnforced
+	}
+	var made corev1.ResourceQuota
+	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: quota.GetNamespace(), Name: quota.GetName() + managedQuotaSuffix}, &made)
+	if client.IgnoreNotFound(err) != nil {
+		return quotaUnknown
+	}
+	for name, limit := range left {
+		if enforced, found := made.Status.Hard[name]; !found || enforced.Cmp(limit) > 0 {
+			return quotaPending
+		}
+	}
+	return quotaEnforced
+}
+
+// heldByAAQ says whether AAQ counts the resource with its scheduling gate, as
+// isSchedulableResource of AAQ does.
+func heldByAAQ(name corev1.ResourceName) bool {
+	switch name {
+	case corev1.ResourcePods, corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage:
+		return true
+	case corev1.ResourceRequestsStorage:
+		return false
+	}
+	return strings.HasPrefix(string(name), "requests.") || strings.HasPrefix(string(name), "limits.")
 }
 
 func (r *ProjectReconciler) withholdAccess(ctx context.Context, project iamv1.Project) Step {
@@ -111,10 +166,16 @@ func (r *ProjectReconciler) ensureAccess(ctx context.Context, project iamv1.Proj
 	return accessStep(missingRoles(project, roles.Items), errors.Join(append(applyErrs, r.deleteStaleBindings(ctx, project, desired))...))
 }
 
-func (r *ProjectReconciler) deleteStaleBindings(ctx context.Context, project iamv1.Project, desired []rbacv1.RoleBinding) error {
+func (r *ProjectReconciler) bindingsOf(ctx context.Context, project iamv1.Project) ([]rbacv1.RoleBinding, error) {
 	var existing rbacv1.RoleBindingList
 	selector := client.MatchingLabels{commonv1.LabelKind: projectGVK.Kind, commonv1.LabelName: project.Name}
-	if err := r.Reader.List(ctx, &existing, client.InNamespace(iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name)), selector); err != nil {
+	err := r.Reader.List(ctx, &existing, client.InNamespace(iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name)), selector)
+	return existing.Items, err
+}
+
+func (r *ProjectReconciler) deleteStaleBindings(ctx context.Context, project iamv1.Project, desired []rbacv1.RoleBinding) error {
+	existing, err := r.bindingsOf(ctx, project)
+	if err != nil {
 		return err
 	}
 	wanted := make([]string, 0, len(desired))
@@ -122,7 +183,7 @@ func (r *ProjectReconciler) deleteStaleBindings(ctx context.Context, project iam
 		wanted = append(wanted, binding.Name)
 	}
 	deleteErrs := []error{}
-	for _, binding := range existing.Items {
+	for _, binding := range existing {
 		if !slices.Contains(wanted, binding.Name) {
 			deleteErrs = append(deleteErrs, client.IgnoreNotFound(r.Client.Delete(ctx, &binding)))
 		}

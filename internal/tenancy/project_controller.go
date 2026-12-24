@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -76,6 +77,7 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		r.writeStatus(ctx, observation)
 		return ctrl.Result{}, nil
 	}
+	again := Interval
 	suspended := project.Spec.Suspended || tenant.Spec.Suspended
 	observation.Namespace = r.ensureNamespace(ctx, project, suspended)
 	if observation.Namespace.Ready {
@@ -84,10 +86,13 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		var state quotaState
 		observation.Quota, observation.Used, state = r.ensureQuota(ctx, project, decision)
 		observation.Access = r.accessFor(ctx, project, tenant, state)
+		if state == quotaPending && !observation.Access.Ready {
+			again = quotaRetry(time.Since(project.CreationTimestamp.Time))
+		}
 		observation.RegistryUsed, err = r.registryUsage(ctx, projectNamespace(project))
 	}
 	r.writeStatus(ctx, observation)
-	return ctrl.Result{RequeueAfter: Interval}, errors.Join(applyFailures(observation), observation.Workloads, err)
+	return ctrl.Result{RequeueAfter: again}, errors.Join(applyFailures(observation), observation.Workloads, err)
 }
 
 func (r *ProjectReconciler) registryUsage(ctx context.Context, namespace string) (*resource.Quantity, error) {
@@ -284,10 +289,19 @@ func (r *ProjectReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func (r *ProjectReconciler) accessFor(ctx context.Context, project iamv1.Project, tenant iamv1.Tenant, state quotaState) Step {
 	switch state {
-	case quotaPresent:
+	case quotaEnforced:
 		return r.ensureAccess(ctx, project, tenant)
 	case quotaAbsent:
 		return r.withholdAccess(ctx, project)
+	}
+	// A project that has its bindings keeps them in step with its members, so
+	// that somebody who is removed does not wait for a new limit.
+	bindings, err := r.bindingsOf(ctx, project)
+	if err != nil {
+		return failedStep(err)
+	}
+	if len(bindings) > 0 {
+		return r.ensureAccess(ctx, project, tenant)
 	}
 	return accessWithheld()
 }
