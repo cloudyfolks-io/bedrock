@@ -425,7 +425,10 @@ func (w *Webhooks) transport(reach func(netip.Addr) bool) *http.Transport {
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp4", address)
 		},
-		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: w.Roots},
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: w.Roots},
+		// The end of a request does not end its dial, so the handshake needs a
+		// limit of its own.
+		TLSHandshakeTimeout:    webhookTimeout,
 		DisableKeepAlives:      true,
 		MaxResponseHeaderBytes: 32 << 10,
 	}

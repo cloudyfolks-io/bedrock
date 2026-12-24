@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -265,6 +266,37 @@ func TestWebhookVerifiesTheCertificate(t *testing.T) {
 	}
 	if config := webhooks.transport(nil).TLSClientConfig; config.MinVersion != tls.VersionTLS12 || config.InsecureSkipVerify {
 		t.Fatalf("tls %+v", config)
+	}
+}
+
+// A dial outlives the request that started it, so the handshake has its own
+// limit.
+func TestWebhookClosesAConnectionWhoseHandshakeNeverAnswers(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	closed := make(chan struct{})
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.Copy(io.Discard, conn)
+		close(closed)
+	}()
+	webhooks := &Webhooks{Reach: func(netip.Addr) bool { return true }}
+	limited, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := webhooks.post(limited, hooked("https://"+listener.Addr().String(), nil), pushed("v1")); err == nil {
+		t.Fatal("the call succeeded")
+	}
+	select {
+	case <-closed:
+	case <-time.After(webhookTimeout + 5*time.Second):
+		t.Fatal("the connection stays open")
 	}
 }
 
