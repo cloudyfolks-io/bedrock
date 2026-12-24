@@ -93,6 +93,26 @@ class TenantStorageTest(unittest.TestCase):
         self.assertIn(" storage cascade; do", harness)
         self.assertIn("  storage_parallel_delete\n  cascade_project\n", harness)
 
+    def test_the_osds_restart_while_their_volumes_are_in_use(self):
+        out = self.run_script("storage_osd_restart_objects")
+        text = "\n".join(out)
+        self.assertIn("volumeMode: Block", text)
+        self.assertIn("volumeDevices:", text)
+        self.assertIn("volumeMounts:", text)
+        steps = (ROOT / "hack/e2e/tenant/storage.sh").read_text()
+        step = steps[steps.index("\nstorage_osd_restart() {"):]
+        order = [
+            "wait --for=condition=Ready pod/volumes",
+            "--replicas=0",
+            "/proc/sys/vm/drop_caches",
+            "--replicas=1",
+            "rollout status",
+            "storage_osd_restart_write\n  kubectl delete namespace",
+        ]
+        self.assertEqual(sorted(order, key=step.index), order)
+        harness = (ROOT / "hack/e2e-tenant.sh").read_text()
+        self.assertIn("  addons_invalid_values\n  storage_osd_restart\n", harness)
+
 
 if __name__ == "__main__":
     unittest.main()

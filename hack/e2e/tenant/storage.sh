@@ -88,3 +88,96 @@ storage_parallel_delete() {
     return 1
   fi
 }
+
+# An OSD must start while its host has volumes in use that only this OSD can
+# serve. ceph-volume and LVM read the devices of these volumes before the OSD
+# starts, and such a read waits for the OSD (images/ceph/README.md). The pod
+# has a mounted volume and a raw one; a kubelet puts a loop device on the
+# latter. All OSDs stop at the same time, so this also counts with replicas.
+
+storage_osd_restart_namespace=storage-osd-restart-e2e
+
+storage_osd_restart_objects() {
+  cat <<OBJECTS
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mounted
+  namespace: $storage_osd_restart_namespace
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: block
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: raw
+  namespace: $storage_osd_restart_namespace
+spec:
+  accessModes: [ReadWriteOnce]
+  volumeMode: Block
+  storageClassName: block
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: volumes
+  namespace: $storage_osd_restart_namespace
+spec:
+  terminationGracePeriodSeconds: 0
+  containers:
+    - name: sleep
+      image: docker.io/library/busybox:1.37.0
+      imagePullPolicy: IfNotPresent
+      command: ["sleep", "3600"]
+      volumeMounts:
+        - name: mounted
+          mountPath: /mounted
+      volumeDevices:
+        - name: raw
+          devicePath: /raw
+  volumes:
+    - name: mounted
+      persistentVolumeClaim:
+        claimName: mounted
+    - name: raw
+      persistentVolumeClaim:
+        claimName: raw
+OBJECTS
+}
+
+# storage_osd_restart_write: write to both volumes and wait for the storage.
+storage_osd_restart_write() {
+  timeout --kill-after=5s 120 kubectl -n "$storage_osd_restart_namespace" exec volumes -- sh -c \
+    'for f in /mounted/file /raw; do dd if=/dev/urandom of=$f bs=1M count=8 conv=fsync,notrunc 2>/dev/null || exit 1; done'
+}
+
+storage_osds_stopped() {
+  list_empty -n rook-ceph get pods -l app=rook-ceph-osd
+}
+
+storage_osd_restart() {
+  record_namespace "$storage_osd_restart_namespace"
+  kubectl create namespace "$storage_osd_restart_namespace"
+  storage_osd_restart_objects | kubectl apply -f -
+  kubectl -n "$storage_osd_restart_namespace" wait --for=condition=Ready pod/volumes --timeout=300s
+  storage_osd_restart_write
+  kubectl -n rook-ceph scale deployment -l app=rook-ceph-osd --replicas=0
+  retry_until 180 storage_osds_stopped
+  # The page cache of this host would answer the reads without the OSD.
+  echo 3 >/proc/sys/vm/drop_caches
+  kubectl -n rook-ceph scale deployment -l app=rook-ceph-osd --replicas=1
+  kubectl -n rook-ceph rollout status deployment -l app=rook-ceph-osd --timeout=300s || {
+    echo "an OSD does not start while volumes are in use" >&2
+    return 1
+  }
+  storage_osd_restart_write
+  kubectl delete namespace "$storage_osd_restart_namespace" --wait=false
+  wait_gone 300 namespace "$storage_osd_restart_namespace"
+}
