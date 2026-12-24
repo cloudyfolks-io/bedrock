@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
@@ -191,8 +192,19 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		supported.Status, supported.Reason = metav1.ConditionFalse, reasonUnsupported
 		supported.Message = "the registry does not enforce: " + strings.Join(ignored, ", ")
 	}
+	status.HardBytes = -1
+	if limit, ok := ownLimit(&registry); ok {
+		status.HardBytes = limit
+	}
+	shown := registry.DeepCopy()
+	shown.Status = *status
+	held, err := allowanceOf(ctx, r.Client, shown)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	commonv1.SetCondition(&status.Conditions, ready)
 	commonv1.SetCondition(&status.Conditions, supported)
+	commonv1.SetCondition(&status.Conditions, held.condition(registry.Generation))
 	status.ObservedGeneration = registry.Generation
 	if err := r.apply(ctx, &registry, *status); err != nil {
 		return ctrl.Result{}, err
@@ -393,9 +405,6 @@ func (r *RegistryReconciler) claim(ctx context.Context, path string) (string, st
 
 func ignoredFields(spec registryv1.RegistryProjectSpec) []string {
 	var ignored []string
-	if spec.QuotaGB != nil {
-		ignored = append(ignored, "quotaGB")
-	}
 	if spec.Retention != nil {
 		ignored = append(ignored, "retention")
 	}
@@ -419,6 +428,24 @@ func every(c client.Client, list client.ObjectList) handler.MapFunc {
 		})
 		return requests
 	}
+}
+
+// registriesOfProject queues the Registries whose limit a Project sets.
+func (r *RegistryReconciler) registriesOfProject(ctx context.Context, obj client.Object) []reconcile.Request {
+	project, ok := obj.(*iamv1.Project)
+	if !ok {
+		return nil
+	}
+	var registries registryv1.RegistryList
+	if err := r.Client.List(ctx, &registries, client.InNamespace(iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name))); err != nil {
+		logf.FromContext(ctx).Error(err, "list the registries of a project")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range registries.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&registries.Items[i])})
+	}
+	return requests
 }
 
 func watchPlatform(build *builder.Builder, c client.Client, list client.ObjectList) *builder.Builder {
@@ -471,6 +498,9 @@ func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Each scan writes the status, which must not start the next one.
 		For(&registryv1.Registry{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.ConfigMap{}, r.written(), builder.WithPredicates(state)).
+		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(r.registriesOfProject), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// The ceiling of a tenant is split over its projects.
+		Watches(&iamv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(every(r.Client, &registryv1.RegistryList{})), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// A slow scan or deletion must not hold up the others.
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4})
 	return watchPlatform(build, r.Client, &registryv1.RegistryList{}).Complete(r)

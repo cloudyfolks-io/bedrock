@@ -239,6 +239,7 @@ func TestProjectMustSetEveryCeilingedResource(t *testing.T) {
 		{"cpucap", iamv1.TenantQuota{CPU: quantity("8")}},
 		{"memcap", iamv1.TenantQuota{Memory: quantity("16Gi")}},
 		{"diskcap", iamv1.TenantQuota{Storage: quantity("200Gi")}},
+		{"imagecap", iamv1.TenantQuota{RegistryStorage: quantity("20Gi")}},
 	}
 	for _, c2 := range cases {
 		tenant := tenantWith(c2.tenant, "10.100.0.0/16")

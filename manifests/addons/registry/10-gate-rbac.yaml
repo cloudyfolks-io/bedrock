@@ -12,6 +12,11 @@ rules:
   - apiGroups: [registry.cloudyfolks.io]
     resources: [registries, registrycredentials]
     verbs: [get, list, watch]
+  # The storage limit of a push is that of its Registry and of its project,
+  # within the ceiling of the tenant.
+  - apiGroups: [iam.cloudyfolks.io]
+    resources: [projects, tenants]
+    verbs: [get, list, watch]
   # A suspended project has no login and takes no push.
   - apiGroups: [""]
     resources: [namespaces]
