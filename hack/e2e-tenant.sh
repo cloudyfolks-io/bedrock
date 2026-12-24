@@ -24,9 +24,18 @@ if [ -n "${E2E_SHARD:-}" ]; then
   fi
   shards=("$E2E_SHARD")
 fi
+# A run that fails must not leave the result of an earlier run.
+for shard in "${shards[@]}"; do
+  rm -f "$result_dir/$shard.json"
+done
 
 select_steps() {
   local from=${E2E_FROM:-} only=${E2E_ONLY:-} step reached=0
+  # A fixture step is in no shard list. Its level has no marker after a failure,
+  # so the whole shard builds it again.
+  if [[ $fixtures == *" $from "* ]]; then
+    from=
+  fi
   for step in "$@"; do
     if [ -n "$only" ]; then
       [ "$step" = "$only" ] && echo "$step"
@@ -49,11 +58,16 @@ command -v "${CRANE:-crane}" >/dev/null || {
   exit 1
 }
 
-declare -A step_shard=() shard_left=() shard_records=()
+declare -A step_shard=() shard_total=() shard_left=() shard_whole=() shard_records=()
+fixtures=" "
 steps=()
 deferred=()
 for shard in "${shards[@]}"; do
   load_shard "$shard"
+  shard_total[$shard]=${#shard_steps[@]}
+  for level in $(fixture_levels "$shard_fixture"); do
+    fixtures+="$(fixture_steps "$level") "
+  done
   for step in "${shard_steps[@]}"; do
     step_shard[$step]=$shard
     if [ -z "${E2E_SHARD:-}" ] && [[ $step == cascade_* ]]; then
@@ -72,6 +86,7 @@ fi
 selected=$(select_steps "${steps[@]}")
 if [ -z "$selected" ]; then
   echo "no step is selected: E2E_FROM=${E2E_FROM:-} E2E_ONLY=${E2E_ONLY:-}" >&2
+  echo "a fixture step is built by its shard: run it again without E2E_FROM and E2E_ONLY" >&2
   exit 1
 fi
 
@@ -85,6 +100,9 @@ for step in $selected; do
   shard_left[$shard]=$((${shard_left[$shard]:-0} + 1))
 done
 for shard in "${entered[@]}"; do
+  if [ "${shard_left[$shard]}" -eq "${shard_total[$shard]}" ]; then
+    shard_whole[$shard]=1
+  fi
   load_shard "$shard"
   for source in $(fixture_sources "$shard_fixture") "${shard_sources[@]}"; do
     [ -n "${sourced[$source]:-}" ] || sources+=("$source")
@@ -234,6 +252,9 @@ dump() {
   rm -rf "$workdir"
 }
 trap dump EXIT
+for shard in "${entered[@]}"; do
+  result_write "$shard" false ""
+done
 
 mkdir -p "$TOKEN_DIR"
 
@@ -310,8 +331,10 @@ run_step() {
     "$1"
   fi
   record_step
-  echo "=== $1 passed in $((SECONDS - current_started))s"
   current_step=
+  # A later failure, of another step or between two steps, is not of this one.
+  result_write "$current_shard" false ""
+  echo "=== $1 passed in $((SECONDS - current_started))s"
 }
 
 tokens_issued=
@@ -348,7 +371,7 @@ for step in $selected; do
   fi
   run_step "$step"
   shard_left[$current_shard]=$((shard_left[$current_shard] - 1))
-  if [ "${shard_left[$current_shard]}" -eq 0 ]; then
+  if [ "${shard_left[$current_shard]}" -eq 0 ] && [ -n "${shard_whole[$current_shard]:-}" ]; then
     result_write "$current_shard" true ""
   fi
 done

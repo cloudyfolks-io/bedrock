@@ -321,12 +321,53 @@ class RunnerTest(unittest.TestCase):
         self.shard("core", "early cascade_tenant")
         self.shard("network", "boot", 'boot() { false; }\n')
         self.run_suite(code=1)
-        self.assertFalse(self.result("core")["ok"])
+        self.assertEqual(self.result("core"), {"shard": "core", "ok": False, "failedStep": "", "steps": [
+            {"name": "early", "retried": False}]})
+        self.assertEqual(self.result("network")["failedStep"], "boot")
+
+    def test_a_run_that_fails_before_its_first_step_leaves_no_old_result(self):
+        self.shard("network", "one")
+        self.run_suite(E2E_SHARD="network")
+        lib = self.root / "hack/e2e/lib.sh"
+        lib.write_text(lib.read_text() + "issue_tokens() { return 1; }\n")
+        self.shard("network", "one", fixture="tenancy")
+        (self.root / "data").mkdir(exist_ok=True)
+        (self.root / "data/fixture-tenancy").write_text("uid-1\n")
+        self.run_suite(code=1, E2E_SHARD="network")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.result("network"), {"shard": "network", "ok": False, "failedStep": "", "steps": []})
+        (self.root / "password").unlink()
+        self.run_suite(code=1, E2E_SHARD="network")
+        self.assertFalse((self.root / "dist/e2e-result/network.json").exists())
 
     def test_from_runs_the_rest_of_a_shard(self):
         self.shard("network", "one two three")
         self.run_suite(E2E_SHARD="network", E2E_FROM="two")
         self.assertEqual(self.calls, ["two", "three"])
+
+    def test_a_shard_is_not_ok_after_a_part_of_its_steps(self):
+        self.shard("network", "one two")
+        for part in ({"E2E_ONLY": "one"}, {"E2E_FROM": "two"}):
+            with self.subTest(part=part):
+                self.run_suite(E2E_SHARD="network", **part)
+                result = self.result("network")
+                self.assertEqual((result["ok"], result["failedStep"], len(result["steps"])), (False, "", 1))
+        self.run_suite(E2E_SHARD="network", E2E_FROM="one")
+        self.assertTrue(self.result("network")["ok"])
+
+    def test_from_a_fixture_step_runs_the_whole_shard(self):
+        self.shard("network", "one two", fixture="vm")
+        fixture = ["tenancy_users", "tenancy_tenant", "tenancy_projects", "images_cluster_image",
+                   "compute_prepare", "compute_vm"]
+        self.run_suite(E2E_SHARD="network", E2E_FROM="compute_vm")
+        self.assertEqual(self.calls, fixture + ["one", "two"])
+        self.assertTrue(self.result("network")["ok"])
+        result = self.run_suite(code=1, E2E_SHARD="network", E2E_ONLY="compute_vm")
+        self.assertIn("without E2E_FROM and E2E_ONLY", result.stderr)
+        self.assertEqual(self.calls, [])
+        self.shard("core", "three", fixture="tenancy")
+        self.run_suite(code=1, E2E_SHARD="core", E2E_FROM="compute_vm")
+        self.assertEqual(self.calls, [])
 
     def test_a_shard_without_steps_is_not_run(self):
         result = self.run_suite(E2E_SHARD="database")
@@ -348,7 +389,7 @@ vm_down() { :; }
 emulation_flag() { echo false; }
 rm() { :; }
 go() { :; }
-in_vm() { case "$2" in hack/e2e-tenant.sh) echo "${1##* }" ;; esac; }
+in_vm() { case "$2" in hack/e2e-tenant.sh) printf '%s\n' $1 | grep -E '^E2E_(SHARD|SPIKES)=' ;; esac; }
 arch=amd64 port=5001
 run_e2e_tenant
 """
@@ -358,13 +399,16 @@ run_e2e_tenant
             for name in ("e2e-release-config.sh", "e2e-tenant-images.sh"):
                 (stubs / name).write_text("#!/bin/sh\n")
                 (stubs / name).chmod(0o755)
-            for shards, want in (("", ["E2E_SHARD="]), ("network,registry", ["E2E_SHARD=network", "E2E_SHARD=registry"])):
+            for shards, spikes, want in (
+                    ("", "", ["E2E_SHARD=", "E2E_SPIKES="]),
+                    ("network,registry", "1",
+                     ["E2E_SHARD=network", "E2E_SPIKES=1", "E2E_SHARD=registry", "E2E_SPIKES=1"])):
                 with self.subTest(shards=shards):
                     result = subprocess.run(
                         ["bash", "-euo", "pipefail", "-c",
                          script.replace("hack/local-ci.sh", str(ROOT / "hack/local-ci.sh"))],
                         cwd=directory, capture_output=True, text=True, timeout=30,
-                        env={**os.environ, "E2E_SHARD": shards})
+                        env={**os.environ, "E2E_SHARD": shards, "E2E_SPIKES": spikes})
                     self.assertEqual(result.stdout.split(), want, result.stderr)
 
 

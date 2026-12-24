@@ -380,6 +380,7 @@ E2E_SHARD=network E2E_FROM=network_elastic_ip hack/e2e-tenant.sh
 
 Without `E2E_SHARD`, all shards run on one machine in the order of the table, and the cascade steps run last.
 `E2E_FROM` starts at a step, `E2E_ONLY` runs one step.
+A fixture step such as `compute_vm` is in no shard. `E2E_FROM` with it runs the whole shard, and `E2E_ONLY` refuses it.
 `E2E_SPIKES=1` adds `objectstorage_iam_spike`, which proves how Ceph behaves and not Bedrock code.
 
 Each shard writes `dist/e2e-result/<shard>.json`.
@@ -388,8 +389,10 @@ Each shard writes `dist/e2e-result/<shard>.json`.
 {"shard":"network","ok":false,"failedStep":"network_peering","steps":[{"name":"network_underlay","seconds":1,"retried":false}]}
 ```
 
-`ok` is true only after the last step of the shard passed.
+`ok` is true only after a run of all steps of the shard passed. A run of a part of them leaves `ok` false.
+`failedStep` names the step that failed. It is empty when no step failed, or when the failure is outside a step.
 A run that is killed leaves `ok` false and names the step that it was in.
+A run removes the old result files of its shards when it starts.
 
 A test step is not retried.
 The exception is a step of `hack/e2e/flaky.txt`, as `<step> <run id> <run id>`: two runs that failed and passed on the same commit.
