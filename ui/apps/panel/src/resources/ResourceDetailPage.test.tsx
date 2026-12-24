@@ -173,6 +173,20 @@ describe("ResourceDetailPage", () => {
     expect(screen.getByText("Specification", { selector: "summary" }).closest("details")?.open).toBe(false);
   });
 
+  it.each([
+    ["Ready", "Active"],
+    ["URLInvalid", "Invalid URL"],
+    ["SecretMissing", "Secret missing"],
+    ["RegistryNotAvailable", "Not active"],
+  ])("shows the webhook of a registry and its state %s", async (reason, state) => {
+    const object = fixture("registries");
+    const conditions = [{ type: "WebhookReady", status: reason === "Ready" ? "True" : "False", reason, message: "", lastTransitionTime: "2026-10-01T10:00:00Z" }];
+    renderDetail({ plural: "registries", body: { ...object, spec: { ...object.spec, webhook: { url: "https://hooks.example.test/registry" } }, status: { ...object.status, conditions } } });
+    const overview = within(await screen.findByRole("region", { name: "Overview" }));
+    expect(overview.getByText("https://hooks.example.test/registry")).toBeTruthy();
+    expect(overview.getByText(state)).toBeTruthy();
+  });
+
   it("omits inline secrets from advanced JSON, without removing safe references", async () => {
     const user = userEvent.setup();
     const object = fixture("containers");
