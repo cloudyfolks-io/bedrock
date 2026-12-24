@@ -845,8 +845,12 @@ rules:
     verbs: [impersonate]
 ```
 
-Bind it to the caller with a `ClusterRoleBinding`. The value of the extra
-gives no right. Bedrock does not restrict the request to the projects of
+List only groups that the caller has. This role gives the rights of a
+group whether or not the caller is a member. Remove the group from the
+role when you remove it from the caller.
+
+Bind the role to the caller with a `ClusterRoleBinding`. The value of the
+extra gives no right. Bedrock does not restrict the request to the projects of
 that customer: the value is what the trusted client says.
 
 A request on behalf of a customer takes rights away. It writes nothing
@@ -882,6 +886,15 @@ With an API token, `api-token=<name of the APIToken>` and
 `token-user=bedrock:<user>` follow. The values are escaped as in a URL
 path. Trust these fields only when `user.username` is the service account
 of the proxy: any client can send any `userAgent`.
+
+The start of a build (`buildconfigs/instantiate`) is different. The proxy
+does it with the token of the caller. Its event reads like a direct
+request, with `user` and `impersonatedUser`.
+
+No audit event names a refused subresource together with its customer. The
+line `proxy request` in the [log of the proxy](proxy.md#troubleshooting)
+has the `path`, the `status`, the `user` and, as `onBehalfOf`, the
+customer that the request names.
 
 A platform that signs its customers in through
 [OIDC](#oidc) needs no impersonation: the customer is the user.

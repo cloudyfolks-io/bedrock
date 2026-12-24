@@ -112,7 +112,7 @@ Editing the recipe leaves existing runs intact. Deleting the recipe also leaves 
 This snapshots the git revision string, not a resolved commit. The field `status.commit` of the Build shows the commit that the clone used. Pin a commit in the recipe when the source must be reproducible.
 
 The start endpoint is Bedrock-proxy-only and uses a Bedrock request body with the run name. It does not implement `oc start-build` compatibility, automatic triggers, dry-run, or run overrides.
-The endpoint rejects Kubernetes `Impersonate-*` headers with `400`. Use a token for the identity that should start the Build.
+On `api.<host>`, the endpoint takes Kubernetes [impersonation](proxy.md#impersonation) and creates the Build as the impersonated user. The console drops the headers.
 Buildpacks still work with direct `Build` creation.
 
 ### Build
