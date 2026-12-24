@@ -394,3 +394,63 @@ compute_boot_volume() {
 compute_block_access() {
   expect_equal "ReadWriteMany Block" "$(kubectl -n "$NS" get pvc data1 -o jsonpath='{.spec.accessModes[*]} {.spec.volumeMode}')" "access mode and volume mode of a block Volume"
 }
+
+# quota_volume $1: a new Volume of 1Gi.
+quota_volume() {
+  kubectl -n "$NS" apply -f - <<VOLUME
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: Volume
+metadata:
+  name: $1
+spec:
+  sizeGi: 1
+VOLUME
+}
+
+limit_block_storage() {
+  kubectl patch project "$PROJECT" --type merge -p "{\"spec\":{\"quota\":{\"storageByType\":$1}}}"
+}
+
+block_storage_used() {
+  [ -n "$(kubectl get project "$PROJECT" -o jsonpath='{.status.usage.storageByType.block}')" ]
+}
+
+requested_block_bytes() {
+  kubectl -n "$NS" get pvc -o json | python3 -c '
+import json, sys
+units = {"Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40}
+def size(text):
+    return int(text[:-2]) * units[text[-2:]] if text[-2:] in units else int(text)
+print(sum(size(item["spec"]["resources"]["requests"]["storage"]) for item in json.load(sys.stdin)["items"] if item["spec"].get("storageClassName") == "block"))'
+}
+
+# A disk with room for its size alone is ready, or names the temporary claim of
+# CDI. Which one it is depends on how CDI fills it.
+volume_settled() {
+  if [ "$(kubectl -n "$NS" get volume "$1" -o jsonpath='{.status.phase}')" = Available ]; then
+    return 0
+  fi
+  [[ $(kubectl -n "$NS" get volume "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}') == *"temporary claim"* ]]
+}
+
+compute_volume_type_quota() {
+  local message room
+  limit_block_storage '{"block":"0"}'
+  retry_until 120 block_storage_used
+  quota_volume quota1
+  wait_reason 120 volume quota1 Ready QuotaExceeded -n "$NS"
+  message=$(kubectl -n "$NS" get volume quota1 -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}')
+  expect_contains "$message" 'volume type "block"' "refusal of a disk"
+  kubectl_absent pvc quota1 -n "$NS"
+  wait_condition 60 volume data1 Ready True -n "$NS"
+
+  room=$(($(requested_block_bytes) + 1024 * 1024 * 1024))
+  limit_block_storage "{\"block\":\"$room\"}"
+  retry_until 300 volume_settled quota1
+  echo "a disk with room for its size alone: $(kubectl -n "$NS" get volume quota1 -o jsonpath='{.status.phase} {.status.conditions[?(@.type=="Ready")].message}')"
+
+  limit_block_storage null
+  wait_jsonpath 300 Available -n "$NS" get volume quota1 -o jsonpath='{.status.phase}'
+  kubectl -n "$NS" delete volume quota1 --wait=true
+  wait_gone 180 pvc quota1 -n "$NS"
+}
