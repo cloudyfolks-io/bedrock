@@ -101,7 +101,7 @@ Run `ceph health detail` to find the OSDs. Check the disk and the network of tho
 
 ## Bedrock operator
 
-The operator exposes metrics on port 8080. The PodMonitor `bedrock-operator` scrapes them. The operator also exports the conditions of Cluster and Host as the series `bedrock_condition_status`.
+The operator exposes metrics on port 8080. The PodMonitor `bedrock-operator` scrapes them. The operator also exports the conditions of Cluster and Host as the series `bedrock_condition_status`, and of the Addon `registry` the condition `GarbageCollection`.
 
 ### BedrockOperatorDown
 
@@ -142,6 +142,13 @@ Read the message of the condition and status.components of the Cluster. Fix the 
 ### BedrockHostConditionFalse
 
 Read the message in `kubectl get host <name> -o yaml`. Read the journal of bedrock-agent on the host.
+
+### BedrockRegistryGarbageCollectionStuck
+
+Read the condition `GarbageCollection` in `kubectl get addon registry -o yaml`.
+With the reason `Failed`, the message says why. Pushes work. Start a new run when the cause is gone.
+With `Collecting` or `Restoring`, pushes are refused until no Pod of the Job `registry-gc` is left. Run `kubectl -n bedrock-registry get pods -l app=registry-gc -o wide`. A Pod on a dead host stays until the host is fenced or removed. Fence or remove the host. Do not delete the Pod by force while the host can still run it.
+See [garbage collection](registry.md#garbage-collection).
 
 ## Audit export
 

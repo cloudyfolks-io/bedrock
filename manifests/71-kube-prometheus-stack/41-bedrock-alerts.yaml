@@ -90,6 +90,15 @@ spec:
             summary: 'A Host condition is False.'
             description: 'The condition {{ $labels.type }} of the Host {{ $labels.name }} is False for 15 minutes. The reason is {{ $labels.reason }}.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostconditionfalse
+        - alert: BedrockRegistryGarbageCollectionStuck
+          expr: 'bedrock_condition_status{kind="Addon",name="registry",type="GarbageCollection"} == 0'
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The garbage collection of the registry does not end or failed.'
+            description: 'The garbage collection of the registry is in {{ $labels.reason }} for 2 hours. Unless it failed, pushes are refused.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockregistrygarbagecollectionstuck
         - alert: BedrockHostInMaintenance
           expr: 'label_replace(max by (name) (bedrock_host_maintenance_phase_start_timestamp_seconds), "host", "$1", "name", "(.*)")'
           keep_firing_for: 5m

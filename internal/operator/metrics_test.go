@@ -2,6 +2,7 @@ package operator
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,5 +107,19 @@ func TestUplinkSamplesExportTheProviderUplinksThatFabricMarksDown(t *testing.T) 
 	got := labelsOf(samples, "bedrock_fabric_provider_uplink_down")
 	if len(got) != 1 || strings.Join(got[0], "/") != "e2e-0/public" || samples[0].value != 1 {
 		t.Fatalf("samples %v", got)
+	}
+}
+
+// An alert reads the garbage collection of the registry, which blocks pushes
+// while it does not end.
+func TestAddonSamplesExportOnlyTheGarbageCollection(t *testing.T) {
+	addon := platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "registry"}}
+	addon.Status.Conditions = []metav1.Condition{
+		{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready"},
+		{Type: "GarbageCollection", Status: metav1.ConditionFalse, Reason: "Restoring"},
+	}
+	got := labelsOf(addonSamples([]platformv1.Addon{addon}), "bedrock_condition_status")
+	if len(got) != 1 || !slices.Equal(got[0], []string{"Addon", "registry", "GarbageCollection", "Restoring"}) {
+		t.Fatalf("conditions %v", got)
 	}
 }
