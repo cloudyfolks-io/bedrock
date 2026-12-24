@@ -12,13 +12,15 @@ When only the missing OSD can serve such a read, the read waits for the OSD, and
 |---|---|
 | `0001-dont-probe-rbd-and-nbd-devices.patch` | `ceph-volume` leaves out `rbd` and `nbd` devices. This is [ceph/ceph#74135](https://github.com/ceph/ceph/pull/74135), which no Ceph release has yet. |
 | `0002-dont-probe-devices-on-top-of-them.patch` | It also leaves out partitions, loop devices and device mapper devices that stand on them. This is ours. |
-| `lvmlocal.conf` | LVM leaves out the same devices, by name. It leaves out every loop device, so an OSD on a loop device cannot use LVM. |
+| `lvmlocal.conf` | LVM leaves out devices by name: `rbd`, `nbd`, every loop device, and the encrypted volumes of ceph-csi (`luks-rbd-*`). So an OSD on a loop device cannot use LVM. |
+
+Still read: other device mapper devices on a volume (by LVM), and a loop device on a file in CephFS or in btrfs.
 
 ## Change the image
 
 1. Change `CEPH` in `Containerfile`, a patch or `lvmlocal.conf`.
 2. Change `VERSION`: the tag of Ceph, then `-bedrock.` and a number. A published tag never changes.
 3. The workflow `ceph-image` builds and checks the image for the pull request. After the merge it publishes the image and prints its digest.
-4. Put the new tag and digest in `release/components.yaml`.
+4. Put the new tag in `release/components.yaml`.
 
 When a Ceph release leaves out all these devices, use the official image again and delete this directory and the workflow.

@@ -3,7 +3,7 @@
 A read of such a device waits for the cluster that serves it, and the OSD that
 ceph-volume prepares can be the one that is missing there.
 
-With arguments, each `device=lower` says on which device a real one stands.
+With arguments, each `/dev/path=lower` says on which device a real one stands.
 """
 import subprocess
 import sys
@@ -55,7 +55,7 @@ def expect(want, got, what):
 if len(sys.argv) > 1:
     for pair in sys.argv[1:]:
         device, below = pair.split("=")
-        expect([below], disk.lower_devices(device), f"{device} stands on")
+        expect([below], disk.lower_devices(disk._kernel_name(device)), f"{device} stands on")
 else:
     with mock.patch.object(disk, "lower_devices", side_effect=lower.get, create=True):
         expect(want, read_by_activate(), "ceph-volume raw activate reads")
