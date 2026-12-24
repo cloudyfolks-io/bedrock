@@ -90,6 +90,17 @@ func TestRookCSIComponentMatchesTheVendoredChart(t *testing.T) {
 	}
 }
 
+// The chart of the addon brings the images of both operators. They are those
+// that deploy/examples/images.txt of Rook v1.21.5 lists.
+func TestRookChartBringsTheOperatorImagesOfItsVersion(t *testing.T) {
+	bundle, _ := buildReal(t, "crds", "rook-ceph")
+	for _, image := range []string{"docker.io/rook/ceph:v1.21.5", "quay.io/cephcsi/ceph-csi-operator:v1.1.1"} {
+		if !slices.Contains(bundle.Images, image) {
+			t.Errorf("no image %s in %v", image, bundle.Images)
+		}
+	}
+}
+
 // The ceph-csi image is set in three places that must agree: the image set
 // ConfigMap that Rook renders from release/values/rook.yaml (what the
 // ceph-csi-operator runs), the image list of the bundle (what an offline
