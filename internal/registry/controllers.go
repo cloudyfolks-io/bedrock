@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
@@ -126,8 +127,7 @@ func hostedStore(ctx context.Context, c client.Reader, objects *s3.Client, endpo
 	if err := c.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity); err != nil {
 		return inventory.Bucket{}, false, client.IgnoreNotFound(err)
 	}
-	keys := s3.Credentials{AccessKey: string(identity.Data[StoreAccessKey]), SecretKey: string(identity.Data[StoreSecretKey])}
-	return inventory.Bucket{S3: objects, Endpoint: endpoint, Region: objectstorage.Region, Name: values[bucketSetting], Credentials: keys}, true, nil
+	return bucketWith(identity, objects, endpoint, values[bucketSetting]), true, nil
 }
 
 func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -192,8 +192,19 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		supported.Status, supported.Reason = metav1.ConditionFalse, reasonUnsupported
 		supported.Message = "the registry does not enforce: " + strings.Join(ignored, ", ")
 	}
+	status.HardBytes = -1
+	if limit, ok := ownLimit(&registry); ok {
+		status.HardBytes = limit
+	}
+	shown := registry.DeepCopy()
+	shown.Status = *status
+	held, err := allowanceOf(ctx, r.Client, shown)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	commonv1.SetCondition(&status.Conditions, ready)
 	commonv1.SetCondition(&status.Conditions, supported)
+	commonv1.SetCondition(&status.Conditions, held.condition(registry.Generation))
 	status.ObservedGeneration = registry.Generation
 	if err := r.apply(ctx, &registry, *status); err != nil {
 		return ctrl.Result{}, err
@@ -227,9 +238,13 @@ func (r *RegistryReconciler) scan(ctx context.Context, registry *registryv1.Regi
 	if !found {
 		return errors.New("the object store identity is not ready")
 	}
+	state, err := readCollection(ctx, cmp.Or[client.Reader](r.State, r.Client))
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.ScanTimeout, scanDeadline))
 	defer cancel()
-	held, err := r.scanner.Scan(ctx, bucket, tree)
+	held, err := r.scanner.Scan(ctx, bucket, tree, state.Collected)
 	if err != nil {
 		return err
 	}
@@ -394,9 +409,6 @@ func (r *RegistryReconciler) claim(ctx context.Context, path string) (string, st
 
 func ignoredFields(spec registryv1.RegistryProjectSpec) []string {
 	var ignored []string
-	if spec.QuotaGB != nil {
-		ignored = append(ignored, "quotaGB")
-	}
 	if spec.Retention != nil {
 		ignored = append(ignored, "retention")
 	}
@@ -420,6 +432,63 @@ func every(c client.Client, list client.ObjectList) handler.MapFunc {
 		})
 		return requests
 	}
+}
+
+// registriesOfProject queues the Registries whose limit a Project sets.
+func (r *RegistryReconciler) registriesOfProject(ctx context.Context, obj client.Object) []reconcile.Request {
+	project, ok := obj.(*iamv1.Project)
+	if !ok {
+		return nil
+	}
+	var registries registryv1.RegistryList
+	if err := r.Client.List(ctx, &registries, client.InNamespace(iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name))); err != nil {
+		logf.FromContext(ctx).Error(err, "list the registries of a project")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range registries.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&registries.Items[i])})
+	}
+	return requests
+}
+
+// siblingsOf queues the other Registries of a project whose limit they share:
+// what one stores decides whether the others are full.
+func (r *RegistryReconciler) siblingsOf(ctx context.Context, obj client.Object) []reconcile.Request {
+	var projects iamv1.ProjectList
+	if err := r.Client.List(ctx, &projects); err != nil {
+		logf.FromContext(ctx).Error(err, "list the projects")
+		return nil
+	}
+	limited := slices.ContainsFunc(projects.Items, func(project iamv1.Project) bool {
+		return iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name) == obj.GetNamespace() && project.Spec.Quota.RegistryStorage != nil
+	})
+	if !limited {
+		return nil
+	}
+	var registries registryv1.RegistryList
+	if err := r.Client.List(ctx, &registries, client.InNamespace(obj.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "list the registries of a project")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range registries.Items {
+		if registries.Items[i].Name != obj.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&registries.Items[i])})
+		}
+	}
+	return requests
+}
+
+// usageChanged lets the changes of what a Registry stores pass, its end too.
+var usageChanged = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, okBefore := e.ObjectOld.(*registryv1.Registry)
+		after, okAfter := e.ObjectNew.(*registryv1.Registry)
+		return okBefore && okAfter && storedBy(before) != storedBy(after)
+	},
 }
 
 func watchPlatform(build *builder.Builder, c client.Client, list client.ObjectList) *builder.Builder {
@@ -446,7 +515,9 @@ func (r *RegistryReconciler) written() handler.Funcs {
 				marked[uid] = true
 			}
 		}
-		if len(marked) == 0 {
+		// A collection frees storage of the registries that lost images.
+		collected := collectedAt(before) != collectedAt(after)
+		if len(marked) == 0 && !collected {
 			return
 		}
 		// Every stored blob is a mark, and a status is large: nothing here is
@@ -457,11 +528,17 @@ func (r *RegistryReconciler) written() handler.Funcs {
 			return
 		}
 		for i := range registries.Items {
-			if registry := &registries.Items[i]; marked[string(registry.UID)] {
+			if registry := &registries.Items[i]; collected || marked[string(registry.UID)] {
 				queue.AddAfter(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(registry)}, markSettle)
 			}
 		}
 	}}
+}
+
+func collectedAt(state *corev1.ConfigMap) time.Time {
+	var held collection
+	_ = json.Unmarshal([]byte(state.Data[collectionKey]), &held)
+	return held.Collected
 }
 
 func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -472,6 +549,10 @@ func (r *RegistryReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Each scan writes the status, which must not start the next one.
 		For(&registryv1.Registry{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.ConfigMap{}, r.written(), builder.WithPredicates(state)).
+		Watches(&registryv1.Registry{}, handler.EnqueueRequestsFromMapFunc(r.siblingsOf), builder.WithPredicates(usageChanged)).
+		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(r.registriesOfProject), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// The ceiling of a tenant is split over its projects.
+		Watches(&iamv1.Tenant{}, handler.EnqueueRequestsFromMapFunc(every(r.Client, &registryv1.RegistryList{})), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// A slow scan or deletion must not hold up the others.
 		WithOptions(controller.Options{MaxConcurrentReconciles: 4})
 	return watchPlatform(build, r.Client, &registryv1.RegistryList{}).Complete(r)

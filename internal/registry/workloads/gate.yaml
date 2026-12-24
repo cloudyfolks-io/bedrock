@@ -57,6 +57,7 @@ spec:
             - --realm=https://${BEDROCK_REGISTRY_HOST}/token
             - --key-file=/keys/current
             - --jwks=/trust/jwks.json
+            - --bucket=${BEDROCK_REGISTRY_BUCKET}
             - --service=bedrock-registry
             - --cache-service=bedrock-registry-cache
           ports:

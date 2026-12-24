@@ -21,6 +21,15 @@ data:
         disable: true
       delete:
         enabled: true
+      # An upload that never ends counts against no storage limit, so it does
+      # not stay long. This removes its session and not its data, which is a
+      # multipart upload: the operator aborts that one.
+      maintenance:
+        uploadpurging:
+          enabled: true
+          age: 24h
+          interval: 1h
+          dryrun: false
     auth:
       token:
         realm: https://${BEDROCK_REGISTRY_HOST}/token

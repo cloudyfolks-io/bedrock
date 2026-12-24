@@ -19,6 +19,8 @@ const (
 	collectionKey = "collection"
 	writesKey     = "writes"
 	writesBlocked = "blocked"
+	// capKey is the quota that the bucket got last.
+	capKey = "cap"
 )
 
 func patchState(ctx context.Context, c client.Client, uid ktypes.UID, value any) error {

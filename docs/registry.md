@@ -44,6 +44,7 @@ It refuses:
 - a write with a token to a path that no `Registry` owns. A deleted Registry owns none. The path `seed` needs none,
 - a path that it does not know,
 - the delete of a blob. Delete the manifest instead,
+- an upload or a manifest over a [storage limit](#storage-limits),
 - every write while a [garbage collection](#garbage-collection) runs.
 
 The NetworkPolicy admits only the gate, Traefik and the hosts to port 5000 of the hosted registry, so no pod writes around the gate.
@@ -74,6 +75,7 @@ The preflight of the addon waits for these:
 | `registry.host` | empty | DNS name of the registry. |
 | `registry.replicas` | `2` | Replicas of the registry, the gate and the cache. From 1 to 5. |
 | `registry.bucket` | `bedrock-registry` | Bucket of the image blobs. |
+| `registry.max-size` | empty | [Cap of the bucket](#cap-of-the-bucket), a quantity such as `500Gi`. Empty means no cap. |
 | `registry.cache-upstream` | empty | `https` URL of the one upstream registry of the cache. Empty means no cache. |
 | `registry.cache-host` | empty | DNS name of the cache. Empty keeps the cache inside the cluster. |
 | `registry.cache-ttl` | `168h` | Time after which the cache drops a cached image. At least `1h`. |
@@ -93,6 +95,7 @@ The condition `RuntimeReady` of the Addon shows this work:
 | `BucketNotOwned` | The bucket exists and another identity owns it. Bedrock never changes the owner. |
 | `MissingCRD` | Rook, cert-manager or Traefik is not installed. |
 | `InvalidSettings` | A Setting of the addon has a wrong value. |
+| `CapFailed` | The object store refused the [cap of the bucket](#cap-of-the-bucket). The message says why. |
 | `RotationPending` | A key rotation waits for the registries to load the new keys, or for a garbage collection to end. |
 
 The registry reaches the object store at its address inside the cluster, over plain HTTP.
@@ -165,7 +168,7 @@ Until then `status.path` is empty, and no login can pull from the path or push t
 | `NamespaceReserved` | The namespace is `seed` or `mirrors`. These paths are reserved. |
 | `PathTooLong` | The namespace and the name together hold more than 199 characters. Make a Registry with a shorter name. |
 
-The registry does not enforce `quotaGB`, `retention` or `webhook`.
+The registry does not enforce `retention` or `webhook`.
 A Registry that sets one of them gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
 
 ## What a Registry holds
@@ -174,7 +177,8 @@ The status shows what the bucket holds under the path of the Registry.
 
 | Field | Meaning |
 |---|---|
-| `usedBytes` | The real size of the stored blobs and manifests. Each counts once. A blob that two Registries hold counts in both. |
+| `usedBytes` | The real size of the blobs and manifests that [count](#what-counts). |
+| `hardBytes` | `spec.quotaGB` in bytes. `-1` when the Registry has none. The limit of the project is not part of it. |
 | `repositoryCount` | Repositories with at least one image. |
 | `tagCount` | Tags. |
 | `untaggedCount` | Manifests that no tag names, directly or through an image index. |
@@ -190,7 +194,110 @@ The operator reads a Registry a few seconds after a write, and every five minute
 When it cannot read, the numbers stay and `Ready` is `False` with the reason `ScanFailed`. Logins keep working.
 One reading takes at most 30 seconds. A first reading of very many tags takes several attempts, with `ScanFailed` in between.
 
-`usedBytes` includes the layers that no manifest names any more, and the blobs of an upload that never got a manifest, until garbage collection removes them. It does not include an upload that still runs.
+## Storage limits
+
+Two limits hold what a Registry may store. Both are optional.
+
+| Limit | Holds | Set by |
+|---|---|---|
+| `spec.quotaGB` of a Registry, in GiB | that Registry | who may update the Registry |
+| `spec.quota.registryStorage` of a Project, a quantity such as `50Gi` | all Registries of the project together | who may set the quota of the project |
+
+A tenant can set a ceiling `spec.quota.registryStorage`.
+It limits the sum of the project limits, like the [other ceilings](tenancy.md#quota): every project of the tenant must set `registryStorage`.
+A project that the ceiling does not allow takes no push at all.
+With no limit, a project can fill the bucket.
+The limit `0` refuses every push.
+The path `seed` and the pull-through cache have no such limit.
+
+```sh
+kubectl patch project web --type merge -p '{"spec":{"quota":{"registryStorage":"50Gi"}}}'
+```
+
+### What counts
+
+The status, the limits and the gate use one rule.
+
+- A blob or a manifest counts with its real size when a manifest of the Registry names it. The manifest needs no tag.
+- A blob without a manifest counts when it was uploaded after the last successful [garbage collection](#garbage-collection). This covers a refused or broken push and the layers of a deleted image.
+- A blob that several repositories of one Registry hold counts once.
+- A blob that two Registries hold counts in both. So the use of a project is the sum of its Registries.
+- An upload that still runs does not count in the status. The gate counts it when it ends.
+- A blob that is older than the last collection and has no manifest counts again when a new manifest names it.
+
+So a deleted manifest frees the layers that are older than the last collection at once, and the newer ones at the next collection.
+Deleting a Registry frees everything of it at once.
+
+### What the gate checks
+
+The gate refuses with `403` and the code `DENIED`.
+
+| Request | Refused when | Data |
+|---|---|---|
+| Start of an upload, also a mount | the use has reached a limit | `status.usedBytes` of the Registries |
+| | the Registry has 100 unfinished uploads | the bucket |
+| Upload of data | it does not fit into the room that is left | `status.usedBytes` of the Registries |
+| End of an upload | the Registry would go over a limit | the bucket for this Registry, the status for the other Registries of the project |
+| Manifest | the same | the same |
+
+A pull and a delete are never refused. A Registry without a limit is not checked at all.
+
+At the end of an upload and at a manifest, the gate also counts what the other writes of the Registry add, which run at the same time.
+It records each of these writes in the bucket, under `bedrock/reservations/`, so all replicas of the gate see it.
+So uploads that end together and do not fit together can all be refused, also when some of them alone fit. Push again.
+
+An unfinished upload counts against no limit. It holds at most what was left when its data arrived.
+So the bucket can hold up to 100 times that for a Registry, for about a day.
+The registry removes the upload after 24 hours. The operator removes its data, which the registry leaves behind.
+
+The gate holds a manifest in memory while it counts. One replica counts two manifests of a Registry and eight in total at once.
+A manifest that waits longer than a minute gets `429` and the code `TOOMANYREQUESTS`.
+A manifest must arrive within 30 seconds.
+
+`status.usedBytes` of the other Registries follows a push or a delete after a few seconds.
+Pushes to two Registries of one project within these seconds can end over the limit of the project.
+The blobs of a refused push stay. They count until the next garbage collection, so the Registry can stay full until then.
+
+A project over a lowered limit keeps its images. It can pull and delete them, and takes no push.
+
+The condition `QuotaExceeded` of a Registry is `True` while no upload can start.
+
+| Reason | Meaning |
+|---|---|
+| `RegistryLimit` | `spec.quotaGB` is reached. |
+| `ProjectLimit` | The limit of the project is reached, or the ceiling of the tenant allows the project no push. The message says which. |
+| `WithinQuota` | The status is `False`. |
+
+### What the client shows
+
+The message names the limit, the use and the limit value. One of these:
+
+```
+the storage limit of the project (registryStorage) is reached: 1.2 MiB of 1.0 MiB are used; delete images and let the garbage collection run, or raise the limit
+the upload does not fit the storage limit of the project (registryStorage): 0 B of 1.0 MiB are used; delete images and let the garbage collection run, or raise the limit
+the image does not fit the storage limit of the project (registryStorage): 2.0 MiB of 1.5 MiB would be used; delete images and let the garbage collection run, or raise the limit
+```
+
+For `quotaGB` the message says `the Registry (quotaGB)`.
+A Registry with too many unfinished uploads says `the Registry has 100 unfinished uploads; finish or cancel them, or wait a day until the registry removes them`.
+A project that its tenant does not allow to push gets `the project takes no push:` and the reason.
+
+| Client | What it shows |
+|---|---|
+| `docker push` | `error from registry: <message>`. The layers show `Unavailable` or `Pushed` above it. |
+| `crane push` | `Error: PUT https://<host>/v2/<path>/manifests/<reference>: DENIED: <message>`. For an upload the request is `POST` or `PATCH` on `blobs/uploads/`. |
+| `docker buildx imagetools create` | `ERROR: ... 403 Forbidden`, then `denied: <message>`. |
+
+### Cap of the bucket
+
+The Setting `registry.max-size` holds the whole bucket to a size, with a quota of the object store.
+It counts everything in the bucket: hosted, seeded and cached images, blobs that wait for garbage collection and unfinished uploads.
+The registry removes an unfinished upload after 24 hours, and the operator removes its data.
+
+A full bucket takes no push, no seed and no new cached image. Pulls of stored images and deletes go on, so seeded images stay usable.
+The gate does not know the cap. A push over it fails with an error of the registry: the clients retry, and then show `500 Internal Server Error` or `unknown error`.
+For a Registry with a limit, the gate cannot write its record then, and answers `503` with `the registry cannot check the storage limit now`.
+Free space by deleting images and running the garbage collection, or raise the cap. Seed the platform images before you set a small cap.
 
 ## Delete a Registry
 
@@ -442,7 +549,9 @@ The gate reads the new key without a restart.
 
 ## Limits
 
-- No quota, retention or webhook. See `SpecSupported`.
+- No retention or webhook. See `SpecSupported`.
+- Pushes to two Registries of one project that run at the same time can pass the [limit of the project](#storage-limits).
+- Unfinished uploads count against no storage limit.
 - A project with very many tags or blobs makes each read of its Registry slow: the operator lists the whole path each time.
 - A garbage collection refuses every push while it runs. Choose a quiet time for `registry.gc-schedule`.
 - A manifest without a tag stays, with its layers. Delete it to free them.
@@ -454,7 +563,7 @@ The gate reads the new key without a restart.
 
 ## Test against a real registry
 
-The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It runs a garbage collection as the addon does, and pushes with `docker` while writes are refused. It needs Docker.
+The integration test starts Distribution containers and an S3 server. It uses the rendered configuration and the registry image of the addon. It sends every write through the gate. It compares the status of a Registry with what was pushed, so it guards the storage layout that the operator reads. It runs a garbage collection as the addon does, pushes with `docker` while writes are refused, and pushes over a storage limit. It needs Docker.
 CI runs it on every change to the code.
 
 ```sh

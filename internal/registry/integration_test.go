@@ -8,6 +8,7 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,8 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +48,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
@@ -327,7 +331,8 @@ func newIntegration(t *testing.T) *integration {
 	i.cluster = fakeCluster(t, access, identity, namespace("acme", "ns-a"), namespace("globex", "ns-g"), namespace("initech", "ns-i"),
 		unclaimed("acme", "reg-a"), unclaimed("globex", "reg-g"), unclaimed("initech", "reg-initech"),
 		credential("acme", "ci", "pushPull"), credential("acme", "reader", "pull"), credential("acme", "owner", "manage"), credential("globex", "ci", "pushPull"),
-		credential("initech", "owner", "manage"), addon(true), setting(hostSetting, integrationHost),
+		credential("initech", "owner", "manage"),
+		namespace("umbrella-web", "ns-u"), unclaimed("umbrella-web", "reg-u"), credential("umbrella-web", "owner", "manage"), project("umbrella", "web", ""), addon(true), setting(hostSetting, integrationHost),
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StateConfigMap}})
 
 	// Keys as the platform reconciler makes them. The token service signs
@@ -410,12 +415,12 @@ func newIntegration(t *testing.T) *integration {
 		}
 		return live.Status.Path
 	}
-	for _, ns := range []string{"acme", "globex", "initech"} {
+	for _, ns := range []string{"acme", "globex", "initech", "umbrella-web"} {
 		if path := i.claim(ns, "images"); path != ns+"/images" {
 			t.Fatalf("path of %s/images: %q", ns, path)
 		}
 	}
-	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}, {"initech", "owner"}} {
+	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}, {"initech", "owner"}, {"umbrella-web", "owner"}} {
 		reconcileCredential(t, i.cluster, nil, key[0], key[1])
 	}
 
@@ -481,14 +486,14 @@ func newIntegration(t *testing.T) *integration {
 		return address
 	}
 	direct := &url.URL{Scheme: "http", Host: start("registry", "registry")}
-	gate := NewGate(GateConfig{
+	gate := NewGate(CountIn(GateConfig{
 		Upstream: direct, JWKSFile: trust, Realm: i.realm,
 		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster), Blocked: WritesBlocked(i.cluster),
 		Tokens: &tokenserver.Handler{
 			Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
 			Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
 		},
-	})
+	}, i.cluster, &s3.Client{}, "http://"+storeAddress, integrationBucket))
 	reads := httputil.NewSingleHostReverseProxy(direct)
 	route = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != tokenserver.Path && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
@@ -1076,6 +1081,7 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 	})
 
 	t.Run("a garbage collection frees only blobs that no manifest names", i.collectsGarbage)
+	t.Run("a push over the storage limit of the project is refused", i.holdsTheStorageLimit)
 }
 
 // A seeded image has no tag, so a collection must not remove any manifest.
@@ -1258,6 +1264,307 @@ func (i *integration) collectsGarbage(t *testing.T) {
 	}
 	i.purge(inventory.Root)
 	collect()
+}
+
+// The limit of a project stands for both limits: the Registry has its own in
+// GiB, which no test pushes.
+func (i *integration) holdsTheStorageLimit(t *testing.T) {
+	const repository = "umbrella-web/images/app"
+	user, password := RobotUsername("umbrella-web", "owner"), i.password("umbrella-web", "owner")
+	login := []remote.Option{remote.WithContext(t.Context()), remote.WithAuth(&authn.Basic{Username: user, Password: password})}
+	limit := func(size string) {
+		t.Helper()
+		var live iamv1.Project
+		if err := i.cluster.Get(t.Context(), client.ObjectKey{Name: "web"}, &live); err != nil {
+			t.Fatal(err)
+		}
+		live.Spec.Quota.RegistryStorage = project("umbrella", "web", size).Spec.Quota.RegistryStorage
+		if err := i.cluster.Update(t.Context(), &live); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// read is what the operator does after the marks of the gate.
+	read := func() registryv1.RegistryStatus {
+		t.Helper()
+		i.claim("umbrella-web", "images")
+		var live registryv1.Registry
+		if err := i.cluster.Get(t.Context(), client.ObjectKey{Namespace: "umbrella-web", Name: "images"}, &live); err != nil {
+			t.Fatal(err)
+		}
+		return live.Status
+	}
+	reference := func(at string) name.Reference {
+		t.Helper()
+		parsed, err := name.ParseReference(i.hosted+"/"+repository+at, name.Insecure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	image := func(layers int, size int64) v1.Image {
+		t.Helper()
+		made, err := random.Image(size, int64(layers))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made
+	}
+	refused := func(err error, message string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "DENIED") || !strings.Contains(err.Error(), message) {
+			t.Fatalf("want %q, got %v", message, err)
+		}
+		t.Logf("go-containerregistry, the library of crane: %v", err)
+	}
+	noTag := func(tag string) {
+		t.Helper()
+		if _, err := remote.Head(reference(tag), login...); err == nil {
+			t.Fatalf("the tag %s appeared", tag)
+		}
+	}
+	bearer, _ := i.bearer(Service, user, password, "repository:"+repository+":pull,push,delete")
+
+	limit("1Mi")
+	// One layer that is larger than what is left.
+	refused(remote.Write(reference(":big"), image(1, 2<<20), login...), "the upload does not fit the storage limit of the project (registryStorage)")
+	noTag(":big")
+
+	// Chunks of one upload add up: the offset is in the state that
+	// Distribution signs.
+	status, header, _ := i.call(http.MethodPost, i.hosted, "/v2/"+repository+"/blobs/uploads/", bearer, nil, nil)
+	if status != http.StatusAccepted {
+		t.Fatalf("start: HTTP %d", status)
+	}
+	chunk := bytes.Repeat([]byte("c"), 600<<10)
+	octets := map[string]string{"Content-Type": "application/octet-stream"}
+	status, header, _ = i.call(http.MethodPatch, i.hosted, header.Get("Location"), bearer, octets, chunk)
+	if status != http.StatusAccepted {
+		t.Fatalf("first chunk: HTTP %d", status)
+	}
+	status, _, raw := i.call(http.MethodPatch, i.hosted, header.Get("Location"), bearer, octets, chunk)
+	if status != http.StatusForbidden || !strings.Contains(string(raw), "the upload does not fit") {
+		t.Fatalf("second chunk: HTTP %d %s", status, raw)
+	}
+
+	// Layers that each fit and do not fit together: the status is behind, so
+	// the gate counts again when an upload ends.
+	refused(remote.Write(reference(":many"), image(3, 400<<10), login...), "the upload does not fit the storage limit of the project (registryStorage)")
+	noTag(":many")
+
+	// A layer that no manifest names counts all the same.
+	loose, err := random.Layer(800<<10, types.OCILayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.WriteLayer(reference(":many").Context(), loose, login...); err != nil {
+		t.Fatalf("a layer under the limit: %v", err)
+	}
+	if used := value(read().UsedBytes); used < 800<<10 {
+		t.Fatalf("used %d", used)
+	}
+	limit("700Ki")
+	refused(remote.Write(reference(":small"), image(1, 1024), login...), "the storage limit of the project (registryStorage) is reached")
+	configDir := t.TempDir()
+	writeFileIn(t, configDir, "config.json", fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, i.hosted, base64.StdEncoding.EncodeToString([]byte(user+":"+password))))
+	containers, _, _ := unstructured.NestedSlice(named(t, rendered(t, builtAddon(t), map[string]string{hostSetting: integrationHost}), "Deployment", "registry").Object, "spec", "template", "spec", "containers")
+	dockerTag := i.hosted + "/umbrella-web/images/docker:v1"
+	i.docker.run("tag", containers[0].(map[string]any)["image"].(string), dockerTag)
+	t.Cleanup(func() { _, _ = i.docker.try("rmi", dockerTag) })
+	dockerRefused := func(message string) {
+		t.Helper()
+		out, err := i.docker.try("--config", configDir, "push", dockerTag)
+		if err == nil || !strings.Contains(out, message) {
+			t.Fatalf("docker push, want %q: %v\n%s", message, err, out)
+		}
+		t.Logf("docker push:\n%s", out)
+	}
+	dockerRefused("the storage limit of the project (registryStorage) is reached")
+
+	// Garbage collection frees what the refused pushes left, although their
+	// links stay.
+	collect := func() {
+		t.Helper()
+		// The store gives whole seconds. The addon blocks pushes for longer than
+		// that before and after a collection.
+		nextSecond := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) }
+		nextSecond()
+		started := time.Now().Truncate(time.Second)
+		if out, err := i.collect(); err != nil {
+			t.Fatalf("garbage-collect: %v\n%s", err, out)
+		}
+		nextSecond()
+		// What the operator writes when the Job has succeeded.
+		ended, err := json.Marshal(struct {
+			Collected time.Time `json:"collected"`
+		}{started})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mergeState(t.Context(), i.cluster, map[string]any{collectionKey: string(ended)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collect()
+	if used := value(read().UsedBytes); used != 0 {
+		t.Fatalf("used after the collection %d", used)
+	}
+	// The registry image does not fit 1 MiB: docker meets the limit while it
+	// uploads.
+	limit("1Mi")
+	dockerRefused("the upload does not fit the storage limit of the project (registryStorage)")
+	collect()
+	read()
+	kept := image(1, 100<<10)
+	if err := remote.Write(reference(":kept"), kept, login...); err != nil {
+		t.Fatalf("a push under the limit: %v", err)
+	}
+	read()
+
+	// A project over a lowered limit keeps its images, pulls and deletes.
+	limit("1Ki")
+	pulled, err := remote.Image(reference(":kept"), login...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pulled.RawConfigFile(); err != nil {
+		t.Fatal(err)
+	}
+	refused(remote.Write(reference(":again"), kept, login...), "of 1.0 KiB would be used")
+	noTag(":again")
+	digest, err := kept.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, raw := i.call(http.MethodDelete, i.hosted, "/v2/"+repository+"/manifests/"+digest.String(), bearer, nil, nil); status != http.StatusAccepted {
+		t.Fatalf("delete over the limit: HTTP %d %s", status, raw)
+	}
+	limit("")
+	read()
+	if err := remote.Write(reference(":free"), image(1, 2<<20), login...); err != nil {
+		t.Fatalf("a push without a limit: %v", err)
+	}
+
+	// A layer that was older than a collection, which no manifest names, counts
+	// again when a manifest names it again.
+	remove := func(made v1.Image) {
+		t.Helper()
+		digest, err := made.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, _, raw := i.call(http.MethodDelete, i.hosted, "/v2/"+repository+"/manifests/"+digest.String(), bearer, nil, nil); status != http.StatusAccepted {
+			t.Fatalf("delete: HTTP %d %s", status, raw)
+		}
+	}
+	push := func(tag string, made v1.Image) {
+		t.Helper()
+		if err := remote.Write(reference(tag), made, login...); err != nil {
+			t.Fatalf("push %s: %v", tag, err)
+		}
+	}
+	// empty leaves nothing that counts.
+	empty := func() {
+		t.Helper()
+		for _, object := range i.store(repositoriesPrefix + "umbrella-web/images/") {
+			if at := strings.Index(object, "/_manifests/revisions/sha256/"); at >= 0 {
+				digest := "sha256:" + strings.Split(object[at+len("/_manifests/revisions/sha256/"):], "/")[0]
+				i.call(http.MethodDelete, i.hosted, "/v2/"+repository+"/manifests/"+digest, bearer, nil, nil)
+			}
+		}
+		collect()
+		if used := value(read().UsedBytes); used != 0 {
+			t.Fatalf("used %d", used)
+		}
+	}
+	empty()
+	limit("3Mi")
+	old := image(1, 2<<20)
+	push(":old", old)
+	collect()
+	remove(old)
+	if used := value(read().UsedBytes); used != 0 {
+		t.Fatalf("used after the delete %d", used)
+	}
+	push(":new", image(1, 2<<20))
+	refused(remote.Write(reference(":old"), old, login...), "the image does not fit the storage limit of the project (registryStorage)")
+	noTag(":old")
+
+	// Uploads that were each filled while there was room do not all end.
+	empty()
+	limit("1Mi")
+	type session struct{ location, digest string }
+	var sessions []session
+	for index := range 6 {
+		status, header, _ := i.call(http.MethodPost, i.hosted, "/v2/"+repository+"/blobs/uploads/", bearer, nil, nil)
+		if status != http.StatusAccepted {
+			t.Fatalf("start: HTTP %d", status)
+		}
+		content := bytes.Repeat([]byte{byte('a' + index)}, 1000<<10)
+		status, header, _ = i.call(http.MethodPatch, i.hosted, header.Get("Location"), bearer, octets, content)
+		if status != http.StatusAccepted {
+			t.Fatalf("fill: HTTP %d", status)
+		}
+		sessions = append(sessions, session{header.Get("Location"), fmt.Sprintf("sha256:%x", sha256.Sum256(content))})
+	}
+	uploads := func() int {
+		t.Helper()
+		found, err := i.bucket.S3.ListUploads(t.Context(), i.bucket.Endpoint, i.bucket.Region, i.bucket.Credentials, i.bucket.Name, inventory.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, upload := range found {
+			if upload.Initiated.IsZero() {
+				t.Fatalf("an upload without its time: %+v", upload)
+			}
+		}
+		return len(found)
+	}
+	filled := uploads()
+	if filled < len(sessions) {
+		t.Fatalf("%d unfinished uploads in the store", filled)
+	}
+	finalize := func(one session) int {
+		status, _, _ := i.call(http.MethodPut, i.hosted, one.location+"&digest="+one.digest, bearer, nil, nil)
+		return status
+	}
+	var done atomic.Int64
+	var all sync.WaitGroup
+	for _, one := range sessions[:4] {
+		all.Go(func() {
+			if finalize(one) == http.StatusCreated {
+				done.Add(1)
+			}
+		})
+	}
+	all.Wait()
+	for _, one := range sessions[4:] {
+		if finalize(one) == http.StatusCreated {
+			done.Add(1)
+		}
+	}
+	if used := value(read().UsedBytes); done.Load() != 1 || used != 1000<<10 {
+		t.Fatalf("%d uploads ended, used %d", done.Load(), used)
+	}
+
+	// The data of the others stays in the store until the operator aborts it.
+	reconciler := &PlatformReconciler{Client: i.cluster, S3: i.bucket.S3, Endpoint: i.bucket.Endpoint}
+	if err := reconciler.abortUploads(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left := uploads(); left < len(sessions)-1 {
+		t.Fatalf("young uploads were aborted: %d left", left)
+	}
+	reconciler.Now = func() time.Time { return time.Now().Add(uploadLifetime + time.Hour) }
+	if err := reconciler.abortUploads(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left := uploads(); left != 0 {
+		t.Fatalf("%d unfinished uploads are left", left)
+	}
+	if reservations := i.store("bedrock/reservations/"); len(reservations) != 0 {
+		t.Fatalf("reservations %q", reservations)
+	}
+	limit("")
 }
 
 // signedFor is a push token of acme/images/app, signed at a time of the test's

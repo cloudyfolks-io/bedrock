@@ -75,6 +75,9 @@ type collection struct {
 	Bytes   int64  `json:"bytes,omitempty"`
 	Failure string `json:"failure,omitempty"`
 	Result  string `json:"result,omitempty"`
+	// Collected is when the last collector that succeeded started. An older
+	// link without a manifest points at nothing.
+	Collected time.Time `json:"collected,omitzero"`
 }
 
 func (s collection) condition(generation int64) metav1.Condition {
@@ -464,6 +467,7 @@ func (r *PlatformReconciler) runCollector(ctx context.Context, state collection,
 		}
 		switch condition.Type {
 		case batchv1.JobComplete:
+			state.Collected = state.Since
 			return r.toRestoring(ctx, state, "")
 		case batchv1.JobFailed:
 			return r.toRestoring(ctx, state, "the collector failed: "+condition.Reason+" "+condition.Message)

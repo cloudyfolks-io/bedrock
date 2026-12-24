@@ -17,6 +17,7 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 )
 
 func projectWorld(t *testing.T) (client.Client, *rest.Config) {
@@ -238,6 +239,7 @@ func TestProjectMustSetEveryCeilingedResource(t *testing.T) {
 		{"cpucap", iamv1.TenantQuota{CPU: quantity("8")}},
 		{"memcap", iamv1.TenantQuota{Memory: quantity("16Gi")}},
 		{"diskcap", iamv1.TenantQuota{Storage: quantity("200Gi")}},
+		{"imagecap", iamv1.TenantQuota{RegistryStorage: quantity("20Gi")}},
 	}
 	for _, c2 := range cases {
 		tenant := tenantWith(c2.tenant, "10.100.0.0/16")
@@ -306,4 +308,22 @@ func TestConflictedProjectDoesNotHoldACeilingSlot(t *testing.T) {
 	mustCreate(t, c, projectFor("b-free", "acme"))
 	waitFor(t, func() bool { return getInto(t, c, "acme-b-free", &corev1.Namespace{}) })
 	projectReady(t, c, "b-free", hasCondition(ConditionAdmitted, metav1.ConditionTrue, ReasonAdmitted))
+}
+
+func TestProjectUsageHoldsWhatItsRegistriesStore(t *testing.T) {
+	c, _ := projectWorld(t)
+	mustCreate(t, c, tenantWith("regsum", "10.140.0.0/16"), projectFor("regsum-web", "regsum"))
+	namespace := "regsum-regsum-web"
+	waitFor(t, func() bool { return getInto(t, c, namespace, &corev1.Namespace{}) })
+	for name, used := range map[string]int64{"one": 100, "two": 23} {
+		registry := &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+		mustCreate(t, c, registry)
+		registry.Status.UsedBytes = &used
+		if err := c.Status().Update(context.Background(), registry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projectReady(t, c, "regsum-web", func(p *iamv1.Project) bool {
+		return p.Status.Usage.RegistryStorage != nil && p.Status.Usage.RegistryStorage.Value() == 123
+	})
 }

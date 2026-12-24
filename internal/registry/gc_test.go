@@ -20,6 +20,7 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory/inventorytest"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -235,6 +236,20 @@ func (c *collecting) toCollecting() {
 	c.expect("Collecting", true)
 }
 
+// The registry purges the session of an upload that nobody finishes, and leaves
+// its data.
+func TestOperatorAbortsAnUploadThatNobodyFinished(t *testing.T) {
+	c := newCollecting(t)
+	data := "_uploads/0b6c9d0e/data"
+	c.bucket.Start(inventory.Repositories+"acme/images/app/"+data, "old", collectionStart.Add(-25*time.Hour))
+	c.bucket.Start(inventory.Repositories+"acme/images/other/"+data, "young", collectionStart.Add(-23*time.Hour))
+	c.bucket.Start("cache/"+data, "of-the-cache", collectionStart.Add(-25*time.Hour))
+	c.step()
+	if left := c.bucket.Unfinished(); !slices.Equal(left, []string{"young", "of-the-cache"}) {
+		t.Fatalf("unfinished %q", left)
+	}
+}
+
 func TestGarbageCollectionBlocksWritesAroundTheReadOnlyJob(t *testing.T) {
 	c := newCollecting(t)
 	c.expect("Idle", false)
@@ -305,6 +320,10 @@ func TestGarbageCollectionBlocksWritesAroundTheReadOnlyJob(t *testing.T) {
 	if len(c.pruned) != 1 {
 		t.Fatalf("pruned %d times", len(c.pruned))
 	}
+	// Links that are older than this run point at nothing that it removed.
+	if state, err := readCollection(t.Context(), c.cluster); err != nil || !state.Collected.Equal(collectionStart) {
+		t.Fatalf("collected %v %v", state.Collected, err)
+	}
 	// The same value runs once.
 	c.garbage()
 	c.step()
@@ -344,6 +363,9 @@ func TestFailedGarbageCollectionRestoresWritesOnlyAfterItsPodsAreGone(t *testing
 	c.remove(collectorPod())
 	c.step()
 	c.expect("Failed", false)
+	if state, err := readCollection(t.Context(), c.cluster); err != nil || !state.Collected.IsZero() {
+		t.Fatalf("a failed run counts as none: %v %v", state.Collected, err)
+	}
 	if message := c.condition().Message; !strings.Contains(message, "BackoffLimitExceeded") || c.readOnly() {
 		t.Fatalf("message %q", message)
 	}

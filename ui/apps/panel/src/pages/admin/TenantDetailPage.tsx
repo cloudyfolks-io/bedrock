@@ -25,6 +25,7 @@ const quotaLabels = {
   memory: msg({ id: "col.memory", message: "Memory" }),
   storage: msg({ id: "tenantDetail.quota.storage", message: "Storage" }),
   fileStorage: msg({ id: "tenantDetail.quota.fileStorage", message: "File storage" }),
+  registryStorage: msg({ id: "tenantDetail.quota.registryStorage", message: "Registry storage" }),
   projects: msg({ id: "tenantDetail.projects", message: "Projects" }),
   elasticIPs: msg({ id: "nav.item.elasticIps", message: "Elastic IPs" }),
 };
@@ -57,7 +58,7 @@ function QuotaRows({ tenant }: { tenant: KubeObject }) {
     ...quotaKeys.filter((key) => quota[key] !== undefined).map((key) => ({
       id: key,
       resource: i18n._(quotaLabels[key]),
-      bytes: key === "memory" || key === "storage" || key === "fileStorage",
+      bytes: key === "memory" || key === "storage" || key === "fileStorage" || key === "registryStorage",
       limit: quota[key],
       used: usage[key],
     })),

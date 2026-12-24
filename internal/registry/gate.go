@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
@@ -48,6 +49,16 @@ type GateConfig struct {
 	Blocked func(ctx context.Context) (bool, error)
 	// Written records that a Registry holds something else now.
 	Written func(ctx context.Context, registry types.UID) error
+	// Cluster reads the storage limits of a Registry; nil means there are none.
+	Cluster client.Reader
+	// Stored counts what the repositories of a Registry store now, with the
+	// digests of also that they link.
+	Stored func(ctx context.Context, namespace string, also ...string) (map[string]int64, error)
+	// Uploads counts the unfinished uploads of a Registry.
+	Uploads func(ctx context.Context, namespace string) (int, error)
+	// Reserve records what a running write adds until release is called, and
+	// returns what the other writes of the scope record.
+	Reserve func(ctx context.Context, scope string, adds map[string]int64) (others []map[string]int64, release func(), err error)
 	// Recheck is how often a running write is checked; zero means five seconds.
 	Recheck time.Duration
 }
@@ -57,8 +68,9 @@ type ownerKey struct{}
 // gate stands in front of every write to the hosted registry, so that one
 // Bedrock process sees it. Reads go to the registry without it.
 type gate struct {
-	config GateConfig
-	proxy  *httputil.ReverseProxy
+	config    GateConfig
+	proxy     *httputil.ReverseProxy
+	manifests slots
 }
 
 func NewGate(config GateConfig) http.Handler {
@@ -90,11 +102,16 @@ func NewGate(config GateConfig) http.Handler {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// The gate cut this upload off itself.
+			if body, ok := r.Context().Value(cappedKey{}).(*capped); ok && body.over.Load() {
+				refuse(w, http.StatusForbidden, "DENIED", body.message)
+				return
+			}
 			logf.FromContext(r.Context()).WithName("registry-gate").Error(err, "forward a write", "method", r.Method, "path", r.URL.Path)
 			refuse(w, http.StatusBadGateway, "UNAVAILABLE", "the registry does not answer")
 		},
 	}
-	return &gate{config: config, proxy: proxy}
+	return &gate{config: config, proxy: proxy, manifests: slots{total: make(chan struct{}, manifestsAtOnce)}}
 }
 
 // NewGateServer serves the gate. It has no read or write deadline: an upload
@@ -229,7 +246,12 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ownerKey{}, owner))
 			defer cancel()
 			go g.cutWhenGone(ctx, cancel, namespace, owner)
-			r = r.WithContext(ctx)
+			admitted, done, ok := g.admit(w, r.WithContext(ctx), namespace)
+			if !ok {
+				return
+			}
+			defer done()
+			r = admitted
 		}
 	}
 	g.proxy.ServeHTTP(w, r)

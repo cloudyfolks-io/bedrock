@@ -55,8 +55,9 @@ type RegistryWebhook struct {
 
 // The settings of a container registry.
 type RegistryProjectSpec struct {
-	// The storage limit in GB.
+	// The storage limit in GiB. A push over it is refused.
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1048576
 	// +optional
 	QuotaGB *int64 `json:"quotaGB,omitempty"`
 	// Which images the registry keeps.
@@ -83,7 +84,7 @@ type RegistryStatus struct {
 	// The storage in use, at the real size of each blob.
 	// +optional
 	UsedBytes *int64 `json:"usedBytes,omitempty"`
-	// The storage limit in bytes.
+	// The storage limit of spec.quotaGB in bytes, -1 when there is none.
 	// +optional
 	HardBytes int64 `json:"hardBytes,omitempty"`
 	// The number of repositories with an image.

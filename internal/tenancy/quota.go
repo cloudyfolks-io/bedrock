@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/storagequota"
 )
 
@@ -65,6 +66,13 @@ var dimensions = []dimension{
 		"fileStorage", resourceFileStorage,
 		func(q *iamv1.ProjectQuota) **resource.Quantity { return &q.FileStorage },
 		func(q *iamv1.TenantQuota) **resource.Quantity { return &q.FileStorage },
+	},
+	{
+		// The images of a registry are no objects of the cluster, so no
+		// ResourceQuota counts them: the gate of the registry enforces it.
+		"registryStorage", "",
+		func(q *iamv1.ProjectQuota) **resource.Quantity { return &q.RegistryStorage },
+		func(q *iamv1.TenantQuota) **resource.Quantity { return &q.RegistryStorage },
 	},
 }
 
@@ -132,10 +140,40 @@ func holdsNoSlot(project iamv1.Project) bool {
 	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == ReasonNamespaceConflict
 }
 
+// RegistryLimit is what the registries of a project may store: its own limit,
+// nil when it has none, or why the ceiling of its tenant allows it no push.
+// The other dimensions do not count here.
+func RegistryLimit(ceiling iamv1.TenantQuota, projects []iamv1.Project, name string) (*resource.Quantity, string) {
+	index := slices.IndexFunc(projects, func(project iamv1.Project) bool { return project.Name == name })
+	if index < 0 {
+		return nil, ""
+	}
+	project := projects[index]
+	if ceiling.RegistryStorage != nil {
+		only := iamv1.TenantQuota{RegistryStorage: ceiling.RegistryStorage}
+		if decision := Decide(only, projectsOfTenant(project.Spec.TenantRef, projects), name); !decision.QuotaAllowed {
+			return nil, decision.Message
+		}
+	}
+	return project.Spec.Quota.RegistryStorage, ""
+}
+
+// RegistryBytes is what the registries of a project store. A blob that two of
+// them hold counts in both.
+func RegistryBytes(registries []registryv1.Registry) resource.Quantity {
+	var total int64
+	for _, registry := range registries {
+		if used := registry.Status.UsedBytes; used != nil {
+			total += *used
+		}
+	}
+	return *resource.NewQuantity(total, resource.BinarySI)
+}
+
 func QuotaHard(quota iamv1.ProjectQuota) corev1.ResourceList {
 	hard := corev1.ResourceList{}
 	for _, d := range dimensionsFor(quota.StorageByType) {
-		if value := *d.project(&quota); value != nil {
+		if value := *d.project(&quota); value != nil && d.key != "" {
 			hard[d.key] = value.DeepCopy()
 		}
 	}
@@ -160,7 +198,7 @@ func QuotaHard(quota iamv1.ProjectQuota) corev1.ResourceList {
 func ProjectUsage(used corev1.ResourceList) iamv1.ProjectQuota {
 	usage := iamv1.ProjectQuota{}
 	for _, d := range dimensions {
-		if value, found := used[d.key]; found {
+		if value, found := used[d.key]; found && d.key != "" {
 			*d.project(&usage) = ptr.To(value.DeepCopy())
 		}
 	}

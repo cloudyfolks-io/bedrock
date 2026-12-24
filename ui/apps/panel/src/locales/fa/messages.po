@@ -2059,6 +2059,9 @@ msgstr "{number} {unit, select, KiB {KiB} MiB {MiB} GiB {GiB} TiB {TiB} PiB {PiB
 msgid "tenantDetail.quota.fileStorage"
 msgstr "فضای فایل"
 
+msgid "tenantDetail.quota.registryStorage"
+msgstr "فضای رجیستری"
+
 msgid "tenantDetail.quota.noUsage"
 msgstr "{resource}: سقف {limit} (مصرف گزارش نشده است)"
 

@@ -316,7 +316,7 @@ The operator creates these objects:
 - A RoleBinding for each built-in role and for each custom role that the tenant may use, and one for `bedrock-project-member`.
 - A NetworkPolicy `default`.
 
-If the tenant limits `cpu`, `memory`, `storage` or `fileStorage`, the project must set that resource.
+If the tenant limits `cpu`, `memory`, `storage`, `fileStorage` or `registryStorage`, the project must set that resource.
 A project that leaves it out gets no namespace.
 The condition `Admitted` then shows the reason `QuotaRequired`.
 
@@ -343,6 +343,7 @@ The quota of a project becomes one ApplicationAwareResourceQuota.
 `fileStorage` limits the claims of the class `filesystem`, which are the claims of the [file shares](storage.md#file-shares).
 These claims also count in `storage`.
 The images of a registry are not claims, so they do not count in `storage`.
+`registryStorage` limits them. It is not a key of the quota object: the [registry](registry.md#storage-limits) enforces it at each push.
 The state claim of a VM with a persistent TPM or EFI has the class `vm-state`, so it does not count in `fileStorage`.
 
 A VM counts its CPU and memory under the same keys as a Pod.
@@ -353,11 +354,11 @@ The pods of a Container run in Kata, so the quota also counts the overhead of th
 The quota of a tenant has three kinds of ceiling.
 
 - `projects` is the maximum count of projects.
-- `cpu`, `memory`, `storage`, `fileStorage` and each type of `storageByType` limit the sum of the project quotas.
+- `cpu`, `memory`, `storage`, `fileStorage`, `registryStorage` and each type of `storageByType` limit the sum of the project quotas.
 - `elasticIPs` limits the public addresses. The network controller enforces it. An ElasticIP over the limit reports `QuotaExceeded`. A lowered limit does not remove an ElasticIP that already has an address.
 
 The field `status.usage` shows measured use.
-For a project the use comes from the quota object.
+For a project the use comes from the quota object, and `registryStorage` from the status of its Registries.
 For a tenant the use is the sum over its projects.
 
 A project in `NamespaceConflict` does not use a project slot.
@@ -411,7 +412,7 @@ The [metering series](addons.md#metering) show the bytes of every type.
 | A FileShare | `fileStorage` and `storage`, no type |
 | The state claim of a VM with a persistent TPM or EFI | `storage`, no type |
 | A Database | nothing: its claims are in a namespace of the platform |
-| A Container, a build, a Registry, a VolumeSnapshot, a ClusterImage | nothing: they make no claim in the project |
+| A Container, a build, a Registry, a VolumeSnapshot, a ClusterImage | nothing: they make no claim in the project. The images of a Registry count in `registryStorage` |
 
 CDI fills a disk from a source through a temporary claim of the same size, and it can do the same for a blank disk.
 While it does, the disk takes twice its size of the quota.

@@ -141,6 +141,17 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
+                  registryStorage:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Storage of registry images, as the registry stores
+                      them. It does not count in storage.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: a limit must not be negative
+                      rule: '!string(self).startsWith(''-'')'
                   storage:
                     anyOf:
                     - type: integer
@@ -304,6 +315,17 @@ spec:
                     format: int32
                     minimum: 0
                     type: integer
+                  registryStorage:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Storage of registry images, as the registry stores
+                      them. It does not count in storage.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                    x-kubernetes-validations:
+                    - message: a limit must not be negative
+                      rule: '!string(self).startsWith(''-'')'
                   storage:
                     anyOf:
                     - type: integer

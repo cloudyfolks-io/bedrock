@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/registry"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/seed"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
@@ -32,7 +34,7 @@ import (
 )
 
 const (
-	registryUsage = "usage: bedrock registry gate --upstream <url> --realm <url> [--listen :8080] [--key-file /keys/current] [--jwks /trust/jwks.json] [--service name] [--cache-service name]\n" +
+	registryUsage = "usage: bedrock registry gate --upstream <url> --realm <url> [--listen :8080] [--key-file /keys/current] [--jwks /trust/jwks.json] [--bucket name] [--service name] [--cache-service name]\n" +
 		"       bedrock registry seed --layout <dir> --target <host>/<repository>@sha256:<digest> --username <login> --password-file <file> [--ca-file <pem>] [--token-realm <url>] [--plain-http] [--max-bytes <n>]"
 	registryPasswordEnv = "BEDROCK_REGISTRY_PASSWORD"
 	registryMaxSecret   = 8 << 10
@@ -80,6 +82,7 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 	service := flags.String("service", registry.Service, "service name of the registry")
 	cacheService := flags.String("cache-service", "", "service name of the pull-through cache; empty means none")
 	jwksFile := flags.String("jwks", "/trust/"+registry.JWKSFile, "trust file of the registry, which checks the tokens of writes")
+	bucket := flags.String("bucket", "bedrock-registry", "bucket of the registry, which the storage limits are counted in")
 	upstream := flags.String("upstream", "", "address of the hosted registry, which takes the writes")
 	realm := flags.String("realm", "", "public address of the token endpoint")
 	if err := flags.Parse(args); err != nil || flags.NArg() > 0 || *service == "" || *service == *cacheService {
@@ -119,12 +122,12 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 	go func() { background <- objects.Start(ctx) }()
 	directory := &registry.Directory{Reader: objects.GetClient(), Reviews: objects.GetClient()}
 	mux := http.NewServeMux()
-	mux.Handle("/", registry.NewGate(registry.GateConfig{
+	mux.Handle("/", registry.NewGate(registry.CountIn(registry.GateConfig{
 		Upstream: target, JWKSFile: *jwksFile, Realm: *realm,
 		Tokens: &tokenserver.Handler{Auth: directory, Services: keys},
 		Owner:  directory.Owner, Written: registry.MarkWritten(objects.GetClient()),
 		Blocked: registry.WritesBlocked(objects.GetClient()),
-	}))
+	}, objects.GetClient(), &s3.Client{}, objectstorage.Endpoint, *bucket)))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		wait, cancel := context.WithTimeout(r.Context(), time.Second)

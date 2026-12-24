@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -35,6 +36,8 @@ type ProjectObservation struct {
 	Workloads  error
 	SubnetCIDR string
 	Used       corev1.ResourceList
+	// RegistryUsed is nil while the project has no Registry.
+	RegistryUsed *resource.Quantity
 }
 
 func DesiredNamespace(project iamv1.Project, suspended bool) corev1.Namespace {
@@ -190,8 +193,14 @@ func ProjectStatus(in ProjectObservation) iamv1.ProjectStatus {
 		},
 		Namespace: statusNamespace(in),
 		Subnet:    in.SubnetCIDR,
-		Usage:     ProjectUsage(in.Used),
+		Usage:     projectUsage(in),
 	}
+}
+
+func projectUsage(in ProjectObservation) iamv1.ProjectQuota {
+	usage := ProjectUsage(in.Used)
+	usage.RegistryStorage = in.RegistryUsed
+	return usage
 }
 
 func projectNamespace(project iamv1.Project) string {

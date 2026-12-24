@@ -19,6 +19,7 @@ func registryDefinitions() []Definition {
 		{"registry.host", "", "DNS name of the registry. The addon waits until it is set.", domainName},
 		{"registry.replicas", "2", "Replicas of the registry, the token service and the pull-through cache, from 1 to 5.", intBetween(minRegistryReplicas, maxRegistryReplicas)},
 		{"registry.bucket", "bedrock-registry", "Name of the bucket that holds the image blobs.", bucketNameValue},
+		{"registry.max-size", "", "Most that the bucket of the registry may hold, hosted and cached images together, as a quantity such as 500Gi. A push over it fails. Empty means no cap.", positiveQuantity},
 		{"registry.cache-upstream", "", "https URL of the one upstream registry that the pull-through cache mirrors, for example https://registry-1.docker.io. Empty means no cache: use it for a cluster without upstream access.", upstreamURL},
 		{"registry.cache-host", "", "DNS name of the pull-through cache. Empty keeps the cache inside the cluster.", domainName},
 		{"registry.cache-ttl", "168h", "Time after which the cache drops a cached image, at least 1h. Images in the registry itself are never dropped.", duration(time.Hour)},
