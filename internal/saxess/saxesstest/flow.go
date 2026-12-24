@@ -448,6 +448,14 @@ func Run(t *testing.T, in Installation) {
 		b := newBrowser(t, f.in)
 		ch := f.signInStart(t, b, onlyUser)
 		request := f.requestOf(t, only.phone, ch, "Sign-in request")
+		// The approved phone of another user neither sees nor answers it.
+		if slices.ContainsFunc(totp.phone.waiting(t), func(r Request) bool { return r.ID == request.ID }) {
+			t.Fatalf("the phone of %s shows the request of %s", totpUser, onlyUser)
+		}
+		if status := totp.phone.consent(t, request, totp.card); status != http.StatusForbidden {
+			t.Fatalf("approval by the phone of another user: %d", status)
+		}
+		ch = b.check(t, ch).require(t, "factor")
 		if status := only.phone.consent(t, request, NewCard(t)); status != http.StatusForbidden {
 			t.Fatalf("approval by another card: %d", status)
 		}

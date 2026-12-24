@@ -101,15 +101,27 @@ func (p *Phone) post(t *testing.T, path, token, body string) (int, http.Header, 
 	return response.StatusCode, response.Header, data
 }
 
-// register redeems what the account page shows with the card.
-func (p *Phone) register(t *testing.T, inviteToken, invitePayload string) {
+// redeem sends the registration of this phone, with the payload signed by the
+// given card.
+func (p *Phone) redeem(t *testing.T, inviteToken, invitePayload string, signer Card) (int, http.Header, []byte) {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{
-		"invite_token": invitePayload, "public_key": p.card.Address(), "signed_msg": p.card.sign(invitePayload),
+		"invite_token": invitePayload, "public_key": p.card.Address(), "signed_msg": signer.sign(invitePayload),
 		// One phone, one user: the add-on refuses a fingerprint it has.
 		"device_type": "android", "fingerprint": "software-card " + p.card.Address(),
 	})
-	status, header, data := p.post(t, PathRegister, inviteToken, string(body))
+	return p.post(t, PathRegister, inviteToken, string(body))
+}
+
+// register redeems what the account page shows with the card.
+func (p *Phone) register(t *testing.T, inviteToken, invitePayload string) {
+	t.Helper()
+	// Whoever does not hold the card cannot register its address, and the
+	// invite stays.
+	if status, _, data := p.redeem(t, inviteToken, invitePayload, NewCard(t)); status != http.StatusForbidden {
+		t.Fatalf("register with the signature of another card: %d %s", status, data)
+	}
+	status, header, data := p.redeem(t, inviteToken, invitePayload, p.card)
 	var registered struct {
 		ID     int64  `json:"ID"`
 		Status string `json:"Status"`
@@ -146,8 +158,8 @@ func (p *Phone) Details(t *testing.T) (int, bool) {
 	return status, false
 }
 
-// pending is the one request that waits on the phone.
-func (p *Phone) pending(t *testing.T) Request {
+// waiting are the requests that wait on the phone.
+func (p *Phone) waiting(t *testing.T) []Request {
 	t.Helper()
 	status, _, data := p.post(t, PathRequests, p.token, "")
 	var list []struct {
@@ -172,10 +184,17 @@ func (p *Phone) pending(t *testing.T) Request {
 			waiting = append(waiting, Request{ID: r.ID, SignPayload: r.Notify.Data.SignPayload, Title: r.Notify.Notification.Title, Body: r.Notify.Notification.Body})
 		}
 	}
+	return waiting
+}
+
+// pending is the newest request that waits on the phone.
+func (p *Phone) pending(t *testing.T) Request {
+	t.Helper()
 	// A request that nobody answered stays until it expires, so the newest is
 	// the last.
+	waiting := p.waiting(t)
 	if len(waiting) == 0 {
-		t.Fatalf("no request waits on the phone: %s", data)
+		t.Fatal("no request waits on the phone")
 	}
 	return waiting[len(waiting)-1]
 }
