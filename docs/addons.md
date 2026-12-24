@@ -202,8 +202,10 @@ kubectl get addons rook-ceph
 
 On a new cluster Bedrock installs the addon after the core release. Then it
 creates the CephCluster. Until then the condition `StorageReady` of the Cluster
-has the reason `WaitingForAddon`. `bedrock init` returns after the addon is
-installed, and waits at most 30 minutes for it.
+has the reason `WaitingForAddon`. `bedrock init` waits at most 30 minutes for
+the addon and then, up to its `--timeout`, until `StorageReady` is `True`. It
+does not wait for storage that it cannot bring further: no disk is listed or
+accepted, or an adoption waits for another host.
 
 A change of the version has two steps:
 
