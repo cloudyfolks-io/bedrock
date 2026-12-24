@@ -35,7 +35,7 @@ A failed shard is searched. The script first names the suspects: the branches th
 - The shard fails on `origin/main` without any branch.
 - A search run gave no verdict twice. Look at the run.
 
-The search runs at most 4 runs and 20 jobs at once. For 20 branches it needs two rounds of one shard run each.
+The search has at most 4 runs and 20 jobs at once. For 20 branches it needs two rounds, and each takes as long as one shard run.
 
 ## Drop
 
