@@ -238,6 +238,17 @@ kubectl -n rook-ceph rollout status deploy/rook-ceph-mon-<id>
 
 Bedrock owns the `config` key of this ConfigMap and writes it back on each reconcile.
 
+## Ceph image
+
+Bedrock runs `ghcr.io/cloudyfolks-io/ceph`, the official Ceph image with a fix for the start of an OSD. Without it, an OSD can wait forever for a volume that only this OSD can serve, and every volume that needs it stops until the host reboots. [images/ceph](../images/ceph/README.md) describes the fault and how to change the image.
+
+A cluster that was adopted, or that an older Bedrock installed, has the fix once its CephCluster shows the new image and its OSDs have restarted:
+
+```
+kubectl -n rook-ceph get cephcluster rook-ceph -o jsonpath='{.spec.cephVersion.image}{"\n"}'
+kubectl -n rook-ceph get pods -l app=rook-ceph-osd -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.initContainers[?(@.name=="activate")].image}{"\n"}{end}'
+```
+
 ## Volume types
 
 A VolumeType is a kind of block storage that an administrator offers.

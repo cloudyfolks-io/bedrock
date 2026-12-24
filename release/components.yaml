@@ -103,7 +103,8 @@ components:
             namespace: rook-ceph
             values: release/values/rook.yaml
             crdsToGroup: crds
-            image: quay.io/ceph/ceph:v20.2.4
+            # images/ceph says what it changes in the official image.
+            image: ghcr.io/cloudyfolks-io/ceph:v20.2.4-bedrock.1
             extraImages:
               - quay.io/cephcsi/cephcsi:v3.18.2
               - registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0
