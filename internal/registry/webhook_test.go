@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -297,6 +298,29 @@ func TestWebhookClosesAConnectionWhoseHandshakeNeverAnswers(t *testing.T) {
 	case <-closed:
 	case <-time.After(webhookTimeout + 5*time.Second):
 		t.Fatal("the connection stays open")
+	}
+}
+
+// The projects whose receivers hang do not take the events of the others.
+func TestWebhookQueueKeepsRoomForAProjectWithoutBacklog(t *testing.T) {
+	webhooks := &Webhooks{queues: map[types.UID][]Notification{}, pending: map[string]int{}}
+	// With a sender on record none starts, so the events stay.
+	notify := func(project string, count int) int {
+		owner := types.UID(project)
+		webhooks.queues[owner] = webhooks.queues[owner]
+		for range count {
+			webhooks.Notify(owner, Notification{Repository: project + "/images/app"})
+		}
+		return len(webhooks.queues[owner])
+	}
+	for i := range maxQueued / maxQueuedPerProject {
+		notify(fmt.Sprintf("hung-%d", i), maxQueuedPerProject)
+	}
+	if webhooks.total != maxQueued {
+		t.Fatalf("%d events are queued", webhooks.total)
+	}
+	if queued := notify("victim", maxQueuedPerProject); queued != reservedPerProject {
+		t.Fatalf("%d events of the other project are queued", queued)
 	}
 }
 

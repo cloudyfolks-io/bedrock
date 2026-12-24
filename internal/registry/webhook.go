@@ -55,7 +55,10 @@ const (
 	// What one replica of the gate holds for receivers that do not answer.
 	maxQueued           = 1000
 	maxQueuedPerProject = 100
-	webhookTimeout      = 10 * time.Second
+	// A project with fewer waiting is heard also when the others have filled
+	// the queue.
+	reservedPerProject = 5
+	webhookTimeout     = 10 * time.Second
 )
 
 var webhookPauses = []time.Duration{time.Second, 5 * time.Second, 25 * time.Second}
@@ -296,7 +299,7 @@ func (w *Webhooks) Notify(owner types.UID, event Notification) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	project := projectOf(event.Repository)
-	if w.total >= maxQueued || w.pending[project] >= maxQueuedPerProject {
+	if w.pending[project] >= maxQueuedPerProject || w.total >= maxQueued && w.pending[project] >= reservedPerProject {
 		logf.Log.WithName("registry-webhook").Info("the queue is full; an event is dropped", "action", event.Action, "image", event.image())
 		return
 	}

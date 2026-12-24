@@ -438,7 +438,7 @@ A push and a deletion never wait for a call. Delivery is best effort:
 - The receiver answers with a `2xx` status within 10 seconds. Redirects are not followed.
 - A call that fails is tried three more times, after 1, 5 and 25 seconds. Then the Registry gets a `Warning` Event with the reason `WebhookFailed`.
 - The calls of one Registry go out one after the other from each gate replica. Two replicas send independently, so sort by `time`, not by arrival.
-- One replica holds at most 100 events of a project and 1000 in all. It drops what does not fit and writes that to its log only.
+- One replica holds at most 100 events of a project. When it holds 1000 in all, it takes an event only from a project with fewer than 5 waiting. It drops what does not fit and writes that to its log only.
 - Events that wait are lost when a gate Pod stops.
 
 ### Where a call can go
