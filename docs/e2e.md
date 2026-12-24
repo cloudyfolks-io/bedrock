@@ -8,7 +8,7 @@ Each job starts a real single-node cluster and checks the product from the outsi
 | Job | What it proves |
 | --- | --- |
 | `e2e-kind` | The operator and the CRDs work in a kind cluster. |
-| `e2e-authn` | Offline bundle installation, local, LDAP and OIDC login, tokens, the Kubernetes API webhook, and `kubectl logs` and `exec` through the proxy. |
+| `e2e-authn` | Offline bundle installation, local, LDAP and OIDC login, tokens, the Kubernetes API webhook, `kubectl logs` and `exec` through the proxy, and the [sAxess add-on](#the-saxess-add-on). |
 | `e2e-tenant` | Tenants, projects, images, VMs, networks, backups, object storage, the panel and the metering, all together. |
 
 ## Run a job
@@ -52,6 +52,25 @@ No public DNS exists for it.
 The function `pin_hosts` in `hack/e2e/lib.sh` writes one line to `/etc/hosts`.
 The line maps the apex name, `sso.`, `api.`, `console.` and `upload.` to the cluster VIP.
 Every job script calls `pin_hosts` before it uses these names.
+`hack/e2e-authn.sh` also writes `saxess.` to the same address.
+
+## The sAxess add-on
+
+`e2e-authn` turns the add-on on, proves it and turns it off.
+A fake phone with a software card key speaks the four paths of the sAxess Pro app through Traefik.
+The flow is in `internal/saxess/saxesstest`.
+It enrols devices, signs in with both uses, and checks what fails: another card, a lost approval, an expired request, the add-on turned off, a deleted `FactorProvider` and a removed device.
+The job also checks the public paths, the response headers, the ports, the NetworkPolicy and the rights of the ServiceAccount.
+It makes a Tenant and a Project for one probe pod and deletes them.
+
+The same flow runs without a cluster against `bedrock saxess serve` and the sign-in server:
+
+```
+go test ./internal/saxess/saxesstest
+```
+
+Neither run uses the real app or a real card.
+The [runbook](runbooks/saxess.md) has that run.
 
 ## Ceph with a real OSD
 
@@ -371,7 +390,7 @@ The steps of `hack/e2e/tenant/container.sh` use the busybox image. Each host pul
 | --- | --- |
 | `container_runtime_gate` | With the Setting `container.runtime-class` set to a RuntimeClass that does not exist, a Container has `Ready=False` with the reason `RuntimeUnavailable` and no Deployment. The step then restores the value that the Setting had before. On a host with no such RuntimeClass, such as a host with no KVM, it sets `none`. |
 | `container_lifecycle` | A Container with two replicas is `Running` with two addresses and the strategy `RollingUpdate`. Replicas 0 gives `Stopped` with `Ready=True`, and it stays `Stopped`. Replicas 2 starts it again. A Container with `address` and one replica shows the address and uses `Recreate`. `autoscale` makes a HorizontalPodAutoscaler. Removing `autoscale` with `replicas: 0` stops the Container and removes the autoscaler. |
-| `container_share` | With the storage class `filesystem`, a FileShare is `Available`. Two Containers in two Subnets, one with three replicas, read and write it, and the files get the group 107. A VM with CirrOS 0.6.3, imported from `download.cirros-cloud.net` because the 5.3 kernel of the CirrOS of the run has no `virtiofs`, mounts the same share: it reads the file of a Container, a Container reads its file, which belongs to 0:107, and the file that the user `cirros` of the VM wrote in its own directory, which belongs to 1000:107, and the VM has `LiveMigratable=True`. The VM then stops. A write past the size fails and works after the share grows. A `fileStorage` quota gives a new share `QuotaExceeded`. A deleted share shows `InUse` until its Containers and the stopped VM are gone, then its claim goes too. The step skips these checks when no `filesystem` class exists. |
+| `container_share` | With the storage class `filesystem`, a FileShare is `Available`. Two Containers in two Subnets, one with three replicas, read and write it, and the files get the group 107. A VM with CirrOS 0.6.3, imported from `github.com` because the 5.3 kernel of the CirrOS of the run has no `virtiofs`, mounts the same share: it reads the file of a Container, a Container reads its file, which belongs to 0:107, and the file that the user `cirros` of the VM wrote in its own directory, which belongs to 1000:107, and the VM has `LiveMigratable=True`. The VM then stops. A write past the size fails and works after the share grows. A `fileStorage` quota gives a new share `QuotaExceeded`. A deleted share shows `InUse` until its Containers and the stopped VM are gone, then its claim goes too. The step skips these checks when no `filesystem` class exists. |
 | `container_load_balancer` | A LoadBalancer with `containerRef` is `Programmed`, and the Fabric load balancer holds the address of each ready pod. |
 | `container_scale_to_zero` | With `replicas: 0` the LoadBalancer has `Idle=True` with the reason `NoReadyPods`, keeps `Ready=True` and has no `RouterLBRule`. With two replicas again the pod addresses are endpoints again and the `Idle` condition is gone. |
 | `container_quota_refusal` | A project quota of `containers` equal to the count refuses a new Container with the text `exceeded quota`. A project CPU quota below the use shows `QuotaExceeded` on a scaled Container. The step restores the quota. |
