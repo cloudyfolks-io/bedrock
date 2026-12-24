@@ -315,3 +315,18 @@ func TestRetentionWaitsForAPushAndForTheGarbageCollection(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 }
+
+// The record of what is gone is not lost to a change that was made meanwhile.
+func TestRetentionRecordsARunOfARegistryThatChangedMeanwhile(t *testing.T) {
+	c, _ := newCleanup(t, &registryv1.RegistryRetention{KeepLastN: number(1), RetainUntagged: true, Schedule: "off"})
+	c.run()
+	c.gate.after = func() {
+		c.change(func(r *registryv1.Registry) { r.Labels = map[string]string{"team": "a"} })
+	}
+	c.change(func(r *registryv1.Registry) { r.Annotations = map[string]string{AnnotationRetention: "1"} })
+	status, _ := c.run()
+	expectCalls(t, c.gate, app+" old")
+	if status.LastRetention == nil || status.LastRetention.RemovedTags != 1 {
+		t.Fatalf("status %+v", status)
+	}
+}

@@ -54,6 +54,13 @@ const (
 	listedRemovals = 50
 )
 
+// The token goes to the gate and nowhere else: through no proxy, and after no
+// redirect.
+var gateClient = &http.Client{
+	Transport:     &http.Transport{},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 var (
 	errPushRuns   = errors.New("a manifest is pushed now")
 	errCollecting = errors.New("the garbage collection runs")
@@ -227,9 +234,7 @@ func (r *RegistryReconciler) cleanUp(ctx context.Context, held retained, run *re
 	}
 	ctx, cancel := context.WithTimeout(ctx, retentionPass)
 	defer cancel()
-	// A scanner of its own reads every tag anew.
-	scanner := &inventory.Scanner{}
-	repositories, err := scanner.Contents(ctx, held.bucket, held.tree, "")
+	repositories, err := r.scanner.Contents(ctx, held.bucket, held.tree, "")
 	if err != nil {
 		return err
 	}
@@ -239,7 +244,7 @@ func (r *RegistryReconciler) cleanUp(ctx context.Context, held retained, run *re
 			return err
 		}
 		for done := len(plan.tags)+len(plan.manifests) == 0; !done; {
-			if done, err = r.removeHeld(ctx, held, scanner, name, run); err != nil {
+			if done, err = r.removeHeld(ctx, held, name, run); err != nil {
 				return fmt.Errorf("repository %s: %w", name, err)
 			}
 		}
@@ -274,7 +279,7 @@ func (r *RegistryReconciler) mayRemove(ctx context.Context, registry *registryv1
 
 // removeHeld removes from one repository while no manifest is pushed to the
 // Registry. It plans from what it reads then. done says that nothing is left.
-func (r *RegistryReconciler) removeHeld(ctx context.Context, held retained, scanner *inventory.Scanner, name string, run *registryv1.RegistryRetentionRun) (done bool, err error) {
+func (r *RegistryReconciler) removeHeld(ctx context.Context, held retained, name string, run *registryv1.RegistryRetentionRun) (done bool, err error) {
 	if err := r.mayRemove(ctx, held.registry); err != nil {
 		return false, err
 	}
@@ -289,7 +294,7 @@ func (r *RegistryReconciler) removeHeld(ctx context.Context, held retained, scan
 	if busy {
 		return false, errPushRuns
 	}
-	read, err := scanner.Contents(ctx, held.bucket, held.tree, name)
+	read, err := r.scanner.Contents(ctx, held.bucket, held.tree, name)
 	if err != nil {
 		return false, err
 	}
@@ -376,7 +381,7 @@ func (r *RegistryReconciler) deleteManifest(ctx context.Context, bearer, reposit
 		return false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
-	response, err := http.DefaultClient.Do(req)
+	response, err := gateClient.Do(req)
 	if err != nil {
 		return false, err
 	}
