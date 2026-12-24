@@ -189,12 +189,13 @@ spec:
             ['mac_address', 'cidr', 'gateway', 'logical_router', 'vlan_id', 'provider_network'].exists(field, key == prefix + field)))
   validations:
     - expression: >-
-        (!request.name.startsWith(variables.prefix) &&
-         (object == null ||
+        ((object == null ||
            (!object.metadata.?name.orValue('').startsWith(variables.prefix) &&
             !object.metadata.?generateName.orValue('').startsWith(variables.prefix) &&
             !(variables.key in object.metadata.?labels.orValue({})))) &&
-         (oldObject == null || !(variables.key in oldObject.metadata.?labels.orValue({})))) ||
+         (oldObject == null ||
+           (!oldObject.metadata.name.startsWith(variables.prefix) &&
+            !(variables.key in oldObject.metadata.?labels.orValue({}))))) ||
         variables.aaqPodUpdate || variables.fabricPodUpdate
       message: "only the platform can manage a database proxy resource or identity"
       reason: Forbidden

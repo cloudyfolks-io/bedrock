@@ -1,0 +1,32 @@
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: a VM that stays on an old launcher alerts after a day, also when it moves
+    interval: 1m
+    input_series:
+      - series: 'kubevirt_vmi_info{namespace="acme-shop", name="db", node="e2e-0", outdated="true"}'
+        values: '1x720 stale'
+      - series: 'kubevirt_vmi_info{namespace="acme-shop", name="db", node="e2e-1", outdated="true"}'
+        values: '_x720 1x780'
+      - series: 'kubevirt_vmi_info{namespace="acme-shop", name="current", node="e2e-0", outdated="false"}'
+        values: '1x1500'
+    alert_rule_test:
+      - eval_time: 23h
+        alertname: BedrockVMOnOldLauncher
+        exp_alerts: []
+      - eval_time: 25h
+        alertname: BedrockVMOnOldLauncher
+        exp_alerts:
+          - exp_labels: {severity: warning, namespace: acme-shop, name: db}
+  - name: a VM that a roll migrates does not alert
+    interval: 1m
+    input_series:
+      - series: 'kubevirt_vmi_info{namespace="acme-shop", name="web", node="e2e-0", outdated="true"}'
+        values: '1x600 stale'
+      - series: 'kubevirt_vmi_info{namespace="acme-shop", name="web", node="e2e-1", outdated="false"}'
+        values: '_x600 1x900'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: BedrockVMOnOldLauncher
+        exp_alerts: []
