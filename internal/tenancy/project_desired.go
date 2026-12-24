@@ -56,6 +56,9 @@ const (
 	uploadProxyNamespace = "cdi"
 	uploadProxyLabel     = "cdi.kubevirt.io"
 	uploadProxyName      = "cdi-uploadproxy"
+	cloneSourceName      = "cdi-clone-source"
+	// catalogNamespace is images.CatalogNamespace, and images imports tenancy.
+	catalogNamespace = "bedrock-images"
 )
 
 func DesiredNetworkPolicy(project iamv1.Project) networkingv1.NetworkPolicy {
@@ -72,6 +75,11 @@ func DesiredNetworkPolicy(project iamv1.Project) networkingv1.NetworkPolicy {
 				{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: uploadProxyNamespace}},
 					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{uploadProxyLabel: uploadProxyName}},
+				},
+				// CDI copies a cluster image into an encrypted disk from a pod here.
+				{
+					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: catalogNamespace}},
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{uploadProxyLabel: cloneSourceName}},
 				},
 			}}},
 		},

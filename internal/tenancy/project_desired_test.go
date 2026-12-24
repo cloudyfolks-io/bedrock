@@ -56,7 +56,7 @@ func TestDesiredNetworkPolicy(t *testing.T) {
 	if len(got.Spec.PolicyTypes) != 1 || got.Spec.PolicyTypes[0] != "Ingress" || len(got.Spec.Egress) != 0 {
 		t.Fatalf("types = %v", got.Spec.PolicyTypes)
 	}
-	if len(got.Spec.Ingress) != 1 || len(got.Spec.Ingress[0].From) != 2 {
+	if len(got.Spec.Ingress) != 1 || len(got.Spec.Ingress[0].From) != 3 {
 		t.Fatalf("ingress = %+v", got.Spec.Ingress)
 	}
 	from := got.Spec.Ingress[0].From[0]
@@ -266,10 +266,24 @@ func TestProjectStatusKeepsTheNamespaceOfAProvisionedProject(t *testing.T) {
 	requireCondition(t, got.Conditions, commonv1.ConditionDegraded, metav1.ConditionTrue, "")
 }
 
-func TestDefaultNetworkPolicyLetsOnlyTheUploadProxyInFromOutside(t *testing.T) {
+// CDI copies the source claim of a cluster image with a pod in the namespace of
+// the images, which sends the bytes to a pod of the project.
+func TestDefaultNetworkPolicyLetsTheCloneSourceOfClusterImagesIn(t *testing.T) {
 	project := iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: iamv1.ProjectSpec{TenantRef: "acme"}}
 	peers := DesiredNetworkPolicy(project).Spec.Ingress[0].From
-	if len(peers) != 2 {
+	source := peers[len(peers)-1]
+	if source.NamespaceSelector == nil || source.NamespaceSelector.MatchLabels[corev1.LabelMetadataName] != "bedrock-images" {
+		t.Fatalf("namespace selector = %+v", source.NamespaceSelector)
+	}
+	if source.PodSelector == nil || source.PodSelector.MatchLabels["cdi.kubevirt.io"] != "cdi-clone-source" || len(source.PodSelector.MatchLabels) != 1 {
+		t.Fatalf("pod selector = %+v", source.PodSelector)
+	}
+}
+
+func TestDefaultNetworkPolicyLetsOnlyCDIInFromOutside(t *testing.T) {
+	project := iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: iamv1.ProjectSpec{TenantRef: "acme"}}
+	peers := DesiredNetworkPolicy(project).Spec.Ingress[0].From
+	if len(peers) != 3 {
 		t.Fatalf("peers = %+v", peers)
 	}
 	proxy := peers[1]
