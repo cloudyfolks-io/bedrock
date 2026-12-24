@@ -126,8 +126,7 @@ func hostedStore(ctx context.Context, c client.Reader, objects *s3.Client, endpo
 	if err := c.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity); err != nil {
 		return inventory.Bucket{}, false, client.IgnoreNotFound(err)
 	}
-	keys := s3.Credentials{AccessKey: string(identity.Data[StoreAccessKey]), SecretKey: string(identity.Data[StoreSecretKey])}
-	return inventory.Bucket{S3: objects, Endpoint: endpoint, Region: objectstorage.Region, Name: values[bucketSetting], Credentials: keys}, true, nil
+	return bucketWith(identity, objects, endpoint, values[bucketSetting]), true, nil
 }
 
 func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
