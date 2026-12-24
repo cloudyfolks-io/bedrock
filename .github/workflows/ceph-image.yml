@@ -1,0 +1,68 @@
+name: ceph-image
+# Builds the Ceph image of images/ceph. Only merged code publishes.
+on:
+  push:
+    branches: [main]
+    paths: [images/ceph/**, .github/workflows/ceph-image.yml]
+  pull_request:
+    paths: [images/ceph/**, .github/workflows/ceph-image.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ceph-image-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t ceph-image:check -f images/ceph/Containerfile images/ceph
+      - run: docker run --rm -i --network none --entrypoint python3 ceph-image:check - < images/ceph/check.py
+  publish:
+    needs: check
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/cloudyfolks-io/ceph
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sign in to the registry
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ github.token }}
+      - name: Refuse to change a published tag
+        id: tag
+        run: |
+          tag=$(cat images/ceph/VERSION)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-bedrock\.[0-9]+$ ]]
+          # Any other error than an unknown tag must not look like a free tag.
+          if out=$(docker manifest inspect "$IMAGE:$tag" 2>&1); then
+            echo "$IMAGE:$tag is already published; change images/ceph/VERSION to publish another one"
+            exit 0
+          fi
+          grep -qE 'manifest unknown|name unknown|not found' <<<"$out" || { echo "$out" >&2; exit 1; }
+          echo "free=$tag" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.tag.outputs.free
+        with:
+          version: v0.38.1
+          driver: docker-container
+          driver-opts: image=docker.io/moby/buildkit@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c # v0.34.0
+      # Nothing runs for the target platform, so this needs no emulation.
+      - if: steps.tag.outputs.free
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
+            --tag "$IMAGE:$TAG" --push --metadata-file "$RUNNER_TEMP/image.json" -f images/ceph/Containerfile images/ceph
+          echo "\`$IMAGE:$TAG@$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/image.json")\`" | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          TAG: ${{ steps.tag.outputs.free }}
