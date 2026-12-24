@@ -122,14 +122,12 @@ func RunRegistryGate(ctx context.Context, args []string, deps RegistryDeps, stdo
 	go func() { background <- objects.Start(ctx) }()
 	directory := &registry.Directory{Reader: objects.GetClient(), Reviews: objects.GetClient()}
 	mux := http.NewServeMux()
-	mux.Handle("/", registry.NewGate(registry.GateConfig{
+	mux.Handle("/", registry.NewGate(registry.CountIn(registry.GateConfig{
 		Upstream: target, JWKSFile: *jwksFile, Realm: *realm,
 		Tokens: &tokenserver.Handler{Auth: directory, Services: keys},
 		Owner:  directory.Owner, Written: registry.MarkWritten(objects.GetClient()),
 		Blocked: registry.WritesBlocked(objects.GetClient()),
-		Cluster: objects.GetClient(),
-		Stored:  registry.StoredIn(objects.GetClient(), &s3.Client{}, objectstorage.Endpoint, *bucket),
-	}))
+	}, objects.GetClient(), &s3.Client{}, objectstorage.Endpoint, *bucket)))
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		wait, cancel := context.WithTimeout(r.Context(), time.Second)

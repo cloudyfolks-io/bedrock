@@ -8,6 +8,7 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,8 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -483,15 +486,14 @@ func newIntegration(t *testing.T) *integration {
 		return address
 	}
 	direct := &url.URL{Scheme: "http", Host: start("registry", "registry")}
-	gate := NewGate(GateConfig{
+	gate := NewGate(CountIn(GateConfig{
 		Upstream: direct, JWKSFile: trust, Realm: i.realm,
 		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster), Blocked: WritesBlocked(i.cluster),
-		Cluster: i.cluster, Stored: StoredIn(i.cluster, &s3.Client{}, "http://"+storeAddress, integrationBucket),
 		Tokens: &tokenserver.Handler{
 			Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
 			Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
 		},
-	})
+	}, i.cluster, &s3.Client{}, "http://"+storeAddress, integrationBucket))
 	reads := httputil.NewSingleHostReverseProxy(direct)
 	route = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != tokenserver.Path && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
@@ -1345,14 +1347,22 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	}
 
 	// Layers that each fit and do not fit together: the status is behind, so
-	// only the manifest sees them all.
-	refused(remote.Write(reference(":many"), image(3, 400<<10), login...), "the image does not fit the storage limit of the project (registryStorage)")
+	// the gate counts again when an upload ends.
+	refused(remote.Write(reference(":many"), image(3, 400<<10), login...), "the upload does not fit the storage limit of the project (registryStorage)")
 	noTag(":many")
 
-	// Its layers have no manifest and count all the same.
-	if used := value(read().UsedBytes); used < 1200<<10 {
+	// A layer that no manifest names counts all the same.
+	loose, err := random.Layer(800<<10, types.OCILayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.WriteLayer(reference(":many").Context(), loose, login...); err != nil {
+		t.Fatalf("a layer under the limit: %v", err)
+	}
+	if used := value(read().UsedBytes); used < 800<<10 {
 		t.Fatalf("used %d", used)
 	}
+	limit("700Ki")
 	refused(remote.Write(reference(":small"), image(1, 1024), login...), "the storage limit of the project (registryStorage) is reached")
 	configDir := t.TempDir()
 	writeFileIn(t, configDir, "config.json", fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, i.hosted, base64.StdEncoding.EncodeToString([]byte(user+":"+password))))
@@ -1395,6 +1405,7 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	}
 	// The registry image does not fit 1 MiB: docker meets the limit while it
 	// uploads.
+	limit("1Mi")
 	dockerRefused("the upload does not fit the storage limit of the project (registryStorage)")
 	collect()
 	read()
@@ -1427,6 +1438,128 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	if err := remote.Write(reference(":free"), image(1, 2<<20), login...); err != nil {
 		t.Fatalf("a push without a limit: %v", err)
 	}
+
+	// A layer that was older than a collection, which no manifest names, counts
+	// again when a manifest names it again.
+	remove := func(made v1.Image) {
+		t.Helper()
+		digest, err := made.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, _, raw := i.call(http.MethodDelete, i.hosted, "/v2/"+repository+"/manifests/"+digest.String(), bearer, nil, nil); status != http.StatusAccepted {
+			t.Fatalf("delete: HTTP %d %s", status, raw)
+		}
+	}
+	push := func(tag string, made v1.Image) {
+		t.Helper()
+		if err := remote.Write(reference(tag), made, login...); err != nil {
+			t.Fatalf("push %s: %v", tag, err)
+		}
+	}
+	// empty leaves nothing that counts.
+	empty := func() {
+		t.Helper()
+		for _, object := range i.store(repositoriesPrefix + "umbrella-web/images/") {
+			if at := strings.Index(object, "/_manifests/revisions/sha256/"); at >= 0 {
+				digest := "sha256:" + strings.Split(object[at+len("/_manifests/revisions/sha256/"):], "/")[0]
+				i.call(http.MethodDelete, i.hosted, "/v2/"+repository+"/manifests/"+digest, bearer, nil, nil)
+			}
+		}
+		collect()
+		if used := value(read().UsedBytes); used != 0 {
+			t.Fatalf("used %d", used)
+		}
+	}
+	empty()
+	limit("3Mi")
+	old := image(1, 2<<20)
+	push(":old", old)
+	collect()
+	remove(old)
+	if used := value(read().UsedBytes); used != 0 {
+		t.Fatalf("used after the delete %d", used)
+	}
+	push(":new", image(1, 2<<20))
+	refused(remote.Write(reference(":old"), old, login...), "the image does not fit the storage limit of the project (registryStorage)")
+	noTag(":old")
+
+	// Uploads that were each filled while there was room do not all end.
+	empty()
+	limit("1Mi")
+	type session struct{ location, digest string }
+	var sessions []session
+	for index := range 6 {
+		status, header, _ := i.call(http.MethodPost, i.hosted, "/v2/"+repository+"/blobs/uploads/", bearer, nil, nil)
+		if status != http.StatusAccepted {
+			t.Fatalf("start: HTTP %d", status)
+		}
+		content := bytes.Repeat([]byte{byte('a' + index)}, 1000<<10)
+		status, header, _ = i.call(http.MethodPatch, i.hosted, header.Get("Location"), bearer, octets, content)
+		if status != http.StatusAccepted {
+			t.Fatalf("fill: HTTP %d", status)
+		}
+		sessions = append(sessions, session{header.Get("Location"), fmt.Sprintf("sha256:%x", sha256.Sum256(content))})
+	}
+	uploads := func() int {
+		t.Helper()
+		found, err := i.bucket.S3.ListUploads(t.Context(), i.bucket.Endpoint, i.bucket.Region, i.bucket.Credentials, i.bucket.Name, inventory.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, upload := range found {
+			if upload.Initiated.IsZero() {
+				t.Fatalf("an upload without its time: %+v", upload)
+			}
+		}
+		return len(found)
+	}
+	filled := uploads()
+	if filled < len(sessions) {
+		t.Fatalf("%d unfinished uploads in the store", filled)
+	}
+	finalize := func(one session) int {
+		status, _, _ := i.call(http.MethodPut, i.hosted, one.location+"&digest="+one.digest, bearer, nil, nil)
+		return status
+	}
+	var done atomic.Int64
+	var all sync.WaitGroup
+	for _, one := range sessions[:4] {
+		all.Go(func() {
+			if finalize(one) == http.StatusCreated {
+				done.Add(1)
+			}
+		})
+	}
+	all.Wait()
+	for _, one := range sessions[4:] {
+		if finalize(one) == http.StatusCreated {
+			done.Add(1)
+		}
+	}
+	if used := value(read().UsedBytes); done.Load() != 1 || used != 1000<<10 {
+		t.Fatalf("%d uploads ended, used %d", done.Load(), used)
+	}
+
+	// The data of the others stays in the store until the operator aborts it.
+	reconciler := &PlatformReconciler{Client: i.cluster, S3: i.bucket.S3, Endpoint: i.bucket.Endpoint}
+	if err := reconciler.abortUploads(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left := uploads(); left < len(sessions)-1 {
+		t.Fatalf("young uploads were aborted: %d left", left)
+	}
+	reconciler.Now = func() time.Time { return time.Now().Add(uploadLifetime + time.Hour) }
+	if err := reconciler.abortUploads(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left := uploads(); left != 0 {
+		t.Fatalf("%d unfinished uploads are left", left)
+	}
+	if reservations := i.store("bedrock/reservations/"); len(reservations) != 0 {
+		t.Fatalf("reservations %q", reservations)
+	}
+	limit("")
 }
 
 // signedFor is a push token of acme/images/app, signed at a time of the test's

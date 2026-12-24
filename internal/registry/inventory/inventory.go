@@ -1,5 +1,5 @@
 // Package inventory reads from the bucket what a part of the hosted registry
-// holds. It follows the storage layout of Distribution, which is no public
+// holds, and keeps there what running writes will add. It follows the storage layout of Distribution, which is no public
 // API: the integration test of the registry guards it.
 package inventory
 
@@ -214,6 +214,24 @@ func (b Bucket) HoldsImages(ctx context.Context, prefix string) (bool, error) {
 	return found, err
 }
 
+// Uploads counts the upload sessions under the prefix that are not finished.
+// Distribution writes startedat when one starts and removes the folder when it
+// ends.
+func (b Bucket) Uploads(ctx context.Context, prefix string) (int, error) {
+	if err := inRepositories(prefix); err != nil {
+		return 0, err
+	}
+	sessions := 0
+	err := b.each(ctx, prefix, func(object s3.Object) bool {
+		parts := strings.Split(strings.TrimPrefix(object.Key, prefix), "/")
+		if len(parts) >= 4 && parts[len(parts)-3] == "_uploads" && parts[len(parts)-1] == "startedat" {
+			sessions++
+		}
+		return true
+	})
+	return sessions, err
+}
+
 func blobKey(digest string) string {
 	algorithm, encoded, _ := strings.Cut(digest, ":")
 	return Root + "blobs/" + algorithm + "/" + encoded[:2] + "/" + encoded + "/data"
@@ -247,19 +265,9 @@ func (s *Scanner) size(ctx context.Context, b Bucket, digest string) (int64, err
 	return size, nil
 }
 
-// names are the digests that a manifest names. The sizes that it claims are
+// Named are the digests that a manifest names. The sizes that it claims are
 // not read.
-func (s *Scanner) names(ctx context.Context, b Bucket, digest string) ([]string, error) {
-	s.mu.Lock()
-	named, known := s.named[digest]
-	s.mu.Unlock()
-	if known {
-		return named, nil
-	}
-	body, err := b.get(ctx, blobKey(digest))
-	if err != nil || body == nil {
-		return nil, err
-	}
+func Named(body []byte) ([]string, error) {
 	type descriptor struct {
 		Digest string `json:"digest"`
 	}
@@ -274,10 +282,28 @@ func (s *Scanner) names(ctx context.Context, b Bucket, digest string) ([]string,
 	if err := json.Unmarshal(body, &manifest); err != nil && !errors.As(err, &broken) && !errors.As(err, &mistyped) {
 		return nil, err
 	}
+	var named []string
 	for _, found := range slices.Concat([]descriptor{manifest.Config}, manifest.Layers, manifest.Manifests) {
 		if digestForm.MatchString(found.Digest) {
 			named = append(named, found.Digest)
 		}
+	}
+	return named, nil
+}
+
+func (s *Scanner) names(ctx context.Context, b Bucket, digest string) ([]string, error) {
+	s.mu.Lock()
+	named, known := s.named[digest]
+	s.mu.Unlock()
+	if known {
+		return named, nil
+	}
+	body, err := b.get(ctx, blobKey(digest))
+	if err != nil || body == nil {
+		return nil, err
+	}
+	if named, err = Named(body); err != nil {
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -320,8 +346,8 @@ func (b Bucket) linksUnder(ctx context.Context, prefix string) (map[string]*link
 // count adds the size of each digest of the links that counts: one that a
 // manifest under the prefix names, and one without a manifest that was written
 // after the last collection. The collector removed the older ones and leaves
-// their links.
-func (s *Scanner) count(ctx context.Context, b Bucket, found map[string]*links, collected time.Time, sizes map[string]int64) error {
+// their links. A digest of also counts when it has a link, however old.
+func (s *Scanner) count(ctx context.Context, b Bucket, found map[string]*links, collected time.Time, sizes map[string]int64, also ...string) error {
 	named := map[string]bool{}
 	if !collected.IsZero() {
 		for _, held := range found {
@@ -336,6 +362,9 @@ func (s *Scanner) count(ctx context.Context, b Bucket, found map[string]*links, 
 				}
 			}
 		}
+	}
+	for _, digest := range also {
+		named[digest] = true
 	}
 	for _, held := range found {
 		for digest, written := range held.written {
@@ -353,8 +382,9 @@ func (s *Scanner) count(ctx context.Context, b Bucket, found map[string]*links, 
 }
 
 // Stored is the real size of each digest that counts under the prefix, as
-// Inventory.Blobs of a scan, without reading a tag.
-func (s *Scanner) Stored(ctx context.Context, b Bucket, prefix string, collected time.Time) (map[string]int64, error) {
+// Inventory.Blobs of a scan, without reading a tag. also are the digests that
+// a manifest names which is not stored yet.
+func (s *Scanner) Stored(ctx context.Context, b Bucket, prefix string, collected time.Time, also ...string) (map[string]int64, error) {
 	if err := inRepositories(prefix); err != nil {
 		return nil, err
 	}
@@ -363,7 +393,7 @@ func (s *Scanner) Stored(ctx context.Context, b Bucket, prefix string, collected
 		return nil, err
 	}
 	sizes := map[string]int64{}
-	return sizes, s.count(ctx, b, found, collected, sizes)
+	return sizes, s.count(ctx, b, found, collected, sizes, also...)
 }
 
 // Scan reads what the prefix holds. The prefix is Repositories, at least one

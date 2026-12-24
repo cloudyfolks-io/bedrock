@@ -222,7 +222,8 @@ The status, the limits and the gate use one rule.
 - A blob without a manifest counts when it was uploaded after the last successful [garbage collection](#garbage-collection). This covers a refused or broken push and the layers of a deleted image.
 - A blob that several repositories of one Registry hold counts once.
 - A blob that two Registries hold counts in both. So the use of a project is the sum of its Registries.
-- An upload that still runs does not count.
+- An upload that still runs does not count in the status. The gate counts it when it ends.
+- A blob that is older than the last collection and has no manifest counts again when a new manifest names it.
 
 So a deleted manifest frees the layers that are older than the last collection at once, and the newer ones at the next collection.
 Deleting a Registry frees everything of it at once.
@@ -234,12 +235,26 @@ The gate refuses with `403` and the code `DENIED`.
 | Request | Refused when | Data |
 |---|---|---|
 | Start of an upload, also a mount | the use has reached a limit | `status.usedBytes` of the Registries |
-| Upload of data | it does not fit into the room that is left | the same |
-| Manifest | the Registry would go over a limit | the bucket for this Registry, the status for the other Registries of the project |
+| | the Registry has 100 unfinished uploads | the bucket |
+| Upload of data | it does not fit into the room that is left | `status.usedBytes` of the Registries |
+| End of an upload | the Registry would go over a limit | the bucket for this Registry, the status for the other Registries of the project |
+| Manifest | the same | the same |
 
-A pull and a delete are never refused.
-`status.usedBytes` follows a push or a delete after a few seconds, so uploads that run at the same time can pass a limit.
-Their manifest is then checked against the bucket.
+A pull and a delete are never refused. A Registry without a limit is not checked at all.
+
+At the end of an upload and at a manifest, the gate also counts what the other writes of the Registry add, which run at the same time.
+It records each of these writes in the bucket, under `bedrock/reservations/`, so all replicas of the gate see it.
+So uploads that end together and do not fit together can all be refused, also when some of them alone fit. Push again.
+
+An unfinished upload counts against no limit. It holds at most what was left when its data arrived.
+So the bucket can hold up to 100 times that for a Registry, for about a day.
+The registry removes the upload after 24 hours. The operator removes its data, which the registry leaves behind.
+
+The gate holds a manifest in memory while it counts. One replica counts two manifests of a Registry and eight in total at once.
+A manifest that waits longer than a minute gets `429` and the code `TOOMANYREQUESTS`.
+A manifest must arrive within 30 seconds.
+
+`status.usedBytes` of the other Registries follows a push or a delete after a few seconds.
 Pushes to two Registries of one project within these seconds can end over the limit of the project.
 The blobs of a refused push stay. They count until the next garbage collection, so the Registry can stay full until then.
 
@@ -264,6 +279,7 @@ the image does not fit the storage limit of the project (registryStorage): 2.0 M
 ```
 
 For `quotaGB` the message says `the Registry (quotaGB)`.
+A Registry with too many unfinished uploads says `the Registry has 100 unfinished uploads; finish or cancel them, or wait a day until the registry removes them`.
 A project that its tenant does not allow to push gets `the project takes no push:` and the reason.
 
 | Client | What it shows |
@@ -276,10 +292,11 @@ A project that its tenant does not allow to push gets `the project takes no push
 
 The Setting `registry.max-size` holds the whole bucket to a size, with a quota of the object store.
 It counts everything in the bucket: hosted, seeded and cached images, blobs that wait for garbage collection and unfinished uploads.
-The registry removes an unfinished upload after 24 hours.
+The registry removes an unfinished upload after 24 hours, and the operator removes its data.
 
 A full bucket takes no push, no seed and no new cached image. Pulls of stored images and deletes go on, so seeded images stay usable.
 The gate does not know the cap. A push over it fails with an error of the registry: the clients retry, and then show `500 Internal Server Error` or `unknown error`.
+For a Registry with a limit, the gate cannot write its record then, and answers `503` with `the registry cannot check the storage limit now`.
 Free space by deleting images and running the garbage collection, or raise the cap. Seed the platform images before you set a small cap.
 
 ## Delete a Registry
@@ -533,7 +550,8 @@ The gate reads the new key without a restart.
 ## Limits
 
 - No retention or webhook. See `SpecSupported`.
-- A [storage limit](#storage-limits) can be passed for a few seconds by pushes that run at the same time.
+- Pushes to two Registries of one project that run at the same time can pass the [limit of the project](#storage-limits).
+- Unfinished uploads count against no storage limit.
 - A project with very many tags or blobs makes each read of its Registry slow: the operator lists the whole path each time.
 - A garbage collection refuses every push while it runs. Choose a quiet time for `registry.gc-schedule`.
 - A manifest without a tag stays, with its layers. Delete it to free them.

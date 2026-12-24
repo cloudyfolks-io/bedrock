@@ -54,6 +54,8 @@ type quotaGate struct {
 	bodies  []string
 	held    map[string]int64
 	fail    error
+	// counting runs while the gate counts; nil means nothing.
+	counting func()
 }
 
 func newQuotaGate(t *testing.T, objects ...client.Object) *quotaGate {
@@ -90,13 +92,20 @@ func newQuotaGate(t *testing.T, objects ...client.Object) *quotaGate {
 		Owner:   func(context.Context, string) (ktypes.UID, error) { return "reg-a", nil },
 		Written: func(context.Context, ktypes.UID) error { return nil },
 		Cluster: cluster,
-		Stored: func(_ context.Context, namespace string) (map[string]int64, error) {
+		Stored: func(_ context.Context, namespace string, _ ...string) (map[string]int64, error) {
+			if g.counting != nil {
+				g.counting()
+			}
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			if namespace != "acme-web/images" {
 				return nil, errors.New("counted " + namespace)
 			}
 			return g.held, g.fail
+		},
+		Uploads: func(context.Context, string) (int, error) { return 0, nil },
+		Reserve: func(context.Context, string, map[string]int64) ([]map[string]int64, func(), error) {
+			return nil, func() {}, nil
 		},
 	}))
 	t.Cleanup(server.Close)

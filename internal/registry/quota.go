@@ -25,7 +25,7 @@ import (
 // Both count the real size of each blob, once in each Registry: one that a
 // manifest of the Registry names, tagged or not, and one that was uploaded
 // after the last garbage collection and has no manifest. An upload that still
-// runs does not count. The gate, the condition of a Registry and the usage of
+// runs does not count in the status; the gate counts it when it ends. The gate, the condition of a Registry and the usage of
 // its project follow this one rule.
 
 const (
@@ -195,21 +195,44 @@ func uploadOffset(state string) int64 {
 	return max(upload.Offset, 0)
 }
 
-// StoredIn counts in the bucket of the registry what the repositories of a
-// Registry store.
-func StoredIn(c client.Reader, objects *s3.Client, endpoint, bucket string) func(context.Context, string) (map[string]int64, error) {
+// CountIn counts in the bucket of the registry what the repositories of a
+// Registry store, and keeps there what running writes add to it.
+func CountIn(config GateConfig, c client.Reader, objects *s3.Client, endpoint, bucket string) GateConfig {
 	scanner := &inventory.Scanner{}
-	return func(ctx context.Context, namespace string) (map[string]int64, error) {
+	hosted := func(ctx context.Context) (inventory.Bucket, error) {
 		var identity corev1.Secret
 		if err := c.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &identity); err != nil {
+			return inventory.Bucket{}, err
+		}
+		return bucketWith(identity, objects, endpoint, bucket), nil
+	}
+	config.Cluster = c
+	config.Stored = func(ctx context.Context, namespace string, also ...string) (map[string]int64, error) {
+		held, err := hosted(ctx)
+		if err != nil {
 			return nil, err
 		}
 		state, err := readCollection(ctx, c)
 		if err != nil {
 			return nil, err
 		}
-		return scanner.Stored(ctx, bucketWith(identity, objects, endpoint, bucket), repositoriesPrefix+namespace+"/", state.Collected)
+		return scanner.Stored(ctx, held, repositoriesPrefix+namespace+"/", state.Collected, also...)
 	}
+	config.Uploads = func(ctx context.Context, namespace string) (int, error) {
+		held, err := hosted(ctx)
+		if err != nil {
+			return 0, err
+		}
+		return held.Uploads(ctx, repositoriesPrefix+namespace+"/")
+	}
+	config.Reserve = func(ctx context.Context, scope string, adds map[string]int64) ([]map[string]int64, func(), error) {
+		held, err := hosted(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return held.Reserve(ctx, scope, adds)
+	}
+	return config
 }
 
 func bucketWith(identity corev1.Secret, objects *s3.Client, endpoint, name string) inventory.Bucket {

@@ -51,8 +51,14 @@ type GateConfig struct {
 	Written func(ctx context.Context, registry types.UID) error
 	// Cluster reads the storage limits of a Registry; nil means there are none.
 	Cluster client.Reader
-	// Stored counts what the repositories of a Registry store now.
-	Stored func(ctx context.Context, namespace string) (map[string]int64, error)
+	// Stored counts what the repositories of a Registry store now, with the
+	// digests of also that they link.
+	Stored func(ctx context.Context, namespace string, also ...string) (map[string]int64, error)
+	// Uploads counts the unfinished uploads of a Registry.
+	Uploads func(ctx context.Context, namespace string) (int, error)
+	// Reserve records what a running write adds until release is called, and
+	// returns what the other writes of the scope record.
+	Reserve func(ctx context.Context, scope string, adds map[string]int64) (others []map[string]int64, release func(), err error)
 	// Recheck is how often a running write is checked; zero means five seconds.
 	Recheck time.Duration
 }
@@ -62,8 +68,9 @@ type ownerKey struct{}
 // gate stands in front of every write to the hosted registry, so that one
 // Bedrock process sees it. Reads go to the registry without it.
 type gate struct {
-	config GateConfig
-	proxy  *httputil.ReverseProxy
+	config    GateConfig
+	proxy     *httputil.ReverseProxy
+	manifests slots
 }
 
 func NewGate(config GateConfig) http.Handler {
@@ -104,7 +111,7 @@ func NewGate(config GateConfig) http.Handler {
 			refuse(w, http.StatusBadGateway, "UNAVAILABLE", "the registry does not answer")
 		},
 	}
-	return &gate{config: config, proxy: proxy}
+	return &gate{config: config, proxy: proxy, manifests: slots{total: make(chan struct{}, manifestsAtOnce)}}
 }
 
 // NewGateServer serves the gate. It has no read or write deadline: an upload
@@ -239,10 +246,11 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ownerKey{}, owner))
 			defer cancel()
 			go g.cutWhenGone(ctx, cancel, namespace, owner)
-			admitted, ok := g.admit(w, r.WithContext(ctx), namespace)
+			admitted, done, ok := g.admit(w, r.WithContext(ctx), namespace)
 			if !ok {
 				return
 			}
+			defer done()
 			r = admitted
 		}
 	}
