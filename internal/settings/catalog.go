@@ -81,7 +81,15 @@ func cronSchedule(v string) error {
 	if v == "" {
 		return nil
 	}
-	return schedule.Validate(v)
+	// The next time after any date is zero for a day that no month has.
+	next, err := schedule.Next(v, time.Time{})
+	if err != nil {
+		return err
+	}
+	if next.IsZero() {
+		return fmt.Errorf("value %q is a schedule that never fires", v)
+	}
+	return nil
 }
 
 func domainName(v string) error {

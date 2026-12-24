@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"net/url"
 	"time"
-
-	"github.com/cloudyfolks-io/bedrock/internal/backup/schedule"
 )
 
 const (
@@ -32,14 +30,7 @@ func collectionSchedule(v string) error {
 	if v == "never" {
 		return nil
 	}
-	if err := cronSchedule(v); err != nil || v == "" {
-		return err
-	}
-	// The next time after any date is zero for a day that no month has.
-	if next, err := schedule.Next(v, time.Time{}); err != nil || next.IsZero() {
-		return fmt.Errorf("value %q is a schedule that never fires", v)
-	}
-	return nil
+	return cronSchedule(v)
 }
 
 func upstreamURL(v string) error {
