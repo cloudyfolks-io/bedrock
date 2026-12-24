@@ -49,6 +49,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/seed"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
@@ -156,6 +157,12 @@ type integration struct {
 	images     layout.Path
 	index      v1.Hash
 	blob       v1.Hash
+
+	// readOnly starts the hosted registry as the collection runs it, and
+	// collect runs the collector of its Job.
+	readOnly func() string
+	collect  func() (string, error)
+	bucket   inventory.Bucket
 
 	docker            docker
 	upstream          string
@@ -436,7 +443,7 @@ func newIntegration(t *testing.T) *integration {
 	}
 
 	trust := writeFileIn(t, work, JWKSFile, string(jwks))
-	start := func(configMap string) string {
+	configured := func(configMap string) string {
 		raw, _, _ := unstructured.NestedString(named(t, objects, "ConfigMap", configMap).Object, "data", "config.yml")
 		for from, to := range map[string]string{
 			"https://" + integrationHost + "/token": i.realm,
@@ -449,14 +456,18 @@ func newIntegration(t *testing.T) *integration {
 		if strings.Contains(raw, credentials.SecretKey) || strings.Contains(raw, credentials.AccessKey) {
 			t.Fatal("the registry configuration holds store credentials")
 		}
-		config := writeFileIn(t, work, configMap+".yml", raw)
-		// The same identity and root file system as the Deployment.
-		address := d.start(configMap, 5000, "--user", "10000:10000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-			"-v", config+":/etc/registry/config/config.yml:ro", "-v", trust+":/etc/registry/trust/"+JWKSFile+":ro",
+		return writeFileIn(t, work, configMap+".yml", raw)
+	}
+	// The same identity and root file system as the Deployment.
+	hardened := []string{"--user", "10000:10000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
+	start := func(name, configMap string, extra ...string) string {
+		args := append(slices.Clone(hardened), extra...)
+		args = append(args, "-v", configured(configMap)+":/etc/registry/config/config.yml:ro", "-v", trust+":/etc/registry/trust/"+JWKSFile+":ro",
 			"-e", "OTEL_TRACES_EXPORTER=none", "-e", HTTPSecretKey+"=regtest-http-secret",
 			"-e", StoreAccessKey+"="+credentials.AccessKey, "-e", StoreSecretKey+"="+credentials.SecretKey,
 			"--entrypoint", "registry", registryImage, "serve", "/etc/registry/config/config.yml")
-		eventually(t, configMap+" registry", 60*time.Second, func() error {
+		address := d.start(name, 5000, args...)
+		eventually(t, name+" registry", 60*time.Second, func() error {
 			resp, err := http.Get("http://" + address + "/v2/")
 			if err != nil {
 				return err
@@ -469,10 +480,10 @@ func newIntegration(t *testing.T) *integration {
 		})
 		return address
 	}
-	direct := &url.URL{Scheme: "http", Host: start("registry")}
+	direct := &url.URL{Scheme: "http", Host: start("registry", "registry")}
 	gate := NewGate(GateConfig{
 		Upstream: direct, JWKSFile: trust, Realm: i.realm,
-		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster),
+		Owner: (&Directory{Reader: i.cluster}).Owner, Written: MarkWritten(i.cluster), Blocked: WritesBlocked(i.cluster),
 		Tokens: &tokenserver.Handler{
 			Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
 			Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
@@ -486,7 +497,29 @@ func newIntegration(t *testing.T) *integration {
 		}
 		gate.ServeHTTP(w, r)
 	})
-	i.hosted, i.cache = listener.Addr().String(), start("registry-cache")
+	i.hosted, i.cache = listener.Addr().String(), start("registry-cache", "registry-cache")
+	i.bucket = inventory.Bucket{S3: store, Endpoint: "http://" + storeAddress, Region: objectstorage.Region, Name: integrationBucket, Credentials: credentials}
+	i.readOnly = func() string {
+		// The variable is the one of the patch of the Deployment.
+		containers, _, _ := unstructured.NestedSlice(readOnlyPatch("run").Object, "spec", "template", "spec", "containers")
+		variable := containers[0].(map[string]any)["env"].([]any)[0].(map[string]any)
+		return start("registry-readonly", "registry", "-e", variable["name"].(string)+"="+variable["value"].(string))
+	}
+	i.collect = func() (string, error) {
+		container := collectorJob(registryImage).Spec.Template.Spec.Containers[0]
+		args := append([]string{"run", "--rm", "--network", d.prefix}, hardened...)
+		// The Job mounts the configuration of the registry and nothing else.
+		args = append(args, "-v", configured("registry")+":"+container.VolumeMounts[0].MountPath+"/config.yml:ro")
+		for _, variable := range container.Env {
+			value := variable.Value
+			if variable.ValueFrom != nil {
+				value = string(identity.Data[variable.ValueFrom.SecretKeyRef.Key])
+			}
+			args = append(args, "-e", variable.Name+"="+value)
+		}
+		args = append(args, "--entrypoint", container.Command[0], container.Image)
+		return d.try(append(args, container.Args...)...)
+	}
 	return i
 }
 
@@ -1041,6 +1074,190 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 		// Without a restart of the registry.
 		pull(http.StatusNotFound)
 	})
+
+	t.Run("a garbage collection frees only blobs that no manifest names", i.collectsGarbage)
+}
+
+// A seeded image has no tag, so a collection must not remove any manifest.
+func (i *integration) collectsGarbage(t *testing.T) {
+	user, password := RobotUsername("initech", "owner"), i.password("initech", "owner")
+	login := []remote.Option{remote.WithContext(t.Context()), remote.WithAuth(&authn.Basic{Username: user, Password: password})}
+	repository := i.hosted + "/initech/images/gc"
+	reference := func(at string) name.Reference {
+		t.Helper()
+		parsed, err := name.ParseReference(repository+at, name.Insecure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	layer := func() v1.Layer {
+		t.Helper()
+		made, err := random.Layer(64<<10, types.OCILayer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made
+	}
+	image := func(layers ...v1.Layer) v1.Image {
+		t.Helper()
+		made, err := mutate.AppendLayers(mutate.MediaType(empty.Image, types.OCIManifestSchema1), layers...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return made
+	}
+	digestOf := func(object interface{ Digest() (v1.Hash, error) }) v1.Hash {
+		t.Helper()
+		digest, err := object.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return digest
+	}
+	shared, alone := layer(), layer()
+	kept, dropped := image(shared), image(shared, alone)
+	for tag, pushed := range map[string]v1.Image{":kept": kept, ":dropped": dropped} {
+		if err := remote.Write(reference(tag), pushed, login...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manage, _ := i.bearer(Service, user, password, "repository:initech/images/gc:delete")
+	if status, _, _ := i.call(http.MethodDelete, i.hosted, "/v2/initech/images/gc/manifests/"+digestOf(dropped).String(), manage, nil, nil); status != http.StatusAccepted {
+		t.Fatalf("delete: HTTP %d", status)
+	}
+	if keys := i.store(repositoriesPrefix + SeedNamespace + "/"); slices.ContainsFunc(keys, func(key string) bool { return strings.Contains(key, "/_manifests/tags/") }) {
+		t.Fatalf("the seeded image has a tag: %v", keys)
+	}
+	blobKey := func(digest v1.Hash) string {
+		return inventory.Root + "blobs/sha256/" + digest.Hex[:2] + "/" + digest.Hex + "/data"
+	}
+	unreferenced := func() int {
+		t.Helper()
+		count, _, err := (&inventory.Scanner{}).Unreferenced(t.Context(), i.bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	// The layer, the config and the manifest of the dropped image, at least.
+	if count := unreferenced(); count < 3 || len(i.store(blobKey(digestOf(alone)))) != 1 {
+		t.Fatalf("%d blobs without a manifest", count)
+	}
+
+	// docker reads the registry image from its own store and pushes it here.
+	configDir := t.TempDir()
+	writeFileIn(t, configDir, "config.json", fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, i.hosted, base64.StdEncoding.EncodeToString([]byte(user+":"+password))))
+	containers, _, _ := unstructured.NestedSlice(named(t, rendered(t, builtAddon(t), map[string]string{hostSetting: integrationHost}), "Deployment", "registry").Object, "spec", "template", "spec", "containers")
+	dockerTag := repository + "-docker:v1"
+	i.docker.run("tag", containers[0].(map[string]any)["image"].(string), dockerTag)
+	t.Cleanup(func() { _, _ = i.docker.try("rmi", dockerTag) })
+
+	block := func(value any) {
+		t.Helper()
+		if err := mergeState(t.Context(), i.cluster, map[string]any{writesKey: value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	block(writesBlocked)
+	if err := remote.Write(reference(":late"), image(layer()), login...); err == nil || !strings.Contains(err.Error(), writesBlockedMessage) {
+		t.Fatalf("a push during the collection: %v", err)
+	}
+	out, err := i.docker.try("--config", configDir, "push", dockerTag)
+	if err == nil || !strings.Contains(out, writesBlockedMessage) {
+		t.Fatalf("docker push during the collection: %v\n%s", err, out)
+	}
+	t.Logf("docker push during the collection:\n%s", out)
+	// The client checks the digest of everything that it reads to the end.
+	readWhole := func(image v1.Image) {
+		t.Helper()
+		if _, err := image.RawConfigFile(); err != nil {
+			t.Fatal(err)
+		}
+		layers, err := image.Layers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, held := range layers {
+			content, err := held.Compressed()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(io.Discard, content); err != nil {
+				t.Fatal(err)
+			}
+			content.Close()
+		}
+	}
+	pulls := func() {
+		t.Helper()
+		seeded, err := remote.Index(reference("").Context().Registry.Repo(SeedNamespace, "library", "app").Digest(i.index.String()), login...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := seeded.IndexManifest()
+		if err != nil || len(listed.Manifests) != 2 {
+			t.Fatalf("the untagged seeded image: %v", err)
+		}
+		for _, descriptor := range listed.Manifests {
+			child, err := seeded.Image(descriptor.Digest)
+			if err != nil {
+				t.Fatalf("the untagged seeded image: %v", err)
+			}
+			readWhole(child)
+		}
+		pulled, err := remote.Image(reference(":kept"), login...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readWhole(pulled)
+	}
+	pulls()
+
+	direct := i.readOnly()
+	push, _ := i.bearer(Service, user, password, "repository:initech/images/gc:pull,push")
+	if status, _, _ := i.call(http.MethodPost, direct, "/v2/initech/images/gc/blobs/uploads/", push, nil, nil); status != http.StatusMethodNotAllowed {
+		t.Fatalf("an upload to the read-only registry: HTTP %d", status)
+	}
+	collect := func() {
+		t.Helper()
+		if out, err := i.collect(); err != nil {
+			t.Fatalf("garbage-collect: %v\n%s", err, out)
+		}
+	}
+	collect()
+	if count := unreferenced(); count != 0 {
+		t.Fatalf("%d blobs without a manifest are left", count)
+	}
+	for _, gone := range []v1.Hash{digestOf(alone), digestOf(dropped)} {
+		if keys := i.store(blobKey(gone)); len(keys) != 0 {
+			t.Fatalf("left %v", keys)
+		}
+	}
+	pulls()
+
+	block(nil)
+	if err := remote.Write(reference(":again"), dropped, login...); err != nil {
+		t.Fatalf("a push after the collection: %v", err)
+	}
+	again, err := remote.Image(reference(":again"), login...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readWhole(again)
+	if out, err := i.docker.try("--config", configDir, "push", dockerTag); err != nil {
+		t.Fatalf("docker push after the collection: %v\n%s", err, out)
+	}
+
+	// Deleted registries leave blobs and no repository at all, and a registry
+	// that never got a push has neither.
+	i.purge(repositoriesPrefix)
+	collect()
+	if left := i.store(inventory.Root + "blobs/"); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+	i.purge(inventory.Root)
+	collect()
 }
 
 // signedFor is a push token of acme/images/app, signed at a time of the test's
