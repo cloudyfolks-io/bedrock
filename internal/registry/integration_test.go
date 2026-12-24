@@ -1741,8 +1741,15 @@ func (i *integration) holdsTheStorageLimit(t *testing.T) {
 	if left := uploads(); left != 0 {
 		t.Fatalf("%d unfinished uploads are left", left)
 	}
-	if reservations := i.store("bedrock/reservations/"); len(reservations) != 0 {
-		t.Fatalf("reservations %q", reservations)
+	// The gate removes a reservation after the client has its answer.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		reservations := i.store("bedrock/reservations/")
+		if len(reservations) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reservations %q", reservations)
+		}
 	}
 	limit("")
 }
