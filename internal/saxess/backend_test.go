@@ -300,3 +300,28 @@ func TestBackendConsumeFailsClosedOnRetryLatencyOrRevocation(t *testing.T) {
 		})
 	}
 }
+
+type countingStore struct {
+	StateStore
+	updates int
+}
+
+func (s *countingStore) Update(ctx context.Context, fn func(*State) error) error {
+	s.updates++
+	return s.StateStore.Update(ctx, fn)
+}
+
+// Anybody reaches the registration, so a guess must not take part in the writes.
+func TestBackendRegistrationWithAnUnknownInviteStartsNoWrite(t *testing.T) {
+	b, store, _ := newTestBackend()
+	testInvite(t, b, "operator")
+	counted := &countingStore{StateStore: store}
+	b.store = counted
+	_, err := b.RegisterDevice(context.Background(), DeviceRegistration{
+		InviteToken: strings.Repeat("a", 64), InvitePayload: strings.Repeat("b", 64), DeviceID: "phone", Fingerprint: "phone",
+		DeviceType: "ios", PublicKey: "key", Signature: "signature",
+	})
+	if !errors.Is(err, ErrEnrollmentRejected) || counted.updates != 0 {
+		t.Fatalf("result %v after %d writes", err, counted.updates)
+	}
+}

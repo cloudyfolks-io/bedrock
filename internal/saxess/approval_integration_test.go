@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -19,7 +18,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
 func TestMobileApprovalAcrossBackendInstances(t *testing.T) {
@@ -27,20 +27,7 @@ func TestMobileApprovalAcrossBackendInstances(t *testing.T) {
 }
 
 func TestMobileApprovalWithAPIServer(t *testing.T) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Skip("KUBEBUILDER_ASSETS not set")
-	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := env.Stop(); err != nil {
-			t.Error(err)
-		}
-	})
-	c, err := client.New(cfg, client.Options{})
+	c, err := client.New(testenv.Start(t, testenv.Options{}), client.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

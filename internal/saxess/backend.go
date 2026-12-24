@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 // StateStore serializes transactions or retries them against fresh state on
@@ -34,9 +37,10 @@ type State struct {
 }
 
 type Operator struct {
-	Email  string
-	Active bool
-	UserID int64
+	Email    string
+	Active   bool
+	UserID   int64
+	Username string // Set by the add-on only.
 }
 
 type StoredInvite struct {
@@ -60,6 +64,10 @@ type StoredChallenge struct {
 	Challenge
 	CreatedAt time.Time
 	DeviceID  string
+	// Set by the add-on only: what bedrock-authn asked for.
+	Use             string
+	Code            string
+	RequestedExpiry time.Time
 }
 
 func (c StoredChallenge) active(operatorID, browserTransactionID string, now time.Time) bool {
@@ -112,8 +120,16 @@ func (b *Backend) withState(ctx context.Context, write bool, fn func(*State, tim
 }
 
 // prune removes expired transient state on writes. Durable ownership and
-// revocation records are retained so identifiers cannot be reassigned.
+// revocation records of the built-in are retained so identifiers cannot be
+// reassigned.
 func (s *State) prune(now time.Time) {
+	maps.DeleteFunc(s.Devices, func(_ string, d Device) bool {
+		if !s.abandoned(d, now) {
+			return false
+		}
+		delete(s.Tokens, d.TokenDigest)
+		return true
+	})
 	maps.DeleteFunc(s.Invites, func(_ string, i StoredInvite) bool { return !now.Before(i.ExpiresAt) })
 	maps.DeleteFunc(s.Challenges, func(_ string, c StoredChallenge) bool { return !now.Before(c.ExpiresAt) })
 	maps.DeleteFunc(s.Audit, func(_ string, e ApprovalAudit) bool {
@@ -257,7 +273,7 @@ func (b *Backend) GetRequests(ctx context.Context, p MobilePrincipal) ([]MobileR
 						AuthorizationDetails: `[{"type":"biometric_auth","purpose":"secure_login","resource":"admin","actions":["authenticate"],"device_binding":"nfc-card"}]`,
 						Timestamp:            strconv.FormatInt(c.CreatedAt.Unix(), 10),
 					},
-					Notification: MobileRequestNotification{Title: "Admin login", Body: "Approve only if you requested this login."},
+					Notification: requestNotification(c),
 				},
 			})
 		}
@@ -319,6 +335,19 @@ func (b *Backend) SendConsent(ctx context.Context, p MobilePrincipal, consent Mo
 		return ErrMobileConsentRejected
 	}
 	return nil
+}
+
+// The app gets no field for the use and the match code, so its notification
+// text names them.
+func requestNotification(c StoredChallenge) MobileRequestNotification {
+	title := "Sign-in request"
+	switch c.Use {
+	case "":
+		return MobileRequestNotification{Title: "Admin login", Body: "Approve only if you requested this login."}
+	case iamv1.FactorUseSecondFactor:
+		title = "Second factor request"
+	}
+	return MobileRequestNotification{Title: title, Body: "Code " + c.Code + ". Approve only if your screen shows this code."}
 }
 
 // ConsumeChallenge authorizes the trusted browser transaction once. Mobile
@@ -383,4 +412,11 @@ func credential() (string, error) {
 func validField(value string, max int) bool {
 	return value != "" && len(value) <= max && strings.TrimSpace(value) == value &&
 		strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+// validStored also limits what the value takes in the state: JSON writes some
+// characters, such as '<', with six bytes.
+func validStored(value string, max int) bool {
+	encoded, err := json.Marshal(value)
+	return err == nil && len(encoded) <= max+2 && validField(value, max)
 }
