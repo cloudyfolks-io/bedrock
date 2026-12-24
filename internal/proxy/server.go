@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -202,8 +203,9 @@ func health(reader client.Reader) http.Handler {
 }
 
 type userNote struct {
-	mu   sync.Mutex
-	name string
+	mu       sync.Mutex
+	name     string
+	onBehalf []string
 }
 
 type userNoteKey struct{}
@@ -213,6 +215,18 @@ func noteUser(ctx context.Context, name string) {
 		note.mu.Lock()
 		note.name = name
 		note.mu.Unlock()
+	}
+}
+
+// noteOnBehalfOf names the customer in the log line of a request. A refused
+// subresource is in no audit event that names both.
+func noteOnBehalfOf(ctx context.Context, values []string) {
+	if note, ok := ctx.Value(userNoteKey{}).(*userNote); ok {
+		note.mu.Lock()
+		defer note.mu.Unlock()
+		for _, value := range values {
+			note.onBehalf = append(note.onBehalf, url.PathEscape(value))
+		}
 	}
 }
 
@@ -256,6 +270,10 @@ func requestLog(next http.Handler) http.Handler {
 		next.ServeHTTP(wrapped, r.WithContext(context.WithValue(r.Context(), userNoteKey{}, note)))
 		note.mu.Lock()
 		defer note.mu.Unlock()
-		slog.InfoContext(r.Context(), "proxy request", "method", r.Method, "path", r.URL.Path, "status", wrapped.status, "duration", time.Since(started), "user", note.name)
+		attributes := []any{"method", r.Method, "path", r.URL.Path, "status", wrapped.status, "duration", time.Since(started), "user", note.name}
+		if len(note.onBehalf) > 0 {
+			attributes = append(attributes, "onBehalfOf", strings.Join(note.onBehalf, ","))
+		}
+		slog.InfoContext(r.Context(), "proxy request", attributes...)
 	})
 }

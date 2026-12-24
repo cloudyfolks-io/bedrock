@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -211,6 +213,31 @@ func TestAnObjectCreatedForACustomerNamesItInTheAuditLog(t *testing.T) {
 	long.Header = asSelf("bedrock:alice", strings.Repeat("a", 129))
 	if answer := do(asCaller(router, jwtShapedAlice), long); answer.Code != http.StatusBadRequest {
 		t.Errorf("a long value in the pass-through: %d %s", answer.Code, answer.Body.String())
+	}
+}
+
+func TestTheRequestLogNamesTheCustomerOfARefusedSubresource(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	for _, c := range []struct {
+		name  string
+		allow func(authorizationv1.ResourceAttributes) bool
+	}{
+		{"no right to impersonate", func(authorizationv1.ResourceAttributes) bool { return false }},
+		{"no access", func(a authorizationv1.ResourceAttributes) bool { return a.Verb == "impersonate" }},
+	} {
+		logs.Reset()
+		_, _, _, _, router, _ := routerFixture(t, c.allow)
+		request := httptest.NewRequest(http.MethodPost, vmStart, nil)
+		request.Header = asSelf("bedrock:alice", "cust 7")
+		if answer := do(requestLog(asCaller(router, "caller-token")), request); answer.Code != http.StatusForbidden {
+			t.Fatalf("%s: %d %s", c.name, answer.Code, answer.Body.String())
+		}
+		if want := "user=bedrock:alice onBehalfOf=cust%207\n"; !strings.Contains(logs.String(), want) {
+			t.Errorf("%s: the log lacks %q: %q", c.name, want, logs.String())
+		}
 	}
 }
 

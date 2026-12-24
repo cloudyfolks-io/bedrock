@@ -72,6 +72,10 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged, checks clien
 			httpjson.WriteError(w, http.StatusBadRequest, "invalid_on_behalf_of")
 			return
 		}
+		if direct {
+			customers, _ := onBehalfOf(impersonationOf(r.Header).Extra)
+			noteOnBehalfOf(r.Context(), customers)
+		}
 		target, found := parseSubresourcePath(r.URL.Path, r.URL.RawPath)
 		if !found || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 			next.ServeHTTP(w, r)
@@ -107,6 +111,9 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged, checks clien
 				return
 			}
 			if !may {
+				if user, err := identities.userOf(r.Context(), reviews, caller); err == nil {
+					noteUser(r.Context(), user.Name)
+				}
 				httpjson.WriteError(w, http.StatusForbidden, "forbidden")
 				return
 			}
