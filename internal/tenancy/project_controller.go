@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -85,8 +86,8 @@ func (r *ProjectReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		var state quotaState
 		observation.Quota, observation.Used, state = r.ensureQuota(ctx, project, decision)
 		observation.Access = r.accessFor(ctx, project, tenant, state)
-		if state == quotaPending {
-			again = quotaInterval
+		if state == quotaPending && !observation.Access.Ready {
+			again = quotaRetry(time.Since(project.CreationTimestamp.Time))
 		}
 		observation.RegistryUsed, err = r.registryUsage(ctx, projectNamespace(project))
 	}
@@ -292,6 +293,15 @@ func (r *ProjectReconciler) accessFor(ctx context.Context, project iamv1.Project
 		return r.ensureAccess(ctx, project, tenant)
 	case quotaAbsent:
 		return r.withholdAccess(ctx, project)
+	}
+	// A project that has its bindings keeps them in step with its members, so
+	// that somebody who is removed does not wait for a new limit.
+	bindings, err := r.bindingsOf(ctx, project)
+	if err != nil {
+		return failedStep(err)
+	}
+	if len(bindings) > 0 {
+		return r.ensureAccess(ctx, project, tenant)
 	}
 	return accessWithheld()
 }

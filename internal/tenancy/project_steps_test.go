@@ -135,21 +135,62 @@ func TestProjectGrantsNoAccessBeforeTheQuotaIsEnforced(t *testing.T) {
 	mustCreate(t, c, enforced)
 	requireNever(t, 1500*time.Millisecond, granted)
 
-	enforced.Status.Hard = enforced.Spec.Hard
-	if err := c.Status().Update(ctx, enforced); err != nil {
-		t.Fatal(err)
+	hold := func(limit string) {
+		enforced.Status.Hard = corev1.ResourceList{corev1.ResourceRequestsStorage: *quantity(limit)}
+		if err := c.Status().Update(ctx, enforced); err != nil {
+			t.Fatal(err)
+		}
 	}
+	hold("100Ti")
+	requireNever(t, 1500*time.Millisecond, granted)
+	hold("102400Mi")
 	waitFor(t, granted)
 	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionTrue, ReasonBound))
 
-	// Members keep their access while a new limit is not enforced yet.
+	// While a new limit is not enforced yet, the members keep their access, and
+	// a member or tenant owner who is removed loses it.
+	subjects := func(name string) []string {
+		binding := roleBindingNamed(c, name)
+		if binding == nil {
+			return nil
+		}
+		names := make([]string, 0, len(binding.Subjects))
+		for _, subject := range binding.Subjects {
+			names = append(names, subject.Name)
+		}
+		return names
+	}
+	if !slices.Contains(subjects("bedrock-project-editor"), "bedrock:bob") || !slices.Contains(subjects("bedrock-project-owner"), "bedrock:alice") {
+		t.Fatalf("editors %v, owners %v", subjects("bedrock-project-editor"), subjects("bedrock-project-owner"))
+	}
 	waitFor(t, func() bool {
 		project := fetchProject(t, c, "shop")
 		project.Spec.Quota.VMs = ptr.To(int32(5))
+		project.Spec.Members = slices.DeleteFunc(project.Spec.Members, func(member iamv1.ProjectMember) bool { return member.Ref.Name == "bob" })
 		return c.Update(ctx, project) == nil
 	})
-	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionFalse, ReasonQuotaUnavailable))
-	requireNever(t, 1500*time.Millisecond, func() bool { return !granted() })
+	waitFor(t, func() bool { return !slices.Contains(subjects("bedrock-project-editor"), "bedrock:bob") })
+	waitFor(t, func() bool {
+		tenant := &iamv1.Tenant{}
+		if err := c.Get(ctx, client.ObjectKey{Name: "acme"}, tenant); err != nil {
+			t.Fatal(err)
+		}
+		tenant.Spec.Owners = nil
+		return c.Update(ctx, tenant) == nil
+	})
+	waitFor(t, func() bool { return !slices.Contains(subjects("bedrock-project-owner"), "bedrock:alice") })
+	requireNever(t, 1500*time.Millisecond, func() bool { return !slices.Contains(subjects("bedrock-project-owner"), "bedrock:ops") })
+	projectReady(t, c, "shop", hasCondition(ConditionAccessReady, metav1.ConditionTrue, ReasonBound))
+}
+
+func TestQuotaRetryGetsSlower(t *testing.T) {
+	for age, want := range map[time.Duration]time.Duration{
+		-time.Minute: quotaInterval, 0: quotaInterval, 5 * time.Second: 5 * time.Second, 24 * time.Hour: Interval,
+	} {
+		if got := quotaRetry(age); got != want {
+			t.Errorf("after %s: %s, want %s", age, got, want)
+		}
+	}
 }
 
 func TestProjectDoesNotRaiseTheQuotaPastTheCeiling(t *testing.T) {
