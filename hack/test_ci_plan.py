@@ -200,7 +200,21 @@ class PlanTest(unittest.TestCase):
         plan = job("plan")
         self.assertIn("SHARDS: ${{ inputs.shards }}", plan)
         uses = [line.split()[0] for line in workflow_text().splitlines() if "${{ inputs.shards }}" in line]
-        self.assertEqual(uses, ["group:", "SHARDS:"])
+        self.assertEqual(uses, ["SHARDS:"])
+
+    def test_full_runs_of_a_branch_share_one_concurrency_group(self):
+        suffix = re.search(r"(?m)^  group: ci-\$\{\{ [^}]+ \}\}-\$\{\{ ([^}]+) \}\}$", workflow_text()).group(1)
+        # && and || of GitHub return an operand, as and and or of Python do.
+        python = suffix.replace("&&", "and").replace("||", "or").replace("inputs.shards", "shards")
+
+        def group(shards):
+            return eval(python, {"shards": shards}) or ""
+
+        # A schedule has no inputs.
+        for shards in (None, "", "all"):
+            with self.subTest(shards=shards):
+                self.assertEqual(group(shards), "")
+        self.assertEqual(group("registry,network"), "registry,network")
 
     def test_a_full_run_without_shards_fails_but_a_pull_request_does_not(self):
         result, _, _ = run_plan(steps=())
@@ -240,7 +254,9 @@ class PlanTest(unittest.TestCase):
                 f"        if: always() && matrix.shards[{index}]\n"
                 "        with:\n"
                 f"          name: e2e-result-${{{{ matrix.shards[{index}] }}}}\n"
-                f"          path: dist/e2e-result/${{{{ matrix.shards[{index}] }}}}.json\n", tenant + "\n")
+                f"          path: dist/e2e-result/${{{{ matrix.shards[{index}] }}}}.json\n"
+                # A re-run of the job uploads the same name again.
+                "          overwrite: true\n", tenant + "\n")
         self.assertNotIn(f"matrix.shards[{SHARDS_PER_JOB}]", tenant)
 
     def run_tenant_step(self, step, shards, **files):
