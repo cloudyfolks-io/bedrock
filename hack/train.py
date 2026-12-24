@@ -93,6 +93,11 @@ def verdict(entry, run, shard):
     return {"ok": ok, "failedStep": result.get("failedStep") or "", "url": run["url"]}
 
 
+def skipped_jobs(run):
+    """The jobs that a run of all jobs has and this one left out. source-tree runs on pull requests only."""
+    return [job["name"] for job in run["jobs"] if job["conclusion"] == "skipped" and job["name"] != "source-tree"]
+
+
 def spread(low, high, count):
     """Up to count points between low and high that cut the range into equal parts."""
     if high - low - 1 <= count:
@@ -251,13 +256,18 @@ class Train:
 
     def abandon(self):
         """Cancel the runs of the last build and remove its prefix branches."""
-        for entry in [self.state.get("full"), *self.state.get("inflight", ())]:
-            if entry and entry["id"] and view(entry)["status"] != "completed":
-                gh("run", "cancel", str(entry["id"]))
-        prefixes = [name for name in remote_branches(f"{self.branch}-p*")
-                    if re.fullmatch(rf"{re.escape(self.branch)}-p\d+", name)]
+        prefixes = self.prefix_branches()
+        # By branch, not by the ids of the state: a lost session can leave a run that the state does not know.
+        for branch in [self.branch, *prefixes] if self.state else ():
+            for run in self.runs_of(branch):
+                if run["status"] != "completed":
+                    gh("run", "cancel", str(run["databaseId"]))
         if prefixes:
             git("push", "-q", "origin", "--delete", *prefixes)
+
+    def prefix_branches(self):
+        return [name for name in remote_branches(f"{self.branch}-p*")
+                if re.fullmatch(rf"{re.escape(self.branch)}-p\d+", name)]
 
     def build(self, names):
         git("fetch", "-q", "--prune", "origin")
@@ -339,7 +349,7 @@ class Train:
 
     def runs_of(self, branch):
         return json.loads(gh("run", "list", "--workflow", WORKFLOW, "--branch", branch,
-                             "--event", "workflow_dispatch", "--limit", "20", "--json", "databaseId,headSha"))
+                             "--event", "workflow_dispatch", "--limit", "20", "--json", "databaseId,headSha,status"))
 
     def ensure(self, entry):
         """Dispatch the run of the entry, or find it again after a lost session."""
@@ -386,6 +396,11 @@ class Train:
             time.sleep(poll_seconds())
             run = view(full)
         if run["conclusion"] == "success":
+            if skipped_jobs(run):
+                # A run of named shards that was started by hand. The next run starts all jobs.
+                self.state["full"] = None
+                self.save()
+                raise TrainError(f"{run['url']} did not run {', '.join(skipped_jobs(run))}; run again")
             say(f"green: {run['url']}")
             return True
         say(f"{run['conclusion']}: {run['url']}")
@@ -438,43 +453,56 @@ class Train:
         known = {key: by_shard[shard] for key, by_shard in self.state["verdicts"].items() if shard in by_shard}
         for key, found in known.items():
             if found["ok"] is None and found["tries"] >= 2:
-                return [], f"shard {shard}: no verdict at point {key} after two runs, look at {found['url']}"
+                other = f" (it failed, but at {found['other'] or 'no step'})" if "other" in found else ""
+                return [], f"shard {shard}: no verdict at point {key} after two runs{other}, look at {found['url']}"
         answers = {key: found["ok"] for key, found in known.items() if found["ok"] is not None}
         if answers.get("rerun"):
             return [], (f"shard {shard} is flaky: it failed and passed on the same tree "
                         f"({known[str(count)]['url']}, {known['rerun']['url']})")
         high = min(int(key) for key, ok in answers.items() if key != "rerun" and not ok)
         low = max((int(key) for key, ok in answers.items() if key != "rerun" and ok and int(key) < high), default=0)
+        # The longest prefix below the failure that cannot run it: it neither passed nor failed there.
+        absent = max((int(key) for key, found in known.items() if found.get("absent") and int(key) < high), default=-1)
         if "rerun" not in answers:
             # The same tree again tells a flake from a break. It takes one of the runs.
-            return ["rerun", *map(str, spread(low, high, MAX_SEARCH_RUNS - 1))], None
-        points = spread(low, high, MAX_SEARCH_RUNS)
-        if not points and low == 0 and "0" not in answers:
+            return ["rerun", *map(str, spread(max(low, absent), high, MAX_SEARCH_RUNS - 1))], None
+        points = spread(max(low, absent), high, MAX_SEARCH_RUNS)
+        if not points and low == 0 and "0" not in known:
             points = [0]
         if points:
             return list(map(str, points)), None
         step = known[str(high)]["failedStep"]
         at = f" at {step}" if step else ""
+        url = known[str(high)]["url"]
         if high == 0:
-            return [], f"shard {shard} fails{at} on origin/main without any branch: {known['0']['url']}"
+            return [], f"shard {shard} fails{at} on origin/main without any branch: {url}"
+        if absent >= low:
+            return [], (f"shard {shard} fails{at} with the first {high} branches ({url})"
+                        f"\n  with fewer it cannot run: {members[high - 1]} adds it"
+                        f"\n  the cause is in one of: {' '.join(members[:high])}")
         before = " ".join(members[:high - 1])
-        return [], (f"shard {shard} fails{at}: {members[high - 1]} breaks it ({known[str(high)]['url']})"
+        once = (f"\n  this rests on one run of the first {high} branches: a flake there names the wrong one"
+                if high < count else "")
+        return [], (f"shard {shard} fails{at}: {members[high - 1]} breaks it ({url})"
                     + (f"\n  it passes with {before} alone; it can be an interaction with one of them" if before else "")
-                    + f"\n  next: train.py drop {self.id} {members[high - 1]}")
+                    + once + f"\n  next: train.py drop {self.id} {members[high - 1]}")
 
     def collect(self, queue):
         """Run the queue and the runs in flight, within the limits, and keep their verdicts."""
         inflight = self.state["inflight"]
+        full = self.state["verdicts"].get(str(len(self.state["members"])), {})
 
         def jobs(entry):
             return max(2, len(entry["shards"]))
 
         for entry in list(queue):
             entry["branch"], entry["sha"] = self.point(entry["key"])
-            # A shard that a later branch adds cannot fail here, and ci.yml refuses its name.
-            for shard in [shard for shard in entry["shards"] if not self.has_shard(entry["sha"], shard)]:
+            # A later branch adds the shard or its failed step: a run here would answer nothing,
+            # and ci.yml refuses the name of a shard without steps.
+            for shard in [shard for shard in entry["shards"]
+                          if not self.has_shard(entry["sha"], shard, full[shard]["failedStep"])]:
                 known = self.state["verdicts"].setdefault(entry["key"], {})
-                known[shard] = {"ok": True, "failedStep": "", "url": "", "tries": 0}
+                known[shard] = {"ok": None, "absent": True, "failedStep": "", "url": "", "tries": 0}
                 entry["shards"].remove(shard)
             if not entry["shards"]:
                 queue.remove(entry)
@@ -493,7 +521,12 @@ class Train:
                 for shard in entry["shards"]:
                     known = self.state["verdicts"].setdefault(entry["key"], {})
                     tries = known.get(shard, {}).get("tries", 0) + 1
-                    known[shard] = {**verdict(entry, run, shard), "tries": tries}
+                    found = verdict(entry, run, shard)
+                    step = full[shard]["failedStep"]
+                    # A failure elsewhere, of the runner for one, does not show that this break is here.
+                    if step and found["ok"] is False and found["failedStep"] != step:
+                        found.update(ok=None, other=found["failedStep"])
+                    known[shard] = {**found, "tries": tries}
                 inflight.remove(entry)
                 self.save()
             if inflight:
@@ -524,12 +557,17 @@ class Train:
         result = subprocess.run(["git", "show", f"{sha}:hack/e2e/shards/{shard}.sh"], capture_output=True, text=True)
         return None if result.returncode else result.stdout
 
-    def has_shard(self, sha, shard):
-        """Whether ci.yml can run the shard on this commit. A head without the file says nothing."""
-        if self.shard_file(self.state["head"], shard) is None:
+    def has_shard(self, sha, shard, step):
+        """Whether this commit can run the shard up to the step. A head without the file says nothing."""
+        def steps(commit):
+            text = self.shard_file(commit, shard)
+            found = re.search(r"^shard_steps=\(([^)]*)\)", text or "", re.M)
+            return None if text is None else found.group(1).split() if found else ["unlisted"]
+
+        head, here = steps(self.state["head"]), steps(sha)
+        if head is None:
             return True
-        text = self.shard_file(sha, shard)
-        return text is not None and not re.search(r"^shard_steps=\(\s*\)", text, re.M)
+        return bool(here) and (step not in head or step in here)
 
     def suspects(self, shard):
         """Print the branches that changed the area of the shard. The search proves or clears them."""
@@ -566,9 +604,12 @@ class Train:
         run = view(full)
         if (run["status"], run["conclusion"], run["headSha"]) != ("completed", "success", head):
             raise TrainError(f"the run of all jobs is not green: {run['url']}")
+        if skipped_jobs(run):
+            raise TrainError(f"{run['url']} did not run {', '.join(skipped_jobs(run))}: train.py run {self.id}")
         git("fetch", "-q", "--prune", "origin")
         members = [member["name"].removeprefix("origin/") for member in self.state["members"]]
-        pulls = json.loads(gh("pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,url"))
+        fields = "number,headRefName,headRefOid,url"
+        pulls = json.loads(gh("pr", "list", "--state", "open", "--limit", "200", "--json", fields))
         # After a lost session the merge can be there already.
         if not is_ancestor(head, "origin/main"):
             if git("rev-parse", "origin/main") != self.state["base"]:
@@ -582,15 +623,17 @@ class Train:
         if git("rev-parse", "origin/main^{tree}") != git("rev-parse", f"{head}^{{tree}}"):
             say("warning: origin/main is not the tree that the run proved; it moved during the merge")
         say(f"landed {self.branch}: {' '.join(members)}")
-        branches = list(remote_branches(self.branch)) + [
-            name for name in remote_branches(f"{self.branch}-p*")
-            if re.fullmatch(rf"{re.escape(self.branch)}-p\d+", name)]
+        branches = list(remote_branches(self.branch)) + self.prefix_branches()
         if branches:
             git("push", "-q", "origin", "--delete", *branches)
         git("update-ref", "-d", f"refs/heads/{self.branch}")
         for pull in pulls:
-            if pull["headRefName"] in members:
-                say(f"close: {pull['url']} ({pull['headRefName']})")
+            name = pull["headRefName"]
+            if name not in members:
+                continue
+            late = unlanded(name, pull["headRefOid"])
+            say(f"{name} has {late} commits that did not land: keep it open ({pull['url']})" if late
+                else f"close: {pull['url']} ({name})")
 
     def merge_pull_request(self, head, proof):
         found = json.loads(gh("pr", "list", "--head", self.branch, "--state", "open", "--json", "number"))
@@ -601,6 +644,15 @@ class Train:
             found = json.loads(gh("pr", "list", "--head", self.branch, "--state", "open", "--json", "number"))
         gh("pr", "merge", str(found[0]["number"]), "--merge", "--match-head-commit", head,
            "--subject", f"chore(train): {self.id}", "--body", "", tries=1)
+
+
+def unlanded(name, pushed):
+    """How many commits of the branch, here or on origin, are not in origin/main."""
+    tips = [pushed]
+    for ref in (f"refs/heads/{name}", f"refs/remotes/origin/{name}"):
+        if subprocess.run(["git", "rev-parse", "-q", "--verify", ref], capture_output=True).returncode == 0:
+            tips.append(ref)
+    return int(git("rev-list", "--count", *tips, "^origin/main"))
 
 
 def tail(text, lines=60):

@@ -61,8 +61,12 @@ def find():
     return next(run for run in runs if str(run["databaseId"]) == args[2])
 
 if args[:2] == ["run", "list"]:
-    print(json.dumps([{"databaseId": r["databaseId"], "headSha": r["headSha"]} for r in runs if r["branch"] == option("--branch")]))
+    print(json.dumps([{"databaseId": r["databaseId"], "headSha": r["headSha"],
+                       "status": "in_progress" if r["open"] else "completed"}
+                      for r in runs if r["branch"] == option("--branch")]))
 elif args[:2] == ["workflow", "run"]:
+    if table.get("refuse_dispatch"):
+        sys.exit("502")
     branch = option("--ref")
     sha = git("rev-parse", branch)
     files = git("ls-tree", "-r", "--name-only", sha).splitlines()
@@ -74,7 +78,21 @@ elif args[:2] == ["workflow", "run"]:
             return "failure"
         return "failure" if f"break-{job}" in files else "success"
 
+    def shard_outcome(shard):
+        # The step at which the shard fails: None when it passes, empty without a result file.
+        if table.get("infra", {}).get(branch, 0):
+            table["infra"][branch] -= 1
+            return ""
+        if outcome(shard) != "success":
+            return f"{shard}_step"
+        # A file fails-<shard>-<step> breaks a later step of the shard.
+        later = [name.removeprefix(f"fails-{shard}-") for name in files if name.startswith(f"fails-{shard}-")]
+        return later[0] if later else None
+
     jobs = {name: outcome(name) for name in (["plan", "ui"] if named else ["plan", "ui", "fast-checks"])}
+    jobs["source-tree"] = "skipped"
+    if named:
+        jobs["fast-checks"] = "skipped"
     shards = named or table.get("shards", ["core", "network", "registry"])
     results = {}
     # As in ci.yml, several shards can share one job.
@@ -85,14 +103,17 @@ elif args[:2] == ["workflow", "run"]:
         elif named and table.get("cancel_searches"):
             jobs[job] = "cancelled"
         else:
-            results.update({shard: outcome(shard) == "success" for shard in group})
-            jobs[job] = "success" if all(results[shard] for shard in group) else "failure"
-    jobs["test"] = "success" if set(jobs.values()) == {"success"} else "failure"
+            steps = {shard: shard_outcome(shard) for shard in group}
+            results.update({shard: step for shard, step in steps.items() if step != ""})
+            jobs[job] = "success" if set(steps.values()) == {None} else "failure"
+    jobs["test"] = "success" if set(jobs.values()) <= {"success", "skipped"} else "failure"
     runs.append({"databaseId": len(runs) + 1, "branch": branch, "headSha": sha, "shards": named,
                  "jobs": jobs, "results": results, "views": 0, "open": True})
     table["most_open"] = max(table.get("most_open", 0), sum(r["open"] for r in runs))
     store("table.json", table)
     store("runs.json", runs)
+    if table.get("die_at_dispatch"):
+        os.kill(os.getppid(), 9)
 elif args[:2] == ["run", "view"] and "--log-failed" in args:
     print("fast-checks\\tstep\\t2026-01-01T00:00:00Z FAIL\\tgithub.com/cloudyfolks-io/bedrock/internal/dns: this is the log")
 elif args[:2] == ["run", "view"]:
@@ -114,12 +135,13 @@ elif args[:2] == ["run", "download"]:
     if shard not in results:
         sys.exit("no artifact")
     Path(option("-D"), f"{shard}.json").write_text(json.dumps(
-        {"shard": shard, "ok": results[shard], "failedStep": "" if results[shard] else f"{shard}_step", "steps": []}))
+        {"shard": shard, "ok": results[shard] is None, "failedStep": results[shard] or "", "steps": []}))
 elif args[:2] == ["pr", "list"]:
     pulls = load("pulls.json", [])
     if "--head" in args:
         pulls = [pull for pull in pulls if pull["headRefName"] == option("--head")]
-    print(json.dumps([pull for pull in pulls if pull["state"] == "open"]))
+    print(json.dumps([{**pull, "headRefOid": git("rev-parse", pull["headRefName"])}
+                      for pull in pulls if pull["state"] == "open"]))
 elif args[:2] == ["pr", "create"]:
     pulls = load("pulls.json", [])
     number = len(pulls) + 1
@@ -403,8 +425,82 @@ class RunTest(TrainCase):
 
         out = self.train("run", "t1", code=1)
 
-        self.assertIn("b breaks it", out)
+        self.assertIn("with fewer it cannot run: b adds it", out)
         self.assertEqual({run["branch"] for run in self.runs()}, {"integration/t1"})
+
+    def test_a_branch_below_the_one_that_adds_the_shard_is_not_cleared(self):
+        self.write({"hack/e2e/shards/network.sh": "shard_steps=()\n"})
+        self.commit("empty shard")
+        self.git("push", "-q", "origin", "main")
+        self.branch("a", {"break-network": "x\n"})
+        self.branch("b", {"hack/e2e/shards/network.sh": "shard_steps=(one)\n"})
+        self.branch("c", {"c.txt": "x\n"})
+        self.train("build", "t1", "a", "b", "c")
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("the cause is in one of: a b\n", out)
+        self.assertNotIn("breaks it", out)
+        self.assertNotIn("it passes with", out)
+        self.assertNotIn("train.py drop", out)
+
+    def test_a_branch_below_the_one_that_adds_the_failed_step_is_not_cleared(self):
+        self.write({"hack/e2e/shards/network.sh": "shard_steps=(one)\n"})
+        self.commit("shard")
+        self.git("push", "-q", "origin", "main")
+        self.branch("a", {"break-network": "x\n"})
+        self.branch("b", {"hack/e2e/shards/network.sh": "shard_steps=(one\n  network_step)\n"})
+        self.train("build", "t1", "a", "b")
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("the cause is in one of: a b\n", out)
+        self.assertEqual({run["branch"] for run in self.runs()}, {"integration/t1"})
+
+    def test_a_failure_before_the_steps_of_a_prefix_blames_nobody(self):
+        self.train_of(8, {7: ["network"]})
+        self.table(infra={"integration/t1-p2": 1})
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("b7 breaks it", out)
+        self.assertNotIn("b2 breaks it", out)
+        self.assertIn("this rests on one run of the first 7 branches", out)
+
+    def test_a_prefix_that_fails_at_another_step_twice_has_no_verdict(self):
+        self.branch("a", {"fails-network-other_step": "x\n"})
+        self.branch("b", {"break-network": "x\n"})
+        self.train("build", "t1", "a", "b")
+
+        out = self.train("run", "t1", code=1)
+
+        self.assertIn("no verdict at point 1 after two runs (it failed, but at other_step)", out)
+        self.assertNotIn("breaks it", out)
+
+    def test_a_run_of_named_shards_is_not_the_run_of_all_jobs(self):
+        self.train_of(1)
+        self.table(refuse_dispatch=True)
+        self.train("run", "t1", code=1)
+        self.table()
+        subprocess.run(["gh", "workflow", "run", "ci.yml", "--ref", "integration/t1", "-f", "shards=core"],
+                       env=self.env, check=True)
+
+        self.assertIn("did not run fast-checks", self.train("run", "t1", code=1))
+        self.assertIn("no run of all jobs", self.train("land", "t1", code=1))
+        self.assertIn("green", self.train("run", "t1"))
+        self.assertEqual([run["shards"] for run in self.runs()], [["core"], []])
+
+    def test_drop_cancels_a_run_that_the_state_does_not_know(self):
+        self.train_of(2)
+        self.table(die_at_dispatch=True)
+        self.train("run", "t1", code=-9)
+        self.assertIsNone(self.state()["full"]["id"])
+        self.assertTrue(self.runs()[0]["open"])
+        self.table()
+
+        self.train("drop", "t1", "b2")
+
+        self.assertFalse(self.runs()[0]["open"])
 
     def test_suspects_of_a_shard_are_named_first(self):
         self.branch("a", {"a.txt": "x\n", "break-network": "x\n"})
@@ -461,6 +557,7 @@ class LandTest(TrainCase):
     def test_land_merges_the_proven_tree_and_cleans_up(self):
         self.branch("a", {"a.txt": "a\n"})
         self.branch("b", {"b.txt": "b\n"})
+        self.git("push", "-q", "origin", "a")
         (self.root / "pulls.json").write_text(json.dumps([
             {"number": 1, "state": "open", "headRefName": "a", "url": "https://example.invalid/pull/1"}]))
         self.train("build", "t1", "a", "b")
@@ -471,10 +568,42 @@ class LandTest(TrainCase):
 
         self.git("fetch", "-q", "origin")
         self.assertEqual(self.git("rev-parse", "origin/main^{tree}"), self.git("rev-parse", f"{head}^{{tree}}"))
-        self.assertEqual(self.heads(), ["refs/heads/main"])
+        self.assertEqual(self.heads(), ["refs/heads/a", "refs/heads/main"])
         self.assertEqual(self.git("branch", "--list", "integration/*"), "")
-        self.assertIn("https://example.invalid/pull/1", out)
+        self.assertIn("close: https://example.invalid/pull/1 (a)", out)
         self.assertEqual(json.loads((self.root / "pulls.json").read_text())[1]["title"], "chore(train): t1")
+
+    def test_land_keeps_open_a_branch_that_got_a_commit_after_the_build(self):
+        for name in ("a", "b"):
+            self.branch(name, {f"{name}.txt": "x\n"})
+            self.git("push", "-q", "origin", name)
+        (self.root / "pulls.json").write_text(json.dumps([
+            {"number": number, "state": "open", "headRefName": name, "url": f"https://example.invalid/pull/{number}"}
+            for number, name in enumerate(("a", "b"), 1)]))
+        self.train("build", "t1", "a", "b")
+        self.train("run", "t1")
+        self.git("checkout", "-q", "a")
+        self.write({"late.txt": "x\n"})
+        self.commit("late")
+        self.git("push", "-q", "origin", "a")
+        self.git("checkout", "-q", "main")
+
+        out = self.train("land", "t1")
+
+        self.assertIn("a has 1 commits that did not land: keep it open", out)
+        self.assertNotIn("close: https://example.invalid/pull/1", out)
+        self.assertIn("close: https://example.invalid/pull/2 (b)", out)
+
+    def test_land_needs_every_job_of_the_run(self):
+        self.branch("a", {"a.txt": "a\n"})
+        self.train("build", "t1", "a")
+        self.train("run", "t1")
+        runs = self.runs()
+        runs[0]["jobs"]["fast-checks"] = "skipped"
+        (self.root / "runs.json").write_text(json.dumps(runs))
+
+        self.assertIn("did not run fast-checks", self.train("land", "t1", code=1))
+        self.assertFalse((self.root / "pulls.json").exists())
 
     def test_land_needs_a_green_run(self):
         self.branch("a", {"a.txt": "a\n", "break-network": "x\n"})
