@@ -183,16 +183,18 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	var retention, webhook *metav1.Condition
 	if ready.Status == metav1.ConditionTrue {
 		ready.Message = "push to " + host + "/" + path + "/<repository>"
-		// Before the scan, so the numbers are those of what is left.
-		var again time.Duration
-		if retention, again = r.retain(ctx, &registry, status); again > 0 {
-			requeue = min(requeue, again)
-		}
+		// Before the cleanup, whose deletions are sent: an error here would also
+		// lose the record of what it removed.
 		if webhook, err = r.webhook(ctx, &registry); err != nil {
 			return ctrl.Result{}, err
 		}
 		if webhook != nil && webhook.Status != metav1.ConditionTrue {
 			requeue = min(requeue, retryRequeue)
+		}
+		// Before the scan, so the numbers are those of what is left.
+		var again time.Duration
+		if retention, again = r.retain(ctx, &registry, status); again > 0 {
+			requeue = min(requeue, again)
 		}
 		if err := r.scan(ctx, &registry, status); err != nil {
 			logf.FromContext(ctx).Error(err, "read the images of the registry")
