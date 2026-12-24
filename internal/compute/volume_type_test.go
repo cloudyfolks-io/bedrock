@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	k8sstoragev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -155,4 +157,55 @@ func TestRootDiskGetsTheClassOfItsType(t *testing.T) {
 		t.Fatalf("a VM with a root disk is blocked by its type: %+v", cond)
 	}
 	requirePresent(t, c, kubeVirtVMGVK, ns, "typed")
+}
+
+func createTypeClass(t *testing.T, c client.Client, volumeType string, parameters map[string]string) {
+	t.Helper()
+	createObject(t, c, &k8sstoragev1.StorageClass{
+		ObjectMeta:  metav1.ObjectMeta{Name: storagev1.ClassOfType(volumeType)},
+		Provisioner: rbdProvisioner,
+		Parameters:  parameters,
+	})
+}
+
+func TestVolumeCopyToAnotherPoolLayoutCopiesAllBytesOfADetachedSource(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := uniqueNamespace(t, c)
+	layouts := map[string]map[string]string{
+		"copy-plain": {"pool": "bedrock-block"},
+		"copy-twin":  {"pool": "bedrock-block"},
+		"copy-ssd":   {"pool": "bedrock-class-ssd"},
+		"copy-ec":    {"pool": "bedrock-block", "dataPool": "bedrock-ec-2-2"},
+	}
+	for name, parameters := range layouts {
+		ensureVolumeType(t, c, name, metav1.ConditionTrue)
+		createTypeClass(t, c, name, parameters)
+	}
+	createPVC(t, c, ns, "base", 5, "vt-copy-plain")
+	createPVC(t, c, ns, "busy", 5, "vt-copy-plain")
+	createObject(t, c, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "writer"},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "writer", Image: "writer"}},
+			Volumes:    []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "busy"}}}},
+		},
+	})
+	clone := func(volumeType, source string) func(*storagev1.Volume) {
+		return func(v *storagev1.Volume) {
+			v.Spec.Type, v.Spec.Source = volumeType, &storagev1.VolumeDataSource{VolumeRef: source}
+		}
+	}
+	for name, populated := range map[string]string{"copy-twin": "", "copy-ssd": "false", "copy-ec": "false"} {
+		newVolume(t, c, ns, name, clone(name, "base"))
+		reconcileVolume(t, c, ns, name)
+		if got := requirePresent(t, c, dataVolumeGVK, ns, name).GetAnnotations()["cdi.kubevirt.io/storage.usePopulator"]; got != populated {
+			t.Errorf("%s: usePopulator %q, want %q", name, got, populated)
+		}
+	}
+	newVolume(t, c, ns, "from-busy", clone("copy-ssd", "busy"))
+	requireVolumeReason(t, reconcileVolume(t, c, ns, "from-busy"), ReasonSourceInUse)
+	requireAbsent(t, c, dataVolumeGVK, ns, "from-busy")
+	newVolume(t, c, ns, "beside-busy", clone("copy-twin", "busy"))
+	reconcileVolume(t, c, ns, "beside-busy")
+	requirePresent(t, c, dataVolumeGVK, ns, "beside-busy")
 }
