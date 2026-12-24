@@ -108,6 +108,12 @@ REGISTRY
   retry_until 300 registry_crane push "$cache/busybox.tar" "$image"
   registry_crane pull "$image" "$workdir/registry-pulled.tar"
   test -s "$workdir/registry-pulled.tar"
+  # Over a lowered limit a project keeps its images and pulls them, and takes no push.
+  kubectl patch project "$PROJECT" --type merge -p '{"spec":{"quota":{"registryStorage":"1Ki"}}}'
+  wait_reason 180 registry "$name" QuotaExceeded ProjectLimit -n "$NS"
+  registry_crane pull "$image" "$workdir/registry-pulled.tar"
+  expect_refused DENIED registry_crane push "$cache/busybox.tar" "${image%:latest}:over"
+  kubectl patch project "$PROJECT" --type merge -p '{"spec":{"quota":{"registryStorage":null}}}'
   registry_writes_pass_the_gate "$path/$registry_repository"
   registry_port_is_closed
   kubectl -n "$NS" delete registrycredential ci --wait=true
