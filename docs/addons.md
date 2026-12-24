@@ -1,7 +1,8 @@
 # Addons, audit and monitoring
 
-An addon is an optional part of Bedrock. An admin turns an addon on or off
-with an `Addon` object. This page describes the core addons `kata`, `loki`,
+An addon is a part of Bedrock that an `Addon` object controls. An admin
+turns an optional addon on or off with that object. The addon
+[`rook-ceph`](#rook-ceph) is part of the platform and is always on. This page describes the core addons `kata`, `loki`,
 `clusters`, `descheduler`, `registry` and `saxess`, the API server audit log, monitoring and metering.
 Core releases exclude managed databases. The sections for `cnpg` and
 `percona-ps` apply only to legacy releases.
@@ -9,8 +10,8 @@ Core releases exclude managed databases. The sections for `cnpg` and
 ## Addons
 
 The `Addon` kind has no namespace. The name of the object is the name of
-the addon. The core release provides `kata`, `loki`, `clusters`, `descheduler`, `registry`
-and `saxess`.
+the addon. The core release provides `kata`, `loki`, `clusters`, `descheduler`, `registry`,
+`saxess` and `rook-ceph`.
 
 List the addons:
 
@@ -35,15 +36,17 @@ The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled`, `descheduler.en
 `Addon` objects when Bedrock creates them. After that, only the `Addon`
 object counts. A change of the Setting does not change a live addon.
 Bedrock never changes `spec.enabled` by itself.
+`rook-ceph` has no Setting and cannot be turned off.
 
 Bedrock applies the addon objects in a namespace. `kata` and `descheduler` use
-`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. `saxess` uses `saxess`. Bedrock records the objects of
+`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. `registry` uses `bedrock-registry`. `saxess` uses `saxess`. `rook-ceph` uses `rook-ceph`. Bedrock records the objects of
 each addon in the ConfigMap `bedrock-system/bedrock-addon-<name>-inventory`.
 Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
 ### Versions
 
-The addons `kata`, `loki`, `clusters` and `descheduler` have versions. A
+The addons `kata`, `loki`, `clusters`, `descheduler` and `rook-ceph` have
+versions. A
 version is the minor line of the upstream release, for example `3.7` for
 Loki 3.7. Patch releases arrive with the Bedrock release. The addons
 `registry` and `saxess` and the legacy addons have no versions.
@@ -56,6 +59,7 @@ A release carries one version of each of these addons:
 | `loki` | `3.7` |
 | `clusters` | `2.1` |
 | `descheduler` | `0.35` |
+| `rook-ceph` | `1.21` |
 
 `status.version` is the installed version. A version counts as installed only
 after all its workloads were ready. `status.targetVersion` is the version that
@@ -118,7 +122,8 @@ block host maintenance or another addon.
 Bedrock reads the Hosts again after it records a roll other than a first install.
 If a maintenance was asked for in between, it removes the record and waits.
 
-No addon of this release has a health check or blocks host maintenance.
+In this release only [`rook-ceph`](#rook-ceph) has a health check and blocks
+host maintenance.
 
 ### Version condition
 
@@ -138,7 +143,7 @@ wanted one. An addon without versions has it only while a patch roll waits.
 | `SkippedVersion` | `False` | The installed version cannot move to `spec.version` directly. |
 | `ChangeInProgress` | `False` | `spec.version` changed while a roll runs. |
 | `UnknownVersion` | `False` | The release has no version `spec.version`. Bedrock keeps the installed version. With none installed, it installs nothing. An addon without versions ignores `spec.version` and is applied. |
-| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. |
+| `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. Set `spec.version` to a value of `status.availableVersions`. If there is none, turn the addon off and on again to install the version of the release. `rook-ceph` cannot be turned off: install a Bedrock release that lists the installed version. |
 
 The file `release/components.yaml` lists the versions, one to three for each
 addon. Each version has parts, and each part says what it installs.
@@ -159,6 +164,7 @@ An addon can have values. Put them in `spec.values` as flat keys.
 | `clusters` | none | | |
 | `descheduler` | none | | |
 | `saxess` | none | | |
+| `rook-ceph` | none | | |
 
 An unknown key is an error. The condition `Ready` then shows the reason
 `InvalidValues`. Bedrock changes nothing until you fix the values.
@@ -178,6 +184,68 @@ A running StatefulSet does not accept a new volume size. The condition
 `kubectl delete addon loki` removes the addon objects first. Then the
 `Addon` object goes away. Bedrock creates the known `Addon` objects again
 when the operator starts, with the first state from the Settings.
+
+`rook-ceph` cannot be deleted. The API server refuses the request.
+
+## Rook Ceph
+
+The addon `rook-ceph` installs the Rook operator, the Ceph CSI operator and
+the CSI drivers. Its version is the Rook minor line. Each version names one
+Ceph image. The CephCluster, its pools and the StorageClasses belong to the
+Cluster, not to the addon (see [Storage](storage.md)).
+
+It is part of the platform. Bedrock creates it enabled, refuses to disable or
+delete it, and never removes its objects, also when a release does not have it.
+
+See the installed version:
+
+```
+kubectl get addons rook-ceph
+```
+
+On a new cluster Bedrock installs the addon after the core release. Then it
+creates the CephCluster. Until then the condition `StorageReady` of the Cluster
+has the reason `WaitingForAddon`. `bedrock init` waits at most 30 minutes for
+the addon and then, up to its `--timeout`, until `StorageReady` is `True`. It
+does not wait for storage that it cannot bring further: no disk is listed or
+accepted, or an adoption waits for another host.
+
+A change of the version has two steps:
+
+1. Rook and the CSI drivers roll. `status.appliedVersion` records the version
+   when every Rook daemon Deployment carries the new `rook-version` label.
+2. The CephCluster gets the Ceph image of that version. Ceph never moves before
+   Rook, also not right after a Bedrock upgrade: the CephCluster keeps its image
+   until the patch roll of the new release has recorded `status.appliedVersion`.
+
+The change starts only when `StorageReady` is `True` and all Ceph daemons run
+one Ceph version. It ends when the CephCluster is `Ready` with `HEALTH_OK` and
+every daemon runs the new Ceph image. While it runs, and for less than one
+hour, host maintenance is refused. Without a CephCluster, on a cluster with no
+devices, these checks pass.
+
+While Ceph moves, its daemons restart one after another. Expect short pauses of
+storage, and a pause of CephFS while the metadata servers change.
+
+### An OSD that Rook left behind
+
+When a Host loses the role `ceph-osd` or all its devices without
+`bedrock node remove`, Rook keeps its OSD Deployments and never updates them.
+`status.appliedVersion` then stays empty, after a change of the version and
+after every patch roll. The CephCluster keeps its Ceph image, and each roll
+stalls after one hour. The condition of the addon names these OSDs.
+
+If the Host lost only the role, give it the role again. A disk that was taken
+out of `spec.storage.devices` is refused when you give it again, because it has
+a Ceph label. Remove its OSD instead. Run the `ceph` commands in the Rook
+operator, with `--conf=/var/lib/rook/rook-ceph/rook-ceph.config`:
+
+1. `ceph osd out <id>`
+2. Wait until `ceph osd safe-to-destroy <id>` allows it. It does not while
+   Ceph has too few other hosts for the replicas of its pools.
+3. `kubectl -n rook-ceph scale deploy rook-ceph-osd-<id> --replicas=0`
+4. `ceph osd purge <id> --yes-i-really-mean-it`
+5. `kubectl -n rook-ceph delete deploy rook-ceph-osd-<id>`
 
 ### Conditions
 

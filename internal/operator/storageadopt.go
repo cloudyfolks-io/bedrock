@@ -56,7 +56,10 @@ func renderAdopted(in AddonInput, adopt platformv1.AdoptSpec) (Rendered, error) 
 	if len(hosts) == 0 {
 		return withoutDevices(refused), nil
 	}
-	image, replicas, err := storageSettings(in)
+	if in.CephImage == "" {
+		return rookPending(), nil
+	}
+	replicas, err := storageReplicas(in)
 	if err != nil {
 		return Rendered{}, err
 	}
@@ -69,7 +72,7 @@ func renderAdopted(in AddonInput, adopt platformv1.AdoptSpec) (Rendered, error) 
 		return Rendered{}, err
 	}
 	plan := planCephx(in, adoptCephx)
-	cluster := adoptedCephCluster(image, hosts, adopt, replicas, plan, sizing)
+	cluster := adoptedCephCluster(in.CephImage, hosts, adopt, replicas, plan, sizing)
 	switch phase {
 	case platformv1.ReasonAdopted:
 		objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
@@ -166,8 +169,8 @@ func adoptedProblems(ctx context.Context, c client.Client, exec execFunc, in Add
 	if exec == nil || in.Cluster.Spec.Storage.Adopt == nil || adoptPhase(in.Cluster) != platformv1.ReasonAdopted {
 		return nil
 	}
-	image, replicas, err := storageSettings(in)
-	if err != nil {
+	replicas, err := storageReplicas(in)
+	if err != nil || in.CephImage == "" {
 		return nil
 	}
 	pod, err := rookOperatorPod(ctx, c)
@@ -177,7 +180,7 @@ func adoptedProblems(ctx context.Context, c client.Client, exec execFunc, in Add
 	run := operatorRun(exec, pod)
 	nodes := osdNodeNames(in.Hosts)
 	reads := []func() ([]string, error){
-		func() ([]string, error) { return versionsProblems(ctx, run, image) },
+		func() ([]string, error) { return versionsProblems(ctx, run, in.CephImage) },
 		func() ([]string, error) {
 			return verified(ctx, run, "ceph osd pool ls detail", cephArgs("osd", "pool", "ls", "detail", "-f", "json"), func(pools []cephPoolState) []string {
 				return poolSizeMismatches(replicas, pools)

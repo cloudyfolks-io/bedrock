@@ -21,10 +21,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -49,8 +51,10 @@ type AddonInput struct {
 	UploadProxyCA  []byte
 	ProxyInstalled bool
 	CephMonFSID    string
-	CephProblems   []string
-	CephxLive      LiveCephx
+	// CephImage is the image for the CephCluster, "" while Rook is not there.
+	CephImage    string
+	CephProblems []string
+	CephxLive    LiveCephx
 	// CephDevices are the devices of each node in the live CephCluster.
 	CephDevices map[string][]string
 	// HostSources are the node InternalIPs as /32, the source of host
@@ -170,6 +174,10 @@ func (r *AddonReconciler) input(ctx context.Context, cluster platformv1.Cluster)
 		return AddonInput{}, err
 	}
 	input := AddonInput{Cluster: cluster, Hosts: hosts.Items, HostSources: release.HostSources(nodes.Items), Settings: values, Bundle: r.Bundle, PlatformCA: platformCA, WebhookToken: string(secretData(token, WebhookTokenKey)), AuthnInstalled: installed, UploadProxyCA: uploadProxyCA, ProxyInstalled: proxyInstalled, CephMonFSID: monFSID}
+	input.CephImage, err = cephImage(ctx, r.Client, r.Bundle)
+	if err != nil {
+		return AddonInput{}, err
+	}
 	input.CephxLive, err = readLiveCephx(ctx, r.Client, r.Exec, values[cephxCipherKey])
 	if err != nil {
 		return AddonInput{}, err
@@ -356,6 +364,8 @@ func (r *AddonReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&platformv1.Cluster{}).
 		Watches(&platformv1.Host{}, enqueueCluster()).
 		Watches(&platformv1.Setting{}, enqueueCluster()).
+		// The Ceph image follows what the addon rook-ceph records.
+		Watches(&platformv1.Addon{}, enqueueCluster(), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetName() == addons.Rook }))).
 		Watches(&corev1.Node{}, enqueueCluster(), builder.WithPredicates(release.NodeAddressesChanged())).
 		Complete(r)
 }

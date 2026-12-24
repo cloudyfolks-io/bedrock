@@ -199,7 +199,7 @@ func TestRemovalDeletesAHostInMaintenance(t *testing.T) {
 // The finalizer against a real API server: the deletion waits for it, and
 // a new operator undoes the cordon and deletes the migration.
 func TestMaintenanceFinalizerAgainstTheAPIServer(t *testing.T) {
-	c, _ := startTestEnvWithCRDs(t, filepath.Join("..", "..", "test", "crds", "kubevirt"), filepath.Join("..", "..", "test", "crds", "rook"))
+	c, _ := startTestEnvWithCRDs(t, filepath.Join("..", "..", "test", "crds", "kubevirt"), filepath.Join("..", "..", "test", "crds", "rook", "1.21"))
 	ctx := context.Background()
 	now := time.Now()
 	must(t, c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a"}}))

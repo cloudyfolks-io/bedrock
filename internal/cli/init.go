@@ -444,6 +444,18 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err := waitClusterVersion(ctx, c, bundle.Spec.Version, deps.pause(5*time.Second)); err != nil {
 		return fail(stderr, err)
 	}
+	if len(bundle.AddonVersions(addons.Rook)) > 0 {
+		step(stdout, "waiting for the addon %s", addons.Rook)
+		rookCtx, cancel := context.WithTimeout(ctx, rookInstallTimeout)
+		defer cancel()
+		if err := waitAddonVersion(rookCtx, c, addons.Rook, deps.pause(5*time.Second)); err != nil {
+			return fail(stderr, err)
+		}
+		step(stdout, "waiting for the storage")
+		if err := waitStorage(ctx, c, deps.pause(5*time.Second)); err != nil {
+			return fail(stderr, err)
+		}
+	}
 	fmt.Fprintf(stdout, "cluster %s ready\n", bundle.Spec.Version)
 	fmt.Fprintf(stdout, "kubeconfig: %s\n", hostpaths.AdminKubeconfig(o.dataDir))
 	fmt.Fprintf(stdout, "join nodes with: bedrock token create --roles %s\n", strings.Join(cfg.Spec.Roles, ","))
@@ -491,8 +503,23 @@ func installRelease(ctx context.Context, c client.Client, deps InitDeps, o initO
 			return grafanaHook(ctx, group)
 		}
 	}
-	if err := release.InstallGroups(ctx, c, bundle, vars, release.Gates{}, deps.pause(2*time.Second), 30*time.Minute, report, beforeGroup, rookIdentityHook(c, cfg.Spec.Storage.Adopt, rookSecret)); err != nil {
+	// The identity is there before anything starts the Rook operator.
+	if adopt := cfg.Spec.Storage.Adopt; adopt != nil {
+		if err := ensureRookIdentity(ctx, c, *adopt, rookSecret); err != nil {
+			return err
+		}
+	}
+	if err := release.InstallGroups(ctx, c, bundle, vars, release.Gates{}, deps.pause(2*time.Second), 30*time.Minute, report, beforeGroup, release.SkipHook); err != nil {
 		return err
+	}
+	if o.bundleDir != "" {
+		images, err := defaultRookImages(bundle)
+		if err != nil {
+			return err
+		}
+		if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, deps.pause(2*time.Second)); err != nil {
+			return err
+		}
 	}
 
 	step(stdout, "creating cluster objects")

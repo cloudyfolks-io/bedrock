@@ -43,7 +43,7 @@ New claims wait for a short time while the class is missing.
 
 - Every old Ceph daemon runs the same Ceph major release as the bundle, and at least v20.2.1.
   Read the release of the bundle in the `rook` component of `release/components.yaml`.
-- The old cluster runs Rook v1.20 or v1.21. Bedrock runs the Rook operator of the bundle and upgrades it in place.
+- The old cluster runs Rook v1.20 or v1.21. Bedrock runs the Rook operator of the [addon `rook-ceph`](../addons.md#rook-ceph) of the bundle and upgrades it in place.
 - Every host runs a Linux kernel 5.11 or newer. Rook v1.21 requires Ceph msgr2 by default.
   With `aes256k` keys every host needs kernel 7.0 or newer, because the CSI kernel clients mount the volumes.
 - The old cluster shows `HEALTH_OK` and all PGs are `active+clean`.
@@ -417,6 +417,7 @@ Do the steps in this order.
    ```
 
    The default timeout is 30 minutes. The lab needed 45 minutes. Use `--timeout 45m` or more.
+   `bedrock init` writes the Rook identity first. It waits for the addon `rook-ceph`, and then for the storage unless the adoption waits for another host.
    The preflight checks the key file, the disk labels, the mon stores and the monitor addresses.
    It refuses a disk with a Ceph label of another fsid.
    It refuses a disk that has another signature and no Ceph label.

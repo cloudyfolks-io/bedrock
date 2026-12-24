@@ -30,7 +30,7 @@ type versionChoice struct {
 
 // chooseVersion takes the version that is on the cluster, which is the target
 // of a running roll and otherwise the installed version.
-func chooseVersion(listed []platformv1.ReleaseAddonVersion, wanted, current string, rolling bool) versionChoice {
+func chooseVersion(listed []platformv1.ReleaseAddonVersion, wanted, current string, rolling, required bool) versionChoice {
 	names := versionNames(listed)
 	available := availableVersions(listed, current, rolling)
 	switch {
@@ -47,6 +47,9 @@ func chooseVersion(listed []platformv1.ReleaseAddonVersion, wanted, current stri
 			state = fmt.Sprintf("the roll to version %s has not finished", current)
 		}
 		way := "turn the addon off and on again"
+		if required {
+			way = "install a Bedrock release that lists version " + current
+		}
 		if len(available) > 0 {
 			way = "set spec.version to " + strings.Join(available, " or ") + ", or " + way
 		}

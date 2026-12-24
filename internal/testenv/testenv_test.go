@@ -15,7 +15,7 @@ import (
 
 func TestCRDPathsOfATree(t *testing.T) {
 	root := t.TempDir()
-	for _, dir := range []string{"test/crds/zeta", "test/crds/alpha", "manifests/00-crds"} {
+	for _, dir := range []string{"test/crds/zeta", "test/crds/alpha", "test/crds/beta/1.9", "test/crds/beta/1.10", "manifests/00-crds"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -27,7 +27,7 @@ func TestCRDPathsOfATree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{filepath.Join(root, "manifests", "00-crds"), filepath.Join(root, "test", "crds", "alpha"), filepath.Join(root, "test", "crds", "zeta")}
+	want := []string{filepath.Join(root, "manifests", "00-crds"), filepath.Join(root, "test", "crds", "alpha"), filepath.Join(root, "test", "crds", "beta", "1.10"), filepath.Join(root, "test", "crds", "zeta")}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("paths %v", got)
 	}

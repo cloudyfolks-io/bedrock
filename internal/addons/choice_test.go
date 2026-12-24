@@ -48,10 +48,24 @@ func TestChooseVersionAndAvailableVersions(t *testing.T) {
 			if got := availableVersions(tc.listed, tc.current, tc.rolling); !slices.Equal(got, tc.available) {
 				t.Errorf("available %v, want %v", got, tc.available)
 			}
-			got := chooseVersion(tc.listed, tc.wanted, tc.current, tc.rolling)
+			got := chooseVersion(tc.listed, tc.wanted, tc.current, tc.rolling, false)
 			if got.target != tc.target || got.reason != tc.reason || got.hold != tc.hold {
 				t.Errorf("choice %+v, want target %q reason %q hold %v", got, tc.target, tc.reason, tc.hold)
 			}
 		})
+	}
+}
+
+func TestARequiredAddonIsNeverToldToTurnOff(t *testing.T) {
+	for name, tc := range map[string]struct {
+		listed []platformv1.ReleaseAddonVersion
+		want   string
+	}{
+		"without a from path": {catalog(), "version 0.8 is installed and this release does not have it; install a Bedrock release that lists version 0.8"},
+		"with a from path":    {[]platformv1.ReleaseAddonVersion{{Version: "1.1", From: []string{"0.8"}}}, "version 0.8 is installed and this release does not have it; set spec.version to 1.1, or install a Bedrock release that lists version 0.8"},
+	} {
+		if got := chooseVersion(tc.listed, "", "0.8", false, true); got.message != tc.want {
+			t.Errorf("%s: %q, want %q", name, got.message, tc.want)
+		}
 	}
 }
