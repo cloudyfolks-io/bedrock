@@ -28,6 +28,8 @@ const (
 	// How often a running write is checked against the Registry of its path.
 	ownerRecheck = 5 * time.Second
 	markDeadline = 2 * time.Second
+	// docker and crane show this to the person who pushes.
+	writesBlockedMessage = "the registry removes unused blobs and takes no push now; try again in a few minutes"
 )
 
 type GateConfig struct {
@@ -42,6 +44,8 @@ type GateConfig struct {
 	// Owner is the UID of the Registry that owns a repository namespace, empty
 	// when none does.
 	Owner func(ctx context.Context, namespace string) (types.UID, error)
+	// Blocked says that writes are refused for now; nil means never.
+	Blocked func(ctx context.Context) (bool, error)
 	// Written records that a Registry holds something else now.
 	Written func(ctx context.Context, registry types.UID) error
 	// Recheck is how often a running write is checked; zero means five seconds.
@@ -169,6 +173,18 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if status != 0 {
 		refuse(w, status, "UNSUPPORTED", "the registry does not take this request")
 		return
+	}
+	if g.config.Blocked != nil {
+		blocked, err := g.config.Blocked(r.Context())
+		if err != nil {
+			logf.FromContext(r.Context()).WithName("registry-gate").Error(err, "read whether writes are blocked")
+			refuse(w, http.StatusServiceUnavailable, "UNAVAILABLE", "the registry cannot check the write now")
+			return
+		}
+		if blocked {
+			refuse(w, http.StatusForbidden, "DENIED", writesBlockedMessage)
+			return
+		}
 	}
 	// Without a credential the registry answers with its challenge.
 	if values := r.Header.Values("Authorization"); len(values) > 0 {

@@ -45,11 +45,12 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, watch]
-  # The gate marks each write, so the operator reads the registry again.
+  # The gate marks each write, so the operator reads the registry again, and
+  # reads whether writes are blocked.
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [registry-state]
-    verbs: [patch]
+    verbs: [get, list, watch, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
