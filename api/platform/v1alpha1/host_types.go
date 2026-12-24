@@ -19,6 +19,7 @@ const (
 	ConditionTenantLegsPresent  = "TenantLegsPresent"
 	ConditionFenced             = "Fenced"
 	ConditionBMCVerified        = "BMCVerified"
+	ConditionIOLimitsApplied    = "IOLimitsApplied"
 	// ConditionStorageDevicesAccepted tells, on a host with the ceph-osd
 	// role and storage devices, whether the operator gives every device of
 	// spec.storage.devices to Rook. The operator leaves out a device that

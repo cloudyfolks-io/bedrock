@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -47,7 +48,45 @@ type VolumeTypeSpec struct {
 	// Keeps the data erasure coded instead of replicated. It cannot be changed.
 	// +optional
 	ErasureCoded *ErasureCoding `json:"erasureCoded,omitempty"`
+	// Encrypts the data of every volume of the type. It cannot be changed.
+	// +optional
+	Encryption *VolumeEncryption `json:"encryption,omitempty"`
+	// The most that one VirtualMachine or pod of a project reads from and
+	// writes to one disk of the type. A change reaches running workloads.
+	// +optional
+	Limits *VolumeLimits `json:"limits,omitempty"`
 }
+
+// The most that a workload gets of one disk. A value that is not set is not
+// limited.
+// +kubebuilder:validation:XValidation:rule="!has(self.readBytesPerSecond) || quantity(string(self.readBytesPerSecond)).compareTo(quantity('1Mi')) >= 0",message="readBytesPerSecond must be at least 1Mi"
+// +kubebuilder:validation:XValidation:rule="!has(self.writeBytesPerSecond) || quantity(string(self.writeBytesPerSecond)).compareTo(quantity('1Mi')) >= 0",message="writeBytesPerSecond must be at least 1Mi"
+type VolumeLimits struct {
+	// Read operations per second.
+	// +kubebuilder:validation:Minimum=100
+	// +optional
+	ReadIOPS *int64 `json:"readIOPS,omitempty"`
+	// Write operations per second.
+	// +kubebuilder:validation:Minimum=100
+	// +optional
+	WriteIOPS *int64 `json:"writeIOPS,omitempty"`
+	// Bytes read per second.
+	// +optional
+	ReadBytesPerSecond *resource.Quantity `json:"readBytesPerSecond,omitempty"`
+	// Bytes written per second.
+	// +optional
+	WriteBytesPerSecond *resource.Quantity `json:"writeBytesPerSecond,omitempty"`
+}
+
+// How the volumes of a type are encrypted.
+type VolumeEncryption struct {
+	// The key that protects the data. Platform is the one key of the cluster.
+	// +kubebuilder:validation:Enum=Platform
+	Key string `json:"key"`
+}
+
+// EncryptionKeyPlatform is the key of the cluster.
+const EncryptionKeyPlatform = "Platform"
 
 // How erasure coding splits each object. Every chunk is on another host.
 type ErasureCoding struct {
@@ -74,7 +113,8 @@ type VolumeTypeStatus struct {
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the name must be a DNS label"
 // +kubebuilder:validation:XValidation:rule="has(self.spec) && has(self.spec.deviceClass) ? has(oldSelf.spec) && has(oldSelf.spec.deviceClass) && self.spec.deviceClass == oldSelf.spec.deviceClass : !(has(oldSelf.spec) && has(oldSelf.spec.deviceClass))",message="the device class cannot be changed"
 // +kubebuilder:validation:XValidation:rule="(has(self.spec) && has(self.spec.erasureCoded)) == (has(oldSelf.spec) && has(oldSelf.spec.erasureCoded)) && (!(has(self.spec) && has(self.spec.erasureCoded)) || self.spec.erasureCoded == oldSelf.spec.erasureCoded)",message="the erasure coding cannot be changed"
-// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'block' || !has(self.spec) || (!has(self.spec.deviceClass) && !has(self.spec.erasureCoded))",message="the type block takes no device class and no erasure coding; set storage.device-class"
+// +kubebuilder:validation:XValidation:rule="(has(self.spec) && has(self.spec.encryption)) == (has(oldSelf.spec) && has(oldSelf.spec.encryption)) && (!(has(self.spec) && has(self.spec.encryption)) || self.spec.encryption == oldSelf.spec.encryption)",message="the encryption cannot be changed"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'block' || !has(self.spec) || (!has(self.spec.deviceClass) && !has(self.spec.erasureCoded) && !has(self.spec.encryption))",message="the type block takes no device class, erasure coding or encryption; set storage.device-class"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Description",type=string,JSONPath=`.spec.description`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

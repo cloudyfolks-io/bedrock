@@ -21,6 +21,10 @@ const addonInstallTimeout = 30 * time.Minute
 
 var requiredAddons = []string{addons.Rook, addons.KubeVirt}
 
+// The images of these addons are imported before the operator installs them.
+// init does not wait for monitoring itself: nothing of the core depends on it.
+var preloadedAddons = []string{addons.Rook, addons.KubeVirt, addons.Monitoring}
+
 // defaultAddonImages are the images of the addon version that a new
 // installation gets.
 func defaultAddonImages(bundle release.Bundle, name string) ([]string, error) {

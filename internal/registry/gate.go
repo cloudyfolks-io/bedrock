@@ -49,6 +49,9 @@ type GateConfig struct {
 	Blocked func(ctx context.Context) (bool, error)
 	// Written records that a Registry holds something else now.
 	Written func(ctx context.Context, registry types.UID) error
+	// Notify tells of a manifest that a Registry stored or deleted, and does
+	// not wait; nil means that nothing is told.
+	Notify func(registry types.UID, event Notification)
 	// Cluster reads the storage limits of a Registry; nil means there are none.
 	Cluster client.Reader
 	// Stored counts what the repositories of a Registry store now, with the
@@ -80,6 +83,12 @@ type gate struct {
 }
 
 func NewGate(config GateConfig) http.Handler {
+	// The public host of the images, not the one of the request: retention
+	// calls the gate by its Service.
+	host := ""
+	if realm, err := url.Parse(config.Realm); err == nil {
+		host = realm.Host
+	}
 	proxy := &httputil.ReverseProxy{
 		// The registry is one Service inside the cluster: no proxy applies.
 		Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, MaxIdleConnsPerHost: 32, IdleConnTimeout: time.Minute, DisableCompression: true},
@@ -103,6 +112,9 @@ func NewGate(config GateConfig) http.Handler {
 				// The write is done. A lost mark only makes the status late.
 				if err := config.Written(mark, owner); err != nil {
 					logf.FromContext(ctx).WithName("registry-gate").Error(err, "mark a write")
+				}
+				if event, ok := notificationOf(response, host); ok && config.Notify != nil {
+					config.Notify(owner, event)
 				}
 			}
 			return nil

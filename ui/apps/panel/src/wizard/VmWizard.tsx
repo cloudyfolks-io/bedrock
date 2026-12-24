@@ -79,7 +79,7 @@ function VmWizardForm({ projectName }: { projectName: string }) {
   }, [data.defaultSubnet, form]);
 
   const set = (patch: Partial<DiskValues>) => Object.entries(patch).forEach(([key, value]) => form.setFieldValue(key as never, value as never));
-  const environment = { vmNames: data.vmNames, images: data.images, subnets: data.subnets };
+  const environment = { vmNames: data.vmNames, images: data.images, subnets: data.subnets, encryptedTypes: data.encryptedTypes };
 
   function validate(current: DiskStep): boolean {
     const problems = [

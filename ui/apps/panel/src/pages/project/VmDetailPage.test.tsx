@@ -63,6 +63,25 @@ describe("VmDetailPage", () => {
     expect(network.getByText("web")).toBeTruthy();
   });
 
+  it("shows the limits of the type of the root disk", async () => {
+    const original = vm("web-1");
+    const body = { ...original, spec: { ...original.spec, rootDisk: { sizeGi: 40, type: "fast" } } };
+    renderPanel(
+      <Routes>
+        <Route path="/p/:project/vms/:name" element={<VmDetailPage />} />
+      </Routes>,
+      {
+        route: "/p/web/vms/web-1?tab=disks",
+        api: {
+          "GET /proxy/v1/projects": { body: projects }, [`GET ${base}/web-1`]: { body },
+          "GET /apis/storage.cloudyfolks.io/v1alpha1/volumetypes/fast": { body: { metadata: { name: "fast" }, spec: { limits: { writeIOPS: 900 } } } },
+        },
+      },
+    );
+    expect(await screen.findByText("900 IOPS")).toBeTruthy();
+    expect(screen.getByText("Disk limits, read / write")).toBeTruthy();
+  });
+
   it("links a preexisting root volume instead of guessing its size", async () => {
     const original = vm("db-1");
     render("db-1", "/p/web/vms/db-1?tab=disks", undefined, { ...original, spec: { ...original.spec, rootDisk: { volumeRef: "root" } } });

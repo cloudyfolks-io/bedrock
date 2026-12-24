@@ -324,7 +324,7 @@ func assertDeviceOwnership(t *testing.T, root string) {
 func assertLVMFilter(t *testing.T, root string) {
 	t.Helper()
 	local, err := os.ReadFile(filepath.Join(root, "etc", "lvm", "lvmlocal.conf"))
-	if err != nil || !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]`) {
+	if err != nil || !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|", "r|^/dev/mapper/luks-rbd-|" ]`) {
 		t.Fatalf("lvmlocal.conf %q %v", local, err)
 	}
 }

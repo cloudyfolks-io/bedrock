@@ -148,6 +148,11 @@ func (r *VirtualMachineReconciler) stepRootClass(ctx context.Context, vm compute
 	}
 	gate, err := volumeTypeGate(ctx, r.Client, name)
 	in.RootClass = storagev1.ClassOfType(name)
+	if err != nil || gate != nil || in.RootImage == nil {
+		return in, gate, err
+	}
+	image, gate, err := encryptedCopy(ctx, r.Client, in.RootClass, vm.Spec.RootDisk.SizeGi, *in.RootImage)
+	in.RootImage = &image
 	return in, gate, err
 }
 

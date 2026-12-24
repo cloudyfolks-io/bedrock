@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import type { KubeObject } from "../../api/types";
+import { DiskLimits } from "../../resources/DiskLimits";
 import { vmSize } from "../../resources/vmSize";
 import type { DiskValues, IsoValues } from "../types";
 import styles from "../wizard.module.css";
@@ -55,6 +56,7 @@ export function ReviewStep({ values, object }: { values: DiskValues | IsoValues;
             <dd><bdi dir="ltr">{values.rootDiskGi} GiB</bdi></dd>
             <dt>{t({ id: "col.volumeType", message: "Volume type" })}</dt>
             <dd>{values.volumeType ? <bdi dir="ltr">{values.volumeType}</bdi> : defaults}</dd>
+            <DiskLimits type={values.volumeType} grouped={false} />
             <dt>{isIso ? t({ id: "wizard.review.extraCdroms", message: "Additional CD-ROMs" }) : t({ id: "wizard.review.extraVolumes", message: "Existing volumes" })}</dt>
             <dd>{showNames(isIso ? values.extraCdroms : values.extraVolumes)}</dd>
           </dl>

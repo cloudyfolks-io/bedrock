@@ -21,6 +21,18 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get, list, watch]
+  # A webhook is never sent to an address of the platform: the gate reads the
+  # ranges of the cluster, the addresses of the nodes and the Settings.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  - apiGroups: [platform.cloudyfolks.io]
+    resources: [clusters, settings]
+    verbs: [get, list, watch]
+  # A webhook call that fails is an Event of its Registry.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
   - apiGroups: [authentication.k8s.io]
     resources: [tokenreviews]
     verbs: [create]

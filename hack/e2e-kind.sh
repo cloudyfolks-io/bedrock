@@ -86,6 +86,7 @@ kubectl wait --for=jsonpath='{.status.version}'=dev cluster.platform.cloudyfolks
 kubectl wait --for=condition=Available cluster.platform.cloudyfolks.io/cluster --timeout=60s
 kubectl -n cert-manager rollout status deployment/cert-manager --timeout=120s
 kubectl -n cert-manager rollout status deployment/cert-manager-webhook --timeout=120s
+kubectl wait --for=jsonpath='{.status.version}' addon.platform.cloudyfolks.io/monitoring --timeout=300s
 kubectl -n kube-system rollout status deployment/monitoring-metrics-server --timeout=120s
 inventory=$(kubectl -n bedrock-system get configmap bedrock-release-inventory -o jsonpath='{.data.objects}')
 grep -q cert-manager <<<"$inventory"

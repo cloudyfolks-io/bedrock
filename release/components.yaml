@@ -66,22 +66,6 @@ components:
   - name: proxy
     order: 88
     dirs: [manifests/88-proxy]
-  - name: monitoring
-    order: 70
-    chart: charts/metrics-server
-    version: 3.13.1
-    namespace: kube-system
-    values: release/values/metrics-server.yaml
-  - name: kube-prometheus-stack
-    order: 71
-    chart: charts/kube-prometheus-stack
-    version: 92.1.0
-    namespace: monitoring
-    values: release/values/kube-prometheus-stack.yaml
-    crdsToGroup: crds
-    dirs: [manifests/71-kube-prometheus-stack]
-    extraImages:
-      - quay.io/prometheus-operator/prometheus-config-reloader:v0.94.1
   - name: velero
     order: 55
     chart: charts/velero
@@ -156,6 +140,27 @@ components:
             extraImages:
               - quay.io/kubevirt/aaq-controller:v1.8.0
               - quay.io/kubevirt/aaq-server:v1.8.0
+  # metrics-server and Prometheus feed autoscaling and billing. The version is
+  # the line of the kube-prometheus-stack chart, so its part comes first.
+  - name: monitoring
+    addon: true
+    versions:
+      - version: "92.1"
+        parts:
+          - name: kube-prometheus-stack
+            chart: charts/kube-prometheus-stack
+            version: 92.1.0
+            namespace: monitoring
+            values: release/values/kube-prometheus-stack.yaml
+            crdsToGroup: crds
+            dirs: [manifests/71-kube-prometheus-stack]
+            extraImages:
+              - quay.io/prometheus-operator/prometheus-config-reloader:v0.94.1
+          - name: monitoring
+            chart: charts/metrics-server
+            version: 3.13.1
+            namespace: kube-system
+            values: release/values/metrics-server.yaml
   - name: kata
     addon: true
     versions:

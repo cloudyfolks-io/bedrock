@@ -73,5 +73,8 @@ func groupRef(ref ObjectRef) ObjectRef {
 func neverPrune(ref ObjectRef) bool {
 	// The deletion of the AAQ object uninstalls AAQ, which holds the quotas.
 	aaq := ref.Kind == "AAQ" && groupRef(ref).APIVersion == "aaq.kubevirt.io"
-	return aaq || ref.Kind == "Namespace" || ref.Kind == "CustomResourceDefinition"
+	// The deletion of one of these objects deletes its StatefulSet, which holds
+	// the metrics that billing reads.
+	stack := (ref.Kind == KindPrometheus || ref.Kind == KindAlertmanager) && groupRef(ref).APIVersion == "monitoring.coreos.com"
+	return aaq || stack || ref.Kind == "Namespace" || ref.Kind == "CustomResourceDefinition"
 }

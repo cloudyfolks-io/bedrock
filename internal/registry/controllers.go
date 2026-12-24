@@ -13,7 +13,6 @@ import (
 	"io"
 	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -50,15 +49,11 @@ import (
 )
 
 const (
-	ConditionSpecSupported = "SpecSupported"
-
 	reasonReady           = "Ready"
 	reasonNotAvailable    = "RegistryNotAvailable"
 	reasonRegistryMissing = "RegistryNotFound"
 	reasonRegistryPending = "RegistryNotReady"
 	reasonSecretNameTaken = "SecretNameTaken"
-	reasonUnsupported     = "NotEnforced"
-	reasonSupported       = "Supported"
 
 	reasonNamespaceReserved = "NamespaceReserved"
 	reasonPathNotEmpty      = "PathNotEmpty"
@@ -185,9 +180,17 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if ok {
 		status.Host = host
 	}
-	var retention *metav1.Condition
+	var retention, webhook *metav1.Condition
 	if ready.Status == metav1.ConditionTrue {
 		ready.Message = "push to " + host + "/" + path + "/<repository>"
+		// Before the cleanup, whose deletions are sent: an error here would also
+		// lose the record of what it removed.
+		if webhook, err = r.webhook(ctx, &registry); err != nil {
+			return ctrl.Result{}, err
+		}
+		if webhook != nil && webhook.Status != metav1.ConditionTrue {
+			requeue = min(requeue, retryRequeue)
+		}
 		// Before the scan, so the numbers are those of what is left.
 		var again time.Duration
 		if retention, again = r.retain(ctx, &registry, status); again > 0 {
@@ -198,14 +201,19 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reasonScanFailed, "the images cannot be read now; the numbers are those of the last scan"
 			requeue = min(requeue, retryRequeue)
 		}
-	} else if registry.Spec.Retention != nil {
-		retention = &metav1.Condition{Type: ConditionRetentionReady, Status: metav1.ConditionFalse, Reason: ready.Reason,
-			Message: "nothing is removed while the registry is not ready", ObservedGeneration: registry.Generation}
-	}
-	supported := metav1.Condition{Type: ConditionSpecSupported, Status: metav1.ConditionTrue, Reason: reasonSupported, Message: "every field of the spec applies", ObservedGeneration: registry.Generation}
-	if ignored := ignoredFields(registry.Spec); len(ignored) > 0 {
-		supported.Status, supported.Reason = metav1.ConditionFalse, reasonUnsupported
-		supported.Message = "the registry does not enforce: " + strings.Join(ignored, ", ")
+	} else {
+		// A header that the tenant withdraws meanwhile must not stay.
+		if err := r.dropWebhookSecret(ctx, registry.UID); err != nil {
+			return ctrl.Result{}, err
+		}
+		if registry.Spec.Retention != nil {
+			retention = &metav1.Condition{Type: ConditionRetentionReady, Status: metav1.ConditionFalse, Reason: ready.Reason,
+				Message: "nothing is removed while the registry is not ready", ObservedGeneration: registry.Generation}
+		}
+		if registry.Spec.Webhook != nil {
+			webhook = &metav1.Condition{Type: ConditionWebhookReady, Status: metav1.ConditionFalse, Reason: ready.Reason,
+				Message: "no event is sent while the registry is not ready", ObservedGeneration: registry.Generation}
+		}
 	}
 	status.HardBytes = -1
 	if limit, ok := ownLimit(&registry); ok {
@@ -218,12 +226,16 @@ func (r *RegistryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	commonv1.SetCondition(&status.Conditions, ready)
-	commonv1.SetCondition(&status.Conditions, supported)
 	commonv1.SetCondition(&status.Conditions, held.condition(registry.Generation))
 	if retention == nil {
 		meta.RemoveStatusCondition(&status.Conditions, ConditionRetentionReady)
 	} else {
 		commonv1.SetCondition(&status.Conditions, *retention)
+	}
+	if webhook == nil {
+		meta.RemoveStatusCondition(&status.Conditions, ConditionWebhookReady)
+	} else {
+		commonv1.SetCondition(&status.Conditions, *webhook)
 	}
 	status.ObservedGeneration = registry.Generation
 	if err := r.applyRecorded(ctx, &registry, *status); err != nil {
@@ -418,6 +430,9 @@ func (r *RegistryReconciler) finalize(ctx context.Context, registry *registryv1.
 	if err := forgetChange(ctx, r.Client, registry.UID); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.dropWebhookSecret(ctx, registry.UID); err != nil {
+		return ctrl.Result{}, err
+	}
 	controllerutil.RemoveFinalizer(registry, finalizer)
 	return ctrl.Result{}, client.IgnoreNotFound(r.Client.Update(ctx, registry))
 }
@@ -444,14 +459,6 @@ func (r *RegistryReconciler) claim(ctx context.Context, path string) (string, st
 		return reasonPathNotEmpty, "the bucket holds images of an earlier Registry under " + path + "; an administrator must delete them", nil
 	}
 	return "", "", nil
-}
-
-func ignoredFields(spec registryv1.RegistryProjectSpec) []string {
-	var ignored []string
-	if spec.Webhook != nil {
-		ignored = append(ignored, "webhook")
-	}
-	return ignored
 }
 
 // every maps a change of the add-on or of its Settings to all objects of a kind.

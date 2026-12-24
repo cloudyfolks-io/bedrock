@@ -19,7 +19,7 @@ func TestPlatformAddonsCanBeNeitherDisabledNorDeleted(t *testing.T) {
 	ctx := context.Background()
 	applyManifest(t, ctx, c, filepath.Join("..", "..", "manifests", "90-bedrock", "addon-policy.yaml"))
 
-	for _, name := range []string{"rook-ceph", "kubevirt"} {
+	for _, name := range []string{"rook-ceph", "kubevirt", "monitoring"} {
 		disabled := name + " is part of the platform and cannot be disabled"
 		createInvalid(t, c, &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}}, disabled)
 

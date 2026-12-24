@@ -74,7 +74,14 @@ func TestWaitAddonVersionNamesWhatHoldsTheAddon(t *testing.T) {
 	}
 }
 
-// releaseWithAddons is the test release with the addons rook-ceph and kubevirt.
+func TestInitImportsTheImagesOfMonitoringAndDoesNotWaitForIt(t *testing.T) {
+	if !slices.Contains(preloadedAddons, "monitoring") || slices.Contains(requiredAddons, "monitoring") {
+		t.Fatalf("preloaded %v, waited for %v", preloadedAddons, requiredAddons)
+	}
+}
+
+// releaseWithAddons is the test release with the addons rook-ceph, kubevirt and
+// monitoring. Monitoring never gets a version there.
 func releaseWithAddons(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -86,7 +93,7 @@ func releaseWithAddons(t *testing.T) string {
 		t.Fatal(err)
 	}
 	defer spec.Close()
-	if _, err := io.WriteString(spec, "addons:\n  - name: rook-ceph\n    versions:\n      - version: \"1.21\"\n        parts:\n          - name: rook\n            version: 1.21.0\n            image: example.test/ceph:v20\n  - name: kubevirt\n    versions:\n      - version: \"1.9\"\n        parts:\n          - name: kubevirt\n            version: v1.9.0\n"); err != nil {
+	if _, err := io.WriteString(spec, "addons:\n  - name: rook-ceph\n    versions:\n      - version: \"1.21\"\n        parts:\n          - name: rook\n            version: 1.21.0\n            image: example.test/ceph:v20\n  - name: kubevirt\n    versions:\n      - version: \"1.9\"\n        parts:\n          - name: kubevirt\n            version: v1.9.0\n  - name: monitoring\n    versions:\n      - version: \"92.1\"\n        parts:\n          - name: kube-prometheus-stack\n            version: 92.1.0\n"); err != nil {
 		t.Fatal(err)
 	}
 	version := filepath.Join(dir, "manifests", "addons", "rook-ceph", "1.21")
@@ -101,6 +108,13 @@ func releaseWithAddons(t *testing.T) string {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(virt, "objects.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: kubevirt\n  namespace: kubevirt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	monitoring := filepath.Join(dir, "manifests", "addons", "monitoring", "92.1")
+	if err := os.MkdirAll(monitoring, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(monitoring, "objects.yaml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: monitoring\n  namespace: monitoring\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir

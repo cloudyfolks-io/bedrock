@@ -35,6 +35,7 @@ const (
 	ReasonApplyFailed               = "ApplyFailed"
 	ReasonImportFailed              = "ImportFailed"
 	ReasonQuotaExceeded             = "QuotaExceeded"
+	ReasonEncryptedSource           = "EncryptedSource"
 )
 
 type Result struct {

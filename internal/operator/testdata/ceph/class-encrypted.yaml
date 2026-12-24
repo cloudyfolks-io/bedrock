@@ -1,0 +1,16 @@
+- apiVersion: storage.k8s.io/v1
+  kind: StorageClass
+  metadata:
+    name: vt-secure
+    labels:
+      storage.bedrock.cloudyfolks.io/open-to-tenants: "true"
+  provisioner: bedrock-storage.rbd.csi.ceph.com
+  reclaimPolicy: Delete
+  allowVolumeExpansion: true
+  parameters:
+    clusterID: bedrock-storage
+    pool: bedrock-block
+    dataPool: bedrock-ec-2-2
+    encrypted: "true"
+    encryptionKMSID: bedrock-platform
+  volumeBindingMode: Immediate

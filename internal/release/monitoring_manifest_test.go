@@ -21,12 +21,12 @@ func groupObjects(bundle Bundle, name string) []*unstructured.Unstructured {
 
 func buildStack(t *testing.T) (Bundle, string) {
 	t.Helper()
-	return buildReal(t, "kube-prometheus-stack")
+	return buildReal(t, "monitoring")
 }
 
 func TestPrometheusStackRendersTheOperatorAndTheCRs(t *testing.T) {
 	bundle, _ := buildStack(t)
-	objects := groupObjects(bundle, "kube-prometheus-stack")
+	objects := stackObjects(bundle)
 	for _, name := range []string{"kube-prometheus-stack-operator", "kube-prometheus-stack-kube-state-metrics", "kube-prometheus-stack-grafana"} {
 		if objectNamed(objects, "Deployment", name) == nil {
 			t.Errorf("missing Deployment %s", name)
@@ -70,7 +70,7 @@ func TestPrometheusStackMovesCRDsToTheCRDGroup(t *testing.T) {
 	if count != 10 {
 		t.Errorf("crds in group crds: %d", count)
 	}
-	for _, obj := range groupObjects(bundle, "kube-prometheus-stack") {
+	for _, obj := range stackObjects(bundle) {
 		if obj.GetKind() == "CustomResourceDefinition" {
 			t.Errorf("CRD %s left in the stack group", obj.GetName())
 		}
@@ -79,7 +79,7 @@ func TestPrometheusStackMovesCRDsToTheCRDGroup(t *testing.T) {
 
 func TestPrometheusStackHasNoHooksOrTestPods(t *testing.T) {
 	bundle, _ := buildStack(t)
-	for _, obj := range groupObjects(bundle, "kube-prometheus-stack") {
+	for _, obj := range stackObjects(bundle) {
 		for key := range obj.GetAnnotations() {
 			if strings.HasPrefix(key, "helm.sh/hook") {
 				t.Errorf("%s %s has %s", obj.GetKind(), obj.GetName(), key)
@@ -90,7 +90,7 @@ func TestPrometheusStackHasNoHooksOrTestPods(t *testing.T) {
 
 func TestPrometheusStackHoldsNoSecretMaterial(t *testing.T) {
 	bundle, _ := buildStack(t)
-	objects := groupObjects(bundle, "kube-prometheus-stack")
+	objects := stackObjects(bundle)
 	for _, obj := range objects {
 		if obj.GetKind() != "Secret" {
 			continue
@@ -109,7 +109,7 @@ func TestPrometheusStackHoldsNoSecretMaterial(t *testing.T) {
 
 func TestGrafanaReadsTheBedrockAdminSecret(t *testing.T) {
 	bundle, _ := buildStack(t)
-	grafana := objectNamed(groupObjects(bundle, "kube-prometheus-stack"), "Deployment", "kube-prometheus-stack-grafana")
+	grafana := objectNamed(stackObjects(bundle), "Deployment", "kube-prometheus-stack-grafana")
 	if grafana == nil {
 		t.Fatal("missing Grafana")
 	}
@@ -124,7 +124,7 @@ func TestGrafanaReadsTheBedrockAdminSecret(t *testing.T) {
 
 func TestPrometheusStackSkipsControlPlaneRules(t *testing.T) {
 	bundle, _ := buildStack(t)
-	for _, obj := range groupObjects(bundle, "kube-prometheus-stack") {
+	for _, obj := range stackObjects(bundle) {
 		if obj.GetKind() != "PrometheusRule" || obj.GetName() == "bedrock-etcd" || obj.GetName() == "bedrock-etcd-members" {
 			continue
 		}
@@ -138,7 +138,7 @@ func TestPrometheusStackSkipsControlPlaneRules(t *testing.T) {
 
 func TestKubeStateMetricsExportsTheLabelsOfTheDatabasePods(t *testing.T) {
 	bundle, _ := buildStack(t)
-	deployment := objectNamed(groupObjects(bundle, "kube-prometheus-stack"), "Deployment", "kube-prometheus-stack-kube-state-metrics")
+	deployment := objectNamed(stackObjects(bundle), "Deployment", "kube-prometheus-stack-kube-state-metrics")
 	if deployment == nil {
 		t.Fatal("missing kube-state-metrics")
 	}
@@ -152,7 +152,7 @@ func TestKubeStateMetricsExportsTheLabelsOfTheDatabasePods(t *testing.T) {
 
 func TestKubeStateMetricsExportsTheProjectLabels(t *testing.T) {
 	bundle, _ := buildStack(t)
-	deployment := objectNamed(groupObjects(bundle, "kube-prometheus-stack"), "Deployment", "kube-prometheus-stack-kube-state-metrics")
+	deployment := objectNamed(stackObjects(bundle), "Deployment", "kube-prometheus-stack-kube-state-metrics")
 	if deployment == nil {
 		t.Fatal("missing kube-state-metrics")
 	}
@@ -180,8 +180,13 @@ func TestPrometheusStackListsTheConfigReloader(t *testing.T) {
 
 func TestPrometheusStackCreatesTheNamespaceBeforeAnythingInIt(t *testing.T) {
 	bundle, _ := buildStack(t)
-	objects := groupObjects(bundle, "kube-prometheus-stack")
-	if len(objects) == 0 || objects[0].GetKind() != "Namespace" || objects[0].GetName() != "monitoring" {
-		t.Fatalf("first object is %s %s", objects[0].GetKind(), objects[0].GetName())
+	for _, obj := range stackObjects(bundle) {
+		if obj.GetKind() == "Namespace" && obj.GetName() == "monitoring" {
+			return
+		}
+		if obj.GetNamespace() == "monitoring" {
+			t.Fatalf("%s %s comes before the Namespace", obj.GetKind(), obj.GetName())
+		}
 	}
+	t.Fatal("no Namespace monitoring")
 }

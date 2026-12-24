@@ -344,8 +344,12 @@ func TestReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 				t.Errorf("the token service reads %v in every namespace", resource)
 			}
 		}
+		verbs := []any{"get", "list", "watch", "create"}
+		if slices.Equal(rule["resources"].([]any), []any{"events"}) {
+			verbs = []any{"create", "patch"}
+		}
 		for _, verb := range rule["verbs"].([]any) {
-			if !slices.Contains([]any{"get", "list", "watch", "create"}, verb) {
+			if !slices.Contains(verbs, verb) {
 				t.Errorf("the token service may %v %v", verb, rule["resources"])
 			}
 		}

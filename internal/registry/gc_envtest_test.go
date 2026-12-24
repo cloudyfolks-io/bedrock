@@ -76,15 +76,9 @@ func TestAPIServerAddsAndRemovesTheReadOnlyFields(t *testing.T) {
 	}
 }
 
-// The gate reads the state through a cache, with the rights of its manifest.
-func TestAPIServerLetsTheGateReadWhetherWritesAreBlocked(t *testing.T) {
-	ctx := t.Context()
-	config := testenv.Start(t, testenv.Options{CRDPaths: testenv.CRDPaths()})
-	api, err := client.New(config, client.Options{Scheme: testScheme(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	create(t, api, namespace(Namespace, ""))
+// createGateRights creates the named kinds of the manifest of the gate.
+func createGateRights(t *testing.T, api client.Client, kinds ...string) {
+	t.Helper()
 	file, err := os.Open(filepath.Join("..", "..", "manifests", "addons", "registry", "10-gate-rbac.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -96,10 +90,22 @@ func TestAPIServerLetsTheGateReadWhetherWritesAreBlocked(t *testing.T) {
 		if err := decoder.Decode(object); err != nil {
 			break
 		}
-		if object.GetKind() == "Role" || object.GetKind() == "RoleBinding" {
+		if slices.Contains(kinds, object.GetKind()) {
 			create(t, api, object)
 		}
 	}
+}
+
+// The gate reads the state through a cache, with the rights of its manifest.
+func TestAPIServerLetsTheGateReadWhetherWritesAreBlocked(t *testing.T) {
+	ctx := t.Context()
+	config := testenv.Start(t, testenv.Options{CRDPaths: testenv.CRDPaths()})
+	api, err := client.New(config, client.Options{Scheme: testScheme(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	create(t, api, namespace(Namespace, ""))
+	createGateRights(t, api, "Role", "RoleBinding")
 	state := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: StateConfigMap}}
 	if err := client.IgnoreAlreadyExists(api.Create(ctx, state)); err != nil {
 		t.Fatal(err)

@@ -14,7 +14,10 @@ const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme",
 const base = "/apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumes";
 const list = volumes as unknown as KubeList;
 
-function render(route = "/p/web/volumes", allow = (_check: Check) => true) {
+const fast = { metadata: { name: "block" }, spec: { limits: { readIOPS: 500, writeIOPS: 400, readBytesPerSecond: "10Mi", writeBytesPerSecond: 2097152 } } };
+const typePath = "/apis/storage.cloudyfolks.io/v1alpha1/volumetypes/block";
+
+function render(route = "/p/web/volumes", allow = (_check: Check) => true, limited = false) {
   return renderPanel(
     <Routes>
       <Route path="/p/:project/volumes" element={<VolumesPage />} />
@@ -23,7 +26,7 @@ function render(route = "/p/web/volumes", allow = (_check: Check) => true) {
     {
       route,
       allow,
-      api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${base}`]: { body: list }, [`GET ${base}/data-1`]: { body: list.items[0] }, [`PATCH ${base}/data-1`]: { body: {} }, [`DELETE ${base}/data-1`]: { body: {} } },
+      api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${base}`]: { body: list }, [`GET ${base}/data-1`]: { body: list.items[0] }, [`PATCH ${base}/data-1`]: { body: {} }, [`DELETE ${base}/data-1`]: { body: {} }, ...(limited ? { [`GET ${typePath}`]: { body: fast } } : {}) },
     },
   );
 }
@@ -52,6 +55,22 @@ describe("VolumeDetailPage", () => {
     expect(chart.compareDocumentPosition(specification) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.click(expand);
     expect(await screen.findByRole("dialog", { name: "Expand data-1" })).toBeTruthy();
+  });
+
+  it("shows the limits of the volume type beside the type", async () => {
+    render("/p/web/volumes/data-1", () => true, true);
+    const overview = within(await screen.findByRole("region", { name: "Overview" }));
+    expect((await overview.findByText("Disk limits, read / write")).tagName).toBe("DT");
+    for (const limit of ["500 IOPS", "400 IOPS", "10 MiB/s", "2 MiB/s"]) {
+      expect(overview.getByText(limit).getAttribute("dir")).toBe("ltr");
+    }
+    expect(overview.getByText("500 IOPS").parentElement?.textContent).toBe("500 IOPS / 400 IOPS");
+  });
+
+  it("says nothing about limits when the type sets none", async () => {
+    render("/p/web/volumes/data-1");
+    await screen.findByRole("button", { name: "Expand" });
+    expect(screen.queryByText("Disk limits, read / write")).toBeNull();
   });
 
   it("does not offer Expand without volume update permission", async () => {

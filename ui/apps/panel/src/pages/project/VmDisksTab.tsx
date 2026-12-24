@@ -3,6 +3,7 @@ import { useLingui } from "@lingui/react/macro";
 import { Table, TableBody, TableCell, TableHead, TableHeaderCell, TableRow } from "@bedrock/design";
 import type { KubeObject } from "../../api/types";
 import { Ltr } from "../../components/Ltr";
+import { DiskLimits } from "../../resources/DiskLimits";
 import { listAt, textAt } from "../../resources/path";
 import styles from "./project.module.css";
 
@@ -30,6 +31,7 @@ export function VmDisksTab({ vm, project }: { vm: KubeObject; project: string })
             <dd><Ltr>{textAt(vm, "spec.rootDisk.type") || "—"}</Ltr></dd>
           </div>
         )}
+        {rootVolume ? null : <DiskLimits type={textAt(vm, "spec.rootDisk.type")} />}
       </dl>
       <Table caption={t({ id: "vmDetail.volumes", message: "Attached volumes" })}>
         <TableHead>

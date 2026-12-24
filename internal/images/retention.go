@@ -146,8 +146,12 @@ func snapshotReferenced(w World, namespace, snapshot string) bool {
 			return true
 		}
 	}
+	if copying(w, namespace, CopySourceName(snapshot)) {
+		return true
+	}
 	return slices.ContainsFunc(w.Claims, func(claim corev1.PersistentVolumeClaim) bool {
-		return claim.Namespace == namespace && claimSourcesSnapshot(claim, snapshot)
+		// The source claim of the snapshot goes with it.
+		return claim.Namespace == namespace && claim.Labels[LabelCopySource] != "true" && claimSourcesSnapshot(claim, snapshot)
 	})
 }
 

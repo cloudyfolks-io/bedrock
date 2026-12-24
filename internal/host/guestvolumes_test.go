@@ -156,3 +156,49 @@ func TestVolumeReleaseUnmountOnlyLeavesTheDevices(t *testing.T) {
 		t.Fatalf("calls %v, want the 7 unmounts", exec.Calls)
 	}
 }
+
+// An encrypted disk is a LUKS mapping on its RBD device. The mounts and loop
+// devices are on the mapping, and it holds the device open until it is removed.
+func TestVolumeReleaseRemovesTheLUKSMappingsOfEncryptedDisks(t *testing.T) {
+	root := guestHost(t)
+	writeTestFile(t, filepath.Join(root, "proc", "self", "mountinfo"), guestMountinfo+`608 22 253:3 / /mnt/encrypted rw - ext4 /dev/mapper/luks-rbd-0001-abc rw
+609 22 0:5 /dm-3 /var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/publish/pvc-5/p5 rw shared:2 - devtmpfs udev rw
+610 22 253:0 / /var/log rw - ext4 /dev/mapper/ubuntu--vg-root rw
+611 22 0:5 /dm-0 /mnt/own rw - devtmpfs udev rw
+`)
+	writeTestFile(t, filepath.Join(root, "sys", "block", "dm-0", "dm", "name"), "ubuntu--vg-root\n")
+	writeTestFile(t, filepath.Join(root, "sys", "block", "dm-3", "dm", "name"), "luks-rbd-0001-abc\n")
+	writeTestFile(t, filepath.Join(root, "sys", "block", "loop5", "loop", "backing_file"), "/dev/dm-3\n")
+	exec := &FakeExec{ResponsePrefixes: map[string]string{"": ""}}
+	report, err := VolumeRelease{Root: root, Exec: exec, Timeout: time.Second}.Release(context.Background())
+	if err != nil || len(report.Failed) > 0 {
+		t.Fatalf("Release = %+v, %v", report, err)
+	}
+	remove := slices.Index(exec.Calls, "dmsetup remove --force luks-rbd-0001-abc")
+	for _, before := range []string{
+		"umount -l /mnt/encrypted",
+		"umount -l /var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/publish/pvc-5/p5",
+		"losetup -d /dev/loop5",
+	} {
+		if at := slices.Index(exec.Calls, before); at < 0 || at > remove {
+			t.Errorf("%q must come before the removal of the mapping: %v", before, exec.Calls)
+		}
+	}
+	unmap := slices.IndexFunc(exec.Calls, func(call string) bool { return strings.HasPrefix(call, "sh -c ") })
+	if remove < 0 || unmap < remove {
+		t.Fatalf("the mapping is removed before the unmap: %v", exec.Calls)
+	}
+	for _, call := range exec.Calls {
+		if strings.Contains(call, "ubuntu") || strings.Contains(call, "/var/log") || strings.Contains(call, "/mnt/own") {
+			t.Errorf("a device of the host was touched: %q", call)
+		}
+	}
+
+	exec = &FakeExec{ResponsePrefixes: map[string]string{"": ""}}
+	if _, err := (VolumeRelease{Root: root, Exec: exec, Timeout: time.Second, UnmountOnly: true}).Release(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(exec.Calls, func(call string) bool { return strings.HasPrefix(call, "dmsetup ") }) {
+		t.Fatalf("a shutdown removes no mapping: %v", exec.Calls)
+	}
+}

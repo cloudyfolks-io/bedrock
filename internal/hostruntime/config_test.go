@@ -1,6 +1,7 @@
 package hostruntime
 
 import (
+	"slices"
 	"testing"
 
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
@@ -8,7 +9,7 @@ import (
 
 func TestRenderBaseline(t *testing.T) {
 	config := Render(platformv1.Cluster{})
-	if len(config.Modules) != 4 || config.Sysctls["net.ipv4.ip_forward"] != "1" || len(config.ContainerdMirrors) != 0 || len(config.TenantLegs) != 0 {
+	if !slices.Contains(config.Modules, "dm_crypt") || len(config.Modules) != 5 || config.Sysctls["net.ipv4.ip_forward"] != "1" || len(config.ContainerdMirrors) != 0 || len(config.TenantLegs) != 0 {
 		t.Fatalf("config %+v", config)
 	}
 }

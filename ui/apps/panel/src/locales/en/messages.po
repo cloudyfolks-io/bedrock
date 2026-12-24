@@ -13,6 +13,9 @@ msgstr "The backup changed. Close this dialog and select the backup again."
 msgid "backups.restore.target.changed"
 msgstr "The target changed. Confirm the name again to replace the current machine."
 
+msgid "diskLimits.title"
+msgstr "Disk limits, read / write"
+
 msgid "wizard.volume.claimedByVm"
 msgstr "Referenced by VM {owner}"
 
@@ -1537,6 +1540,9 @@ msgstr "Use lowercase letters, digits and hyphens. Start and end with a letter o
 msgid "wizard.error.rootDisk"
 msgstr "Enter a root disk size in GiB"
 
+msgid "wizard.error.rootDiskEncrypted"
+msgstr "An encrypted root disk must be at least 1 GiB larger than the image"
+
 msgid "wizard.error.rootDiskSmall"
 msgstr "The root disk is smaller than the image"
 
@@ -2220,3 +2226,21 @@ msgstr "Could not refresh metrics. Showing previous samples."
 
 msgid "registry.quota.gib"
 msgstr "{size} GiB"
+
+msgid "detail.field.webhook"
+msgstr "Webhook"
+
+msgid "detail.field.webhookState"
+msgstr "Webhook state"
+
+msgid "webhook.state.active"
+msgstr "Active"
+
+msgid "webhook.state.urlInvalid"
+msgstr "Invalid URL"
+
+msgid "webhook.state.secretMissing"
+msgstr "Secret missing"
+
+msgid "webhook.state.inactive"
+msgstr "Not active"

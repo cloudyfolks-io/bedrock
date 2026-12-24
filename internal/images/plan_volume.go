@@ -36,6 +36,9 @@ func decideVolume(s Subject, w World) Plan {
 	case spec.Source.VolumeRef != nil && w.SourceClaim == nil:
 		message := fmt.Sprintf("claim %s not found in %s", spec.Source.VolumeRef.Name, s.Namespace)
 		return pending(computev1.ImagePhasePending, ReasonVolumeNotFound, message, 30*time.Second)
+	// An image is plain, and its data is that of every disk made from it.
+	case w.DataVolume == nil && w.SourceEncrypted:
+		return failed(ReasonEncryptedSource, "an encrypted volume cannot become an image")
 	case w.DataVolume == nil:
 		return Plan{
 			Apply:   []*unstructured.Unstructured{ImportDataVolume(s, importSizeGi(spec, w.SourceClaim))},

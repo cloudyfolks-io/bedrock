@@ -61,6 +61,19 @@ spec:
                   Setting storage.device-class. It cannot be changed.
                 pattern: ^[a-z]([a-z0-9-]{0,14}[a-z0-9])?$
                 type: string
+              encryption:
+                description: Encrypts the data of every volume of the type. It cannot
+                  be changed.
+                properties:
+                  key:
+                    description: The key that protects the data. Platform is the one
+                      key of the cluster.
+                    enum:
+                    - Platform
+                    type: string
+                required:
+                - key
+                type: object
               erasureCoded:
                 description: Keeps the data erasure coded instead of replicated. It
                   cannot be changed.
@@ -81,6 +94,43 @@ spec:
                 - codingChunks
                 - dataChunks
                 type: object
+              limits:
+                description: |-
+                  The most that one VirtualMachine or pod of a project reads from and
+                  writes to one disk of the type. A change reaches running workloads.
+                properties:
+                  readBytesPerSecond:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Bytes read per second.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  readIOPS:
+                    description: Read operations per second.
+                    format: int64
+                    minimum: 100
+                    type: integer
+                  writeBytesPerSecond:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Bytes written per second.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  writeIOPS:
+                    description: Write operations per second.
+                    format: int64
+                    minimum: 100
+                    type: integer
+                type: object
+                x-kubernetes-validations:
+                - message: readBytesPerSecond must be at least 1Mi
+                  rule: '!has(self.readBytesPerSecond) || quantity(string(self.readBytesPerSecond)).compareTo(quantity(''1Mi''))
+                    >= 0'
+                - message: writeBytesPerSecond must be at least 1Mi
+                  rule: '!has(self.writeBytesPerSecond) || quantity(string(self.writeBytesPerSecond)).compareTo(quantity(''1Mi''))
+                    >= 0'
             type: object
           status:
             description: The observed state of the volume type.
@@ -164,10 +214,14 @@ spec:
           rule: (has(self.spec) && has(self.spec.erasureCoded)) == (has(oldSelf.spec)
             && has(oldSelf.spec.erasureCoded)) && (!(has(self.spec) && has(self.spec.erasureCoded))
             || self.spec.erasureCoded == oldSelf.spec.erasureCoded)
-        - message: the type block takes no device class and no erasure coding; set
-            storage.device-class
+        - message: the encryption cannot be changed
+          rule: (has(self.spec) && has(self.spec.encryption)) == (has(oldSelf.spec)
+            && has(oldSelf.spec.encryption)) && (!(has(self.spec) && has(self.spec.encryption))
+            || self.spec.encryption == oldSelf.spec.encryption)
+        - message: the type block takes no device class, erasure coding or encryption;
+            set storage.device-class
           rule: self.metadata.name != 'block' || !has(self.spec) || (!has(self.spec.deviceClass)
-            && !has(self.spec.erasureCoded))
+            && !has(self.spec.erasureCoded) && !has(self.spec.encryption))
     served: true
     storage: true
     subresources:

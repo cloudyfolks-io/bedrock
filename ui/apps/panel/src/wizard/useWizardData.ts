@@ -24,6 +24,7 @@ export interface WizardData {
   refreshVolumes: () => Promise<WizardVolume[] | undefined>;
   instanceTypes: InstanceType[];
   defaultSubnet: string;
+  encryptedTypes: string[];
 }
 
 export interface WizardVolume {
@@ -36,6 +37,7 @@ export interface WizardVolume {
 }
 
 const instanceTypeRef: ResourceRef = { group: "instancetype.kubevirt.io", version: "v1beta1", plural: "virtualmachineclusterinstancetypes", namespaced: false };
+const volumeTypeRef: ResourceRef = { group: "storage.cloudyfolks.io", version: "v1alpha1", plural: "volumetypes", namespaced: false };
 const gib = 1024 ** 3;
 
 function required(plural: string) {
@@ -103,7 +105,7 @@ export function useWizardData({ loadVolumes = false }: { loadVolumes?: boolean }
     staleTime: 5_000,
     queryFn: async ({ signal }: { signal: AbortSignal }) => (await client.list(refOf(required(plural)), required(plural).scope === "Namespaced" ? { namespace } : {}, signal)).items,
   });
-  const [images, clusterImages, vms, subnets, groups, keys, volumes, types, projectObject] = useQueries({
+  const [images, clusterImages, vms, subnets, groups, keys, volumes, types, projectObject, volumeTypes] = useQueries({
     queries: [
       list("images"),
       { ...list("clusterimages"), enabled: namespace !== "" },
@@ -124,6 +126,12 @@ export function useWizardData({ loadVolumes = false }: { loadVolumes?: boolean }
         retry: false,
         staleTime: 60_000,
         queryFn: () => client.get(refOf(required("projects")), undefined, project?.name ?? ""),
+      },
+      {
+        queryKey: ["wizard", "volumetypes"],
+        retry: false,
+        staleTime: 60_000,
+        queryFn: async () => (await client.list(volumeTypeRef, {})).items.filter((item) => valueAt(item, "spec.encryption") !== undefined).map((item) => item.metadata.name),
       },
     ],
   });
@@ -156,5 +164,6 @@ export function useWizardData({ loadVolumes = false }: { loadVolumes?: boolean }
     },
     instanceTypes: remoteTypes,
     defaultSubnet,
+    encryptedTypes: volumeTypes.data ?? [],
   };
 }
