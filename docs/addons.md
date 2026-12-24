@@ -224,6 +224,26 @@ devices, these checks pass.
 While Ceph moves, its daemons restart one after another. Expect short pauses of
 storage, and a pause of CephFS while the metadata servers change.
 
+### An OSD that Rook left behind
+
+When a Host loses the role `ceph-osd` or all its devices without
+`bedrock node remove`, Rook keeps its OSD Deployments and never updates them.
+`status.appliedVersion` then stays empty, after a change of the version and
+after every patch roll. The CephCluster keeps its Ceph image, and each roll
+stalls after one hour. The condition of the addon names these OSDs.
+
+If the Host lost only the role, give it the role again. A disk that was taken
+out of `spec.storage.devices` is refused when you give it again, because it has
+a Ceph label. Remove its OSD instead. Run the `ceph` commands in the Rook
+operator, with `--conf=/var/lib/rook/rook-ceph/rook-ceph.config`:
+
+1. `ceph osd out <id>`
+2. Wait until `ceph osd safe-to-destroy <id>` allows it. It does not while
+   Ceph has too few other hosts for the replicas of its pools.
+3. `kubectl -n rook-ceph scale deploy rook-ceph-osd-<id> --replicas=0`
+4. `ceph osd purge <id> --yes-i-really-mean-it`
+5. `kubectl -n rook-ceph delete deploy rook-ceph-osd-<id>`
+
 ### Conditions
 
 The `Addon` has the condition `Ready`. The addons `kata`, `descheduler`, `registry` and `saxess` also

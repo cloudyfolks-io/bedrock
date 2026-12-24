@@ -74,7 +74,7 @@ func removeRook(t *testing.T, c client.Client) {
 			t.Error(err)
 		}
 	}
-	for _, name := range []string{"rook-ceph-operator", "rook-ceph-mon-a", "rook-ceph-osd-0"} {
+	for _, name := range []string{"rook-ceph-operator", "rook-ceph-mon-a", "rook-ceph-osd-0", "rook-ceph-osd-1"} {
 		gone(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "rook-ceph", Name: name}})
 	}
 	gone(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: inventoryName(Rook)}})
@@ -322,4 +322,35 @@ func TestWithoutACephClusterTheRookGatesPass(t *testing.T) {
 	setSpecVersion(t, c, Rook, "1.22")
 	installRook(t, r, c)
 	checkRook(t, c, "1.22", "", "1.22")
+}
+
+func TestAnOSDOfAHostThatLeftTheCephClusterIsNamed(t *testing.T) {
+	_, c := rookFixture(t, false)
+	ctx := context.Background()
+	cluster := liveCeph()
+	cluster.Object["spec"] = map[string]any{"storage": map[string]any{"nodes": []any{map[string]any{"name": "node-1"}}}}
+	if err := c.Create(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	osd := func(name, host string) {
+		t.Helper()
+		deployment := rookDeployment("rook-ceph", name, map[string]string{"app": "rook-ceph-osd", "rook_cluster": "rook-ceph", "rook-version": "v1.20.0"})
+		if err := unstructured.SetNestedStringMap(deployment.Object, map[string]string{"kubernetes.io/hostname": host}, "spec", "template", "spec", "nodeSelector"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Create(ctx, deployment); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want string) {
+		t.Helper()
+		ok, message, err := rookApplied(ctx, c, rookVersion("1.21", "1.21.0", cephImageOld))
+		if err != nil || ok || message != want {
+			t.Errorf("applied %v, %q, %v, want %q", ok, message, err, want)
+		}
+	}
+	osd("rook-ceph-osd-0", "node-1")
+	check("waiting for Rook v1.21.0 to update rook-ceph-osd-0")
+	osd("rook-ceph-osd-1", "node-2")
+	check("waiting for Rook v1.21.0 to update rook-ceph-osd-0, rook-ceph-osd-1; Rook never updates rook-ceph-osd-1, their host is not in the CephCluster: see docs/addons.md#an-osd-that-rook-left-behind")
 }

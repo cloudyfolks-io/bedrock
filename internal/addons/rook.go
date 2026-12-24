@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -111,17 +112,54 @@ func rookApplied(ctx context.Context, c client.Reader, version platformv1.Releas
 		return false, "", err
 	}
 	want := "v" + rook.Version
-	var behind []string
+	var behind []appsv1.Deployment
 	for _, daemon := range daemons {
 		if daemon.Labels[rookVersionLabel] != want {
-			behind = append(behind, daemon.Name)
+			behind = append(behind, daemon)
 		}
 	}
-	if len(behind) > 0 {
-		slices.Sort(behind)
-		return false, fmt.Sprintf("waiting for Rook %s to update %s", want, strings.Join(behind, ", ")), nil
+	if len(behind) == 0 {
+		return true, "", nil
 	}
-	return true, "", nil
+	cluster, err := cephCluster(ctx, c)
+	if err != nil {
+		return false, "", err
+	}
+	message := fmt.Sprintf("waiting for Rook %s to update %s", want, daemonNames(behind))
+	if left := leftOSDs(cluster, behind); len(left) > 0 {
+		message += fmt.Sprintf("; Rook never updates %s, their host is not in the CephCluster: see docs/addons.md#an-osd-that-rook-left-behind", daemonNames(left))
+	}
+	return false, message, nil
+}
+
+func daemonNames(daemons []appsv1.Deployment) string {
+	var names []string
+	for _, daemon := range daemons {
+		names = append(names, daemon.Name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
+// leftOSDs are the OSDs of a host that left the storage spec. Rook keeps them
+// and does not update them.
+func leftOSDs(cluster *unstructured.Unstructured, daemons []appsv1.Deployment) []appsv1.Deployment {
+	if cluster == nil {
+		return nil
+	}
+	nodes, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "storage", "nodes")
+	listed := map[any]bool{}
+	for _, node := range nodes {
+		fields, _ := node.(map[string]any)
+		listed[fields["name"]] = true
+	}
+	var left []appsv1.Deployment
+	for _, daemon := range daemons {
+		if daemon.Labels["app"] == "rook-ceph-osd" && !listed[daemon.Spec.Template.Spec.NodeSelector[corev1.LabelHostname]] {
+			left = append(left, daemon)
+		}
+	}
+	return left
 }
 
 // cephUpgraded says that every daemon runs the Ceph image of the version and
