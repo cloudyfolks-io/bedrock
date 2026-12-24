@@ -25,8 +25,9 @@ var attachedTag = regexp.MustCompile(`^(sha256|sha512)-([a-f0-9]{64,128})(\..*)?
 type removal struct{ tags, manifests []string }
 
 // planRetention says what the rules remove. It removes nothing while neither
-// keepLastN nor retainDays is set, and nothing that it is not sure about.
-func planRetention(rule registryv1.RegistryRetention, held inventory.Contents, now time.Time) (removal, error) {
+// keepLastN nor retainDays is set, nothing that it is not sure about, and no
+// manifest of a digest in used.
+func planRetention(rule registryv1.RegistryRetention, held inventory.Contents, used map[string]bool, now time.Time) (removal, error) {
 	var plan removal
 	pattern := cmp.Or(rule.TagPattern, "*")
 	if _, err := path.Match(pattern, ""); err != nil {
@@ -58,55 +59,84 @@ func planRetention(rule registryv1.RegistryRetention, held inventory.Contents, n
 		}
 		plan.tags = append(plan.tags, tag)
 	}
-	slices.Sort(plan.tags)
 	if !rule.RetainUntagged {
-		plan.manifests = unneeded(held, plan.tags, now)
+		var attached []string
+		plan.manifests, attached = unneeded(held, plan.tags, used, now)
+		plan.tags = append(plan.tags, attached...)
 	}
+	slices.Sort(plan.tags)
 	return plan, nil
 }
 
 // unneeded are the manifests that no tag names once removed is gone, and that
 // nothing else needs. An index comes before its images, and a manifest before
-// what refers to it.
-func unneeded(held inventory.Contents, removed []string, now time.Time) []string {
-	kept := map[string]bool{}
+// what refers to it or is attached to it. attached are the tags that are
+// attached to one of them, which go too.
+func unneeded(held inventory.Contents, removed []string, used map[string]bool, now time.Time) (plan, attached []string) {
+	young := func(manifest inventory.Manifest) bool { return now.Sub(manifest.Written) < retentionGrace }
+	kept := maps.Clone(used)
+	if kept == nil {
+		kept = map[string]bool{}
+	}
+	// The digests that the attached tags of a manifest belong to, and those
+	// tags with theirs.
+	subjects, subjectOf := map[string][]string{}, map[string]string{}
 	for tag, link := range held.Tags {
-		if slices.Contains(removed, tag) {
+		match := attachedTag.FindStringSubmatch(tag)
+		if match == nil {
+			if !slices.Contains(removed, tag) {
+				kept[link.Digest] = true
+			}
 			continue
 		}
-		kept[link.Digest] = true
-		if match := attachedTag.FindStringSubmatch(tag); match != nil {
-			kept[match[1]+":"+match[2]] = true
+		subject := match[1] + ":" + match[2]
+		subjectOf[tag] = subject
+		// A tag of the digest of its own manifest keeps nothing.
+		if subject == link.Digest {
+			continue
+		}
+		subjects[link.Digest] = append(subjects[link.Digest], subject)
+		// Somebody works with an image that was signed a moment ago.
+		if manifest, there := held.Manifests[link.Digest]; there && young(manifest) {
+			kept[subject] = true
 		}
 	}
 	parents := map[string][]string{}
 	for digest, manifest := range held.Manifests {
 		// What it names is not known, so anything may be needed.
 		if manifest.Unread {
-			return nil
+			return nil, nil
 		}
 		for _, child := range manifest.Children {
 			parents[child] = append(parents[child], digest)
 		}
 	}
 	gone := map[string]bool{}
-	var plan []string
+	// A subject that this repository does not hold is never gone: signatures
+	// can be kept apart from their images.
+	stays := func(digest string) bool { return !gone[digest] }
 	for found := true; found; {
 		found = false
 		for _, digest := range slices.Sorted(maps.Keys(held.Manifests)) {
 			manifest := held.Manifests[digest]
 			_, subjectThere := held.Manifests[manifest.Subject]
 			switch {
-			case gone[digest], kept[digest], now.Sub(manifest.Written) < retentionGrace:
+			case gone[digest], kept[digest], young(manifest):
 			case subjectThere && !gone[manifest.Subject]:
-			case slices.ContainsFunc(parents[digest], func(parent string) bool { return !gone[parent] }):
+			case slices.ContainsFunc(subjects[digest], stays):
+			case slices.ContainsFunc(parents[digest], stays):
 			default:
 				gone[digest], found = true, true
 				plan = append(plan, digest)
 			}
 		}
 	}
-	return plan
+	for tag, subject := range subjectOf {
+		if gone[subject] {
+			attached = append(attached, tag)
+		}
+	}
+	return plan, attached
 }
 
 // names says what a cleanup removed or would remove of a repository.

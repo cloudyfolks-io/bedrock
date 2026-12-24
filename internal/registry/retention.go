@@ -223,10 +223,14 @@ func (r *RegistryReconciler) preview(ctx context.Context, held retained, next *r
 	if err != nil {
 		return err
 	}
+	used, err := r.usedFor(ctx, held.registry)
+	if err != nil {
+		return err
+	}
 	var tags, manifests int64
 	var listed []string
 	for _, name := range slices.Sorted(maps.Keys(repositories)) {
-		plan, err := planRetention(*held.registry.Spec.Retention, repositories[name], now)
+		plan, err := planRetention(*held.registry.Spec.Retention, repositories[name], used, now)
 		if err != nil {
 			return err
 		}
@@ -251,7 +255,8 @@ func (r *RegistryReconciler) cleanUp(ctx context.Context, held retained, run *re
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(repositories)) {
-		plan, err := planRetention(*held.registry.Spec.Retention, repositories[name], r.now())
+		// Only whether there may be something to do: removeHeld plans again.
+		plan, err := planRetention(*held.registry.Spec.Retention, repositories[name], nil, r.now())
 		if err != nil {
 			return err
 		}
@@ -311,7 +316,11 @@ func (r *RegistryReconciler) removeHeld(ctx context.Context, held retained, name
 		return false, err
 	}
 	contents := read[name]
-	plan, err := planRetention(*held.registry.Spec.Retention, contents, r.now())
+	used, err := r.usedFor(ctx, held.registry)
+	if err != nil {
+		return false, err
+	}
+	plan, err := planRetention(*held.registry.Spec.Retention, contents, used, r.now())
 	if err != nil || len(plan.tags)+len(plan.manifests) == 0 {
 		return err == nil, err
 	}
