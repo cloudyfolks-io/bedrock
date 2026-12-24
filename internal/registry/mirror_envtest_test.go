@@ -37,6 +37,7 @@ type mirrorStore struct {
 	keys    []string
 	buckets []string
 	quotas  []string
+	uploads map[string]time.Time
 }
 
 func (s *mirrorStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +50,17 @@ func (s *mirrorStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut:
 		s.buckets = append(s.buckets, strings.Trim(r.URL.Path, "/"))
 	case query.Has("uploads"):
-		_, _ = io.WriteString(w, "<ListMultipartUploadsResult></ListMultipartUploadsResult>")
+		_, _ = io.WriteString(w, "<ListMultipartUploadsResult>")
+		for key, initiated := range s.uploads {
+			if strings.HasPrefix(key, query.Get("prefix")) {
+				_, _ = io.WriteString(w, "<Upload><Key>"+key+"</Key><UploadId>1</UploadId><Initiated>"+initiated.UTC().Format(time.RFC3339)+"</Initiated></Upload>")
+			}
+		}
+		_, _ = io.WriteString(w, "</ListMultipartUploadsResult>")
+	case r.Method == http.MethodDelete && query.Has("uploadId"):
+		_, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		delete(s.uploads, key)
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && query.Has("delete"):
 		var request struct {
 			Objects []struct{ Key string } `xml:"Object"`
@@ -216,8 +227,14 @@ func TestAPIServerRunsOneCacheForEachRegistryMirror(t *testing.T) {
 			t.Fatalf("policy %+v", policy.Spec)
 		}
 	}
+	// A fetch that stopped leaves parts that nothing else removes.
+	stale, running := "dockerhub/"+string(hub.UID)+"/stale", "dockerhub/"+string(hub.UID)+"/running"
+	store.uploads = map[string]time.Time{stale: time.Now().Add(-25 * time.Hour), running: time.Now()}
 	before := deployment.ResourceVersion
 	reconcile("dockerhub")
+	if _, kept := store.uploads[running]; !kept || len(store.uploads) != 1 {
+		t.Fatalf("uploads %v", store.uploads)
+	}
 	if err := api.Get(ctx, workload, &deployment); err != nil || deployment.ResourceVersion != before {
 		t.Fatalf("a second pass wrote the Deployment: %v", err)
 	}

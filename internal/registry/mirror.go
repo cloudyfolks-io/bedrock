@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	sigyaml "sigs.k8s.io/yaml"
@@ -191,6 +192,14 @@ func (r *MirrorReconciler) converge(ctx context.Context, mirror *registryv1.Regi
 			return "", metav1.Condition{}, err
 		}
 		return endpoint, notReady(reason, err.Error()), nil
+	}
+	// The next pass tries again: the mirror works without this.
+	if store, found, err := r.bucket(ctx, bucket); err != nil {
+		return "", metav1.Condition{}, err
+	} else if found {
+		if err := abortStaleUploads(ctx, r.S3, r.Endpoint, store, mirrorPrefix(mirror), r.Now); err != nil {
+			logf.FromContext(ctx).Error(err, "remove the unfinished uploads")
+		}
 	}
 	var cluster platformv1.Cluster
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {

@@ -609,20 +609,23 @@ func (r *PlatformReconciler) abortUploads(ctx context.Context) error {
 	if err != nil || !found {
 		return err
 	}
-	uploads, err := r.S3.ListUploads(ctx, r.Endpoint, objectstorage.Region, store.Credentials, store.Name, inventory.Root)
+	return abortStaleUploads(ctx, r.S3, r.Endpoint, storeBucket{Name: store.Name, Credentials: store.Credentials}, inventory.Root, r.Now)
+}
+
+func abortStaleUploads(ctx context.Context, c *s3.Client, endpoint string, store storeBucket, prefix string, now func() time.Time) error {
+	uploads, err := c.ListUploads(ctx, endpoint, objectstorage.Region, store.Credentials, store.Name, prefix)
 	if err != nil {
 		return err
 	}
-	now := time.Now
-	if r.Now != nil {
-		now = r.Now
+	if now == nil {
+		now = time.Now
 	}
 	for _, upload := range uploads {
 		// A store that gives no time gives no age.
 		if upload.Initiated.IsZero() || now().Sub(upload.Initiated) < uploadLifetime {
 			continue
 		}
-		if err := r.S3.AbortUpload(ctx, r.Endpoint, objectstorage.Region, store.Credentials, store.Name, upload); err != nil {
+		if err := c.AbortUpload(ctx, endpoint, objectstorage.Region, store.Credentials, store.Name, upload); err != nil {
 			return err
 		}
 	}

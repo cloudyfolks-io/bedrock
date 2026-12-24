@@ -782,6 +782,7 @@ kubectl -n bedrock-registry rollout restart deployment mirror-dockerhub
 All mirrors share the bucket of `registry.mirror-bucket`, and each mirror has its own root in it.
 The bucket belongs to the object store user `bedrock-registry-mirrors`.
 `registry.mirror-max-size` holds the bucket to a size. A full bucket caches nothing new.
+A download that stopped can leave parts in the bucket. The operator removes them after a day.
 Deleting a mirror stops it and removes what it cached.
 
 ## Why seeded images are never evicted
