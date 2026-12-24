@@ -29,6 +29,9 @@ world = Path(os.environ["FAKE_WORLD"])
 server = world / host
 if not server.is_dir():
     sys.exit(255)
+if (server / "away").exists():
+    (server / "away").unlink()
+    sys.exit(255)
 if ".rc 2>/dev/null" in command and (server / "drop-polls").exists():
     count = server / "polls"
     polls = int(count.read_text()) + 1 if count.exists() else 1
@@ -54,16 +57,22 @@ SERVER_TOOLS = {
     "systemctl": """
 case $1 in
   cat) [ -e "$FAKE_SERVER/unit-$2" ] ;;
+  is-active) [ -e "$FAKE_SERVER/active-$2" ] && echo active || { echo inactive; exit 3; } ;;
   list-units) i=0; while [ $i -lt "$(cat "$FAKE_SERVER/jobs")" ]; do echo "slot-$i.service"; i=$((i + 1)); done ;;
 esac
 """,
     "systemd-run": """
+echo "$@" >> "$FAKE_SERVER/systemd-run"
 while [ "$1" != bash ]; do
-  case $1 in --unit=*) touch "$FAKE_SERVER/unit-${1#--unit=}" ;; esac
+  case $1 in --unit=*) unit=${1#--unit=} ;; esac
   shift
 done
+touch "$FAKE_SERVER/unit-$unit"
 echo start >> "$FAKE_SERVER/starts"
-nohup "$@" </dev/null >/dev/null 2>&1 &
+# A unit that dies writes a part of its log and no exit code.
+[ ! -e "$FAKE_SERVER/dies" ] || { echo partial > "$HOME/slots/${unit#slot-}.log"; exit 0; }
+touch "$FAKE_SERVER/active-$unit"
+nohup bash -c '"$@"; rm "$0"' "$FAKE_SERVER/active-$unit" "$@" </dev/null >/dev/null 2>&1 &
 """,
 }
 
@@ -159,6 +168,18 @@ class SlotTest(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, "done\n"), result.stderr)
         self.assertEqual(self.starts(), 1)
 
+    def test_a_job_that_dies_without_an_exit_code_fails(self):
+        (self.world / "one/dies").touch()
+        result = self.slot("true")
+        self.assertEqual((result.returncode, result.stdout), (1, "partial\n"), result.stderr)
+        self.assertIn("died on the server", result.stderr)
+        self.assertEqual(list((self.world / "one/home/slots").glob("job-*")), [])
+
+    def test_an_out_of_memory_kill_leaves_the_unit_running(self):
+        result = self.slot("true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--property=OOMPolicy=continue", (self.world / "one/systemd-run").read_text())
+
     def test_full_disk_fails_with_a_message(self):
         self.server("one", free_gb=2)
         result = self.slot("true")
@@ -173,6 +194,34 @@ class SlotTest(unittest.TestCase):
         result = self.slot("true", hosts="one two")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.starts("two"), 1)
+
+    def test_a_full_server_does_not_end_the_run_while_another_is_away(self):
+        self.server("one")
+        (self.world / "one/away").touch()
+        self.server("two", free_gb=2)
+        result = self.slot("true", hosts="one two")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.starts("one"), 1)
+
+    def test_a_copy_that_cannot_succeed_shows_why_and_is_not_repeated(self):
+        tool(self.world / "client-bin", "rsync",
+             'echo x >> "$FAKE_WORLD/rsync"; echo "send_files failed to open b on root@one (one)" >&2; exit 23')
+        self.server("root@one")
+        result = self.slot("true", hosts="root@one")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("send_files failed to open b on server 1 (server 1)", result.stderr)
+        self.assertIn("rsync exit 23", result.stderr)
+        self.assertEqual((self.world / "rsync").read_text(), "x\n")
+
+    def test_a_copy_that_loses_the_connection_is_repeated(self):
+        for code in (10, 12, 24, 30, 35, 255):
+            with self.subTest(code=code):
+                (self.world / "rsync").unlink(missing_ok=True)
+                tool(self.world / "client-bin", "rsync",
+                     f'echo x >> "$FAKE_WORLD/rsync"; [ $(wc -l < "$FAKE_WORLD/rsync") -gt 1 ] || exit {code}')
+                result = self.slot("true")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.world / "rsync").read_text(), "x\nx\n")
 
     def test_a_copy_that_fails_on_the_server_is_not_repeated(self):
         tool(self.world / "client-bin", "rsync", "exit 11")
@@ -206,6 +255,22 @@ class SlotTest(unittest.TestCase):
         result = self.slot("true")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([old.exists(), recent.exists(), self.repo.exists()], [False, True, True])
+
+    def test_keeps_an_old_copy_that_a_command_runs_in(self):
+        old = self.world / "work/old"
+        (old / "sub").mkdir(parents=True)
+        copies = self.world / "one/home/slots/copies"
+        copies.mkdir(parents=True)
+        entry = copies / "old"
+        entry.write_text(f"{old}\n")
+        then = time.time() - 3 * 86400
+        os.utime(entry, (then, then))
+        process = self.world / "one/root/proc/123"
+        process.mkdir()
+        (process / "cwd").symlink_to(old / "sub")
+        result = self.slot("true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((old.exists(), entry.exists()), (True, True))
 
 
 # What the fake curl serves, by the last part of the address.
@@ -244,46 +309,83 @@ esac
 
 
 class SetupTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.world = Path(temporary.name).resolve()
+        self.root, tools, self.log = self.world / "root", self.world / "tools", self.world / "log"
+        (self.root / "etc").mkdir(parents=True)
+        (self.root / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
+        tool(tools, "curl", FAKE_CURL)
+        tool(tools, "tar", FAKE_TAR)
+        tool(tools, "uname", "echo x86_64")
+        tool(tools, "sha256sum", "cat >/dev/null")
+        for name in ("apt-get", "sysctl"):
+            tool(tools, name, f'echo "{name} $*" >> "$FAKE_LOG"')
+        tool(tools, "systemctl", """
+            case $1 in
+              list-units) cat "$FAKE_LOG.units" 2>/dev/null || true ;;
+              *) echo "systemctl $*" >> "$FAKE_LOG" ;;
+            esac
+        """)
+        # The programs of this machine must not count as installed.
+        for name in ("go", "node", "npm", "pnpm", "helm"):
+            tool(tools, name, "exit 127")
+        self.env = {**os.environ, "BUILD_ROOT": str(self.root), "FAKE_LOG": str(self.log),
+                    "PATH": f"{tools}:{os.environ['PATH']}"}
+
+    def setup_server(self):
+        self.log.write_text("")
+        result = subprocess.run([str(ROOT / "hack/buildserver/setup.sh")], cwd=self.world, env=self.env,
+                                capture_output=True, text=True, timeout=60)
+        return result, self.log.read_text()
+
+    def test_changes_nothing_while_commands_run(self):
+        Path(f"{self.log}.units").write_text("slot-1.service loaded active running\n")
+        result, log = self.setup_server()
+        self.assertEqual((result.returncode, log), (1, ""), result.stderr)
+        self.assertIn("commands run", result.stderr)
+
+    def test_replaces_nothing_under_a_command_that_started_meanwhile(self):
+        result, _ = self.setup_server()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tool(self.world / "tools", "apt-get", 'echo slot-1.service > "$FAKE_LOG.units"')
+        go = self.root / "usr/local/go/bin/go"
+        old_go = go.read_text().replace("go1.27.5", "go1.27.4")
+        go.write_text(old_go)
+        result, log = self.setup_server()
+        self.assertEqual((result.returncode, go.read_text()), (1, old_go), result.stderr)
+        self.assertNotIn("go1.27.5.linux-amd64.tar.gz.", log)
+
+        Path(f"{self.log}.units").unlink()
+        go.write_text(old_go.replace("go1.27.4", "go1.27.5"))
+        daemon = self.root / "etc/docker/daemon.json"
+        daemon.write_text("{}\n")
+        result, log = self.setup_server()
+        self.assertEqual((result.returncode, daemon.read_text()), (1, "{}\n"), result.stderr)
+        self.assertNotIn("restart docker", log)
+
     def test_installs_the_versions_of_the_repository_and_nothing_twice(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            world = Path(temporary).resolve()
-            root, tools, log = world / "root", world / "tools", world / "log"
-            (root / "etc").mkdir(parents=True)
-            (root / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
-            tool(tools, "curl", FAKE_CURL)
-            tool(tools, "tar", FAKE_TAR)
-            tool(tools, "uname", "echo x86_64")
-            tool(tools, "sha256sum", "cat >/dev/null")
-            for name in ("apt-get", "systemctl", "sysctl"):
-                tool(tools, name, f'echo "{name} $*" >> "$FAKE_LOG"')
-            # The programs of this machine must not count as installed.
-            for name in ("go", "node", "npm", "pnpm", "helm"):
-                tool(tools, name, "exit 127")
-            env = {**os.environ, "BUILD_ROOT": str(root), "FAKE_LOG": str(log),
-                   "PATH": f"{tools}:{os.environ['PATH']}"}
+        def setup():
+            result, log = self.setup_server()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return log
 
-            def setup():
-                log.write_text("")
-                result = subprocess.run([str(ROOT / "hack/buildserver/setup.sh")], cwd=world, env=env,
-                                        capture_output=True, text=True, timeout=60)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                return log.read_text()
+        first = setup()
+        for expected in (
+            "docker.io", "qemu-system-x86", "nftables", "go1.27.5.linux-amd64.tar.gz",
+            "node-v24.9.0-linux-x64.tar.xz", "helm-v3.19.0-linux-amd64.tar.gz",
+            "npm install -g pnpm@12.6.0", "sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.24",
+            "setup-envtest use 1.36.x", "systemctl restart docker",
+        ):
+            self.assertIn(expected, first)
+        self.assertNotIn("k0s", first)
+        self.assertTrue((self.root / "root/release-cache").is_dir())
+        self.assertIn("/usr/local/go/bin", (self.root / "etc/profile.d/build.sh").read_text())
 
-            first = setup()
-            for expected in (
-                "docker.io", "qemu-system-x86", "nftables", "go1.27.5.linux-amd64.tar.gz",
-                "node-v24.9.0-linux-x64.tar.xz", "helm-v3.19.0-linux-amd64.tar.gz",
-                "npm install -g pnpm@12.6.0", "sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.24",
-                "setup-envtest use 1.36.x", "systemctl restart docker",
-            ):
-                self.assertIn(expected, first)
-            self.assertNotIn("k0s", first)
-            self.assertTrue((root / "root/release-cache").is_dir())
-            self.assertIn("/usr/local/go/bin", (root / "etc/profile.d/build.sh").read_text())
-
-            second = setup()
-            for again in (".tar.", "npm install", "restart docker"):
-                self.assertNotIn(again, second)
+        second = setup()
+        for again in (".tar.", "npm install", "restart docker"):
+            self.assertNotIn(again, second)
 
 
 if __name__ == "__main__":

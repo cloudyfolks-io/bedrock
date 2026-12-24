@@ -30,7 +30,7 @@ again() { # again <command...>: repeats it for 45 minutes while no server answer
   local end=$(($(date +%s) + 45 * 60))
   until "$@"; do
     if [ "$(date +%s)" -ge "$end" ]; then
-      echo "slot.sh: no build server answered for 45 minutes; nothing ran" >&2
+      echo "slot.sh: no build server could take the command for 45 minutes; nothing ran" >&2
       exit 255
     fi
     sleep 15
@@ -41,10 +41,10 @@ again() { # again <command...>: repeats it for 45 minutes while no server answer
 # Servers are named by their position, so that no address gets into a log.
 host=
 prepare() {
-  local i state free disk most number full='' rc
+  local i state free disk most number full='' away='' rc message hint=''
   host=
   for i in "${!hosts[@]}"; do
-    state=$("${ssh[@]}" "${hosts[i]}" "bash -s -- probe $(printf %q "$top")" < "$run" 2>/dev/null) || continue
+    state=$("${ssh[@]}" "${hosts[i]}" "bash -s -- probe $(printf %q "$top")" < "$run" 2>/dev/null) || { away=1; continue; }
     read -r free disk <<< "$state"
     if [ "$disk" -lt 5 ]; then
       full=$((i + 1))
@@ -53,20 +53,29 @@ prepare() {
     fi
   done
   if [ -z "$host" ]; then
-    [ -z "$full" ] && return 1
+    # A server that did not answer may have room.
+    if [ -z "$full" ] || [ -n "$away" ]; then return 1; fi
     echo "slot.sh: the disk of server $full of BUILD_HOSTS is full (less than 5 GB free); nothing ran" >&2
     exit 1
   fi
   "${ssh[@]}" -n "$host" "mkdir -p $(printf %q "$top")" 2>/dev/null || return 1
   rsync -az --delete --exclude=/.git --exclude=node_modules --exclude=.next --exclude=/ui/.installed \
-    -e "${ssh[*]}" "$top/" "$host:$top/" 2>/dev/null
+    -e "${ssh[*]}" "$top/" "$host:$top/" 2> "$out"
   rc=$?
-  # 11 is an error of file input or output, which a retry does not mend.
-  if [ $rc -eq 11 ]; then
-    echo "slot.sh: the copy to server $number of BUILD_HOSTS failed, its disk may be full; nothing ran" >&2
-    exit 1
-  fi
-  [ $rc -eq 0 ] || return 1
+  case $rc in
+    0) ;;
+    # A lost connection, or a file that went away during the copy.
+    10 | 12 | 24 | 30 | 35 | 255) return 1 ;;
+    *)
+      message=$(cat "$out")
+      message=${message//"$host"/server $number}
+      message=${message//"${host#*@}"/server $number}
+      [ -z "$message" ] || printf '%s\n' "$message" >&2
+      [ $rc -ne 11 ] || hint=', its disk may be full'
+      echo "slot.sh: the copy to server $number of BUILD_HOSTS failed (rsync exit $rc)$hint; nothing ran" >&2
+      exit 1
+      ;;
+  esac
   "${ssh[@]}" "$host" "cat > slots/$id.run" < "$run" 2>/dev/null || return 1
   [ ${#hosts[@]} -eq 1 ] || echo "slot.sh: running on server $number of BUILD_HOSTS" >&2
 }
@@ -86,21 +95,28 @@ for a in "${args[@]}"; do cmd+="$(printf %q "$a") "; done
 unit="cd \"\$HOME/slots\" && bash $id.run $(printf %q "$top") \"\$(cat $id.sh)\" > $id.log 2>&1; echo \$? > $id.rc"
 # A repeated start finds the unit or its log, and does not run the command twice.
 start() {
-  printf '%s' "$cmd" | "${ssh[@]}" "$host" "cd slots && cat > $id.sh && { systemctl cat slot-$id >/dev/null 2>&1 || [ -e $id.log ] || systemd-run --quiet --collect --unit=slot-$id --property=RuntimeMaxSec=3h --property=TasksMax=infinity --property=Nice=15 --property=CPUWeight=20 --property=IOWeight=20 --setenv=HOME=\"\$HOME\" bash -c $(printf %q "$unit"); }" 2>/dev/null
+  printf '%s' "$cmd" | "${ssh[@]}" "$host" "cd slots && cat > $id.sh && { systemctl cat slot-$id >/dev/null 2>&1 || [ -e $id.log ] || systemd-run --quiet --collect --unit=slot-$id --property=OOMPolicy=continue --property=RuntimeMaxSec=3h --property=TasksMax=infinity --property=Nice=15 --property=CPUWeight=20 --property=IOWeight=20 --setenv=HOME=\"\$HOME\" bash -c $(printf %q "$unit"); }" 2>/dev/null
 }
 again start
 
 seen=0 last=$(date +%s) pause=2
 while :; do
-  # The first line is the exit code, empty while the command runs.
-  if "${ssh[@]}" -n "$host" "cd slots; echo \"\$(cat $id.rc 2>/dev/null)\"; tail -c +$((seen + 1)) $id.log 2>/dev/null; true" > "$out" 2>/dev/null; then
+  # The first line is the state of the unit, the second the exit code, empty
+  # while the command runs. The state is read first: a unit that has ended has
+  # written its exit code.
+  if "${ssh[@]}" -n "$host" "cd slots; echo \"\$(systemctl is-active slot-$id 2>/dev/null)\"; echo \"\$(cat $id.rc 2>/dev/null)\"; tail -c +$((seen + 1)) $id.log 2>/dev/null; true" > "$out" 2>/dev/null; then
     last=$(date +%s)
-    rc=$(head -n 1 "$out")
-    new=$(($(wc -c < "$out") - ${#rc} - 1))
+    { read -r state; read -r rc; } < "$out"
+    new=$(($(wc -c < "$out") - ${#state} - ${#rc} - 2))
     [ $new -gt 0 ] && { tail -c "$new" "$out"; seen=$((seen + new)); }
     if [ -n "$rc" ]; then
       "${ssh[@]}" -n "$host" "rm -f slots/$id.*" >/dev/null 2>&1
       exit "$rc"
+    fi
+    if [ "$state" = inactive ] || [ "$state" = failed ]; then
+      echo "slot.sh: the command died on the server without an exit code (time limit of 3 hours, restart or full disk)" >&2
+      "${ssh[@]}" -n "$host" "rm -f slots/$id.*" >/dev/null 2>&1
+      exit 1
     fi
   elif [ $(($(date +%s) - last)) -gt 3600 ]; then
     echo "slot.sh: the build server did not answer for an hour; the command may still run there as slot-$id" >&2

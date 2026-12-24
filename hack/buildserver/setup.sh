@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Makes a fresh Ubuntu 24.04 amd64 machine a build server for hack/slot.sh.
 # Run it as root from a copy of the repository: the versions come from its files.
-# It is safe to run again. BUILD_ROOT stands for / in tests.
+# It is safe to run again, and refuses while commands run. BUILD_ROOT stands for / in tests.
 set -euo pipefail
 root=${BUILD_ROOT:-}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,6 +21,14 @@ for value in "$go_version" "$envtest_version" "$envtest_k8s" "$node_major" "$pnp
   [ -n "$value" ] || fail "a version is missing in the repository"
 done
 
+# Packages, Go and Docker must not change under a command.
+idle() {
+  local units
+  units=$(systemctl list-units --type=service --state=active,activating --no-legend 'slot-*')
+  [ -z "$units" ] || fail "commands run on this server; run it again when they are done"
+}
+idle
+
 export DEBIAN_FRONTEND=noninteractive HOME=$root/root GOBIN=$root/root/go/bin
 export PATH=$root/usr/local/go/bin:$root/usr/local/bin:$PATH
 work=$(mktemp -d)
@@ -37,6 +45,7 @@ mkdir -p "$root/etc/docker" "$root/etc/profile.d" "$root/etc/sysctl.d" "$root/us
 daemon='{"registry-mirrors":["https://mirror.gcr.io"],"log-opts":{"max-size":"20m"}}'
 systemctl enable --now docker
 if [ "$(cat "$root/etc/docker/daemon.json" 2>/dev/null)" != "$daemon" ]; then
+  idle
   echo "$daemon" > "$root/etc/docker/daemon.json"
   systemctl restart docker
 fi
@@ -58,6 +67,7 @@ for release in json.load(sys.stdin):
 if [ "$(go env GOVERSION 2>/dev/null || true)" != "$go_release" ]; then
   fetch -o "$work/$go_release.linux-amd64.tar.gz" "https://go.dev/dl/$go_release.linux-amd64.tar.gz"
   echo "$go_sum  $work/$go_release.linux-amd64.tar.gz" | sha256sum -c -
+  idle
   rm -rf "$root/usr/local/go"
   tar -C "$root/usr/local" -xzf "$work/$go_release.linux-amd64.tar.gz"
 fi

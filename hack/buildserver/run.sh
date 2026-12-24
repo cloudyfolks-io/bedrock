@@ -23,6 +23,9 @@ if [ "$1" = probe ]; then
   printf '%s\n' "$top" > "$HOME/slots/copies/$(printf %s "$top" | sha256sum | cut -c1-16)"
   find "$HOME/slots/copies" -type f -mmin +2880 | while read -r entry; do
     old=$(cat "$entry")
+    # A client that did not probe may run a command in the copy.
+    readlink "$root"/proc/[0-9]*/cwd 2>/dev/null |
+      awk -v d="$old" '$0 == d || index($0, d "/") == 1 {used = 1} END {exit !used}' && continue
     case $old in /*/*/*) rm -rf -- "$old" ;; esac
     rm -f "$entry"
   done
