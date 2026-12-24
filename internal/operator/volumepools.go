@@ -74,6 +74,7 @@ const (
 	reasonDeviceClassNotFound        = "DeviceClassNotFound"
 	reasonNotEnoughHosts             = "NotEnoughHosts"
 	reasonNotEnoughReplicas          = "NotEnoughReplicas"
+	reasonNotEnoughCapacity          = "NotEnoughCapacity"
 	reasonPoolNameTaken              = "PoolNameTaken"
 	reasonPoolNotReady               = "PoolNotReady"
 	reasonPoolNotEmpty               = "PoolNotEmpty"
@@ -213,19 +214,27 @@ func (r *VolumeTypeReconciler) createPool(ctx context.Context, pool volumePool, 
 }
 
 // growPool raises the replicas of a pool to those of the Setting when its
-// device class has enough hosts. It never lowers them.
+// device class has enough hosts and capacity. It never lowers them. Health is
+// not asked: a pool with one copy is itself a warning.
 func (r *VolumeTypeReconciler) growPool(ctx context.Context, live *unstructured.Unstructured, pool volumePool, replicas int) (poolWait, error) {
 	size, _, _ := unstructured.NestedInt64(live.Object, "spec", "replicated", "size")
 	if int64(replicas) <= size {
 		return poolWait{}, nil
 	}
-	_, layout, wait := r.readLayout(ctx)
-	if wait.Reason != "" {
+	run, err := layoutRunner(ctx, r.Client, r.Exec)
+	var layout *cephLayout
+	if err == nil {
+		layout, err = readCephLayout(ctx, run)
+	}
+	if err != nil || !layout.Clean {
 		// The pool works as it is.
 		return poolWait{}, nil
 	}
 	if layout.Hosts[pool.Class] < replicas {
 		return poolHeld(reasonNotEnoughHosts, "the pool %s keeps %d replicas: %d hosts have the device class %s, %d replicas need %d", pool.Name, size, layout.Hosts[pool.Class], pool.Class, replicas, replicas), nil
+	}
+	if !layout.canGrow(pool.Class, replicas) {
+		return poolHeld(reasonNotEnoughCapacity, "the pool %s keeps %d replicas: the hosts of the device class %s cannot hold %d copies of the data below %d percent", pool.Name, size, pool.Class, replicas, nearFullPercent), nil
 	}
 	if err := unstructured.SetNestedMap(live.Object, replicated(replicas), "spec", "replicated"); err != nil {
 		return poolWait{}, err

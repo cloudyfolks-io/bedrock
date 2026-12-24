@@ -25,6 +25,7 @@ const (
 	ReasonWaitingForDataSource      = "WaitingForDataSource"
 	ReasonSourceChanged             = "SourceChanged"
 	ReasonVolumeNotFound            = "VolumeNotFound"
+	ReasonSourceInUse               = "SourceInUse"
 	ReasonClaimNotFound             = "ClaimNotFound"
 	ReasonPlatformHostNotSet        = "PlatformHostNotSet"
 	ReasonSnapshotFormatUnavailable = "SnapshotFormatUnavailable"
