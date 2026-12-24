@@ -443,8 +443,9 @@ func mirrorConfig(mirror *registryv1.RegistryMirror, bucket string) (string, err
 			},
 			"redirect": map[string]any{"disable": true},
 			// The cache drops what is older than its ttl.
+			// No descriptor cache: it outlives a layer that the eviction of
+			// another repository removed.
 			"delete": map[string]any{"enabled": true},
-			"cache":  map[string]any{"blobdescriptor": "inmemory"},
 			"maintenance": map[string]any{"uploadpurging": map[string]any{
 				"enabled": true, "age": "24h", "interval": "1h", "dryrun": false,
 			}},

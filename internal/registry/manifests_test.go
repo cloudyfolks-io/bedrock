@@ -164,6 +164,11 @@ func TestRegistryDocsStateTheRulesOfTheMirrors(t *testing.T) {
 	if err := sigyaml.Unmarshal([]byte(rendered), &config); err != nil {
 		t.Fatal(err)
 	}
+	// A descriptor cache of one repository outlives the blob that the eviction
+	// of another one removed, and the mirror then answers with an empty body.
+	if strings.Contains(rendered, "blobdescriptor") {
+		t.Errorf("the mirror caches blob descriptors:\n%s", rendered)
+	}
 	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "registry.md"))
 	if err != nil {
 		t.Fatal(err)

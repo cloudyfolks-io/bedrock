@@ -1016,6 +1016,46 @@ func TestIntegrationDistributionWithTokensSeedsAndMirrors(t *testing.T) {
 		}
 	})
 
+	// Base images share layers. An eviction drops the bytes for every
+	// repository, while the other one still has its own entry.
+	t.Run("a mirror fetches again a layer that the eviction of another repository took", func(t *testing.T) {
+		layer, err := random.Layer(1<<20, types.OCILayer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest, err := layer.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"/library/shared-a", "/library/shared-b"} {
+			repository, err := name.NewRepository(i.upstream+path, name.StrictValidation, name.Insecure)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := remote.WriteLayer(repository, layer, remote.WithContext(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pull := func(repository string) {
+			t.Helper()
+			status, _, raw := i.call(http.MethodGet, i.hosted, "/v2/mirrors/public/library/"+repository+"/blobs/"+digest.String(), "", hosts, nil)
+			if got, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || got != digest {
+				t.Fatalf("pull from %s: HTTP %d, %d bytes", repository, status, len(raw))
+			}
+		}
+		pull("shared-a")
+		// The entry of the second repository outlives the one of the first.
+		time.Sleep(integrationMirrorTTL / 2)
+		pull("shared-b")
+		eventually(t, "eviction of the shared blob", integrationMirrorTTL, func() error {
+			if keys := i.mirrorStore(blobKey("public/uid-public/", digest)); len(keys) != 0 {
+				return fmt.Errorf("still cached: %v", keys)
+			}
+			return nil
+		})
+		pull("shared-b")
+	})
+
 	t.Run("a mirror serves no blob that does not match its digest", func(t *testing.T) {
 		layer, err := random.Layer(1<<20, types.OCILayer)
 		if err != nil {
