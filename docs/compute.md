@@ -454,6 +454,8 @@ A change of the KubeVirt minor version does not start while a VM runs on an old 
 The condition `VersionCurrent` of the addon has the reason `WaitingForHealth` and names the VMs.
 A patch release does not wait. Move these VMs before the next Bedrock upgrade too,
 so their launchers do not fall further behind.
+The alert [`BedrockVMOnOldLauncher`](alerts.md#bedrockvmonoldlauncher) names a VM
+that runs on an old launcher for 24 hours.
 
 1. Look at what holds the change:
 
