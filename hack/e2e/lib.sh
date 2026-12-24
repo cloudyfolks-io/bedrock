@@ -15,7 +15,7 @@ dump_api_group() {
 
 dump_logs() {
   local namespace=$1 selector=$2
-  kubectl -n "$namespace" logs -l "$selector" --tail=200 --all-containers --prefix || true
+  kubectl -n "$namespace" logs -l "$selector" --tail=200 --all-containers --prefix --ignore-errors || true
 }
 
 dump_scheduling_failure() {

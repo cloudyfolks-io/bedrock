@@ -164,6 +164,8 @@ storage_osds_stopped() {
 
 storage_osd_restart() {
   record_namespace "$storage_osd_restart_namespace"
+  # The records run last first: the namespace cannot go while the OSDs are off.
+  restore_record osds kubectl -n rook-ceph scale deployment -l app=rook-ceph-osd --replicas=1
   kubectl create namespace "$storage_osd_restart_namespace"
   storage_osd_restart_objects | kubectl apply -f -
   kubectl -n "$storage_osd_restart_namespace" wait --for=condition=Ready pod/volumes --timeout=300s
