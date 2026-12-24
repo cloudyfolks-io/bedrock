@@ -13,12 +13,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/storagequota"
 )
 
 type restoreFixture struct {
@@ -465,6 +467,58 @@ func TestRestoreReplaceWaitsForAVolumeTypeThatIsGone(t *testing.T) {
 	createReadyType(t, "typegone")
 	reconcileVMR(t, r, projectNamespace, "typegone-restore")
 	requireRestoreState(t, getVMR(t, "typegone-restore"), storagev1.RestorePhaseInProgress, metav1.ConditionFalse, RestoreReasonPreparing)
+}
+
+func TestRestoreReplaceKeepsTheDisksThatTheQuotaWouldRefuse(t *testing.T) {
+	fx := fixtureOf("typefull")
+	readyForRestore(t, fx)
+	createVM(t, fx.vm, fx.volume)
+	createKubeVirtObjects(t, fx)
+	createVMBWithBackups(t, projectNamespace, fx)
+	ctx := context.Background()
+	var claim corev1.PersistentVolumeClaim
+	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: projectNamespace, Name: fx.volume}, &claim); err != nil {
+		t.Fatal(err)
+	}
+	claim.Spec.StorageClassName = ptr.To("vt-typefull")
+	if err := k8sClient.Update(ctx, &claim); err != nil {
+		t.Fatal(err)
+	}
+	key := storagequota.Key("typefull")
+	quota := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: projectNamespace, Name: "typefull"}}
+	quota.Spec.Hard = corev1.ResourceList{key: resource.MustParse("0")}
+	if err := k8sClient.Create(ctx, quota); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), quota) })
+	limit := func(hard string) {
+		t.Helper()
+		quota.Status = corev1.ResourceQuotaStatus{Hard: corev1.ResourceList{key: resource.MustParse(hard)}, Used: corev1.ResourceList{key: resource.MustParse("1Gi")}}
+		if err := k8sClient.Status().Update(ctx, quota); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limit("0")
+	createVMR(t, "typefull-restore", projectNamespace, storagev1.VirtualMachineRestoreSpec{BackupRef: fx.vmb, BackupID: fx.backupID, Replace: true})
+	r := newRestoreReconciler()
+
+	reconcileVMR(t, r, projectNamespace, "typefull-restore")
+	vmr := getVMR(t, "typefull-restore")
+	requireRestoreState(t, vmr, storagev1.RestorePhasePending, metav1.ConditionFalse, RestoreReasonQuotaExceeded)
+	if message := vmr.Status.Conditions[0].Message; !strings.Contains(message, `the volume type "typefull" is too small: 1Gi more are requested and 0 of 0 are used`) {
+		t.Fatalf("message %q", message)
+	}
+	requireUnderlyingIntact(t, fx)
+	requireNoRestore(t, "typefull-restore")
+
+	limit("1Gi")
+	reconcileVMR(t, r, projectNamespace, "typefull-restore")
+	requireRestoreState(t, getVMR(t, "typefull-restore"), storagev1.RestorePhaseInProgress, metav1.ConditionFalse, RestoreReasonPreparing)
+
+	limit("0")
+	settleUnderlying(t)
+	reconcileVMR(t, r, projectNamespace, "typefull-restore")
+	requireRestoreState(t, getVMR(t, "typefull-restore"), storagev1.RestorePhaseInProgress, metav1.ConditionFalse, RestoreReasonRestoring)
 }
 
 func createReadyType(t *testing.T, name string) {
