@@ -350,6 +350,7 @@ The condition `Ready` has one of these reasons.
 | `AddressExhausted` | The Subnet has no free address for the control plane. | Free an address or use a bigger Subnet. |
 | `ExcludeIPsInvalid` | An `excludeIPs` entry of the Subnet is wrong. | Fix the Subnet. |
 | `ApplyFailed` | The API server refused an object of the cluster. | Read the operator log and fix the spec. |
+| `QuotaExceeded` | The storage quota of the project has no room for the claims of a new control plane, 10Gi of the volume type `block`, or 15Gi with 3 replicas. The message names the limit. No control plane exists yet. | Delete disks or ask for a larger quota: the cluster continues by itself. See [Volume type limits](tenancy.md#volume-type-limits). |
 | `NameConflict` | An object with the name of a cluster object exists and the cluster does not own it. | Rename the object or the cluster. |
 | `ControlPlaneNotReady` | The control plane pod is not ready, or the kubeconfig does not exist. With three replicas: fewer than 2 control plane pods or 2 etcd members are ready. | Wait. Check the pods `kmc-<cluster>-<n>` and `kmc-<cluster>-etcd-<n>` and the security groups. |
 | `WorkersNotReady` | A worker has no VM yet or its VM does not run. The message names the reason of the VM. | Wait. Check the VM named in the message. |

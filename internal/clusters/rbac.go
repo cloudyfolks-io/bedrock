@@ -17,6 +17,7 @@ func OperatorRules() []rbacv1.PolicyRule {
 		// The certificate renewal reads the k0smotron controller.
 		rule("apps", []string{"deployments"}, "get"),
 		rule("", []string{"persistentvolumeclaims"}, "get", "list", "watch"),
+		rule("", []string{"resourcequotas"}, "list"),
 		rule("", []string{"secrets"}, "create", "delete", "get", "patch"),
 		// The certificate renewal replaces the etcd and control plane pods
 		// through the eviction API, so the disruption budgets hold.

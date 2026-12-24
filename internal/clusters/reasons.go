@@ -25,6 +25,7 @@ const (
 	ReasonExcludeIPsInvalid        = network.ReasonExcludeIPsInvalid
 	ReasonApplyFailed              = "ApplyFailed"
 	ReasonNameConflict             = "NameConflict"
+	ReasonQuotaExceeded            = "QuotaExceeded"
 	ReasonControlPlaneNotReady     = "ControlPlaneNotReady"
 	ReasonWorkersNotReady          = "WorkersNotReady"
 	ReasonWorkerFailed             = "WorkerFailed"
@@ -41,7 +42,7 @@ func Reasons() []string {
 		ReasonNoExternalPath, ReasonSecurityGroupNotReady, ReasonCIDROverlap, ReasonVersionNotAllowed, ReasonRuntimeUnavailable,
 		ReasonTenantManagementRequired, ReasonNotEnoughHosts, ReasonAPIAddressPending,
 		ReasonAddressOutsideSubnet, ReasonAddressReserved, ReasonAddressInUse, ReasonAddressExhausted, ReasonExcludeIPsInvalid,
-		ReasonApplyFailed, ReasonNameConflict, ReasonControlPlaneNotReady, ReasonWorkersNotReady, ReasonWorkerFailed, ReasonWorkerCleanupPending,
+		ReasonApplyFailed, ReasonNameConflict, ReasonQuotaExceeded, ReasonControlPlaneNotReady, ReasonWorkersNotReady, ReasonWorkerFailed, ReasonWorkerCleanupPending,
 		ReasonSuspending, ReasonSuspended, ReasonReady, ReasonDeleting, commonv1.ReasonProjectSuspended,
 	}
 }
