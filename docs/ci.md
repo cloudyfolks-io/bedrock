@@ -69,3 +69,36 @@ gh workflow run ci.yml --ref <branch> -f shards=network,registry
 
 Such a run has only `plan`, `ui`, these shards and `test`. It prints
 `PARTIAL: not a qualification`. An empty list or `all` runs every job.
+## Build servers
+
+`hack/slot.sh <command>` copies the git repository of the current directory to a
+build server and runs the command there, in the same directory. The output and
+the exit code come back. A broken connection does not stop the command: the
+script picks up the output again. A command that ends without an exit code, for
+example after 3 hours or a restart of the server, fails. Files that the command writes stay on the
+server.
+
+The servers come from the environment. No address and no key is in the
+repository.
+
+```bash
+export BUILD_HOSTS="builder-a builder-b"
+hack/slot.sh go test -p 2 ./internal/tenancy -count=1
+```
+
+`BUILD_HOSTS` holds ssh destinations of the `root` user. Put ports and keys in
+`~/.ssh/config`, or set the whole ssh command in `BUILD_SSH`.
+
+A server has one slot for each 3 cores and 6 GB of memory, the smaller number
+of the two. The script picks the server with the most free slots. A command
+waits when all slots are busy. A server with less than 5 GB of free disk takes
+no command. A copy of a repository that nobody uses for two days is removed.
+A copy that a command runs in stays.
+
+To make a fresh Ubuntu 24.04 amd64 machine a build server, copy the repository
+to it and run `hack/buildserver/setup.sh` there as `root`. It takes the versions
+of Go, envtest, Node, pnpm and Helm from the repository. It is safe to run
+again, and it refuses while commands run. `/root/release-cache` starts empty.
+
+A build server holds no secrets of ours and is never a GitHub runner: the
+repository is public, and a runner would run the code of a fork.
