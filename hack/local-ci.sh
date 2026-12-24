@@ -314,7 +314,7 @@ run_e2e_tenant() {
   # E2E_SHARD is a comma separated list of shards. Without it, one run has all.
   local shard shards=${E2E_SHARD:-all}
   for shard in ${shards//,/ }; do
-    in_vm "BEDROCK_BIN=dist/bedrock-dev-linux-$arch CRANE=dist/e2e-crane E2E_TEST=dist/e2e-tenant-$arch.test E2E_SHARD=${shard#all}" hack/e2e-tenant.sh
+    in_vm "BEDROCK_BIN=dist/bedrock-dev-linux-$arch CRANE=dist/e2e-crane E2E_TEST=dist/e2e-tenant-$arch.test E2E_SHARD=${shard#all} E2E_SPIKES=${E2E_SPIKES:-}" hack/e2e-tenant.sh
   done
   rm -f "dist/bedrock-dev-bundle-$arch.tar.zst"
   vm_down
