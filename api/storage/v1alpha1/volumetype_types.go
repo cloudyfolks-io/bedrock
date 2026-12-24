@@ -47,7 +47,20 @@ type VolumeTypeSpec struct {
 	// Keeps the data erasure coded instead of replicated. It cannot be changed.
 	// +optional
 	ErasureCoded *ErasureCoding `json:"erasureCoded,omitempty"`
+	// Encrypts the data of every volume of the type. It cannot be changed.
+	// +optional
+	Encryption *VolumeEncryption `json:"encryption,omitempty"`
 }
+
+// How the volumes of a type are encrypted.
+type VolumeEncryption struct {
+	// The key that protects the data. Platform is the one key of the cluster.
+	// +kubebuilder:validation:Enum=Platform
+	Key string `json:"key"`
+}
+
+// EncryptionKeyPlatform is the key of the cluster.
+const EncryptionKeyPlatform = "Platform"
 
 // How erasure coding splits each object. Every chunk is on another host.
 type ErasureCoding struct {
@@ -74,7 +87,8 @@ type VolumeTypeStatus struct {
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the name must be a DNS label"
 // +kubebuilder:validation:XValidation:rule="has(self.spec) && has(self.spec.deviceClass) ? has(oldSelf.spec) && has(oldSelf.spec.deviceClass) && self.spec.deviceClass == oldSelf.spec.deviceClass : !(has(oldSelf.spec) && has(oldSelf.spec.deviceClass))",message="the device class cannot be changed"
 // +kubebuilder:validation:XValidation:rule="(has(self.spec) && has(self.spec.erasureCoded)) == (has(oldSelf.spec) && has(oldSelf.spec.erasureCoded)) && (!(has(self.spec) && has(self.spec.erasureCoded)) || self.spec.erasureCoded == oldSelf.spec.erasureCoded)",message="the erasure coding cannot be changed"
-// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'block' || !has(self.spec) || (!has(self.spec.deviceClass) && !has(self.spec.erasureCoded))",message="the type block takes no device class and no erasure coding; set storage.device-class"
+// +kubebuilder:validation:XValidation:rule="(has(self.spec) && has(self.spec.encryption)) == (has(oldSelf.spec) && has(oldSelf.spec.encryption)) && (!(has(self.spec) && has(self.spec.encryption)) || self.spec.encryption == oldSelf.spec.encryption)",message="the encryption cannot be changed"
+// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'block' || !has(self.spec) || (!has(self.spec.deviceClass) && !has(self.spec.erasureCoded) && !has(self.spec.encryption))",message="the type block takes no device class, erasure coding or encryption; set storage.device-class"
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Description",type=string,JSONPath=`.spec.description`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
