@@ -202,6 +202,8 @@ export VIP=$vip HOST=$host
 pin_hosts "$vip" "$host"
 kubectl -n cert-manager get secret bedrock-ca -o jsonpath='{.data.ca\.crt}' | base64 -d >"$BEDROCK_CA"
 test -s "$BEDROCK_CA"
+# init does not wait for monitoring, and the steps read Prometheus and Grafana.
+kubectl wait --for=jsonpath='{.status.version}' addon.platform.cloudyfolks.io/monitoring --timeout=900s
 install -m 0755 "$bin" /usr/local/bin/bedrock
 
 k0s ctr --namespace k8s.io images import "$cache/seaweedfs.tar"
