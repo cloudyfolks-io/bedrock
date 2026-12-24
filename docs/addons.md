@@ -202,7 +202,9 @@ Ceph image. The CephCluster, its pools and the StorageClasses belong to the
 Cluster, not to the addon (see [Storage](storage.md)).
 
 It is part of the platform. Bedrock creates it enabled, refuses to disable or
-delete it, and never removes its objects, also when a release does not have it.
+delete it. When a release does not have it, its objects stay. A roll removes the
+objects that the new version no longer has, but never a Namespace or a
+CustomResourceDefinition.
 
 See the installed version:
 
@@ -298,7 +300,9 @@ belong to the Cluster, not to the addon: the operator writes them from the
 Settings (condition `VirtualizationReady`).
 
 It is part of the platform. Bedrock creates it enabled, refuses to disable or
-delete it, and never removes its objects, also when a release does not have it.
+delete it. When a release does not have it, its objects stay. A roll removes the
+objects that the new version no longer has, but never a Namespace, a
+CustomResourceDefinition or the object that holds the quotas.
 The CustomResourceDefinitions of the three operators come with the core
 release.
 
