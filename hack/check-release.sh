@@ -6,7 +6,7 @@ dir=${1:-dist/release}
 test -f "$dir/release.yaml"
 test -f "$dir/images.txt"
 "$(dirname "$0")/check-release-pins.sh" "$dir"
-for group in 00-crds 10-kube-vip 20-fabric 22-coredns 25-multus 40-snapshots 50-kubevirt 52-aaq 55-velero 60-cert-manager 65-traefik 70-monitoring 71-kube-prometheus-stack 86-tenancy 88-proxy 90-bedrock 92-catalog; do
+for group in 00-crds 10-kube-vip 20-fabric 22-coredns 25-multus 40-snapshots 55-velero 60-cert-manager 65-traefik 70-monitoring 71-kube-prometheus-stack 86-tenancy 88-proxy 90-bedrock 92-catalog; do
   test -d "$dir/manifests/$group"
 done
 grep -q 'kind: CustomResourceDefinition' "$dir/manifests/00-crds/cert-manager-crds.yaml"
@@ -30,8 +30,9 @@ grep -q 'name: volumesnapshotclasses.snapshot.storage.k8s.io' "$dir/manifests/00
 grep -q 'name: drivers.csi.ceph.io' "$dir/manifests/00-crds/rook-crds.yaml"
 grep -q 'kind: Driver' "$rook/01-rook-csi.yaml"
 test "$(grep -c 'snapshotPolicy: volumeSnapshot' "$rook/01-rook-csi.yaml")" -eq 2
-grep -q 'name: virt-operator' "$dir/manifests/50-kubevirt/kubevirt.yaml"
-grep -q 'name: cdi-operator' "$dir/manifests/50-kubevirt/kubevirt.yaml"
+grep -q 'name: virt-operator' "$dir/manifests/addons/kubevirt/1.9/00-kubevirt.yaml"
+grep -q 'name: cdi-operator' "$dir/manifests/addons/kubevirt/1.9/00-kubevirt.yaml"
+grep -q '^kind: AAQ$' "$dir/manifests/addons/kubevirt/1.9/01-aaq.yaml"
 grep -q 'name: kubevirts.kubevirt.io' "$dir/manifests/00-crds/kubevirt-crds.yaml"
 grep -q 'name: cdis.cdi.kubevirt.io' "$dir/manifests/00-crds/kubevirt-crds.yaml"
 grep -q 'quay.io/kubevirt/virt-launcher:v1.9.0' "$dir/images.txt"

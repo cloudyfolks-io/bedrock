@@ -5,7 +5,7 @@ The administrator upgrades Bedrock node by node: controllers first, one at a tim
 ## Before you start
 
 - Read the release notes.
-- When the new release has another KubeVirt version, no VM may run on an old launcher. See [Before the next KubeVirt version](compute.md#before-the-next-kubevirt-version).
+- Move the VMs that run on an old launcher. See [Before the next KubeVirt version](compute.md#before-the-next-kubevirt-version).
 - Get the bundle with `bedrock bundle pull vX.Y.Z`. It verifies the release signature and needs Cosign v3.0.0 or newer. For an offline copy, verify the bundle on a connected host and copy the verified file; `--bundle` of `bedrock init` and `bedrock join` takes it too (see [Copying the bundle onto a controller](#copying-the-bundle-onto-a-controller)).
 - Check that the cluster is healthy, on a controller:
 
@@ -18,7 +18,7 @@ The administrator upgrades Bedrock node by node: controllers first, one at a tim
 
   `Available` is `True`, `Progressing` and `Degraded` are `False`. Every Node is `Ready` and not cordoned. No Host shows `Fencing` or `Maintenance`. Every Host shows the same `Version` and `K0s`. Ceph is `HEALTH_OK`.
 
-  `kubectl get addons rook-ceph` shows the Rook version that runs. The new release must list it (see [Versions](addons.md#versions)).
+  `kubectl get addons rook-ceph kubevirt` shows the Rook and KubeVirt versions that run. The new release must list them (see [Versions](addons.md#versions)).
 - Take a control plane snapshot and copy it out of `/var/lib/bedrock/backups`. It is the only way back, and the controllers keep only the newest 7 [etcd snapshots](backup.md#etcd-snapshots), in that directory and in `backup.target`, so later snapshots push it out. No command takes one at once. To get a fresh one, note the Setting `backup.etcd-schedule`, set it to a time a few minutes ahead (cron, UTC), wait for the new file in `/var/lib/bedrock/backups` of each controller, and set the old value again:
 
   ```sh
@@ -81,7 +81,7 @@ Step 2 does not wait for an older apply that has not finished. The agent does no
 sudo journalctl -u bedrock-agent | grep release
 ```
 
-The new operator then applies every component group of the release ([below](#what-the-operator-does-when-its-release-changes)). A new KubeVirt version live-migrates the VMs into new launcher pods, and the operator does not wait for that (see [KubeVirt upgrades](compute.md#kubevirt-upgrades)). The release can also be recorded while KubeVirt itself still updates, so before host maintenance check that `kubectl -n kubevirt get kubevirt kubevirt -o jsonpath='{.status.observedKubeVirtVersion}'` shows the new version. The Cluster shows `Progressing` with the reason `ApplyingRelease`. Until the release is recorded, a request for maintenance is refused with "a release is being applied". `restart-k0s --without-maintenance` is not refused: do not run it during an apply that is healthy (for one that keeps failing, see [below](#when-something-fails)). Do not use a new field of the API before the version is recorded: the components that act on it are not all there.
+The new operator then applies every component group of the release ([below](#what-the-operator-does-when-its-release-changes)). KubeVirt, CDI and AAQ get the release after it is recorded, in the patch roll of the addon `kubevirt`. A new KubeVirt release live-migrates the VMs into new launcher pods, and the roll does not wait for that (see [KubeVirt upgrades](compute.md#kubevirt-upgrades)). The Cluster shows `Progressing` with the reason `ApplyingRelease`. Until the release is recorded, a request for maintenance is refused with "a release is being applied". `restart-k0s --without-maintenance` is not refused: do not run it during an apply that is healthy (for one that keeps failing, see [below](#when-something-fails)). Do not use a new field of the API before the version is recorded: the components that act on it are not all there.
 
 ## Version rules
 
@@ -227,7 +227,7 @@ From the start of a newer operator until its release is recorded, these wait:
 - A Host that asks for maintenance: the request is refused with the message "a release is being applied" and is checked again.
 - An encryption-at-rest rotation: one that is requested starts after the release is recorded, and one that already runs does not advance until then.
 
-Rook is such an addon. A release does not change its minor version: that is the act of an administrator, with `spec.version` (see [Rook Ceph](addons.md#rook-ceph)). A patch release of Rook or Ceph arrives in the patch roll. The CephCluster keeps its Ceph image until Rook has rolled.
+Rook and KubeVirt are such addons. A release does not change their minor version: that is the act of an administrator, with `spec.version` (see [Rook Ceph](addons.md#rook-ceph) and [KubeVirt](addons.md#kubevirt)). A patch release of Rook, Ceph, KubeVirt, CDI or AAQ arrives in the patch roll. The CephCluster keeps its Ceph image until Rook has rolled. The patch roll of `kubevirt` starts after the one of `rook-ceph`.
 
 After the release is recorded, each installed addon gets it in a patch roll. The roll of an addon waits until every Host runs the new release and its k0s version, and no Host is in maintenance. Until then the addon keeps running as it is, and `kubectl get addon <name> -o yaml` shows the reason in the condition `VersionCurrent` (see [Rolls](addons.md#rolls)).
 

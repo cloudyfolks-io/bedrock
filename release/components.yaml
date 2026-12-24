@@ -42,39 +42,6 @@ components:
     version: v8.6.0
     dirs: [manifests/40-snapshots]
     crdsToGroup: crds
-  - name: kubevirt
-    order: 50
-    version: v1.9.0
-    dirs: [manifests/50-kubevirt]
-    crdsToGroup: crds
-    keepTags: true
-    extraImages:
-      - quay.io/kubevirt/virt-api:v1.9.0
-      - quay.io/kubevirt/virt-controller:v1.9.0
-      - quay.io/kubevirt/virt-handler:v1.9.0
-      - quay.io/kubevirt/virt-launcher:v1.9.0
-      - quay.io/kubevirt/virt-exportproxy:v1.9.0
-      - quay.io/kubevirt/virt-exportserver:v1.9.0
-      - quay.io/kubevirt/sidecar-shim:v1.9.0
-      - quay.io/kubevirt/pr-helper:v1.9.0
-      - quay.io/kubevirt/virt-template-apiserver:v0.2.2
-      - quay.io/kubevirt/virt-template-controller:v0.2.2
-      - quay.io/kubevirt/cdi-controller:v1.66.1
-      - quay.io/kubevirt/cdi-importer:v1.66.1
-      - quay.io/kubevirt/cdi-cloner:v1.66.1
-      - quay.io/kubevirt/cdi-apiserver:v1.66.1
-      - quay.io/kubevirt/cdi-uploadserver:v1.66.1
-      - quay.io/kubevirt/cdi-uploadproxy:v1.66.1
-      - quay.io/kubevirt/cirros-container-disk-demo:v1.9.0
-  - name: aaq
-    order: 52
-    version: v1.8.0
-    dirs: [manifests/52-aaq]
-    crdsToGroup: crds
-    keepTags: true
-    extraImages:
-      - quay.io/kubevirt/aaq-controller:v1.8.0
-      - quay.io/kubevirt/aaq-server:v1.8.0
   - name: cert-manager
     order: 60
     chart: charts/cert-manager
@@ -152,6 +119,43 @@ components:
             # ceph-csi-operator renders a Driver with its built-in ceph-csi image
             # when the OperatorConfig (imageSet, plugin defaults) is not there yet.
             applyFirst: [OperatorConfig]
+  # CDI and AAQ are tested with KubeVirt, so they share its version.
+  - name: kubevirt
+    addon: true
+    versions:
+      - version: "1.9"
+        parts:
+          - name: kubevirt
+            version: v1.9.0
+            dirs: [manifests/50-kubevirt]
+            crdsToGroup: crds
+            keepTags: true
+            extraImages:
+              - quay.io/kubevirt/virt-api:v1.9.0
+              - quay.io/kubevirt/virt-controller:v1.9.0
+              - quay.io/kubevirt/virt-handler:v1.9.0
+              - quay.io/kubevirt/virt-launcher:v1.9.0
+              - quay.io/kubevirt/virt-exportproxy:v1.9.0
+              - quay.io/kubevirt/virt-exportserver:v1.9.0
+              - quay.io/kubevirt/sidecar-shim:v1.9.0
+              - quay.io/kubevirt/pr-helper:v1.9.0
+              - quay.io/kubevirt/virt-template-apiserver:v0.2.2
+              - quay.io/kubevirt/virt-template-controller:v0.2.2
+              - quay.io/kubevirt/cdi-controller:v1.66.1
+              - quay.io/kubevirt/cdi-importer:v1.66.1
+              - quay.io/kubevirt/cdi-cloner:v1.66.1
+              - quay.io/kubevirt/cdi-apiserver:v1.66.1
+              - quay.io/kubevirt/cdi-uploadserver:v1.66.1
+              - quay.io/kubevirt/cdi-uploadproxy:v1.66.1
+              - quay.io/kubevirt/cirros-container-disk-demo:v1.9.0
+          - name: aaq
+            version: v1.8.0
+            dirs: [manifests/52-aaq]
+            crdsToGroup: crds
+            keepTags: true
+            extraImages:
+              - quay.io/kubevirt/aaq-controller:v1.8.0
+              - quay.io/kubevirt/aaq-server:v1.8.0
   - name: kata
     addon: true
     versions:

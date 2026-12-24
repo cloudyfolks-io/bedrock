@@ -55,7 +55,7 @@ type AddonStatus struct {
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.version`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:validation:XValidation:rule="self.metadata.name != 'rook-ceph' || self.spec.enabled",message="rook-ceph is part of the platform and cannot be disabled"
+// +kubebuilder:validation:XValidation:rule="!(self.metadata.name in ['rook-ceph', 'kubevirt']) || self.spec.enabled",message="the addon is part of the platform and cannot be disabled",messageExpression="self.metadata.name + ' is part of the platform and cannot be disabled'"
 type Addon struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

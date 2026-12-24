@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,33 +14,36 @@ import (
 	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func TestRookCephCanBeNeitherDisabledNorDeleted(t *testing.T) {
+func TestPlatformAddonsCanBeNeitherDisabledNorDeleted(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	applyManifest(t, ctx, c, filepath.Join("..", "..", "manifests", "90-bedrock", "addon-policy.yaml"))
 
-	createInvalid(t, c, &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph"}}, "rook-ceph is part of the platform and cannot be disabled")
+	for _, name := range []string{"rook-ceph", "kubevirt"} {
+		disabled := name + " is part of the platform and cannot be disabled"
+		createInvalid(t, c, &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}}, disabled)
 
-	rook := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph"}, Spec: platformv1.AddonSpec{Enabled: true}}
-	createValid(t, c, rook)
-	off := rook.DeepCopy()
-	off.Spec.Enabled = false
-	updateInvalid(t, c, off, "rook-ceph is part of the platform and cannot be disabled")
+		addon := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.AddonSpec{Enabled: true}}
+		createValid(t, c, addon)
+		off := addon.DeepCopy()
+		off.Spec.Enabled = false
+		updateInvalid(t, c, off, disabled)
 
-	// The API server takes a moment to enforce a new policy.
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		err := c.Delete(ctx, rook.DeepCopy(), client.DryRunAll)
-		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
-			break
+		// The API server takes a moment to enforce a new policy.
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			err := c.Delete(ctx, addon.DeepCopy(), client.DryRunAll)
+			if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
+				break
+			}
+			if err != nil || time.Now().After(deadline) {
+				t.Fatalf("%s could be deleted: %v", name, err)
+			}
+			time.Sleep(200 * time.Millisecond)
 		}
-		if err != nil || time.Now().After(deadline) {
-			t.Fatalf("rook-ceph could be deleted: %v", err)
+		if err := c.Delete(ctx, addon); (!apierrors.IsInvalid(err) && !apierrors.IsForbidden(err)) || !strings.Contains(err.Error(), name+" is part of the platform and cannot be deleted") {
+			t.Fatalf("delete %s: %v", name, err)
 		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if err := c.Delete(ctx, rook); !apierrors.IsInvalid(err) && !apierrors.IsForbidden(err) {
-		t.Fatalf("delete: %v", err)
 	}
 
 	other := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "loki"}}

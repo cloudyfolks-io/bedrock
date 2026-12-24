@@ -444,12 +444,18 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err := waitClusterVersion(ctx, c, bundle.Spec.Version, deps.pause(5*time.Second)); err != nil {
 		return fail(stderr, err)
 	}
-	if len(bundle.AddonVersions(addons.Rook)) > 0 {
-		step(stdout, "waiting for the addon %s", addons.Rook)
-		rookCtx, cancel := context.WithTimeout(ctx, rookInstallTimeout)
+	for _, name := range requiredAddons {
+		if len(bundle.AddonVersions(name)) == 0 {
+			continue
+		}
+		step(stdout, "waiting for the addon %s", name)
+		addonCtx, cancel := context.WithTimeout(ctx, addonInstallTimeout)
 		defer cancel()
-		if err := waitAddonVersion(rookCtx, c, addons.Rook, deps.pause(5*time.Second)); err != nil {
+		if err := waitAddonVersion(addonCtx, c, name, deps.pause(5*time.Second)); err != nil {
 			return fail(stderr, err)
+		}
+		if name != addons.Rook {
+			continue
 		}
 		step(stdout, "waiting for the storage")
 		if err := waitStorage(ctx, c, deps.pause(5*time.Second)); err != nil {
@@ -513,12 +519,14 @@ func installRelease(ctx context.Context, c client.Client, deps InitDeps, o initO
 		return err
 	}
 	if o.bundleDir != "" {
-		images, err := defaultRookImages(bundle)
-		if err != nil {
-			return err
-		}
-		if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, deps.pause(2*time.Second)); err != nil {
-			return err
+		for _, name := range requiredAddons {
+			images, err := defaultAddonImages(bundle, name)
+			if err != nil {
+				return err
+			}
+			if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, deps.pause(2*time.Second)); err != nil {
+				return err
+			}
 		}
 	}
 

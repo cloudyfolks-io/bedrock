@@ -17,6 +17,8 @@ import (
 
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/tenancy"
 )
@@ -122,10 +124,16 @@ func TestOperatorRoleDrivesTenancy(t *testing.T) {
 		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}},
 	}
 	custom := &iamv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "reader"}, Spec: iamv1.RoleSpec{Rules: editor.Rules}}
-	for _, obj := range []client.Object{editor, tenant, project, custom} {
+	// Member access waits for the addon that runs AAQ.
+	addon := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: addons.KubeVirt}, Spec: platformv1.AddonSpec{Enabled: true}}
+	for _, obj := range []client.Object{editor, tenant, project, custom, addon} {
 		if err := admin.Create(ctx, obj); err != nil {
 			t.Fatal(err)
 		}
+	}
+	addon.Status.Version = "1.9"
+	if err := admin.Status().Update(ctx, addon); err != nil {
+		t.Fatal(err)
 	}
 	quota := &unstructured.Unstructured{}
 	quota.SetGroupVersionKind(tenancy.QuotaGVK)

@@ -27,6 +27,8 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -60,7 +62,19 @@ func startEnvWithPaths(t *testing.T, paths []string) (client.Client, *rest.Confi
 	if err != nil {
 		t.Fatal(err)
 	}
+	installAAQ(t, c)
 	return c, cfg
+}
+
+// installAAQ records the addon that runs AAQ, which member access waits for.
+func installAAQ(t *testing.T, c client.Client) {
+	t.Helper()
+	addon := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: addons.KubeVirt}, Spec: platformv1.AddonSpec{Enabled: true}}
+	mustCreate(t, c, addon)
+	addon.Status.Version = "1.9"
+	if err := c.Status().Update(context.Background(), addon); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func waitFor(t *testing.T, ok func() bool) {

@@ -89,22 +89,12 @@ func TestAAQCountsVirtualMachinesLikePods(t *testing.T) {
 	}
 }
 
-func TestAAQComponentIsConfigured(t *testing.T) {
-	cfg, err := LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
-	if err != nil {
-		t.Fatal(err)
+func TestAAQPartIsConfigured(t *testing.T) {
+	part := kubevirtPart(t, "aaq")
+	images := []string{"quay.io/kubevirt/aaq-controller:v1.8.0", "quay.io/kubevirt/aaq-server:v1.8.0"}
+	if part.Version != "v1.8.0" || !slices.Equal(part.Dirs, []string{"manifests/52-aaq"}) || part.CRDsToGroup != "crds" || !part.KeepTags || !slices.Equal(part.ExtraImages, images) {
+		t.Fatalf("part = %+v", part)
 	}
-	for _, component := range cfg.Components {
-		if component.Name != "aaq" {
-			continue
-		}
-		images := []string{"quay.io/kubevirt/aaq-controller:v1.8.0", "quay.io/kubevirt/aaq-server:v1.8.0"}
-		if component.Order != 52 || component.Version != "v1.8.0" || !slices.Equal(component.Dirs, []string{"manifests/52-aaq"}) || component.CRDsToGroup != "crds" || !component.KeepTags || !slices.Equal(component.ExtraImages, images) {
-			t.Fatalf("component = %+v", component)
-		}
-		return
-	}
-	t.Fatal("component aaq missing")
 }
 
 func TestAAQPodGateOnlyTouchesGatedNamespaces(t *testing.T) {

@@ -40,6 +40,8 @@ type Definition struct {
 	Required bool
 	// BlocksMaintenance refuses host maintenance while a roll runs.
 	BlocksMaintenance bool
+	// After names the addons whose patch roll goes before a roll of this one.
+	After []string
 	// Start is the health that a change of the version waits for. A patch
 	// roll does not ask it, so a new release can repair a broken addon.
 	Start func(ctx context.Context, c client.Reader) (ok bool, message string, err error)
@@ -55,7 +57,7 @@ type Definition struct {
 }
 
 func Known() []Definition {
-	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition(), rookDefinition()}
+	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), saxessDefinition(), rookDefinition(), kubevirtDefinition()}
 }
 
 func Lookup(name string) (Definition, bool) {

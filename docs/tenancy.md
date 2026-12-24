@@ -574,7 +574,7 @@ The Project has these conditions.
 | SubnetReady | WaitingForSubnet | Wait for the network controller. |
 | SubnetReady | CIDRExhausted | Use a larger `vpcCIDR` for new tenants. |
 | QuotaReady | QuotaUnavailable | Check that the quota component runs. |
-| AccessReady | QuotaUnavailable | Wait until the project quota is enforced. A new project gives its members no access before that. |
+| AccessReady | QuotaUnavailable | Wait until the project quota is enforced. A new project gives its members no access before that, and no quota is enforced before the [addon `kubevirt`](addons.md#kubevirt) is installed. |
 | QuotaReady | TenantQuotaExceeded | Lower the project quota or raise the tenant ceiling. |
 | AccessReady | ApplyFailed | Read the message and fix the cause. |
 | AccessReady | RoleNotFound | A member names a role that does not exist, is not Ready or belongs to another tenant. That member gets no access from it. Fix the role or the member. |
